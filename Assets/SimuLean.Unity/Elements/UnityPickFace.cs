@@ -21,7 +21,7 @@ namespace SimuLean.Unity
             var box = GameObject.CreatePrimitive(PrimitiveType.Cube);
             box.name = "Body";
             var col = box.GetComponent<Collider>();
-            if (col != null) Object.Destroy(col);
+            if (col != null) UnityCompat.DestroyObject(col);
             box.transform.SetParent(root.transform, false);
             box.transform.localScale = size;
             box.transform.localPosition = new Vector3(0f, size.y * 0.5f, 0f);
@@ -63,7 +63,7 @@ namespace SimuLean.Unity
     /// </summary>
     [AddComponentMenu("SimuLean/Pick Face")]
     [SimuLeanElement(SimuLeanModules.Storage, "Pick Face", Model = "BufferBox/BufferBox.fbx", Description = "Picking location of one SKU: single pieces out, kanban replenishment of unit loads", Pack = SimuLeanPacks.Warehousing, Order = 10, Icon = "Assets/SimuLean.Unity/Art/Models/WarehouseLoadUnits/PalletLoad_Cartons.fbx")]
-    public class UnityPickFace : SElement, IVElement
+    public class UnityPickFace : SElement, IVElement, IViewState, IStagePlaces
     {
         [Header("Reference")]
         [Tooltip("The part reference (SKU) it holds; unit loads of other references are refused.")]
@@ -160,26 +160,34 @@ namespace SimuLean.Unity
                 if (piece.vItem is GameObject go && go != null) go.transform.SetParent(null, true);
                 LayoutPieces(face.OpenLoad);
             };
-            face.EmptiesPort.ItemLeft += (port, item, discarded) => { if (discarded) Destroy(item); };
+            face.EmptiesPort.ItemLeft += (port, item, discarded) => { if (discarded) DestroyView(item); };
         }
 
         public override void ClearViews()
         {
             if (face == null) return;
-            foreach (var l in face.Loads) Destroy(l);
-            foreach (var e in face.EmptiesPort.Pending) Destroy(e);
+            foreach (var l in face.Loads) DestroyView(l);
+            foreach (var e in face.EmptiesPort.Pending) DestroyView(e);
             ownLooks.Clear(); loadBounds.Clear(); pieceCell = null;
         }
 
-        private static void Destroy(Item it)
+        private static void DestroyView(Item it)
         {
-            if (it?.vItem is GameObject go && go != null) Object.Destroy(go);
+            if (it?.vItem is GameObject go && go != null) UnityCompat.DestroyObject(go);
         }
 
         // ── layout ───────────────────────────────────────────────────────────
 
         /// <summary>World position of load slot <paramref name="i"/> (0 = open).</summary>
         public Vector3 SlotWorld(int i) => transform.TransformPoint(firstSlot + slotStep * i);
+
+        /// <summary>Where the view draws its loads: its positions' slots, as places. Read-only.</summary>
+        public void DescribeView(ViewState view)
+        {
+            int n = Mathf.Max(1, positions);
+            view.Set("slots", n);
+            for (int i = 0; i < n; i++) view.Places.Add((SlotWorld(i), Mathf.Max(0.75f, slotStep.magnitude * 0.6f)));
+        }
 
         private readonly Dictionary<Item, Bounds> loadBounds = new Dictionary<Item, Bounds>();
         private readonly HashSet<GameObject> ownLooks = new HashSet<GameObject>();
@@ -210,7 +218,7 @@ namespace SimuLean.Unity
         {
             if (face == null) return;
             for (int i = 0; i < face.Loads.Count; i++)
-                if (face.Loads[i]?.vItem is GameObject go && go != null)
+                if (face.Loads[i]?.vItem is GameObject go && go != null && !VisualStage.Drives(face.Loads[i], this))
                     go.transform.SetPositionAndRotation(SlotWorld(i), transform.rotation);
             LayoutPieces(face.OpenLoad);
         }
@@ -286,6 +294,9 @@ namespace SimuLean.Unity
         }
 
         // ── VElement ─────────────────────────────────────────────────────────
+
+        // the visual stage lets one of its items go (or asks where it would draw it): its items laid out now
+        void IStagePlaces.PlaceItems(Item item) => Layout();
 
         void IVElement.ReportState(string msg) { }
         object IVElement.GenerateItem(int type) => null;

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using SimuLean.Collections;
 
@@ -23,13 +24,13 @@ namespace SimuLean
     /// its <c>transportBy</c>), the reserved item is not handed over at once: a carrier
     /// is requested (<see cref="Resources.TransportMoves"/>), travels to the holder, loads (the item leaves the holder),
     /// travels to the puller and delivers (the item enters it). The reservation keeps the puller from pulling another
-    /// item meanwhile ("in transit").</para>
+    /// item meanwhile ("in transit") — unless it may have several pulls under way (<see cref="SetPullsInTransit"/>).</para>
     /// <para><b>Room promised.</b> A reserved item holds a place at its puller
     /// (<see cref="Element.PromiseRoom"/>) until it enters or is listed again, and a puller pulls only while a place is
     /// left after the promises of every link into it (a transport link, a milk run, another list).</para>
     /// <para><b>Max wait of a puller.</b> A puller may carry a limit (<see cref="SetPullLimit"/>): its wait runs
     /// from its pull until an entry matches (re-registering a pull does not restart it; a puller that stops pulling — full,
-    /// stopped, a transfer under way — ends it). On a timeout the puller counts it (<c>timeouts:list_pull</c>) and signals it;
+    /// stopped, a transfer under way — ends it; with several pulls in transit the next pull's wait starts at its match). On a timeout the puller counts it (<c>timeouts:list_pull</c>) and signals it;
     /// the pull goes on (KeepWaiting: a puller holds nothing to give back, and no item to send elsewhere).</para>
     /// </summary>
     public sealed class ListLink : IAdvertisingLink
@@ -98,6 +99,83 @@ namespace SimuLean
             if (limit == null) pullLimits.Remove(puller); else pullLimits[puller] = limit;
         }
 
+        // ── calls: entries chosen for a puller by someone else (a station calling the container its lines need) ──
+        private HashSet<Element> callOnly;
+
+        /// <summary>Makes <paramref name="puller"/> receive only what is called for it (<see cref="Call"/>): it registers no
+        /// pull of its own. <see cref="CallerRoom"/> tells when it has room again.</summary>
+        public void SetCallOnly(Element puller)
+        {
+            if (puller != null) (callOnly ?? (callOnly = new HashSet<Element>())).Add(puller);
+        }
+
+        /// <summary>A call-only puller has room again (its input was notified): a caller may call now.</summary>
+        public event Action<Element> CallerRoom;
+
+        /// <summary>An item was listed and no pending pull took it: a caller that found nothing to call may call now (a
+        /// container back in its storage).</summary>
+        public event Action<Item> Listed;
+
+        /// <summary>
+        /// Reserves for <paramref name="puller"/> the best listed entry <paramref name="match"/> accepts — the highest
+        /// <paramref name="score"/>, then the highest <paramref name="tieBreak"/>, then the list's order — as a pull of it would (its place promised at the puller, the
+        /// origin hands it over: a storage retrieves it, a carrier brings it). Nothing is reserved when no entry matches
+        /// or the puller has no room now (null; else the item reserved). The entries of a stopped origin are not candidates.
+        /// <para><paramref name="beyondRoom"/>: the caller bounds what it has on its way itself (a station's
+        /// <c>callAhead</c>), so a call does not need a free place at the puller now — the item's carrier arrives and waits,
+        /// held under its load, until the puller has room (carriers waiting at one puller deliver in their arrival order).
+        /// The place is still promised: no pull of another link takes it.</para>
+        /// </summary>
+        public Item Call(Element puller, Func<ListEntry, bool> match, Func<ListEntry, double> score, Func<ListEntry, double> tieBreak = null,
+                         bool beyondRoom = false)
+        {
+            if (puller == null || match == null || puller.IsInputBlocked) return null;
+            if (!beyondRoom)
+            {
+                if (puller.GetFreeCapacity() <= 0) return null;
+                if (puller.RoomPromised > 0 && !puller.HasRoomBeyondPromises(this)) return null;
+            }
+            ListEntry best = null;
+            double bestScore = double.NegativeInfinity, bestTie = double.NegativeInfinity;
+            foreach (var e in List.Ordered())
+            {
+                if (e.Item == null || e.Owner == null || e.Owner.IsOutputBlocked || !match(e)) continue;
+                if (!puller.CheckAvailability(e.Item) || !puller.ValidateInput(e.Item, e.Owner)) continue;
+                double s = score != null ? score(e) : 0, t = tieBreak != null ? tieBreak(e) : 0;
+                if (double.IsNaN(s)) s = double.NegativeInfinity;
+                if (double.IsNaN(t)) t = double.NegativeInfinity;
+                if (best == null || s > bestScore || (s == bestScore && t > bestTie)) { best = e; bestScore = s; bestTie = t; }
+            }
+            if (best == null || !List.Take(best)) return null;
+            Matched(puller, best);
+            return best.Item;
+        }
+
+        // ── pulls under way per puller ──
+        private Dictionary<Element, int> inTransitLimits;
+
+        /// <summary>How many of <paramref name="puller"/>'s pulls may be under way at once (matched, the item not arrived
+        /// yet); ≤ 1 = one (the default): the next pull waits for the item to arrive. Each pull under way holds a place at
+        /// the puller (its room promised), so it never pulls more than it has room for.</summary>
+        public void SetPullsInTransit(Element puller, int count)
+        {
+            if (puller == null) return;
+            if (count <= 1) { inTransitLimits?.Remove(puller); return; }
+            (inTransitLimits ?? (inTransitLimits = new Dictionary<Element, int>()))[puller] = count;
+        }
+
+        /// <summary>The pulls under way at once allowed to <paramref name="puller"/> (1 unless set).</summary>
+        public int PullsInTransit(Element puller)
+            => puller != null && inTransitLimits != null && inTransitLimits.TryGetValue(puller, out int n) ? n : 1;
+
+        /// <summary>The pulls of <paramref name="puller"/> under way now (items reserved for it, not arrived).</summary>
+        public int PullsUnderWay(Element puller)
+        {
+            int n = 0;
+            foreach (var p in reserved.Values) if (p == puller) n++;
+            return n;
+        }
+
         // A pull is registered (or not): the puller's wait starts if none runs, or ends when it does not pull any more.
         private void PullWaitCheck(Element puller)
         {
@@ -158,7 +236,9 @@ namespace SimuLean
                 RefreshPulls();
                 return false;
             }
-            entries[theItem] = List.PushItem(theItem, source);   // null: a pending pull matched it at once
+            var listed = List.PushItem(theItem, source);   // null: a pending pull matched it at once
+            entries[theItem] = listed;
+            if (listed != null) Listed?.Invoke(theItem);
             return false;                               // the item stays in its origin until pulled
         }
 
@@ -169,7 +249,9 @@ namespace SimuLean
         public void Advertise(Item item, Element origin)
         {
             if (item == null || entries.ContainsKey(item) || reserved.ContainsKey(item)) return;
-            entries[item] = List.PushItem(item, origin);
+            var listed = List.PushItem(item, origin);
+            entries[item] = listed;
+            if (listed != null) Listed?.Invoke(item);
         }
 
         /// <summary>The puller an item is reserved for (a pull matched it, the hand-over is under way), or null. An origin
@@ -313,6 +395,7 @@ namespace SimuLean
                 bool? delivered = moves.DeliverWaiting(source);   // a carrier waiting at this puller delivers first
                 if (delivered.HasValue) return delivered.Value;
             }
+            if (callOnly != null && callOnly.Contains(source)) { CallerRoom?.Invoke(source); return false; }
             if (pending.TryGetValue(source, out ListPull old))
             {
                 pending.Remove(source);
@@ -331,7 +414,12 @@ namespace SimuLean
         private void RequestPullNow(Element puller)
         {
             if (pending.ContainsKey(puller) || puller.IsInputBlocked || puller.GetFreeCapacity() == 0) return;
-            foreach (var p in reserved.Values) if (p == puller) return;   // a transfer to it is already under way
+            if (callOnly != null && callOnly.Contains(puller)) return;   // it receives what is called for it
+            if (inTransitLimits == null)
+            {
+                foreach (var p in reserved.Values) if (p == puller) return;   // a transfer to it is already under way
+            }
+            else if (PullsUnderWay(puller) >= PullsInTransit(puller)) return;   // as many under way as it may have
             if (puller.RoomPromised > 0 && !puller.HasRoomBeyondPromises(this)) return;   // its room is promised
             Pull(puller);
         }
@@ -359,6 +447,8 @@ namespace SimuLean
             puller.PromiseRoom(item);                   // its place at the puller, until it enters
             // The origin hands over this very item (it may not be its first), after the current event.
             owner.GetSimClock().Schedule(() => SendFromHolder(owner, item), 0);
+            // a puller allowed several pulls under way asks for the next one now (after this event: not inside the match)
+            if (inTransitLimits != null && inTransitLimits.ContainsKey(puller)) RequestPullLater(puller);
         }
 
         private void SendFromHolder(Element owner, Item item)

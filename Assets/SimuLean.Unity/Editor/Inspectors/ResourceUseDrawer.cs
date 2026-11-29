@@ -118,6 +118,13 @@ namespace SimuLean.Unity.Editor
                     rows.Add((p.FindPropertyRelative("loadTime"), new GUIContent("Load Time")));
                     rows.Add((p.FindPropertyRelative("unloadTime"), new GUIContent("Unload Time")));
                 }
+                // a direct transport's carriers and a storage's retrievals for its pullers (a milk run's train has its own)
+                var target = p.serializedObject.targetObject;
+                if (!(target is UnityMilkRun))
+                {
+                    var release = p.FindPropertyRelative("release");
+                    rows.Add((release, new GUIContent("Release", release.tooltip)));
+                }
             }
             return rows;
         }

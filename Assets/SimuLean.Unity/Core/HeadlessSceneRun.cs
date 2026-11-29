@@ -131,7 +131,9 @@ namespace SimuLean.Unity
         /// <summary>Stops the run at the next progress slice; no results are produced.</summary>
         public void Cancel() { cancelRequested = true; cancel.Cancel(); }
 
-        private static SimulationConfig Extract()
+        /// <summary>The scene's model as a headless run extracts it (its <see cref="UnityModelExtractor"/>'s root when there is
+        /// one). Main thread.</summary>
+        public static SimulationConfig Extract()
         {
             var existing = UnityCompat.FindAny<UnityModelExtractor>();
             return SceneExtractor.Extract(existing != null ? existing.modelRoot : null).Config;

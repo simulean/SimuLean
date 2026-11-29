@@ -69,8 +69,8 @@ namespace SimuLean.Unity.Editor
             BuildRegistry();
             SceneView.duringSceneGui -= OnSceneGUI;
             SceneView.duringSceneGui += OnSceneGUI;
-            EditorApplication.hierarchyChanged -= Repaint;
-            EditorApplication.hierarchyChanged += Repaint;
+            EditorApplication.hierarchyChanged -= OnHierarchyChanged;
+            EditorApplication.hierarchyChanged += OnHierarchyChanged;
             Selection.selectionChanged -= Repaint;
             Selection.selectionChanged += Repaint;
             EditorApplication.projectChanged -= OnProjectChanged;
@@ -88,14 +88,32 @@ namespace SimuLean.Unity.Editor
             ResultsOutput.Produced -= OnResultsProduced;
             ResultsOutput.Stored -= OnResultsStored;
             SceneView.duringSceneGui -= OnSceneGUI;
-            EditorApplication.hierarchyChanged -= Repaint;
+            EditorApplication.hierarchyChanged -= OnHierarchyChanged;
             Selection.selectionChanged -= Repaint;
             EditorApplication.projectChanged -= OnProjectChanged;
         }
 
+        // In Play a run creates and destroys item objects every frame, and each change of the hierarchy repainted the whole
+        // window (4–20 ms a frame): there it is marked for a repaint at most every PlayRepaintSeconds.
+        private void OnHierarchyChanged()
+        {
+            if (EditorApplication.isPlaying) needsRepaint = true;
+            else Repaint();
+        }
+
+        /// <summary>The shortest real time (s) between two repaints the hierarchy changes of a run in Play ask for.</summary>
+        public const double PlayRepaintSeconds = 1.0;
+        private double lastRepaint;
+
         private void Update()
         {
-            if (needsRepaint || (tab == TabIndex("Experiments") && AnyExperimentRunning())) { needsRepaint = false; Repaint(); }
+            bool due = !EditorApplication.isPlaying || EditorApplication.timeSinceStartup - lastRepaint >= PlayRepaintSeconds;
+            if ((needsRepaint && due) || (tab == TabIndex("Experiments") && AnyExperimentRunning()))
+            {
+                needsRepaint = false;
+                lastRepaint = EditorApplication.timeSinceStartup;
+                Repaint();
+            }
         }
 
         private void OnGUI()
@@ -220,12 +238,14 @@ namespace SimuLean.Unity.Editor
                     string rest = mi.menuItem.Substring("GameObject/SimuLean/".Length);
                     int slash = rest.LastIndexOf('/');
                     var packMark = (SimuLeanPresetPackAttribute)Attribute.GetCustomAttribute(m, typeof(SimuLeanPresetPackAttribute));
+                    var described = (SimuLeanPresetDescriptionAttribute)Attribute.GetCustomAttribute(m, typeof(SimuLeanPresetDescriptionAttribute));
                     entries.Add(new Entry
                     {
                         Name = slash >= 0 ? rest.Substring(slash + 1) : rest, Group = "Presets",
                         Subgroup = slash >= 0 ? rest.Substring(0, slash) : "", MenuPath = mi.menuItem, MenuMethod = m,
                         IconPath = ((SimuLeanPresetIconAttribute)Attribute.GetCustomAttribute(m, typeof(SimuLeanPresetIconAttribute)))?.AssetPath,
-                        Description = "Creates a ready " + rest.Replace("/", " ▸ ").ToLowerInvariant() + ".", Order = mi.priority,
+                        Description = !string.IsNullOrEmpty(described?.Text) ? described.Text
+                                      : "Creates a ready " + rest.Replace("/", " ▸ ").ToLowerInvariant() + ".", Order = mi.priority,
                         Pack = packMark != null ? packMark.Pack : SimuLeanPacks.OfPresetFolder(rest.Split('/')[0]),
                         Visual = Attribute.IsDefined(m, typeof(SimuLeanVisualAttribute)) || rest.StartsWith("Building/") || rest.Contains("/Decor/"),
                         VariantOf = ((SimuLeanVariantOfAttribute)Attribute.GetCustomAttribute(m, typeof(SimuLeanVariantOfAttribute)))?.Element,

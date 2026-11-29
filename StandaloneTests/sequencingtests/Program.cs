@@ -36,6 +36,19 @@ static class Program
         Run("Operator per piece", TestPieceScope);
         Run("Expressions: applies, per-reference extra time", TestExpressions);
         Run("Builder round trip + headless factory (ports, list pull, served orders to a sink)", TestFactory);
+        Run("Resequencing bank: restores the order, releases when full or after max wait, late items at once, colour blocks", TestResequencingBank);
+        Run("Resequencing bank from a config: handler, metrics, warm-up", TestResequencingBankConfig);
+        Run("Resequencing bank, colour sorting: blocks of one colour up to the max run, the longest run next, max wait forces", TestColourSorting);
+        Run("Resequencing bank: a front leaves only once it has rolled down its lane (LaneTravelTime)", TestAFrontLeavesOnceItHasRolledDownItsLane);
+        Run("Resequencing bank, colour sorting from a config: release rule, max run, blocks, keys decided", TestColourSortingConfig);
+        Run("Colour bank with a minimum stock: a new run starts only once the bank holds it, a run goes on below it, max wait forces", TestANewRunWaitsForTheMinimumStock);
+        Run("Resequencing bank spreading over empty lanes: the lane empty the longest, per-lane entries counted and reset", TestEmptyLanesSpreadToTheLaneEmptyTheLongest);
+        Run("Colour bank's minimum stock and spread from a config: keys decided, lane entries in the results, not in the baselines", TestMinimumStockAndSpreadFromAConfig);
+        Run("Resequencing bank served by a stacker crane: put-away and retrieval are its transports, to and from each body's place", TestResequencingBankCrane);
+        Run("Resequencing bank with a busy crane: a released front waits in its place, one decision at a time; abstract carriers", TestResequencingBankCraneQueue);
+        Run("Resequencing bank with a crane: a body keeps the turn in its lane it took when the crane set off", TestResequencingBankCraneTurn);
+        Run("Automotive plant: the first bodies roll along the Body In conveyor to weld 1", TestAutomotiveBodiesRollAlongBodyInToWeld1);
+        Run("Automotive plant: the store crane takes each body off the store turntable (turned along its aisle), not off the infeed", TestAutomotiveStoreCraneTakesBodiesOffItsTurntable);
 
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
@@ -48,7 +61,498 @@ static class Program
         catch (Exception ex) { failed++; Console.WriteLine("  EXCEPTION: " + ex); }
     }
 
+    // ── resequencing bank ────────────────────────────────────────────────
+
+    // Bodies with a sequence number (and a colour) enter a bank at given times; a sink records the order they leave in.
+    static (List<string> order, ResequencingBuffer bank, SimClock clock) Bank(int lanes, int cap, ResequencingLaneRule rule, double maxWait,
+                                                                              params (double t, int seq, string colour)[] bodies)
+    {
+        var clock = new SimClock(1);
+        var bank = new ResequencingBuffer("Bank", clock, lanes, cap) { LaneRule = rule, GroupLabel = "colour", MaxWait = maxWait };
+        var sink = new Sink("Sink", clock);
+        GeneralLink.CreateLink(bank, new List<Element> { sink });
+        var order = new List<string>();
+        bank.ItemExited += (e, it) => order.Add(it.GetLabelOrDefault("seq", 0) + "@" + clock.GetSimulationTime());
+        bank.Start(); sink.Start();
+        foreach (var b in bodies)
+        {
+            var body = new Item(0);
+            body.SetLabelValue("seq", b.seq);
+            if (b.colour != null) body.SetLabelText("colour", b.colour);
+            clock.ScheduleEvent(new ActionEvent(() => Check(bank.Receive(body), $"body {b.seq} taken")), b.t);
+        }
+        clock.AdvanceClock(100);
+        return (order, bank, clock);
+    }
+
+    static void TestResequencingBank()
+    {
+        string O(List<string> l) => string.Join(" ", l);
+        // 3, 1, 2, 5, 4 at 0, 1, 2, 3, 4: each leaves as soon as it is the expected one
+        var r = Bank(2, 3, ResequencingLaneRule.SequenceFit, 0, (0, 3, null), (1, 1, null), (2, 2, null), (3, 5, null), (4, 4, null));
+        Check(O(r.order) == "1@1 2@2 3@2 4@4 5@4", "the planned order restored: " + O(r.order));
+        Check(r.bank.ReleasedInSequence == 5 && r.bank.OutOfSequence == 0, "all in sequence");
+
+        // number 1 never comes: the bank waits until it is full (2 lanes × 1), then gives up on it and goes on from the lowest
+        r = Bank(2, 1, ResequencingLaneRule.SequenceFit, 0, (0, 3, null), (1, 2, null), (5, 4, null));
+        Check(O(r.order) == "2@1 3@1 4@5", "full: gives up on 1, releases 2 then 3 in turn, then 4: " + O(r.order));
+        Check(r.bank.OutOfSequence == 1 && r.bank.ReleasedInSequence == 2, $"one release out of sequence ({r.bank.OutOfSequence})");
+
+        // with a max wait the oldest front gives up after 5 instead
+        r = Bank(4, 4, ResequencingLaneRule.SequenceFit, 5, (0, 2, null), (1, 3, null));
+        Check(O(r.order) == "2@5 3@5", "max wait 5: 2 leaves at 5, then 3: " + O(r.order));
+
+        // a late body (behind the expected number) leaves at once
+        r = Bank(2, 3, ResequencingLaneRule.SequenceFit, 0, (0, 1, null), (1, 2, null), (2, 1, null));
+        Check(O(r.order) == "1@0 2@1 1@2", "a late body (a repaint) leaves at once: " + O(r.order));
+        Check(r.bank.OutOfSequence == 1 && r.bank.Expected == 3, $"it does not move the expected number ({r.bank.Expected})");
+
+        // colour blocks: the expected number always leaves first; given up on (full or after max wait), the bank keeps the
+        // colour of the last body released. Red 2, 4 and blue 6, 8 fill two lanes of 2 (same-colour tails); full: 2 leaves
+        // (the lowest). Red 10 arrives at 1 behind 4: full again, 4 leaves (red). Blue 6 has waited 1 at its front: given up
+        // on, the bank keeps red — 10 — and 6, 8 are then behind the expected 11 and leave at once.
+        r = Bank(2, 2, ResequencingLaneRule.SameGroupTail, 1, (0, 2, "red"), (0, 4, "red"), (0, 6, "blue"), (0, 8, "blue"), (1, 10, "red"));
+        Check(O(r.order) == "2@0 4@1 10@1 6@1 8@1", "the red block is kept together: " + O(r.order));
+        Check(r.bank.GroupRuns == 2, $"two colour blocks ({r.bank.GroupRuns})");
+
+        bool threw = false;
+        try { new ResequencingBuffer("Bad", new SimClock(1), 0, 3); } catch (ArgumentException) { threw = true; }
+        Check(threw, "no lanes fails");
+    }
+
+    static void TestAFrontLeavesOnceItHasRolledDownItsLane()
+    {
+        string Exits(double travel)
+        {
+            var clock = new SimClock(1);
+            var bank = new ResequencingBuffer("Bank", clock, 2, 4) { LaneRule = ResequencingLaneRule.SameGroupTail, ReleaseRule = ResequencingReleaseRule.GroupRuns, GroupLabel = "colour", LaneTravelTime = travel };
+            var sink = new Sink("Sink", clock);
+            GeneralLink.CreateLink(bank, new List<Element> { sink });
+            var exits = new List<string>();
+            bank.ItemExited += (e, it) => exits.Add(it.GetLabelOrDefault("seq", 0) + "@" + clock.GetSimulationTime().ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+            bank.Start(); sink.Start();
+            foreach (var (t, seq) in new[] { (0.0, 1), (10.0, 2) })
+            {
+                var body = new Item(0);
+                body.SetLabelValue("seq", seq);
+                body.SetLabelText("colour", "red");
+                clock.ScheduleEvent(new ActionEvent(() => bank.Receive(body)), t);
+            }
+            clock.AdvanceClock(200);
+            return string.Join(",", exits);
+        }
+        Check(Exits(0) == "1@0,2@10", "no travel time: a body in an empty lane leaves at once: " + Exits(0));
+        Check(Exits(42) == "1@42,2@52", "42 to roll down: each leaves 42 after it came in, the empty lane crossed in that time: " + Exits(42));
+    }
+
+    // Colour sorting: bodies (seq, colour) enter at given times a bank with the GroupRuns release and same-colour lanes; the
+    // bank feeds a sink directly, or a booth of one place (process time 1) before it.
+    static (List<string> order, ResequencingBuffer bank) ColourBank(int lanes, int cap, int maxRun, double maxWait, bool booth,
+                                                                     params (double t, int seq, string colour)[] bodies)
+        => ColourBank(lanes, cap, maxRun, maxWait, booth, 0, false, bodies);
+
+    static (List<string> order, ResequencingBuffer bank) ColourBank(int lanes, int cap, int maxRun, double maxWait, bool booth,
+                                                                     int minStock, bool spread, params (double t, int seq, string colour)[] bodies)
+    {
+        var clock = new SimClock(1);
+        var bank = new ResequencingBuffer("Bank", clock, lanes, cap)
+        {
+            LaneRule = ResequencingLaneRule.SameGroupTail, ReleaseRule = ResequencingReleaseRule.GroupRuns,
+            GroupLabel = "colour", MaxRun = maxRun, MaxWait = maxWait, MinStock = minStock, SpreadEmptyLanes = spread,
+        };
+        var sink = new Sink("Sink", clock);
+        var all = new List<Element> { bank, sink };
+        if (booth)
+        {
+            var b = new MultiServer(new IRandomSampler[] { new ConstantRandomProcess(1) }, "Booth", clock);
+            GeneralLink.CreateLink(bank, new List<Element> { b });
+            GeneralLink.CreateLink(b, new List<Element> { sink });
+            all.Add(b);
+        }
+        else GeneralLink.CreateLink(bank, new List<Element> { sink });
+        var order = new List<string>();
+        bank.ItemExited += (e, it) => order.Add(it.GetLabelOrDefault("seq", 0) + "@" + clock.GetSimulationTime());
+        foreach (var e in all) e.Start();
+        foreach (var x in bodies)
+        {
+            var body = new Item(0);
+            body.SetLabelValue("seq", x.seq);
+            body.SetLabelText("colour", x.colour);
+            clock.ScheduleEvent(new ActionEvent(() => Check(bank.Receive(body), $"body {x.seq} taken")), x.t);
+        }
+        clock.AdvanceClock(100);
+        return (order, bank);
+    }
+
+    static void TestColourSorting()
+    {
+        string Seqs(List<string> l) => string.Join(" ", l.Select(s => s.Substring(0, s.IndexOf('@'))));
+        var mix = new (double, int, string)[]
+        {
+            (0, 1, "red"), (0, 2, "blue"), (0, 3, "red"), (0, 4, "green"), (0, 5, "blue"), (0, 6, "red"), (0, 7, "red"), (0, 8, "blue"),
+        };
+        // lanes by colour (red 1 3 6 7, blue 2 5 8, green 4): the longest run first, each colour as one block
+        var r = ColourBank(3, 4, 0, 0, false, mix);
+        Check(Seqs(r.order) == "1 3 6 7 2 5 8 4", "blocks by colour, the longest first: " + Seqs(r.order));
+        Check(r.bank.GroupRuns == 3, $"three blocks ({r.bank.GroupRuns})");
+        Check(r.bank.ReleasedInSequence + r.bank.OutOfSequence == 8, "every release counted");
+
+        // blocks of at most 2: red 1 3 (a tie on run 2 with blue: the lower number), then the other colour — blue 2 5, red
+        // 6 7 — and green 4 (a tie on run 1 with blue 8: the lower number), then blue 8
+        r = ColourBank(3, 4, 2, 0, false, mix);
+        Check(Seqs(r.order) == "1 3 2 5 6 7 4 8", "blocks up to the max run: " + Seqs(r.order));
+        Check(r.bank.GroupRuns == 5, $"five blocks ({r.bank.GroupRuns})");
+
+        // one colour alone goes on past the max run (nothing else waits)
+        r = ColourBank(2, 4, 2, 0, false, (0, 1, "red"), (0, 2, "red"), (0, 3, "red"));
+        Check(Seqs(r.order) == "1 2 3" && r.bank.GroupRuns == 1, "a lone colour is not split: " + Seqs(r.order));
+
+        // max wait 3 before a booth of 1 per body: red keeps coming, blue 4 waits at its front from 0 and leaves at 3
+        var stream = new (double, int, string)[] { (0, 1, "red"), (0, 2, "red"), (0, 3, "red"), (0, 4, "blue"), (0.5, 5, "red"), (1.5, 6, "red"), (2.5, 7, "red") };
+        r = ColourBank(2, 4, 0, 3, true, stream);
+        Check(string.Join(" ", r.order) == "1@0 2@1 3@2 4@3 5@4 6@5 7@6", "max wait forces the oldest front: " + string.Join(" ", r.order));
+        r = ColourBank(2, 4, 0, 0, true, stream);
+        Check(Seqs(r.order) == "1 2 3 5 6 7 4", "no max wait: blue waits for the red run: " + Seqs(r.order));
+    }
+
+    static void TestANewRunWaitsForTheMinimumStock()
+    {
+        var stream = new (double, int, string)[] { (0, 1, "red"), (1, 2, "blue"), (2, 3, "blue"), (3, 4, "red"), (4, 5, "green") };
+        // no minimum: the output takes each body as it comes
+        var r = ColourBank(3, 4, 0, 0, false, stream);
+        Check(string.Join(" ", r.order) == "1@0 2@1 3@2 4@3 5@4", "no minimum stock: each body leaves as it comes: " + string.Join(" ", r.order));
+        // a stock of 3: nothing leaves before t 2; then the longest run (blue 2 3, the run going on below the stock), red 1
+        // waits until red 4 and green 5 make 3 again, then red 1 4; green 5 alone stays
+        r = ColourBank(3, 4, 0, 0, false, 3, false, stream);
+        Check(string.Join(" ", r.order) == "2@2 3@2 1@4 4@4", "a new run waits for the minimum stock, a run goes on below it: " + string.Join(" ", r.order));
+        Check(r.bank.GroupRuns == 2 && r.bank.GetQueueLength() == 1, $"two runs, the last body still in the bank ({r.bank.GroupRuns}, {r.bank.GetQueueLength()})");
+        // max wait 5: green 5, at its front from 4, leaves at 9 below the stock
+        r = ColourBank(3, 4, 0, 5, false, 3, false, stream);
+        Check(string.Join(" ", r.order) == "2@2 3@2 1@4 4@4 5@9", "a front past its max wait leaves below the stock: " + string.Join(" ", r.order));
+        // a full bank releases below its stock: one lane of two, stock 5
+        r = ColourBank(1, 2, 0, 0, false, 5, false, (0, 1, "red"), (1, 2, "blue"));
+        Check(string.Join(" ", r.order) == "1@1", "a full bank releases although the stock is not reached: " + string.Join(" ", r.order));
+    }
+
+    static void TestEmptyLanesSpreadToTheLaneEmptyTheLongest()
+    {
+        // each body leaves as it comes: every one finds the bank empty
+        var stream = new (double, int, string)[] { (0, 1, "red"), (1, 2, "red"), (2, 3, "blue"), (3, 4, "white") };
+        string Entries(ResequencingBuffer b) => string.Join(" ", Enumerable.Range(0, b.Lanes).Select(b.EntriesOfLane));
+        var r = ColourBank(3, 4, 0, 0, false, stream);
+        Check(Entries(r.bank) == "4 0 0", "the first empty lane: every body on lane 0: " + Entries(r.bank));
+        r = ColourBank(3, 4, 0, 0, false, 0, true, stream);
+        Check(Entries(r.bank) == "2 1 1", "spread: lanes 0, 1, 2, then 0 again (the one joined the longest ago): " + Entries(r.bank));
+        var seen = new Dictionary<string, double>();
+        r.bank.ReportMetrics((n, v) => seen[n] = v);
+        Check(seen[ResultMetrics.LaneEntries(0)] == 2 && seen[ResultMetrics.LaneEntries(2)] == 1 && ResultMetrics.LaneEntries(1) == "lane_entries:1",
+              "per-lane entries reported as lane_entries:<lane>");
+        r.bank.ResetStatistics();
+        Check(Entries(r.bank) == "0 0 0", "the warm-up restarts the per-lane entries");
+    }
+
+    static void TestMinimumStockAndSpreadFromAConfig()
+    {
+        var c = new SimulationConfig { UseFixedSeed = true, Seed = 3, MaxSimulationTime = 200 };
+        var src = new ElementConfig("src", "Source", "src");
+        src.Set("mode", "InterArrival");
+        src.Set("interArrivalDistribution.strategyType", "Constant");
+        src.Set("interArrivalDistribution.constantValue", 1.0);
+        src.Set("exitLabels", new List<string> { "seq = id", "colour = id % 3 == 0 ? 'red' : id % 3 == 1 ? 'blue' : 'white'" });
+        var bank = new ElementConfig("bank", "ResequencingBuffer", "bank");
+        bank.Set("lanes", 3); bank.Set("laneCapacity", 4); bank.Set("groupLabel", "colour");
+        bank.Set("laneRule", "SameGroupTail"); bank.Set("releaseRule", "GroupRuns"); bank.Set("maxRun", 4);
+        bank.Set("minStock", 6); bank.Set("spreadEmptyLanes", true); bank.Set("maxWait", 50.0);
+        var booth = new ElementConfig("booth", "MultiServer", "booth");
+        booth.Set("capacity", 1); booth.Set("delayStrategy.strategyType", "Constant"); booth.Set("delayStrategy.constantValue", 0.8);
+        c.Elements.Add(src); c.Elements.Add(bank); c.Elements.Add(booth); c.Elements.Add(new ElementConfig("sink", "Sink", "sink"));
+        c.Connections.Add(new ConnectionConfig("src", "bank", "General"));
+        c.Connections.Add(new ConnectionConfig("bank", "booth", "General"));
+        c.Connections.Add(new ConnectionConfig("booth", "sink", "General"));
+        var model = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1));
+        model.BuildModel(c);
+        var b = (ResequencingBuffer)model.Find("bank");
+        Check(b.MinStock == 6 && b.SpreadEmptyLanes, "minimum stock and spread from the config");
+        model.StartModel();
+        model.Clock.AdvanceClock(200);
+        var res = RunResults.Capture(model).Find(ResultScope.Element, "bank");
+        double entries = Enumerable.Range(0, 3).Sum(i => res[ResultMetrics.LaneEntries(i)]);
+        Check(entries == res[ResultMetrics.Input], $"the lanes' entries add up to the bank's input ({entries} / {res[ResultMetrics.Input]})");
+        Check(res[ResultMetrics.ContentAvg] > 4, $"the bank keeps a stock to sort from (average content {res[ResultMetrics.ContentAvg]:0.00})");
+        Check(!SimuLean.Testing.ReferenceModelRunner.InBaseline(ResultScope.Element, ResultMetrics.LaneEntries(0)), "per-lane entries stay out of the baselines");
+        Check(SimuLean.Optimization.ModelParameterCatalog.Undecided(c).Count == 0, "every key decided");
+    }
+
+    static void TestColourSortingConfig()
+    {
+        var c = new SimulationConfig { UseFixedSeed = true, Seed = 3, MaxSimulationTime = 100 };
+        var src = new ElementConfig("src", "Source", "src");
+        src.Set("mode", "InterArrival");
+        src.Set("interArrivalDistribution.strategyType", "Constant");
+        src.Set("interArrivalDistribution.constantValue", 1.0);
+        src.Set("exitLabels", new List<string> { "seq = id", "colour = id % 3 == 0 ? 'red' : id % 3 == 1 ? 'blue' : 'white'" });
+        var bank = new ElementConfig("bank", "ResequencingBuffer", "bank");
+        bank.Set("lanes", 3); bank.Set("laneCapacity", 6); bank.Set("groupLabel", "colour");
+        bank.Set("laneRule", "SameGroupTail"); bank.Set("releaseRule", "GroupRuns"); bank.Set("maxRun", 4);
+        var booth = new ElementConfig("booth", "MultiServer", "booth");
+        booth.Set("capacity", 1); booth.Set("delayStrategy.strategyType", "Constant"); booth.Set("delayStrategy.constantValue", 1.2);
+        c.Elements.Add(src); c.Elements.Add(bank); c.Elements.Add(booth); c.Elements.Add(new ElementConfig("sink", "Sink", "sink"));
+        c.Connections.Add(new ConnectionConfig("src", "bank", "General"));
+        c.Connections.Add(new ConnectionConfig("bank", "booth", "General"));
+        c.Connections.Add(new ConnectionConfig("booth", "sink", "General"));
+        var model = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1));
+        model.BuildModel(c);
+        var b = (ResequencingBuffer)model.Find("bank");
+        Check(b.ReleaseRule == ResequencingReleaseRule.GroupRuns && b.MaxRun == 4, "release rule and max run from the config");
+        model.StartModel();
+        model.Clock.AdvanceClock(100);
+        var res = RunResults.Capture(model).Find(ResultScope.Element, "bank");
+        Check(res[ResultMetrics.GroupRunAvg] > 2.5 && res[ResultMetrics.GroupRunAvg] <= 4 + 1e-9,
+              $"colours interleaved one by one leave in blocks of up to 4 (avg {res[ResultMetrics.GroupRunAvg]})");
+        Check(SimuLean.Optimization.ModelParameterCatalog.Undecided(c).Count == 0, "every key decided");
+    }
+
+    static void TestResequencingBankConfig()
+    {
+        var c = new SimulationConfig { UseFixedSeed = true, Seed = 3, MaxSimulationTime = 200, WarmupTime = 50 };
+        var src = new ElementConfig("src", "Source", "src");
+        src.Set("mode", "InterArrival");
+        src.Set("interArrivalDistribution.strategyType", "Constant");
+        src.Set("interArrivalDistribution.constantValue", 1.0);
+        src.Set("exitLabels", new List<string> { "seq = id + 1 + (id % 3 == 0 ? 2 : id % 3 == 2 ? -2 : 0)" });
+        var bank = new ElementConfig("bank", "ResequencingBuffer", "bank");
+        bank.Set("lanes", 3); bank.Set("laneCapacity", 4);
+        c.Elements.Add(src); c.Elements.Add(bank); c.Elements.Add(new ElementConfig("sink", "Sink", "sink"));
+        c.Connections.Add(new ConnectionConfig("src", "bank", "General"));
+        c.Connections.Add(new ConnectionConfig("bank", "sink", "General"));
+        var model = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1));
+        model.BuildModel(c);
+        model.StartModel();
+        model.Clock.AdvanceClock(200);
+        var r = RunResults.Capture(model);
+        var b = r.Find(ResultScope.Element, "bank");
+        Check(b[ResultMetrics.ReleasedInSequence] > 100 && b[ResultMetrics.SequenceAdherence] > 0.95,
+              $"shuffled by threes, restored after the warm-up ({b[ResultMetrics.ReleasedInSequence]} in sequence, adherence {b[ResultMetrics.SequenceAdherence]})");
+        Check(b[ResultMetrics.ReleasedInSequence] + b[ResultMetrics.OutOfSequence] <= b[ResultMetrics.Output] + 1e-9,
+              "its counters restart with the flow statistics at the warm-up");
+        Check(SimuLean.Optimization.ModelParameterCatalog.Undecided(c).Count == 0, "every key decided");
+    }
+
     // ── harness ──────────────────────────────────────────────────────────
+
+    // A body store: bodies (seq 2, 1, 3, 4…) → an infeed lane of one body → a bank of 2 lanes × 2 places → an outfeed of
+    // one body → a sink. The infeed's and the bank's outputs are carried by one crane (Straight travel at 1 m per time unit,
+    // load 2 and unload 2: its forks); the bank's places are points of the model (lane 0 at x = 2, lane 1 at x = 4; place 0
+    // at the floor, place 1 2 m up, 1 m to the side), the infeed at the origin, the outfeed at x = 10.
+    static SimulationConfig CraneStore(string arrivals, double horizon, bool slots = true, int outfeedCapacity = 1)
+    {
+        var c = new SimulationConfig { UseFixedSeed = true, Seed = 5, MaxSimulationTime = horizon };
+        c.Network = new NetworkConfig();
+        void Node(string id, double x, double y, double z) => c.Network.Nodes.Add(NetworkNodeConfig.Of(id, x, y, z));
+        Node("in", 0, 0, 0); Node("bank", 5, 0, 0); Node("out", 10, 0, 0);
+        Node("s00", 2, 0, 1); Node("s01", 2, 2, 1); Node("s10", 4, 0, 1); Node("s11", 4, 2, 1);
+        var times = new List<string>(); var names = new List<string>(); var qs = new List<string>();
+        foreach (var t in arrivals.Split(' ')) { times.Add(t); names.Add("Body"); qs.Add("1"); }
+        var src = new ElementConfig("src", "Source", "src");
+        src.Set("mode", "Schedule");
+        src.Set("arrivalsTable", new Dictionary<string, List<string>> { ["Time"] = times, ["Name"] = names, ["Q"] = qs });
+        src.Set("exitLabels", new List<string> { "seq = id == 1 ? 2 : id == 2 ? 1 : id" });
+        var infeed = new ElementConfig("infeed", "Queue", "infeed");
+        infeed.Set("capacity", 1); infeed.Set("location", "in");
+        infeed.Set("transportBy.team", "crane");
+        var bank = new ElementConfig("bank", "ResequencingBuffer", "bank");
+        bank.Set("lanes", 2); bank.Set("laneCapacity", 2); bank.Set("location", "bank");
+        if (slots) bank.Set("slotNodes", new List<string> { "s00", "s01", "s10", "s11" });
+        bank.Set("transportBy.team", "crane");
+        var outfeed = new ElementConfig("outfeed", "Queue", "outfeed");
+        outfeed.Set("capacity", outfeedCapacity); outfeed.Set("location", "out");
+        c.Elements.Add(src); c.Elements.Add(infeed); c.Elements.Add(bank); c.Elements.Add(outfeed); c.Elements.Add(new ElementConfig("sink", "Sink", "sink"));
+        c.Connections.Add(new ConnectionConfig("src", "infeed", "General"));
+        c.Connections.Add(new ConnectionConfig("infeed", "bank", "General"));
+        c.Connections.Add(new ConnectionConfig("bank", "outfeed", "General"));
+        c.Connections.Add(new ConnectionConfig("outfeed", "sink", "General"));
+        var team = new ResourceTeamConfig { Id = "crane", Name = "crane", Travel = TravelKind.Straight, Speed = 1, HomeNode = "in" };
+        team.Members.Add(new ResourceMemberConfig { Name = "Crane 1", LoadTime = 2, UnloadTime = 2 });
+        c.ResourceTeams.Add(team);
+        return c;
+    }
+
+    static SimuLean.Headless.HeadlessModelFactory BuildCrane(SimulationConfig c)
+    {
+        var model = new SimuLean.Headless.HeadlessModelFactory(new SimClock(c.Seed), enableLogging: false);
+        model.BuildModel(c);
+        return model;
+    }
+
+    static void TestAutomotiveBodiesRollAlongBodyInToWeld1()
+    {
+        var c = SimuLean.Testing.ReferenceModels.AutomotivePlant();
+        var s = c.Elements.Find(e => e.Id == "body_in").SettingsAs<LengthLimitedQueueSettings>();
+        Check(c.Elements.Find(e => e.Id == "body_in").Type == "LengthLimitedQueue" && s.Speed > 0 && s.MoveUpAtSpeed,
+              "Body In is a skid conveyor with a speed that rolls its bodies up");
+        Check(Math.Floor((s.LaneLengths[0] + s.Gap) / (s.DefaultItemLength + s.Gap)) == 5, "it holds five bodies a skid gap apart");
+        var model = BuildCrane(c);
+        var entered = new List<double>();
+        double released = double.NaN;
+        model.Find("body_in").ItemEntered += (e, it) => { if (double.IsNaN(released)) released = model.Clock.GetSimulationTime(); };
+        model.Find("weld1").ItemEntered += (e, it) => entered.Add(model.Clock.GetSimulationTime());
+        model.StartModel();
+        model.Clock.AdvanceClock(400);
+        double ride = s.LaneLengths[0] / s.Speed;   // the conveyor's length at its speed
+        Check(entered.Count >= 3 && Math.Abs(entered[0] - released - ride) < 1e-6,
+              $"the first body reaches weld 1 after its ride along the conveyor (released {released:0.0} s, at weld 1 {entered.FirstOrDefault():0.0} s, ride {ride:0.0} s)");
+        Check(entered.Zip(entered.Skip(1), (a, b) => b - a).All(d => d >= 46 - 1e-6), "each body after it in turn, never in zero time: " + string.Join(", ", entered.Select(t => t.ToString("0.0"))));
+    }
+
+    static void TestAutomotiveStoreCraneTakesBodiesOffItsTurntable()
+    {
+        var c = SimuLean.Testing.ReferenceModels.AutomotivePlant();
+        Check(c.Elements.Find(e => e.Id == "store_infeed").Settings.TransportBy == null, "the infeed lane is not carried from");
+        Check(c.Elements.Find(e => e.Id == "store_turntable").Settings.TransportBy?.Team == "store_crane", "the crane carries from the store turntable");
+        var model = BuildCrane(c);
+        int turned = 0, stored = 0;
+        model.Find("store_turntable").ItemExited += (e, it) => turned++;
+        model.Find("bank").ItemEntered += (e, it) => stored++;
+        model.StartModel();
+        model.Clock.AdvanceClock(3 * 3600);
+        Check(stored > 20 && turned - stored >= 0 && turned - stored <= 1, $"every body stored came off the turntable ({turned} off it, {stored} stored)");
+    }
+
+    static string T(double t) => t.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+
+    static void TestResequencingBankCrane()
+    {
+        var c = CraneStore("0 1", 100);
+        var model = BuildCrane(c);
+        var crane = model.Executors[0];
+        var bank = (ResequencingBuffer)model.Find("bank");
+        var infeedIn = new List<string>(); var sinkIn = new List<string>(); var placed = new List<string>();
+        model.Find("infeed").ItemEntered += (e, it) => infeedIn.Add(T(model.Clock.GetSimulationTime()));
+        // delivered into the bank: the crane stands at the node of the place the body was given
+        bank.ItemEntered += (e, it) => placed.Add(bank.LaneOf(it) + "/" + bank.PlaceOf(it) + "@" + crane.Location);
+        model.Find("sink").ItemEntered += (e, it) => sinkIn.Add(it.GetLabelOrDefault("seq", 0) + "@" + T(model.Clock.GetSimulationTime()));
+        model.StartModel();
+        model.Clock.AdvanceClock(c.MaxSimulationTime);
+
+        // seq 2 at 0: loaded at the infeed 0–2 (the crane is there), to lane 0 place 0 (√5), set down → in the bank at 6.236.
+        // seq 1 waited at the source: the infeed holds one body, free once the crane loaded the first (2). The crane goes
+        // back (√5), loads it 8.472–10.472, takes it to an empty lane (1 is below 2: no lane keeps the order), place 0 (√17),
+        // sets it down → 16.595: the expected number, its carrier asked for at once. The crane is there: load → 18.595, to
+        // the outfeed (√37), unload → the sink at 26.678. Seq 2, expected next, is released when the outfeed of one body has
+        // room again: back to lane 0 place 0 (√65) → 34.740, load → 36.740, to the outfeed (√65), unload → 46.803.
+        Check(string.Join(" ", infeedIn) == "0 2", "the infeed holds one body: the second enters when the first is loaded (" + string.Join(" ", infeedIn) + ")");
+        Check(string.Join(" ", placed) == "0/0@s00 1/0@s10", "each body set down at its place's node: " + string.Join(" ", placed));
+        Check(string.Join(" ", sinkIn) == "1@26.678 2@46.803", "the crane's moves are model time, in sequence: " + string.Join(" ", sinkIn));
+
+        var r = RunResults.Capture(model);
+        var team = r.Find(ResultScope.Team, "crane");
+        Check(team[ResultMetrics.Tasks] == 4, $"four transports: two put-aways, two retrievals ({team[ResultMetrics.Tasks]})");
+        Check(team[ResultMetrics.Utilization] > 0.4, $"its moves are its utilisation ({team[ResultMetrics.Utilization]})");
+        Check(r.Find(ResultScope.Element, "infeed")[ResultMetrics.ContentMax] == 1, "never two bodies on the infeed");
+        Check(bank.ReleasedInSequence == 2 && bank.OutOfSequence == 0, "the planned order restored by the crane's retrievals");
+
+        var again = BuildCrane(CraneStore("0 1", 100));
+        again.StartModel();
+        again.Clock.AdvanceClock(c.MaxSimulationTime);
+        Check(RunResults.Capture(again).Find(ResultScope.Team, "crane")[ResultMetrics.Utilization] == team[ResultMetrics.Utilization], "reproducible");
+        Check(SimuLean.Optimization.ModelParameterCatalog.Undecided(c).Count == 0, "every key decided (slotNodes, transportBy)");
+    }
+
+    static void TestResequencingBankCraneQueue()
+    {
+        // seq 2, 1, 3, 4 at 0, 1, 2, 3: the crane is the bottleneck; the bank releases each expected number as it comes, its
+        // carrier waiting in the crane's queue; every body leaves in sequence and the bank never holds more than its places
+        var c = CraneStore("0 1 2 3", 400);
+        var model = BuildCrane(c);
+        var bank = (ResequencingBuffer)model.Find("bank");
+        var order = new List<double>();
+        model.Find("sink").ItemEntered += (e, it) => order.Add(it.GetLabelOrDefault("seq", 0));
+        model.StartModel();
+        model.Clock.AdvanceClock(c.MaxSimulationTime);
+        Check(string.Join(" ", order) == "1 2 3 4", "in sequence: " + string.Join(" ", order));
+        Check(bank.ReleasedInSequence == 4 && bank.OutOfSequence == 0, $"four in sequence ({bank.ReleasedInSequence}, {bank.OutOfSequence})");
+        var r = RunResults.Capture(model);
+        Check(r.Find(ResultScope.Element, "bank")[ResultMetrics.ContentMax] <= 4, "never more than its places");
+        Check(r.Find(ResultScope.Element, "infeed")[ResultMetrics.ContentMax] == 1, "the infeed lane holds one body");
+
+        // without the places' nodes the crane serves the bank's own location: the same order
+        var m2 = BuildCrane(CraneStore("0 1 2 3", 400, slots: false));
+        var order2 = new List<double>();
+        m2.Find("sink").ItemEntered += (e, it) => order2.Add(it.GetLabelOrDefault("seq", 0));
+        m2.StartModel();
+        m2.Clock.AdvanceClock(400);
+        Check(string.Join(" ", order2) == "1 2 3 4", "without places: in sequence too: " + string.Join(" ", order2));
+
+        // an abstract crane (a travel of 3 per move, load 2, unload 2: 7 a move), first come first served. Put-away of 2
+        // (0–7), of 1 (7–14), of 3 (asked at 9: 14–21), retrieval of 1 (released at 14: 21–28, loaded at 23). One decision
+        // at a time: 2 is released once 1 has left — at 23 with an outfeed of four, at 28 (room) with an outfeed of one —,
+        // after the put-away of 4 (asked at 16: 28–35): 35–42; then 3 (42–49) and 4 (49–56). At 25, 2 waits in its place
+        // for the crane with the outfeed of four; with the outfeed of one nothing is released yet.
+        foreach (var (cap, want) in new[] { (1, "28 42 49 56"), (4, "28 42 49 56") })
+        {
+            var c3 = CraneStore("0 1 2 3", 400, slots: false, outfeedCapacity: cap);
+            c3.ResourceTeams[0].Travel = TravelKind.Abstract;
+            foreach (var id in new[] { "infeed", "bank" }) c3.Elements.Find(e => e.Id == id).Set("transportBy.travelTime", "Constant~3");
+            var m3 = BuildCrane(c3);
+            var bank3 = (ResequencingBuffer)m3.Find("bank");
+            var at = new List<string>();
+            int waitingAt25 = -1;
+            m3.Find("sink").ItemEntered += (e, it) => at.Add(T(m3.Clock.GetSimulationTime()));
+            m3.StartModel();
+            m3.Clock.ScheduleEvent(new ActionEvent(() =>
+            {
+                waitingAt25 = 0;
+                for (int lane = 0; lane < bank3.Lanes; lane++)
+                    foreach (var it in bank3.ItemsOnLane(lane)) if (bank3.IsLeaving(it)) waitingAt25++;
+            }), 25);
+            m3.Clock.AdvanceClock(400);
+            Check(string.Join(" ", at) == want, $"outfeed of {cap}: one crane, its moves in turn: {string.Join(" ", at)} (expected {want})");
+            Check(waitingAt25 == (cap == 1 ? 0 : 1), $"outfeed of {cap}: released fronts waiting in their places for the crane at 25: {waitingAt25}");
+        }
+    }
+
+    static void TestResequencingBankCraneTurn()
+    {
+        // one lane of 3 places: body seq 1 comes through the infeed and its crane (set off at 0, its place and turn taken
+        // then: load 0–2, 10 m to its place, set down 12–14); body seq 2 enters straight from a second source at 1 and is
+        // alone in the lane. Seq 1 keeps its turn: it goes ahead of seq 2 when it comes at 14, is the expected front and
+        // leaves at once, then 2 — appended behind 2, the expected 1 would never reach the front.
+        var c = new SimulationConfig { UseFixedSeed = true, Seed = 5, MaxSimulationTime = 100 };
+        c.Network = new NetworkConfig();
+        c.Network.Nodes.Add(NetworkNodeConfig.Of("in", 0, 0, 0));
+        c.Network.Nodes.Add(NetworkNodeConfig.Of("bank", 10, 0, 2));
+        for (int k = 0; k < 3; k++) c.Network.Nodes.Add(NetworkNodeConfig.Of("s" + k, 10, 2 * k, 0));
+        ElementConfig Src(string id, string time, string seq)
+        {
+            var s = new ElementConfig(id, "Source", id);
+            s.Set("mode", "Schedule");
+            s.Set("arrivalsTable", new Dictionary<string, List<string>> { ["Time"] = new List<string> { time }, ["Name"] = new List<string> { "Body" }, ["Q"] = new List<string> { "1" } });
+            s.Set("exitLabels", new List<string> { "seq = " + seq });
+            return s;
+        }
+        var infeed = new ElementConfig("infeed", "Queue", "infeed");
+        infeed.Set("capacity", 1); infeed.Set("location", "in"); infeed.Set("transportBy.team", "crane");
+        var bank = new ElementConfig("bank", "ResequencingBuffer", "bank");
+        bank.Set("lanes", 1); bank.Set("laneCapacity", 3); bank.Set("laneRule", "Shortest"); bank.Set("location", "bank");
+        bank.Set("slotNodes", new List<string> { "s0", "s1", "s2" });
+        c.Elements.Add(Src("src1", "0", "1")); c.Elements.Add(Src("src2", "1", "2")); c.Elements.Add(infeed); c.Elements.Add(bank);
+        c.Elements.Add(new ElementConfig("sink", "Sink", "sink"));
+        c.Connections.Add(new ConnectionConfig("src1", "infeed", "General"));
+        c.Connections.Add(new ConnectionConfig("infeed", "bank", "General"));
+        c.Connections.Add(new ConnectionConfig("src2", "bank", "General"));
+        c.Connections.Add(new ConnectionConfig("bank", "sink", "General"));
+        var team = new ResourceTeamConfig { Id = "crane", Name = "crane", Travel = TravelKind.Straight, Speed = 1, HomeNode = "in" };
+        team.Members.Add(new ResourceMemberConfig { Name = "Crane 1", LoadTime = 2, UnloadTime = 2 });
+        c.ResourceTeams.Add(team);
+        var model = BuildCrane(c);
+        var b = (ResequencingBuffer)model.Find("bank");
+        var sinkIn = new List<string>();
+        model.Find("sink").ItemEntered += (e, it) => sinkIn.Add(it.GetLabelOrDefault("seq", 0) + "@" + T(model.Clock.GetSimulationTime()));
+        model.StartModel();
+        model.Clock.AdvanceClock(100);
+        Check(string.Join(" ", sinkIn) == "1@14 2@14", "the body carried in keeps its turn: " + string.Join(" ", sinkIn));
+        Check(b.ReleasedInSequence == 2, $"both in sequence ({b.ReleasedInSequence})");
+    }
 
     /// <summary>Emits given items at given times; keeps refused ones and offers them again (any of them on request).</summary>
     sealed class Emitter : Element

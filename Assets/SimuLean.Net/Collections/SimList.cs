@@ -56,6 +56,14 @@ namespace SimuLean.Collections
         public StatTally WaitTime { get; } = new StatTally();
 
         public int Pushed { get; private set; }
+
+        /// <summary>Raised after every change of its entries — a push, a pull (taken now or delivered to a back-order), a
+        /// withdrawal, an entry put back — where its statistics are updated. Not for a pull starting or stopping to wait:
+        /// a puller waking on that would cancel and renew its own pull for ever at one time. Read-only listeners: an
+        /// admission condition reading the list is checked again (<see cref="SimContext.WatchAdmissions"/>).</summary>
+        public event Action<SimList> Changed;
+
+        private void RaiseChanged() => Changed?.Invoke(this);
         public int Pulled { get; private set; }
 
         /// <summary>Entries currently in the list.</summary>
@@ -68,6 +76,9 @@ namespace SimuLean.Collections
         public IReadOnlyList<ListEntry> Entries => inner.Snapshot();
 
         // ── configuration ────────────────────────────────────────────────────
+
+        /// <summary>The list's default order keys (field, descending), in order; empty = push order.</summary>
+        public IReadOnlyList<KeyValuePair<string, bool>> DefaultOrderKeys => defaultOrder;
 
         /// <summary>Order used by pulls whose query has none (empty = FIFO).</summary>
         public void SetDefaultOrder(string field, bool descending = false)
@@ -231,9 +242,10 @@ namespace SimuLean.Collections
             };
             Pushed++;
             if (fieldStats.Count > 0) RecordFields(e, true);
-            if (inner.Push(e)) return null;          // a pending pull matched: delivered by its event
+            if (inner.Push(e)) { RaiseChanged(); return null; }   // a pending pull matched: delivered by its event
             lastPushTime = e.PushTime;
             Content.Update(1, Now);
+            RaiseChanged();
             return e;
         }
 
@@ -358,6 +370,7 @@ namespace SimuLean.Collections
             if (entry == null || !inner.Remove(entry)) return false;
             Content.Update(-1, Now);
             if (inner.Count == 0) pushOrderBroken = false;
+            RaiseChanged();
             return true;
         }
 
@@ -369,6 +382,7 @@ namespace SimuLean.Collections
             if (e.PushTime < lastPushTime) pushOrderBroken = true;
             lastPushTime = Math.Max(lastPushTime, e.PushTime);
             Content.Update(1, Now);
+            RaiseChanged();
         }
 
         private void TookFromList(ListEntry e)
@@ -378,6 +392,7 @@ namespace SimuLean.Collections
             if (inner.Count == 0) pushOrderBroken = false;
             WaitTime.Update(Now - e.PushTime);
             if (fieldStats.Count > 0) RecordFields(e, false);
+            RaiseChanged();
         }
 
         private sealed class Delivery : IEvent
@@ -396,6 +411,7 @@ namespace SimuLean.Collections
                 list.Pulled++;
                 list.WaitTime.Update(0);   // matched by the push: no wait
                 if (list.fieldStats.Count > 0) list.RecordFields(entry, false);
+                list.RaiseChanged();
                 callback(entry);
             }
         }

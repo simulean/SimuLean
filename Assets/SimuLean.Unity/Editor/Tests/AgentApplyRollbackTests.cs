@@ -54,5 +54,20 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(1, previews.Count, "no preview left over: " + string.Join(", ", previews.Select(p => SimuLeanCommands.PathOf(p.transform))));
             Assert.AreEqual("KeptTeam", previews[0].transform.parent.name, "the kept team's preview, rebuilt");
         }
+
+        // Reverted (the undo alone), a Selectivity Bank placed by a refused or validate-only list came back at the scene root:
+        // its store look recorded undo steps on it before its creation was registered.
+        [Test]
+        public void ARefusedOrValidateOnlyApplyLeavesNoPresetItPlaced()
+        {
+            int Banks() => UnityCompat.FindAll<UnityResequencingBuffer>(true).Count(b => b != null && b.name.StartsWith("Batch Bank"));
+            SimuLeanCommands.Apply(@"[{""op"": ""add"", ""type"": ""Selectivity Bank"", ""name"": ""Batch Bank 1"", ""parent"": """ + Root + @"""}]",
+                                   validateOnly: true);
+            Assert.AreEqual(0, Banks(), "validateOnly: the preset placed is gone");
+            Assert.Catch(() => SimuLeanCommands.Apply(@"[
+                {""op"": ""add"", ""type"": ""Selectivity Bank"", ""name"": ""Batch Bank 2"", ""parent"": """ + Root + @"""},
+                {""op"": ""set"", ""object"": ""MissingObject"", ""key"": ""capacity"", ""value"": 3}]"));
+            Assert.AreEqual(0, Banks(), "a refused list: the preset placed is gone");
+        }
     }
 }

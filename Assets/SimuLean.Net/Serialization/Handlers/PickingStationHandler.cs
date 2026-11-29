@@ -28,6 +28,9 @@ namespace SimuLean.Serialization
         internal override SkuStockPort StockPort(Element element) => ((PickingStation)element).GetStockPort();
         internal override Element ReturnsPort(Element element) => ((PickingStation)element).GetReturnsPort();
 
+        // the order containers leave by a plain link when its team carries only the source containers (transportOrders off)
+        internal override bool OutputByTransport(ElementConfig config) => config.SettingsAs<PickingStationSettings>().TransportOrders;
+
         // ── extraction ───────────────────────────────────────────────────────
 
 
@@ -40,6 +43,13 @@ namespace SimuLean.Serialization
             IRandomSampler delay = ElementBuildHelpers.BuildRandomProcess(s.DelayStrategy, config.Name, "delayStrategy", clock);
             int stockCapacity    = s.StockCapacity;
             IPickListSource pick = BuildPickListSource(config, s, clock);
+            if (s.OpenOrders < 1)
+                throw new FormatException($"Picking Station '{config.Name}': openOrders is {s.OpenOrders}; it is at least 1 (the orders held open at once).");
+            // kitting from stock items draws the whole list at once and returns the rest after each container (the stock
+            // brought for the other open orders would go back): several open orders pick from source containers only
+            if (s.OpenOrders > 1 && !s.SourceContainers)
+                throw new FormatException($"Picking Station '{config.Name}': openOrders {s.OpenOrders} holds several orders open " +
+                                          "while it picks from source containers: set sourceContainers, or openOrders 1.");
 
             return new PickingStation(
                 name:           config.Name,
@@ -51,6 +61,17 @@ namespace SimuLean.Serialization
                 vElement:       vElement)
             {
                 ReturnLeftovers = s.ReturnLeftovers,
+                SourceContainers = s.SourceContainers,
+                StockLabelPrefix = s.StockLabelPrefix ?? PickingStation.DefaultStockLabelPrefix,
+                FaceLabel = s.FaceLabel ?? PickingStation.DefaultFaceLabel,
+                FaceLabelPrefix = s.FaceLabelPrefix ?? PickingStation.DefaultFaceLabelPrefix,
+                Faces = Math.Max(1, s.Faces),
+                FaceTurnTime = Math.Max(0, s.FaceTurnTime),
+                FaceTurnBaseTime = Math.Max(0, s.FaceTurnBaseTime),
+                // its own stream (owner, "lineTime"): the other samplers' streams are unchanged
+                LineTime = ElementBuildHelpers.SamplerOf(s.LineTime, clock, config.Name, "lineTime", "lineTime"),
+                OpenOrders = s.OpenOrders,
+                OpenOrderRule = s.OpenOrderRule,
             };
         }
 

@@ -209,17 +209,12 @@ namespace SimuLean.Unity
             }
             else
             {
-                if (TryGetComponent(out LODGroup group)) DestroySafe(group);
-                if (child != null) DestroySafe(child.gameObject);
+                if (TryGetComponent(out LODGroup group)) UnityCompat.DestroyObject(group);
+                if (child != null) UnityCompat.DestroyObject(child.gameObject);
             }
         }
 
         private static Mesh Reuse(Mesh m, string meshName) => m != null && m.name == meshName ? m : null;
-
-        private static void DestroySafe(Object o)
-        {
-            if (Application.isPlaying) Destroy(o); else DestroyImmediate(o);
-        }
 
         // ── default materials ────────────────────────────────────────────────
 

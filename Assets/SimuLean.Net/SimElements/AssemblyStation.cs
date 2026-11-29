@@ -315,6 +315,7 @@ namespace SimuLean
                 task.Paused = false;
                 working.Add(task);
             }
+            RaiseProcessStarted(job, duration);
         }
 
         /// <summary>A task lost its resource (preemption): that task's work waits, paused, and asks for a member again
@@ -393,6 +394,7 @@ namespace SimuLean
             {
                 jobBlocked = true;
                 SetState(ElementState.BLOCKED);
+                RaiseItemBlocked(job);
             }
         }
 

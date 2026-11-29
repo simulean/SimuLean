@@ -82,6 +82,15 @@ namespace SimuLean.Unity.Editor
                 new GUIContent("Rule Parameters", serializedObject.FindProperty("ruleParameters").tooltip), true);
             EditorGUILayout.PropertyField(serializedObject.FindProperty("resourceOrder"),
                 new GUIContent("Resource Order", "Which free member takes a request (empty = longest idle first; distance = the nearest)."));
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("resourceOrderName"),
+                new GUIContent("Resource Order Name", serializedObject.FindProperty("resourceOrderName").tooltip));
+            var assignment = serializedObject.FindProperty("assignment");
+            EditorGUILayout.PropertyField(assignment);
+            if (assignment.enumValueIndex == (int)SimuLean.Resources.AssignmentMode.Batch)
+            {
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("batchPeriod"));
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("assignmentRule"));
+            }
             EditorGUILayout.PropertyField(serializedObject.FindProperty("jobOnMemberStop"),
                 new GUIContent("On Stop", "A member's breakdown during work with a preemption mode: hand the work over to any member, or wait for the same one."));
             EditorGUILayout.Space();
@@ -97,7 +106,15 @@ namespace SimuLean.Unity.Editor
                 if (travel.enumValueIndex == (int)TeamTravel.Network)
                 {
                     EditorGUILayout.PropertyField(serializedObject.FindProperty("network"));
-                    EditorGUILayout.PropertyField(serializedObject.FindProperty("traffic"));
+                    var traffic = serializedObject.FindProperty("traffic");
+                    EditorGUILayout.PropertyField(traffic);
+                    if (traffic.boolValue)
+                    {
+                        EditorGUI.indentLevel++;
+                        EditorGUILayout.PropertyField(serializedObject.FindProperty("trafficDeadlocks"), new GUIContent("Deadlocks"));
+                        EditorGUILayout.PropertyField(serializedObject.FindProperty("turnTime"), new GUIContent($"Turn Time per 90° ({(physical ? "s" : "time units")})"));
+                        EditorGUI.indentLevel--;
+                    }
                 }
                 if (travel.enumValueIndex == (int)TeamTravel.Matrix) EditorGUILayout.PropertyField(serializedObject.FindProperty("matrix"));
                 if (travel.enumValueIndex == (int)TeamTravel.Grid) EditorGUILayout.PropertyField(serializedObject.FindProperty("walkGrid"));
@@ -122,16 +139,31 @@ namespace SimuLean.Unity.Editor
                 }
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("homeNode"));
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("returnHome"), new GUIContent("Return Home After Each Task"));
+                if (travel.enumValueIndex == (int)TeamTravel.Network || travel.enumValueIndex == (int)TeamTravel.Straight)
+                {
+                    EditorGUILayout.PropertyField(serializedObject.FindProperty("parkingNodes"), true);
+                    var park = serializedObject.FindProperty("parkWhenIdle");
+                    EditorGUILayout.PropertyField(park, new GUIContent("Park When Idle (stays available)"));
+                    if (park.boolValue && serializedObject.FindProperty("parkingNodes").arraySize == 0)
+                        EditorGUILayout.HelpBox("Park When Idle needs Parking Nodes.", MessageType.Warning);
+                }
                 if (travel.enumValueIndex != (int)TeamTravel.Axes)
+                {
                     EditorGUILayout.PropertyField(serializedObject.FindProperty("speed"), new GUIContent($"Speed ({(physical ? "m/s" : "dist/unit")})"));
+                    EditorGUILayout.PropertyField(serializedObject.FindProperty("speedLoaded"), new GUIContent("Speed When Loaded (0 = the same)"));
+                }
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("memberPrefab"));
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("craneRigs"), true);
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("carriedItemOffset"));
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("showMembers"));
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("loadKeepsHeading"));
+                if (serializedObject.FindProperty("useEnergy").boolValue)
+                    EditorGUILayout.PropertyField(serializedObject.FindProperty("showBatteries"), new GUIContent("Show Batteries"));
                 if (serializedObject.FindProperty("homeNode").objectReferenceValue == null)
                     EditorGUILayout.HelpBox("Spatial travel needs a home node.", MessageType.Warning);
                 EditorGUI.indentLevel--;
             }
+            EnergySection(travel.enumValueIndex == (int)TeamTravel.Network || travel.enumValueIndex == (int)TeamTravel.Straight);
             serializedObject.ApplyModifiedProperties();
 
             if (members(team) == 0)
@@ -145,7 +177,8 @@ namespace SimuLean.Unity.Editor
             if (team.travel == TeamTravel.Network && team.traffic && team.Network != null)
             {
                 var tc = team.Network.Traffic;
-                EditorGUILayout.LabelField($"Traffic: {tc.Waits} waits ({tc.TotalWait:F1} waited), {tc.DeadlocksResolved} deadlocks resolved");
+                EditorGUILayout.LabelField($"Traffic: {tc.Waits} waits ({tc.TotalWait:F1} waited), {tc.DeadlocksResolved} deadlocks resolved" +
+                                           (tc.ReservesNodes ? $", {tc.IdlePasses} idle vehicles passed" : ""));
             }
             foreach (TaskExecutor ex in team.Executors)
                 EditorGUILayout.LabelField(ex.Name,
@@ -154,6 +187,31 @@ namespace SimuLean.Unity.Editor
         }
 
         private static int members(UnityResourceTeam t) => t.members?.Count ?? 0;
+
+        // Batteries and charging (the team's energy group): shown when Use Energy is on.
+        private void EnergySection(bool onNodes)
+        {
+            EditorGUILayout.Space();
+            var use = serializedObject.FindProperty("useEnergy");
+            EditorGUILayout.PropertyField(use, new GUIContent("Use Energy (batteries)"));
+            if (!use.boolValue) return;
+            var e = serializedObject.FindProperty("energy");
+            EditorGUI.indentLevel++;
+            foreach (var (field, label) in new[]
+            {
+                ("capacity", "Capacity"), ("initial", "Initial Charge (fraction)"),
+                ("usePerDistanceEmpty", "Use per Distance, Empty"), ("usePerDistanceLoaded", "Use per Distance, Loaded"),
+                ("usePerHourIdle", "Use per Hour, Idle"), ("usePerHourBusy", "Use per Hour, Busy"), ("chargeRate", "Charge per Hour"),
+                ("chargeBelow", "Charge Below"), ("chargeTo", "Charge To"),
+                ("opportunityBelow", "Opportunity Charge Below"), ("releaseAbove", "Opportunity Yields Above"),
+            })
+                EditorGUILayout.PropertyField(e.FindPropertyRelative(field), new GUIContent(label));
+            if (onNodes) EditorGUILayout.PropertyField(e.FindPropertyRelative("chargers"), true);
+            else EditorGUILayout.HelpBox("No chargers off a network or straight travel: a member charges where it stands.", MessageType.Info);
+            if (e.FindPropertyRelative("chargeTo").floatValue < e.FindPropertyRelative("chargeBelow").floatValue)
+                EditorGUILayout.HelpBox("Charge To is under Charge Below: the run will refuse it.", MessageType.Warning);
+            EditorGUI.indentLevel--;
+        }
 
         // What the numbers mean with the scene clock's time unit.
         private static string UnitsNote(bool physical)

@@ -168,6 +168,9 @@ namespace SimuLean
 
         public int GetInputsCount() => inputs.Length;
 
+        /// <summary>Its component inputs: a component entering one enters the combiner (its reactions' <c>ItemEntered</c>).</summary>
+        public override IReadOnlyList<Element> EntryPorts => inputs;
+
         // Origins connected so far, in connection order (index 0 = main input).
         private readonly List<Element> connectedOrigins = new List<Element>();
 
@@ -483,7 +486,9 @@ namespace SimuLean
             }
             a.Cycle.Clear();
             var work = ScheduleWork(p, time);
+            p.Work = work;
             Resources?.ProcessStarted(p, work);   // its resources may be taken while it works
+            RaiseProcessStarted(p.GetItem(), time);
         }
 
         /// <summary>An assembly lost a resource: it waits for it, its process paused; then it processes again.</summary>
@@ -513,6 +518,7 @@ namespace SimuLean
                 // Output blocked (or others wait before it): the resources stay held until Unblock() sends the job.
                 SetSlot(a, ElementState.BLOCKED);
                 blocked.Enqueue(a);
+                RaiseItemBlocked(p.GetItem());
             }
         }
 

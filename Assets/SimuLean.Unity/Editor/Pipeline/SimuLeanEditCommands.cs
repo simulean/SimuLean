@@ -97,9 +97,16 @@ namespace SimuLean.Unity.Editor
         [CliCommand("simulean_remove","Delete a SimuLean object (element, team, list, data table, reaction, tool…) with what it " +
                                        "contains; every reference to it in other objects (Next Elements, processBy.team, pushToList, " +
                                        "dataTable, reaction / downtime targets…) is cleared and listed, and texts that still name it " +
-                                       "are warned. One undo step.", Tags = new[] { Tag })]
-        public static object Remove([CliArg("object", "The object (name or path).", Required = true)] string @object,
-            [CliArg("key", "Not taken: the whole object is removed. Given, nothing is removed and the answer says how to clear a field.")] string key = "")
+                                       "are warned. Decoration — a placed library model, a marker, an instance of a project prefab " +
+                                       "(a placeholder), an instance whose prefab is missing (by its plain name) in the active scene — is " +
+                                       "removed as it is; never an asset, a part of a prefab instance or an object of another scene. " +
+                                       "objects='A;B' removes several; missing=true removes the instances whose prefab is missing (of the " +
+                                       "names given, else all of the active scene's). One undo step.", Tags = new[] { Tag })]
+        public static object Remove([CliArg("object", "The object (name or path).")] string @object = "",
+            [CliArg("key", "Not taken: the whole object is removed. Given, nothing is removed and the answer says how to clear a field.")] string key = "",
+            [CliArg("objects", "Several objects 'A;B' (names or paths), removed in one undo step.")] string objects = "",
+            [CliArg("missing", "true = remove the instances whose prefab asset no longer exists: those named by object / objects (every one " +
+                               "of each name, by its plain name), else every one in the active scene. simulean_validate lists them.")] bool missing = false)
             => AgentReply.Of(() =>
             {
                 // the MCP server drops arguments a command does not declare: a 'key' meant to remove one field deleted the
@@ -108,15 +115,77 @@ namespace SimuLean.Unity.Editor
                     throw new ArgumentException($"simulean_remove deletes the whole object '{@object}' and takes no key: nothing was removed. " +
                                                 $"To clear '{key}', set it empty: simulean_apply operations=[{{\"op\": \"set\", \"object\": \"{@object}\", " +
                                                 $"\"key\": \"{key}\", \"value\": \"\"}}] (a list: simulean_set value=[]).");
-                return RemoveOf(@object);
+                var names = new List<string>();
+                if (!string.IsNullOrWhiteSpace(@object)) names.Add(@object.Trim());
+                names.AddRange(SimuLeanCommands.NameList(objects));
+                if (missing) return RemoveMissing(names);
+                if (names.Count == 0) throw new ArgumentException("simulean_remove: give object=, objects='A;B' or missing=true.");
+                if (names.Count == 1) return RemoveOf(names[0]);
+                Undo.IncrementCurrentGroup();
+                int group = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName("Remove " + names.Count + " objects");
+                var removed = new List<object>();
+                try { foreach (var n in names) removed.Add(RemoveOf(n)); }
+                finally { Undo.CollapseUndoOperations(group); }
+                return new { count = removed.Count, removed };
             });
+
+        /// <summary><c>missing=true</c>: the instances of the active scene whose prefab is missing — of the plain names given
+        /// (every one of each), else all — removed in one undo step, each named with its GUID.</summary>
+        internal static object RemoveMissing(List<string> names)
+        {
+            var scene = EditorSceneManager.GetActiveScene();
+            var all = SceneIntegrity.MissingPrefabs(scene);
+            var targets = names.Count == 0 ? all
+                : all.Where(g => names.Contains(SceneIntegrity.BaseName(g.name)) || names.Contains(g.name) || names.Contains(SimuLeanCommands.PathOf(g.transform))).ToList();
+            if (targets.Count == 0)
+                throw new ArgumentException(all.Count == 0
+                    ? $"missing=true: no object of the active scene '{scene.name}' is an instance of a missing prefab: nothing was removed."
+                    : $"missing=true: none of {string.Join(", ", names.Select(n => $"'{n}'"))} is an instance of a missing prefab: nothing was removed " +
+                      $"(those are: {string.Join(", ", all.Take(SceneIntegrity.MaxNamed).Select(g => $"'{SceneIntegrity.BaseName(g.name)}'").Distinct())}).");
+            var notFound = names.Where(n => !targets.Any(g => SceneIntegrity.BaseName(g.name) == n || g.name == n || SimuLeanCommands.PathOf(g.transform) == n)).ToList();
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName("Remove missing prefabs");
+            var removed = new List<string>();
+            foreach (var g in targets)
+            {
+                string guid = SceneIntegrity.GuidOf(g);
+                removed.Add(SceneIntegrity.BaseName(g.name) + (guid.Length > 0 ? $" (guid {guid})" : ""));
+                Undo.DestroyObjectImmediate(g);
+            }
+            Undo.CollapseUndoOperations(group);
+            EditorSceneManager.MarkSceneDirty(scene);
+            var warnings = notFound.Select(n => $"'{n}' is no instance of a missing prefab: left as it is.").ToList();
+            return new { count = removed.Count, removed, warnings };
+        }
 
         internal static object RemoveOf(string name)
         {
             var go = SimuLeanCommands.FindObject(name);
+            if (!SimuLeanCommands.IsPlacedObject(go) && !go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean)
+                && PrefabUtility.IsPartOfPrefabInstance(go) && PrefabUtility.GetOutermostPrefabInstanceRoot(go) is GameObject root && root != go)
+                throw new ArgumentException($"'{go.name}' is part of the prefab instance '{SimuLeanCommands.PathOf(root.transform)}': nothing was " +
+                                            "removed — remove that object (simulean_remove object=<its path>), or edit the prefab asset.");
+            if ((SimuLeanCommands.IsPlacedPrefab(go) || SceneIntegrity.IsMissingPrefab(go)) && go.scene != EditorSceneManager.GetActiveScene())
+                throw new ArgumentException($"'{go.name}' is in the scene '{go.scene.name}', not in the model's (the active scene " +
+                                            $"'{EditorSceneManager.GetActiveScene().name}'): nothing was removed.");
+            if (SimuLeanCommands.IsPlacedObject(go))
+            {
+                // decoration (a placed library model, a marker): removed as it is, nothing refers to it in the model; a view
+                // piece that framed it (a shot's target, a bank's slots) is named, since placing it again makes a new object
+                string what = go.name, at = SimuLeanCommands.PathOf(go.transform);
+                var scene = go.scene;
+                var pointing = ReferencesTo(new HashSet<GameObject>(go.GetComponentsInChildren<Transform>(true).Select(t => t.gameObject)))
+                    .Select(r => $"{r} pointed at '{what}' and now points at nothing: set it again, or move an object with simulean_move " +
+                                 "instead of removing and placing it again.").ToList();
+                Undo.DestroyObjectImmediate(go);
+                EditorSceneManager.MarkSceneDirty(scene);
+                return new { removed = what, path = at, decoration = true, warnings = pointing };
+            }
             if (!go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean))
-                throw new ArgumentException($"'{go.name}' is not a SimuLean object (an organiser group, a model, a camera…): " +
-                                            "simulean_remove deletes elements, teams, lists, tables and tools only.");
+                throw new ArgumentException($"'{go.name}' is not a SimuLean object (an organiser group, a camera…): " +
+                                            "simulean_remove deletes elements, teams, lists, tables, tools and decoration (placed library models, project prefabs, markers) only.");
             var inside = new HashSet<GameObject>(go.GetComponentsInChildren<Transform>(true).Select(t => t.gameObject));
             bool Refers(Object o) => o is GameObject g ? inside.Contains(g) : o is Component c && c != null && inside.Contains(c.gameObject);
             var contained = inside.Where(g => g != go && g.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean)).Select(g => g.name).ToList();
@@ -169,113 +238,167 @@ namespace SimuLean.Unity.Editor
             finally { Undo.CollapseUndoOperations(group); }
         }
 
-        [CliCommand("simulean_move", "Move an element, a team or a tool on the floor to x / z (world, metres; its height kept) with what " +
-                                     "it holds: a rack its lanes, a team its members (those with a spawn point or a home node stay there). " +
-                                     "Answers where it stood and stands, its footprint, the footprints it now overlaps and, when its place " +
-                                     "enters a run, the warning 'travel distances changed': an element a Straight team walks to (one " +
-                                     "without a location node), a Straight team without a home node (where its members start), a " +
-                                     "transport node (its tracks' lengths). Undoable.", Tags = new[] { Tag })]
+        [CliCommand("simulean_move", "Move an element, a team or a tool on the floor with what it holds (a rack its lanes, a team its " +
+                                     "members — those with a spawn point or a home node stay there), its height and turn kept: to x / z " +
+                                     "(world, metres), or beside another object (near= side= gap= align=, in that object's own frame). " +
+                                     "Answers where it stood and stands, its footprint, the footprints it now overlaps (near=: and the " +
+                                     "layout's other problems naming it) and, when its place enters a run, the warning 'travel distances " +
+                                     "changed': an element a Straight or Grid team walks to (one without a location node), such a team without " +
+                                     "a home node (where its members start), a transport node (its tracks' lengths). action=arrange lays " +
+                                     "out the whole model (or objects=) from its flow: stages along +X, branches in rows along Z, spacing " +
+                                     "from the footprints plus the aisle, teams on the open side of the stations they serve, lists, " +
+                                     "downtimes and reactions in a row behind, location nodes with their elements (style, origin, keep, " +
+                                     "rotate, preview=true changes nothing); it answers the count, one row per object moved (the first 20; " +
+                                     "detail=full all) and the problems left. Undoable as one step.", Tags = new[] { Tag })]
         public static object Move(
-            [CliArg("object", "The element, team or tool (name or path).", Required = true)] string @object,
-            [CliArg("x", "World X to move it to (m).", Required = true)] float x,
-            [CliArg("z", "World Z to move it to (m).", Required = true)] float z)
-            => AgentReply.Of(() => MoveOf(@object, x, z));
+            [CliArg("object", "The element, team or tool to move (name or path); not with action=arrange.")] string @object = "",
+            [CliArg("x", "World X to move it to (m); with z, or near= instead.")] string x = "",
+            [CliArg("z", "World Z to move it to (m).")] string z = "",
+            [CliArg("near", "Place it beside this object instead of at x / z (name or path): its footprint on side= of the other's, gap= m clear.")] string near = "",
+            [CliArg("rotY", "Turn it to this heading (degrees about the vertical, world): alone it turns in place; with x / z or near= it is turned " +
+                            "first (near= then places the turned footprint).")] string rotY = "",
+            [CliArg("side", "With near: front, back, left, right, upstream or downstream, in the near object's own frame (front = its −Z, " +
+                            "where its front faces; back = +Z; upstream = left = −X; downstream = right = +X).")] string side = "",
+            [CliArg("gap", "With near: the clear distance between the two footprints (m; empty = 1, an aisle; 0 = touching; negative = into it).")] string gap = "",
+            [CliArg("align", "With near: how it lines up along that side — center (default); upstream / downstream in front or behind; " +
+                             "front / back beside an end (upstream, downstream, left, right).")] string align = "",
+            [CliArg("action", "arrange = lay out the whole model (or objects=) from its flow; empty = move one object.")] string action = "",
+            [CliArg("style", "With action=arrange: line (default), u (the line folds back behind itself after half its stages) or grid " +
+                             "(stages in columns, wrapping into bands behind, about √stages columns).")] string style = "",
+            [CliArg("origin", "With action=arrange: 'x,z' where the line starts — the first stage's upstream edge, on the main row's axis " +
+                              "(empty = where the main row starts now, so arranging twice moves nothing the second time).")] string origin = "",
+            [CliArg("aisle", "With action=arrange: the clear gap between footprints (m; empty = 1; 3 for forklifts).")] string aisle = "",
+            [CliArg("objects", "With action=arrange: the part arranged 'A;B' (objects, or groups whose objects are arranged; empty = the whole model).")] string objects = "",
+            [CliArg("keep", "With action=arrange: objects left where they are 'A;B' (elements, teams, tools, nodes); the columns that would " +
+                            "come closer than the aisle move downstream past them.")] string keep = "",
+            [CliArg("rotate", "With action=arrange: turn the elements and teams so the flow runs along their own +X (fronts to −Z; a U's " +
+                              "return leg turned 180°). Default false: their turns are kept.")] bool rotate = false,
+            [CliArg("preview", "With action=arrange: answer the moves and the problems they would leave, and change nothing.")] bool preview = false,
+            [CliArg("detail", "With action=arrange: full = every row of the moves (default: the first 20).")] string detail = "")
+            => AgentReply.Of(() => MoveCommand(@object, x, z, near, side, gap, align, action, style, origin, aisle, objects, keep, rotate, preview, detail, rotY));
 
-        internal static object MoveOf(string name, float x, float z)
+        private static bool Given(string text) => SimuLeanCommands.IsGiven(text);
+
+        // which form of the command, its arguments checked together
+        internal static object MoveCommand(string name, string x, string z, string near, string side, string gap, string align, string action,
+                                          string style, string origin, string aisle, string objects, string keep, bool rotate, bool preview, string detail,
+                                          string rotY = "")
+        {
+            string act = (action ?? "").Trim().ToLowerInvariant();
+            if (act.Length > 0 && act != "arrange")
+                throw new ArgumentException($"action: '{action}' is not arrange (empty = move one object).");
+            var nearArgs = new[] { ("side", side), ("gap", gap), ("align", align) }.Where(a => Given(a.Item2)).Select(a => a.Item1).ToList();
+            if (act == "arrange")
+            {
+                var single = new[] { ("object", name), ("x", x), ("z", z), ("near", near), ("rotY", rotY) }.Where(a => Given(a.Item2)).Select(a => a.Item1).Concat(nearArgs).ToList();
+                if (single.Count > 0)
+                    throw new ArgumentException($"action=arrange lays out the model (objects= a part of it, keep= what stays): it takes no {string.Join(" / ", single)} — " +
+                                                "move one object without action.");
+                string d = (detail ?? "").Trim().ToLowerInvariant();
+                if (d.Length > 0 && d != "full" && d != "compact") throw new ArgumentException($"detail: '{detail}' is not full or compact.");
+                return LayoutArrange.Arrange(objects, keep, style, origin, aisle, rotate, preview, d == "full");
+            }
+            var arrangeArgs = new[] { ("style", style), ("origin", origin), ("aisle", aisle), ("objects", objects), ("keep", keep), ("detail", detail) }
+                .Where(a => Given(a.Item2)).Select(a => a.Item1).ToList();
+            if (rotate) arrangeArgs.Add("rotate");
+            if (preview) arrangeArgs.Add("preview");
+            if (arrangeArgs.Count > 0)
+                throw new ArgumentException($"{string.Join(" / ", arrangeArgs)}: taken with action=arrange only (it lays out the whole model); " +
+                                            "one object moves with object= and x / z or near=.");
+            if (!Given(name)) throw new ArgumentException("Name the object to move (object=…), or lay out the whole model with action=arrange.");
+            float? turn = Given(rotY) ? LayoutArrange.Number(rotY, "rotY") : (float?)null;
+            if (Given(near))
+            {
+                if (Given(x) || Given(z)) throw new ArgumentException("x / z or near=, not both: near= places it beside another object.");
+                if (turn.HasValue) TurnOf(name, turn.Value);
+                return MoveNearOf(name, near, side, gap, align);
+            }
+            if (turn.HasValue && !Given(x) && !Given(z) && nearArgs.Count == 0)
+            {
+                var g = SimuLeanCommands.FindObject(name);
+                TurnOf(name, turn.Value);
+                return MoveOf(name, g.transform.position.x, g.transform.position.z);
+            }
+            if (turn.HasValue) TurnOf(name, turn.Value);
+            if (nearArgs.Count > 0)
+                throw new ArgumentException($"{string.Join(" / ", nearArgs)} place it beside another object: give near=<object> too (or x and z).");
+            if (!Given(x) || !Given(z)) throw new ArgumentException("Give x and z (world metres), or near=<object> side=… to place it beside another object.");
+            return MoveOf(name, LayoutArrange.Number(x, "x"), LayoutArrange.Number(z, "z"));
+        }
+
+        /// <summary>Moves <paramref name="name"/> beside <paramref name="near"/> (<see cref="LayoutArrange.Beside"/>; also
+        /// <c>simulean_apply</c>'s <c>move</c> with <c>near</c>): the answer of <see cref="MoveOf"/>, where it went in words, and the
+        /// layout's other problems naming it.</summary>
+        internal static Dictionary<string, object> MoveNearOf(string name, string near, string side, string gap, string align)
         {
             var go = SimuLeanCommands.FindObject(name);
-            if (!go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean))
-                throw new ArgumentException($"'{go.name}' is not a SimuLean object (an organiser group, a model, a camera…): " +
-                                            "simulean_move moves elements, teams and tools only.");
+            var other = SimuLeanCommands.FindObject(near);
+            if (other == go) throw new ArgumentException($"near: '{near}' is the object moved itself.");
+            if (other.transform.IsChildOf(go.transform)) throw new ArgumentException($"near: '{other.name}' is inside '{go.name}' and would move with it.");
+            var s = LayoutArrange.ParseSide(side);
+            int al = LayoutArrange.ParseAlign(align, s);
+            float g = Given(gap) ? LayoutArrange.Number(gap, "gap") : LayoutArrange.DefaultGap;
+            TeamMemberPreviews.EnsureAll();
+            var at = LayoutArrange.Beside(go, other, s, g, al);
+            var moved = MoveOf(SimuLeanCommands.PathOf(go.transform), at.x, at.y);
+            // where it went, in words, beside the coordinates
+            var answer = new Dictionary<string, object>();
+            foreach (var kv in moved)
+            {
+                answer[kv.Key] = kv.Value;
+                if (kv.Key == "at") answer["near"] = LayoutArrange.Said(s, g, al, other.name);
+            }
+            var problems = LayoutArrange.ProblemsOf(go.scene, new[] { go.name }, LayoutCheck.DefaultAisle, LayoutCheck.ProblemKind.Overlap);
+            if (problems.Count > 0) answer["problems"] = problems;
+            return answer;
+        }
+
+        // turns an object to a world heading about Y, its tilt kept (its own undo step, the move's follows)
+        private static void TurnOf(string name, float yaw)
+        {
+            var go = SimuLeanCommands.FindObject(name);
+            if (!go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean) && !SimuLeanCommands.IsPlacedObject(go))
+                throw new ArgumentException($"'{go.name}' is not a SimuLean object nor decoration: simulean_move turns elements, teams, tools and decoration only.");
+            if (float.IsNaN(yaw) || float.IsInfinity(yaw)) throw new ArgumentException($"rotY: {yaw} is not a heading in degrees.");
+            Undo.RecordObject(go.transform, "Turn " + go.name);
+            var e = go.transform.eulerAngles;
+            go.transform.rotation = Quaternion.Euler(e.x, yaw, e.z);
+            EditorSceneManager.MarkSceneDirty(go.scene);
+        }
+
+        internal static Dictionary<string, object> MoveOf(string name, float x, float z)
+        {
+            var go = SimuLeanCommands.FindObject(name);
+            if (!go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean) && !SimuLeanCommands.IsPlacedObject(go))
+                throw new ArgumentException($"'{go.name}' is not a SimuLean object (an organiser group, a camera…): " +
+                                            "simulean_move moves elements, teams, tools and decoration (placed library models, project prefabs, markers) only.");
             if (float.IsNaN(x) || float.IsInfinity(x) || float.IsNaN(z) || float.IsInfinity(z))
                 throw new ArgumentException($"x / z: {x} / {z} — give a place on the floor in metres.");
             // the track lengths as they were, to say how much they change
-            var before = TrackLengths(go);
+            var nodes = new HashSet<UnityTransportNode>(go.GetComponentsInChildren<UnityTransportNode>(true));
+            var before = TravelEffects.TrackLengths(only: nodes);
             var from = go.transform.position;
             Undo.IncrementCurrentGroup();                       // its own undo step (a simulean_apply collapses its steps)
             Undo.SetCurrentGroupName("Move " + go.name);
             Undo.RecordObject(go.transform, "Move " + go.name);
             go.transform.position = new Vector3(x, from.y, z);
             EditorSceneManager.MarkSceneDirty(go.scene);
-            var overlaps = ModelLayout.Overlaps(ModelLayout.Elements(), new[] { go.name });
+            var overlaps = ModelLayout.Overlaps(null, new[] { go.name }, go.scene);
             var warnings = new List<string>();
             var notes = new List<string>();
-            MoveEffects(go, before, warnings, notes);
-            return new
+            TravelEffects.Describe(new[] { go }, before, TravelEffects.TrackLengths(only: nodes), warnings, notes, one: true);
+            var answer = new Dictionary<string, object>
             {
-                moved = go.name,
-                from = new[] { (float)Math.Round(from.x, 2), (float)Math.Round(from.z, 2) },
-                at = new[] { (float)Math.Round(x, 2), (float)Math.Round(z, 2) },
-                size = ModelLayout.SizeOf(go),
-                overlaps,
-                note = notes.Count > 0 ? string.Join(" ", notes) : null,
-                warnings,
+                ["moved"] = go.name,
+                ["from"] = new[] { (float)Math.Round(from.x, 2), (float)Math.Round(from.z, 2) },
+                ["at"] = new[] { (float)Math.Round(x, 2), (float)Math.Round(z, 2) },
+                ["rotY"] = (float)Math.Round(go.transform.eulerAngles.y, 1),
+                ["size"] = ModelLayout.SizeOf(go),
+                ["overlaps"] = overlaps,
             };
-        }
-
-        /// <summary>The length of every track with an automatic length (euclidean) that has an end among the transport nodes
-        /// <paramref name="go"/> holds, keyed by the track's ends.</summary>
-        private static Dictionary<string, float> TrackLengths(GameObject go)
-        {
-            var lengths = new Dictionary<string, float>(StringComparer.Ordinal);
-            var nodes = new HashSet<UnityTransportNode>(go.GetComponentsInChildren<UnityTransportNode>(true));
-            if (nodes.Count == 0) return lengths;
-            foreach (var net in UnityCompat.FindAll<UnityTransportNetwork>(true))
-                foreach (var e in net?.edges ?? new List<UnityTransportNetwork.EdgeDefinition>())
-                    if (e?.nodeA != null && e.nodeB != null && e.manualLength < 0 && (nodes.Contains(e.nodeA) || nodes.Contains(e.nodeB)))
-                        lengths[TrackName(e)] = Vector3.Distance(e.nodeA.transform.position, e.nodeB.transform.position);
-            return lengths;
-        }
-
-        private static string TrackName(UnityTransportNetwork.EdgeDefinition e) => $"{e.nodeA.NodeId} <-> {e.nodeB.NodeId}";
-
-        /// <summary>
-        /// What a move changes in a run (<paramref name="warnings"/>) or does not (<paramref name="notes"/>). A place enters a
-        /// run only through travel: a Straight team walks to an element's own place when the element has no location node
-        /// (SceneExtractor.AddStraightTravelPoints) and starts at the team's own place when it has no home node; a transport
-        /// node's tracks of automatic length measure the distance between their nodes. A location node, a home node and a
-        /// track of manual length do not move with the object.
-        /// </summary>
-        private static void MoveEffects(GameObject go, Dictionary<string, float> before, List<string> warnings, List<string> notes)
-        {
-            var straight = UnityCompat.FindAll<UnityResourceTeam>()
-                                      .Where(t => t != null && t.gameObject.activeInHierarchy && t.travel == TeamTravel.Straight).ToList();
-            var elements = go.GetComponentsInChildren<SElement>(true);
-            var walkedTo = elements.Where(e => e.location == null).Select(e => e.name).ToList();
-            if (walkedTo.Count > 0 && straight.Count > 0)
-                warnings.Add($"travel distances changed: {Names(walkedTo)} {(walkedTo.Count == 1 ? "has" : "have")} no location node, so a Straight " +
-                             $"team walks to {(walkedTo.Count == 1 ? "its" : "their")} own place (the model's Straight teams: {Names(straight.Select(t => t.name))}) — " +
-                             "its walking times, and the results, change.");
-            var located = elements.Where(e => e.location != null && !e.location.transform.IsChildOf(go.transform)).ToList();
-            if (located.Count > 0)
-                notes.Add("Travel uses the location node, which did not move: " +
-                          string.Join(", ", located.Select(e => $"'{e.name}' at '{e.location.NodeId}'")) + " (move the node with simulean_move to change distances).");
-            foreach (var team in go.GetComponentsInChildren<UnityResourceTeam>(true))
-            {
-                if (team.travel == TeamTravel.Straight && team.homeNode == null)
-                    warnings.Add($"travel distances changed: the Straight team '{team.name}' has no home node, so its members start from the team's " +
-                                 "place — their first walks, and the results, change.");
-                else if (team.homeNode != null && !team.homeNode.transform.IsChildOf(go.transform))
-                    notes.Add($"The members of '{team.name}' start at its home node '{team.homeNode.NodeId}', which did not move.");
-                else if (team.travel != TeamTravel.Straight)
-                    notes.Add($"'{team.name}' travels {team.travel}: the team's own place does not change a run.");
-            }
-            var after = TrackLengths(go);
-            var changed = after.Where(kv => before.TryGetValue(kv.Key, out float b) && Math.Abs(b - kv.Value) > 1e-3f)
-                               .Select(kv => $"{kv.Key} {M(before[kv.Key])} → {M(kv.Value)} m").ToList();
-            if (changed.Count > 0)
-                warnings.Add($"travel distances changed: the tracks of the transport node now measure {string.Join(", ", changed)} — every travel " +
-                             "over them, and the results, change.");
-            if (elements.Length == 0 && go.GetComponentInChildren<UnityResourceTeam>(true) == null && go.GetComponentInChildren<UnityTransportNode>(true) == null)
-                notes.Add($"'{go.name}' is a tool: its place does not change a run.");
-        }
-
-        private static string M(float metres) => metres.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
-
-        private static string Names(IEnumerable<string> names)
-        {
-            var list = names.ToList();
-            return list.Count <= 5 ? string.Join(", ", list.Select(n => $"'{n}'")) : string.Join(", ", list.Take(5).Select(n => $"'{n}'")) + $" and {list.Count - 5} more";
+            if (notes.Count > 0) answer["note"] = string.Join(" ", notes);
+            answer["warnings"] = warnings;
+            return answer;
         }
 
         [CliCommand("simulean_rename","Rename a SimuLean object (its GameObject name, and the team / list / table name it carries): the " +
@@ -289,11 +412,13 @@ namespace SimuLean.Unity.Editor
         internal static object RenameOf(string target, string name)
         {
             var go = SimuLeanCommands.FindObject(target);
-            if (!go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean))
-                throw new ArgumentException($"'{go.name}' is not a SimuLean object.");
+            bool decoration = SimuLeanCommands.IsPlacedObject(go);
+            if (!go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean) && !decoration)
+                throw new ArgumentException($"'{go.name}' is not a SimuLean object nor decoration (a placed library model or project prefab, a marker).");
             name = (name ?? "").Trim();
             if (name == go.name) throw new ArgumentException($"'{go.name}' already has that name.");
-            SimuLeanCommands.EnsureFreeName(name, go);
+            if (!decoration) SimuLeanCommands.EnsureFreeName(name, go);
+            else if (string.IsNullOrEmpty(name) || name.Contains('/')) throw new ArgumentException($"'{name}': a name, without '/'.");
             string old = go.name;
             var warnings = new List<string>();
             Undo.IncrementCurrentGroup();
@@ -316,6 +441,21 @@ namespace SimuLean.Unity.Editor
         }
 
         // the SimuLean components of the open scenes outside the removed object
+        /// <summary>The object fields of the other SimuLean components that point into <paramref name="inside"/>: "Object.field".</summary>
+        private static List<string> ReferencesTo(HashSet<GameObject> inside)
+        {
+            var found = new List<string>();
+            foreach (var mb in Others(inside))
+            {
+                var p = new SerializedObject(mb).GetIterator();
+                while (p.Next(true))
+                    if (p.propertyType == SerializedPropertyType.ObjectReference && p.objectReferenceValue is Object o && o != null &&
+                        (o is GameObject g ? inside.Contains(g) : o is Component c && inside.Contains(c.gameObject)))
+                        found.Add($"{mb.gameObject.name}.{SimuLeanCommands.Friendly(p.propertyPath)}");
+            }
+            return found;
+        }
+
         private static IEnumerable<MonoBehaviour> Others(HashSet<GameObject> inside)
             => UnityCompat.FindAll<MonoBehaviour>(true).Where(mb => mb != null && SimuLeanCommands.IsSimuLean(mb) && mb.gameObject.scene.IsValid()
                                                                     && !EditorUtility.IsPersistent(mb) && (inside == null || !inside.Contains(mb.gameObject)));

@@ -34,16 +34,19 @@ namespace SimuLean.Results
                 case ResultMetrics.StayMin: value = e.GetStatsStayTimeMin(); return true;
                 case ResultMetrics.StayMax: value = e.GetStatsStayTimeMax(); return true;
                 case ResultMetrics.StayCount: value = sc != null ? sc.VarStayTime.Count : 0; return true;
-                case ResultMetrics.StayP90:
+                case ResultMetrics.StayP90: case ResultMetrics.StayP95:
                     if (sc?.StayValues == null) return false;
-                    value = sc.StayValues.Count > 0 ? sc.StayValues.Percentile(0.9) : 0; return true;
-                case ResultMetrics.TisAvg: case ResultMetrics.TisStd: case ResultMetrics.TisMin: case ResultMetrics.TisMax: case ResultMetrics.TisP90:
+                    value = sc.StayValues.Count > 0 ? sc.StayValues.Percentile(metric == ResultMetrics.StayP95 ? 0.95 : 0.9) : 0;
+                    return true;
+                case ResultMetrics.TisAvg: case ResultMetrics.TisStd: case ResultMetrics.TisMin: case ResultMetrics.TisMax:
+                case ResultMetrics.TisP90: case ResultMetrics.TisP95:
                 {
                     var t = sc?.TimeInSystem;
                     if (t == null) return false;
                     value = t.Count == 0 ? 0
                           : metric == ResultMetrics.TisAvg ? t.Mean : metric == ResultMetrics.TisStd ? t.Std
-                          : metric == ResultMetrics.TisMin ? t.Min : metric == ResultMetrics.TisMax ? t.Max : t.Percentile(0.9);
+                          : metric == ResultMetrics.TisMin ? t.Min : metric == ResultMetrics.TisMax ? t.Max
+                          : t.Percentile(metric == ResultMetrics.TisP95 ? 0.95 : 0.9);
                     return true;
                 }
                 case ResultMetrics.Utilization: value = ResultMetrics.UtilizationOf(e); return true;
@@ -122,6 +125,7 @@ namespace SimuLean.Results
                 case ResultMetrics.TallyMax: return t.Max;
                 case ResultMetrics.TallyP50: return t.Percentile(0.5);
                 case ResultMetrics.TallyP90: return t.Percentile(0.9);
+                case ResultMetrics.TallyP95: return t.Percentile(0.95);
                 case ResultMetrics.TallyCount: return t.Count;
             }
             return double.NaN;
@@ -200,6 +204,8 @@ namespace SimuLean.Results
             Free, Busy, Waiting, ResultMetrics.Members, ResultMetrics.Utilization, ResultMetrics.Served, ResultMetrics.Tasks,
             ResultMetrics.RequestWaitAvg, ResultMetrics.RequestWaitStd, ResultMetrics.RequestsWaitingAvg,
             ResultMetrics.Preemptions, ResultMetrics.Interruptions,
+            ResultMetrics.Distance, ResultMetrics.DistanceLoaded, ResultMetrics.DistanceEmpty, ResultMetrics.EmptyTrips,
+            ResultMetrics.ChargeAvg, ResultMetrics.ChargingAvg, ResultMetrics.Charges,
         };
 
         public static bool TryRead(ResourceDispatcher d, string metric, double now, out double value)
@@ -209,7 +215,8 @@ namespace SimuLean.Results
             switch (metric)
             {
                 case Free: { int n = 0; foreach (var m in d.Members) if (m.IsAvailable) n++; value = n; return true; }
-                case Busy: { int n = 0; foreach (var m in d.Members) if (m.CurrentTask != null) n++; value = n; return true; }
+                // on a task and not free (its own work that gives way to any request — parking, an opportunity charge — is free)
+                case Busy: { int n = 0; foreach (var m in d.Members) if (m.CurrentTask != null && !m.IsAvailable) n++; value = n; return true; }
                 case Waiting: value = d.Requests.Count; return true;
                 case ResultMetrics.Members: value = d.Members.Count; return true;
                 case ResultMetrics.Utilization:
@@ -231,6 +238,36 @@ namespace SimuLean.Results
                     foreach (var m in d.Members) n += metric == ResultMetrics.Preemptions ? m.Preemptions : m.Interruptions;
                     value = n;
                     return true;
+                }
+                case ResultMetrics.Distance: case ResultMetrics.DistanceLoaded: case ResultMetrics.DistanceEmpty: case ResultMetrics.EmptyTrips:
+                {
+                    // the spatial members' own counters, summed (none spatial: the team has no distances)
+                    bool any = false;
+                    double sum = 0;
+                    foreach (var m in d.Members)
+                    {
+                        if (m.Mode != ResourceMode.Spatial) continue;
+                        any = true;
+                        sum += metric == ResultMetrics.Distance ? m.DistanceTravelled : metric == ResultMetrics.DistanceLoaded ? m.DistanceLoaded
+                             : metric == ResultMetrics.DistanceEmpty ? m.DistanceEmpty : m.EmptyTrips;
+                    }
+                    value = sum;
+                    return any;
+                }
+                case ResultMetrics.ChargeAvg: case ResultMetrics.ChargingAvg: case ResultMetrics.Charges:
+                {
+                    // the members' batteries (none: the team has no energy); the time charging from their state trackers
+                    int n = 0;
+                    double sum = 0;
+                    foreach (var m in d.Members)
+                    {
+                        if (m.Battery == null) continue;
+                        n++;
+                        sum += metric == ResultMetrics.ChargeAvg ? m.Battery.AverageFraction
+                             : metric == ResultMetrics.Charges ? m.Battery.Charges : m.GetStateRatio(ResourceStates.CHARGING);
+                    }
+                    value = metric == ResultMetrics.ChargeAvg && n > 0 ? sum / n : sum;
+                    return n > 0;
                 }
             }
             return false;

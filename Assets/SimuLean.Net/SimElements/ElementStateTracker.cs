@@ -32,6 +32,8 @@ namespace SimuLean
         // ── public read-only view ────────────────────────────────────────────
         /// <summary>The state the element is currently in.</summary>
         public ElementState CurrentState => _currentState;
+        /// <summary>When the current state was entered (or the last reset, if later).</summary>
+        public double CurrentStateSince => _stateEnteredAt;
 
         /// <summary>Changes since creation (a transition or a reset): readers may cache what they computed from it.</summary>
         public int Version { get; private set; }

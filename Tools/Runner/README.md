@@ -34,7 +34,13 @@ after another; a failed one answers `{"kind": "error", "id", "message"}` and the
 
 **Engine fingerprint** — `engine` in every answer: a hash of the engine sources the runner was built from
 (`Fingerprint.targets` at build time, `EngineFingerprint.OfSources` in the engine; `runnertests` checks they agree). The
-editor compares it with its own and never uses a runner built from other sources.
+editor compares it with its own and never uses a runner built from other sources. The self-contained builds under
+`dist/` (git-ignored) are not rebuilt by anything but `publish.ps1`: `runnertests` warns when this machine's one was
+built from another engine (rebuild it with `powershell -File Tools/Runner/publish.ps1`, or delete it), and the release
+(`Tools/Release/release.ps1`) builds its own from the exported engine and refuses one whose engine differs.
+
+**Size** — a study file or a batch past its limits (`MaxScenarios` / `MaxRuns`, 10 000 / 100 000 by default) is refused
+(exit code 2) before anything is enumerated.
 
 **Errors** — `{"format", "kind": "error", "engine", "message"}`; exit code 2 for bad input (command, file, format,
 study), 1 for any other failure. What the engine logs while it runs goes to the standard error and into the answer.

@@ -36,6 +36,10 @@ namespace SimuLean.Resources
         public double SegmentStartTime { get; internal set; } = double.NaN;
         public double SegmentEndTime { get; internal set; } = double.NaN;
 
+        /// <summary>Traffic: the time the vehicle turns on the spot at the segment's first node before it starts
+        /// (from <see cref="SegmentStartTime"/> − this to <see cref="SegmentStartTime"/>); 0 without a turn.</summary>
+        public double SegmentTurnTime { get; internal set; }
+
         /// <summary>Simulation time the move was paused at (the resource stopped mid-way), NaN while moving. On
         /// resume the start / end times shift by the pause, so the position continues from where it stopped.</summary>
         public double PausedAt { get; internal set; } = double.NaN;
@@ -80,6 +84,15 @@ namespace SimuLean.Resources
         TravelPlan Plan(TaskExecutor executor, string from, string to);
     }
 
+    /// <summary>The speed of a move: the team's speed, or its loaded speed while the member carries something.</summary>
+    public static class TravelSpeed
+    {
+        /// <summary><paramref name="loaded"/> when it is set (&gt; 0) and <paramref name="executor"/> carries something,
+        /// else <paramref name="speed"/>.</summary>
+        public static double Of(TaskExecutor executor, double speed, double loaded)
+            => loaded > 0 && executor != null && executor.Carried.Count > 0 ? loaded : speed;
+    }
+
     /// <summary>Travel on a <see cref="TransportNetwork"/>: shortest route (cached by the network) at a speed.</summary>
     public sealed class NetworkTravel : ITravelModel
     {
@@ -96,6 +109,15 @@ namespace SimuLean.Resources
         public TransportNetwork Network { get; }
         public double Speed { get; }
 
+        /// <summary>The speed while it carries something (0 = <see cref="Speed"/>).</summary>
+        public double SpeedLoaded { get; set; }
+
+        /// <summary>The speed of <paramref name="executor"/> now: loaded or empty.</summary>
+        public double SpeedOf(TaskExecutor executor) => TravelSpeed.Of(executor, Speed, SpeedLoaded);
+
+        /// <summary>The track types its routes use.</summary>
+        internal TrackType[] AllowedTypes => allowed;
+
         public double Distance(string from, string to)
         {
             if (from == to) return 0;
@@ -103,14 +125,21 @@ namespace SimuLean.Resources
             return Network.GetDistance(from, to, allowed);
         }
 
-        public TravelPlan Plan(TaskExecutor executor, string from, string to)
+        /// <summary>The shortest route (the network's cached one); throws when there is none.</summary>
+        internal TransportNetwork.RouteResult RouteOf(TaskExecutor executor, string from, string to)
         {
             var route = Network.GetRoute(from, to, allowed);
             if (route == null)
                 throw new InvalidOperationException($"'{executor?.Name}' cannot reach node '{to}' from '{from}' on the network.");
+            return route;
+        }
+
+        public TravelPlan Plan(TaskExecutor executor, string from, string to)
+        {
+            var route = RouteOf(executor, from, to);
             var ids = new List<string>(route.Nodes.Count);
             foreach (var n in route.Nodes) ids.Add(n.Id);
-            return new TravelPlan { Route = ids, Distance = route.Distance, Duration = route.Distance / Speed };
+            return new TravelPlan { Route = ids, Distance = route.Distance, Duration = route.Distance / SpeedOf(executor) };
         }
     }
 
@@ -161,6 +190,8 @@ namespace SimuLean.Resources
 
         public DistanceMatrix Matrix { get; }
         public double Speed { get; }
+        /// <summary>The speed while it carries something (0 = <see cref="Speed"/>).</summary>
+        public double SpeedLoaded { get; set; }
 
         public double Distance(string from, string to) => Matrix.Distance(from, to);
 
@@ -169,7 +200,7 @@ namespace SimuLean.Resources
             double d = Matrix.Distance(from, to);
             if (double.IsPositiveInfinity(d))
                 throw new InvalidOperationException($"'{executor?.Name}': the travel matrix has no distance {from} → {to}.");
-            return new TravelPlan { Route = new[] { from, to }, Distance = d, Duration = d / Speed };
+            return new TravelPlan { Route = new[] { from, to }, Distance = d, Duration = d / TravelSpeed.Of(executor, Speed, SpeedLoaded) };
         }
     }
 
@@ -191,6 +222,8 @@ namespace SimuLean.Resources
 
         public TransportNetwork Points { get; }
         public double Speed { get; }
+        /// <summary>The speed while it carries something (0 = <see cref="Speed"/>).</summary>
+        public double SpeedLoaded { get; set; }
 
         public double Distance(string from, string to)
         {
@@ -206,7 +239,7 @@ namespace SimuLean.Resources
             double d = Distance(from, to);
             if (double.IsPositiveInfinity(d))
                 throw new InvalidOperationException($"'{executor?.Name}' cannot travel to '{to}' from '{from}': both must be points of the model.");
-            return new TravelPlan { Route = new[] { from, to }, Distance = d, Duration = d / Speed };
+            return new TravelPlan { Route = new[] { from, to }, Distance = d, Duration = d / TravelSpeed.Of(executor, Speed, SpeedLoaded) };
         }
     }
 

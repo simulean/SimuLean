@@ -8,7 +8,7 @@ agent working through the `simulean_*` commands (the agent's workflow is in [doc
 | [elements.md](elements.md) | **What each element does exactly**: capacity, order, what happens when it cannot pass an item on, stops, resources, statistics — and the points where it differs from other DES tools |
 | [mechanics.md](mechanics.md) | **How a model runs**: push and pull, routing, admission, labels, the end of a run and the warm-up, downtime and calendars, resources, lists, reactions, random numbers |
 | [results-and-data.md](results-and-data.md) | **What each statistic means**, how to name it in a study, where data and results are kept, how to reproduce a result |
-| [validation.md](validation.md) | **An M/M/1 checked against queueing theory** (the scene `Assets/Scenes/Validation/MM1.unity`) |
+| [validation.md](validation.md) | **An M/M/1 checked against queueing theory** (the scene `Assets/Scenes/Tutorials/01_MM1.unity`) |
 | [recipes.md](recipes.md) | **Problem → solution**: keep every order, lost demand, routing by type, priorities, assembly, kits, failures, shifts, operators, vehicles, KPIs, studies |
 
 Further reading: expressions [`Assets/Docs/Expressions.md`](../../Assets/Docs/Expressions.md), downtime and calendars

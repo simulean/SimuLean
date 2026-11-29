@@ -8,7 +8,7 @@ Run (headless):
 
 Outputs (a kit: every FBX is a piece using the folder material)
     Assets/SimuLean.Unity/Art/Models/TuggerTrain/{TowTractor,ConsoleWagon,SteeringWheelWagon,ToteTrolley,
-        PlatformTrolley,CentralConsole,SteeringWheel}.fbx + TuggerTrain_*.png
+        PlatformTrolley,RollFrameTrailer,CentralConsole,SteeringWheel}.fbx + TuggerTrain_*.png
     Tools/Blender/build/TuggerTrain.blend, Tools/Blender/previews/tugger_*.png
 
 Frame (kit rules, simulean_modular): authored +X = Unity +X, authored +Y = Unity +Z (FORWARD, the
@@ -50,6 +50,15 @@ Wagons (common chassis: light-grey frame top 0.315 m, castors r 0.10 m; front pa
                       (LoadUnits SmallLoadCarrier_600x400x280) with low lips, push handle at the rear.
                       Slot_0..5: 0..2 lower, 3..5 upper, front to rear (pitch 0.42 m); localRotation
                       Euler(0, -90, 0) (tote long side across).
+  RollFrameTrailer    1.70 L x 1.05 W frame trailer (C-frame) that carries a roll dolly: front and rear arms on
+                      the wagon castors, a side frame (spine, posts, rails up to 1.0 m) on local -X, OPEN on
+                      local +X, where the dolly rolls in and out sideways; yellow entry guides on the arm ends.
+    Lift        (0, 0, 0): the two lift bars on the arms' inner faces; translate local Y 0 .. +0.03 (0 = the
+                dolly stands on its own castors, +0.03 = carried, castors clear of the floor)
+      '- Dolly  (0, 0, 0): the roll dolly, 1.25 L x 0.75 W x 0.95 H, own 100 mm castors, two shelves (tops
+                0.185 / 0.60 m) for six 600 x 400 totes; translate local X (+0.95 = rolled out on the open side)
+          '- Slot_0..5   0..2 lower, 3..5 upper, front to rear (pitch 0.42 m); localRotation Euler(0, -90, 0)
+                         (tote long side across), as on the ToteTrolley
 Parts (instanced in bulk: hand-made proxies for LOD1 / LOD2, maps baked from LOD0)
   CentralConsole      0.60 L x 0.30 W x 0.35 H generic floor console: gear area, cup holders,
                       armrest; charcoal plastic, satin-silver trim.  Pivot bottom centre.
@@ -74,7 +83,7 @@ import simulean_kit as K                    # noqa: E402
 import simulean_materials as M              # noqa: E402
 import simulean_modular as KM               # noqa: E402
 from simulean_kit import V, Part, NB, rrect, finish, finalize_material, fillet_closed  # noqa: E402
-import load_units as LU                     # noqa: E402  (shader helpers, rings, pin_uvs)
+import warehouse_load_units as LU                     # noqa: E402  (shader helpers, rings, pin_uvs)
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
 OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'TuggerTrain')
@@ -564,6 +573,105 @@ def build_tote_trolley():
     return wagon('ToteTrolley', L, W, [(frame, 0.002, (0.4, 0.05))], slots=slots, yaw=pi / 2)
 
 
+def build_roll_frame_trailer():
+    """Frame (C-frame) trailer for roll dollies: the wagon castors / drawbar / coupling of chassis_parts, its own
+    frame (no deck: the dolly stands between the arms), a Lift node and the Dolly under it."""
+    L, W = 1.70, 1.05
+    name = 'RollFrameTrailer'
+    nodes, pivots, parents, sockets, plan, merge = chassis_parts(name, L, W)
+    flat = nodes[None].pop(0)                                       # the wagons' flat frame: not for this one
+    plan.pop(flat.name, None)
+    WEIGHTS.pop(flat.name, None)
+    bpy.data.objects.remove(flat)
+    ya = 0.66                                                       # inner face of the arms
+    DL, DW = 1.25, 0.75                                             # dolly
+    dz = 0.185                                                      # dolly shelf top (lower)
+    up = 0.60
+
+    def frame(p):
+        for s in (1, -1):                                           # front / rear arms over the castors
+            bx(p, -W / 2, W / 2, s * ya, s * (L / 2), ZT - 0.08, ZT, 'Frame')
+            bx(p, -W / 2 + 0.06, W / 2 - 0.02, s * ya, s * (ya + 0.01), ZT - 0.14, ZT - 0.08, 'Frame')
+        bx(p, -W / 2, -W / 2 + 0.08, -L / 2, L / 2, ZT - 0.08, ZT, 'Frame')            # spine (-X side)
+        for s in (1, -1):                                           # side frame on the spine
+            sq(p, (-W / 2 + 0.04, s * (L / 2 - 0.05), ZT), (-W / 2 + 0.04, s * (L / 2 - 0.05), 1.00), 0.04, 'Frame')
+        for z in (0.62, 1.00):
+            sq(p, (-W / 2 + 0.04, -L / 2 + 0.03, z), (-W / 2 + 0.04, L / 2 - 0.03, z), 0.035, 'Frame')
+        for s in (1, -1):
+            # diagonal stay from the side frame down to the arm
+            p.sweep([(-W / 2 + 0.04, s * (L / 2 - 0.05), 0.62), (-W / 2 + 0.04, s * (ya + 0.06), ZT + 0.02)],
+                    K.rrect(0.03, 0.03, 0.004, 1), 'Frame', side=(1, 0, 0))
+            # yellow entry guides on the open (+X) ends of the arms
+            p.sweep([(W / 2 - 0.20, s * (ya - 0.005), ZT - 0.02), (W / 2 + 0.01, s * (ya + 0.06), ZT - 0.02)],
+                    K.rrect(0.012, 0.10, 0.003, 1), 'Yellow', side=(0, 0, 1))
+            bx(p, W / 2 - 0.004, W / 2 + 0.002, s * (ya + 0.02), s * (L / 2 - 0.02), ZT - 0.07, ZT - 0.01, 'Hazard')
+        # drawbar bracket + rear coupling (as the wagons)
+        bx(p, -0.06, 0.06, L / 2, L / 2 + 0.04, 0.24, 0.30, 'DarkSteel')
+        bx(p, -0.07, 0.07, -L / 2 - 0.10, -L / 2, 0.25, 0.27, 'DarkSteel')
+        bx(p, -0.07, 0.07, -L / 2 - 0.10, -L / 2, 0.33, 0.35, 'DarkSteel')
+        bx(p, -0.03, 0.03, -L / 2 - 0.02, -L / 2, 0.27, 0.33, 'DarkSteel')
+        p.cylinder((0, -L / 2 - 0.07, 0.22), (0, -L / 2 - 0.07, 0.39), 0.012, 'Zinc', n=10)
+        p.cylinder((0, -L / 2 - 0.07, 0.39), (0, -L / 2 - 0.07, 0.41), 0.028, 'Yellow', n=12)
+        for s in (1, -1):                                           # bumpers on the arm corners
+            for sx in (1, -1):
+                p.cylinder((sx * W / 2, s * (L / 2), ZT - 0.04), (sx * W / 2, s * (L / 2 + 0.035), ZT - 0.04), 0.035,
+                           'Rubber', n=12)
+
+    def lift(p):
+        for s in (1, -1):
+            bx(p, -DW / 2 + 0.02, DW / 2 - 0.02, s * (ya - 0.022), s * ya, 0.140, 0.165, 'Yellow')
+            for xx in (-0.25, 0.25):                                # lift links up into the arm
+                bx(p, xx - 0.015, xx + 0.015, s * (ya - 0.004), s * (ya + 0.006), 0.15, ZT - 0.10, 'DarkSteel')
+
+    def dolly(p):
+        hl, hw = DL / 2, DW / 2
+        for sy in (1, -1):                                          # deck frame + pick-up flanges
+            sq(p, (-hw + 0.02, sy * (hl - 0.02), dz - 0.035), (hw - 0.02, sy * (hl - 0.02), dz - 0.035), 0.04,
+               'Frame')
+            bx(p, -hw + 0.04, hw - 0.04, sy * (hl - 0.005), sy * (hl + 0.018), dz - 0.02, dz, 'DarkSteel')
+        for sx in (1, -1):
+            sq(p, (sx * (hw - 0.02), -hl + 0.04, dz - 0.035), (sx * (hw - 0.02), hl - 0.04, dz - 0.035), 0.04, 'Frame')
+        for z in (dz, up):
+            bx(p, -hw + 0.005, hw - 0.005, -hl + 0.005, hl - 0.005, z - 0.012, z, 'Frame')
+            for s in (1, -1):
+                bx(p, s * (hw - 0.005), s * (hw - 0.015), -hl + 0.005, hl - 0.005, z, z + 0.03, 'Frame')
+        for sx in (1, -1):                                          # posts + top frame
+            for sy in (1, -1):
+                sq(p, (sx * (hw - 0.02), sy * (hl - 0.02), dz - 0.055), (sx * (hw - 0.02), sy * (hl - 0.02), 0.95),
+                   0.035, 'Frame')
+            sq(p, (sx * (hw - 0.02), -hl + 0.04, 0.95), (sx * (hw - 0.02), hl - 0.04, 0.95), 0.03, 'Frame')
+        for sy in (1, -1):
+            sq(p, (-hw + 0.04, sy * (hl - 0.02), 0.95), (hw - 0.04, sy * (hl - 0.02), 0.95), 0.03, 'Frame')
+        for sx in (1, -1):                                          # dolly castors (r 0.05)
+            for sy in (1, -1):
+                x, y = sx * (hw - 0.09), sy * (hl - 0.12)
+                bx(p, x - 0.035, x + 0.035, y - 0.035, y + 0.035, dz - 0.065, dz - 0.055, 'Zinc')
+                for s in (1, -1):
+                    bx(p, x + s * 0.017, x + s * 0.021, y - 0.02, y + 0.02, 0.04, dz - 0.065, 'Zinc')
+                p.lathe([(-0.013, 0.012), (-0.013, 0.05), (0.013, 0.05), (0.013, 0.012)], 14, 'PU',
+                        center=(x, y, 0.05), axis='X', mats=['Hub', 'PU', 'Hub'])
+        for yy in (-0.20, 0.20):                                    # pull grip on the open (+X) side
+            p.cylinder((hw - 0.02, yy, 0.78), (hw + 0.05, yy, 0.78), 0.012, 'Black', n=8)
+        p.cylinder((hw + 0.05, -0.21, 0.78), (hw + 0.05, 0.21, 0.78), 0.014, 'Black', n=8)
+
+    body = mk(f'{name}_Body0', frame, 0.002, 1, weight=0.7)
+    nodes[None].insert(0, body)
+    plan[body.name] = (0.4, 0.06)
+    nodes['Lift'] = [mk(f'{name}_Lift', lift, 0.002, 1, weight=0.6)]
+    pivots['Lift'] = (0, 0, 0)
+    plan[f'{name}_Lift'] = (0.5, None)
+    nodes['Dolly'] = [mk(f'{name}_Dolly', dolly, 0.002, 1, weight=0.7)]
+    pivots['Dolly'] = (0, 0, 0)
+    parents['Dolly'] = 'Lift'
+    plan[f'{name}_Dolly'] = (0.4, 0.08)
+    ys = {}
+    for k, (z, y) in enumerate([(z, y) for z in (dz, up) for y in (0.42, 0.0, -0.42)]):
+        sockets[f'Slot_{k}'] = (0, y, z)
+        parents[f'Slot_{k}'] = 'Dolly'
+        ys[f'Slot_{k}'] = pi / 2
+    return Vehicle(name, nodes, pivots, parents, sockets, plan, merge, yaw=ys)
+
+
 # =============================================================================
 # sequenced parts
 # =============================================================================
@@ -634,7 +742,7 @@ def build_steering_wheel():
 def build_kit():
     build_materials()
     return [build_tractor(), build_platform(), build_console_wagon(), build_steering_wagon(),
-            build_tote_trolley(), build_console(), build_steering_wheel()]
+            build_tote_trolley(), build_roll_frame_trailer(), build_console(), build_steering_wheel()]
 
 
 def bake(units, bake_size, save_size):
@@ -816,7 +924,78 @@ def preview_renders(units, quick):
         train(c, lvl)
         _render(scene, KM.camera(scene, f'Cam_LOD{lvl}', *hero), out(f'lod{lvl}'), (1000, 625), spp)
         c.hide_render = True
+    roll_frame_renders(scene, by, quick, tote)
     coll.hide_render = False
+
+
+def placeholder_tote():
+    """A plain blue 600 x 400 x 280 box (previews only, when the load-unit kit is not built)."""
+    mat = bpy.data.materials.new('PreviewTote')
+    nb = NB(mat, period={})
+    finalize_material(nb, (0.015, 0.07, 0.24), 0.5, 0.0, nb.bevel_normal(0.01))
+    p = Part('PreviewTote')
+    p.loft([[V((u, v, z)) for u, v in rrect(w, l, 0.02, 2)] for w, l, z in
+            ((0.38, 0.58, 0.0), (0.40, 0.60, 0.02), (0.40, 0.60, 0.28), (0.36, 0.56, 0.28), (0.35, 0.55, 0.03))],
+           'PreviewTote')
+    ob = p.build({'PreviewTote': mat})
+    ob.hide_render = True
+    return ob
+
+
+def roll_frame_renders(scene, by, quick, tote):
+    """Tow tractor + five roll-frame trailers (the reference route train); the third dolly rolled out."""
+    spp = 32 if quick else 128
+    res = (1000, 625) if quick else (1800, 1100)
+    out = lambda n: os.path.join(PREVIEW_DIR, f'tugger_{n}.png')        # noqa: E731
+    T, Rz = Matrix.Translation, lambda a: Matrix.Rotation(a, 4, 'Z')    # noqa: E731
+    R180 = Matrix.Rotation(pi, 4, 'Z')
+    rf = by['RollFrameTrailer']
+    lift = 0.03
+    if tote is None:
+        tote = placeholder_tote()
+        tote_m = Matrix.Identity(4)
+    else:
+        tote_m = R180
+
+    bases = []
+
+    def train(coll, level=0):
+        bases.clear()
+        base = Matrix.Identity(4)
+        KM.place(by['TowTractor'].piece, base, coll, level)
+        prev = (base, by['TowTractor'])
+        for i in range(5):
+            hr = prev[0] @ V(prev[1].auth_sockets['Hitch_Rear'])
+            b = T(hr) @ Rz(0.05 * (i + 1)) @ T(-V(rf.auth_sockets['Hitch_Front']))
+            out_x = 0.95 if i == 2 else 0.0
+            pose = {'Lift': T((0, 0, lift)), 'Dolly': T((out_x, 0, lift))}
+            KM.place(rf.piece, b, coll, level, node_pose=pose)
+            if level == 0:
+                for k in range(6):
+                    if i == 4 and k >= 3:
+                        continue
+                    pos = V(rf.auth_sockets[f'Slot_{k}']) + V((out_x, 0, lift))
+                    c = tote.copy()
+                    coll.objects.link(c)
+                    c.parent = None
+                    c.hide_render = False
+                    c.matrix_world = b @ T(pos) @ Rz(pi / 2) @ tote_m
+            prev = (b, rf)
+            bases.append(b)
+    coll = K.collection('PreviewRollFrame')
+    train(coll)
+    tgt = bases[2] @ V((0.6, 0.0, 0.5))
+    eye = bases[2] @ V((3.2, 1.8, 1.7))
+    KM.scale_figure(coll, (0.0, -0.45, 0.22), 0.0)
+    hero = ((6.0, 2.5, 3.2), (0.0, -6.0, 0.6), 26)
+    _render(scene, KM.camera(scene, 'Cam_RF', *hero), out('rollframe'), res, spp)
+    _render(scene, KM.camera(scene, 'Cam_RF2', tuple(eye), tuple(tgt), 35), out('rollframe_close'), res, spp)
+    coll.hide_render = True
+    for lvl in (1, 2):
+        c = K.collection(f'PreviewRollFrame_LOD{lvl}')
+        train(c, lvl)
+        _render(scene, KM.camera(scene, f'Cam_RF_LOD{lvl}', *hero), out(f'rollframe_lod{lvl}'), (1000, 625), spp)
+        c.hide_render = True
 
 
 def look(units, quick):

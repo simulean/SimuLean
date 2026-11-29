@@ -15,7 +15,7 @@ namespace SimuLean.Unity
     [SimuLeanElement(SimuLeanModules.Assembly, "Line-Side Unpacker", Model = "BufferPosition/BufferPosition.fbx",
         Description = "Empties carriers (wagons, totes) at the line piece by piece as the line takes them; the empty carriers wait to be collected",
         Order = 21, Pack = SimuLeanPacks.Manufacturing, Icon = "Assets/SimuLean.Unity/Art/Models/TuggerTrain/ToteTrolley.fbx")]
-    public class UnityLineSideUnpacker : SElement, IVElement
+    public class UnityLineSideUnpacker : SElement, IVElement, IViewState, IStagePlaces
     {
         [Header("Carriers")]
         [Tooltip("Carriers held at once (e.g. 2 wagons at a line-side point).")]
@@ -83,14 +83,22 @@ namespace SimuLean.Unity
         public override void ClearViews()
         {
             if (unpacker == null) return;
-            foreach (var c in unpacker.Items) Destroy(c);
-            Destroy(unpacker.ReadyPiece);
-            foreach (var e in unpacker.EmptiesPort.Pending) Destroy(e);
+            foreach (var c in unpacker.Items) DestroyView(c);
+            DestroyView(unpacker.ReadyPiece);
+            foreach (var e in unpacker.EmptiesPort.Pending) DestroyView(e);
         }
 
-        private static void Destroy(Item it)
+        private static void DestroyView(Item it)
         {
-            if (it?.vItem is GameObject go && go != null) Object.Destroy(go);
+            if (it?.vItem is GameObject go && go != null) UnityCompat.DestroyObject(go);
+        }
+
+        /// <summary>Where the view draws its carriers: its slots, as places. Read-only.</summary>
+        public void DescribeView(ViewState view)
+        {
+            int n = Mathf.Max(1, capacity);
+            view.Set("slots", n);
+            for (int i = 0; i < n; i++) view.Places.Add((SlotWorld(i), Mathf.Max(0.75f, slotStep.magnitude * 0.6f)));
         }
 
         /// <summary>World position of carrier slot <paramref name="i"/>.</summary>
@@ -110,10 +118,13 @@ namespace SimuLean.Unity
             int i = 0;
             foreach (var c in unpacker.Items)
             {
-                if (c?.vItem is GameObject go && go != null) go.transform.SetPositionAndRotation(SlotWorld(i), transform.rotation);
+                if (c?.vItem is GameObject go && go != null && !VisualStage.Drives(c, this)) go.transform.SetPositionAndRotation(SlotWorld(i), transform.rotation);
                 i++;
             }
         }
+
+        // the visual stage lets one of its items go (or asks where it would draw it): its items laid out now
+        void IStagePlaces.PlaceItems(Item item) => Layout();
 
         void IVElement.ReportState(string msg) { }
         object IVElement.GenerateItem(int type) => null;

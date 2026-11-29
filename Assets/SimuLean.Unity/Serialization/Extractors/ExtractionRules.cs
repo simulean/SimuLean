@@ -136,14 +136,21 @@ namespace SimuLean.Unity
         public static bool UsesWalkGrid(TeamTravel travel, PhysicsEstimate estimate)
             => travel == TeamTravel.Grid || (travel == TeamTravel.UnityPhysics && estimate == PhysicsEstimate.Grid);
 
-        /// <summary>The point a Straight team without a home node starts at (the team's position; the extractor adds it).</summary>
+        /// <summary>True when the team goes between free points of the floor — Straight (in straight lines) or Grid (round
+        /// the obstacles of its walk grid) —, not along tracks: the extractor then gives every element without a location a
+        /// point where a person works at it, and the team without a home node its own position
+        /// (<c>SceneExtractor.AddAutoTravelPoints</c>).</summary>
+        public static bool UsesAutoPoints(TeamTravel travel) => travel == TeamTravel.Straight || travel == TeamTravel.Grid;
+
+        /// <summary>The point a team with automatic points (<see cref="UsesAutoPoints"/>) and no home node starts at (the
+        /// team's position; the extractor adds it).</summary>
         public static string AutoHomeId(string teamId) => "home:" + teamId;
 
         /// <summary>The home node of a team: none for an abstract team, else its node (<paramref name="homeNodeId"/>, null when
-        /// it has none) or, for a Straight team without one, its own position (<see cref="AutoHomeId"/>).</summary>
+        /// it has none) or, for a team with automatic points without one, its own position (<see cref="AutoHomeId"/>).</summary>
         public static string HomeNode(TeamTravel travel, string homeNodeId, string teamId)
             => travel == TeamTravel.Abstract ? null : homeNodeId != null ? homeNodeId
-             : travel == TeamTravel.Straight ? AutoHomeId(teamId) : null;
+             : UsesAutoPoints(travel) ? AutoHomeId(teamId) : null;
 
         /// <summary>A member's name: its own, else <c>Team_k</c> (k = its 1-based place).</summary>
         public static string MemberName(string name, string teamName, int index)

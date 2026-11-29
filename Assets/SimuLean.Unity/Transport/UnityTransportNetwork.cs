@@ -31,6 +31,9 @@ namespace SimuLean.Unity
 
             [Tooltip("Length in meters. < 0 = auto (euclidean distance between the nodes).")]
             public float manualLength = -1f;
+
+            [Tooltip("Traffic: vehicles the track holds at once (either direction). 0 = the network's Segment Capacity.")]
+            [Min(0)] public int capacity;
         }
 
         [Tooltip("Nodes of the network. Empty = auto-collect UnityTransportNode components in children.")]
@@ -44,8 +47,13 @@ namespace SimuLean.Unity
         public bool showNetwork = true;
 
         [Header("Traffic")]
-        [Tooltip("Vehicles a track holds at once, for teams with Traffic (either direction: they cannot pass).")]
+        [Tooltip("Vehicles a track holds at once, for teams with Traffic (either direction: they cannot pass). A track's own " +
+                 "Capacity goes first.")]
         [Min(1)] public int segmentCapacity = 1;
+        [Tooltip("Vehicles that can stand on a node at once, for teams with Traffic. 0 (default) = nodes are not reserved: a " +
+                 "vehicle only reserves tracks. With 1 or more a vehicle holds the node it stands on (idle, parked and working " +
+                 "members too) and reserves the next track and its end node together. A node's own Capacity goes first.")]
+        [Min(0)] public int nodeCapacity;
 
         /// <summary>The traffic control of the current run (built by the model with this network's segment capacity; null
         /// outside a run or without teams under traffic control).</summary>
@@ -164,16 +172,22 @@ namespace SimuLean.Unity
         /// <summary>The network as model data (nodes and tracks) for headless runs.</summary>
         public SimuLean.Serialization.NetworkConfig ToConfig()
         {
-            var cfg = new SimuLean.Serialization.NetworkConfig { SegmentCapacity = segmentCapacity };
+            var cfg = new SimuLean.Serialization.NetworkConfig { SegmentCapacity = segmentCapacity, NodeCapacity = Mathf.Max(0, nodeCapacity) };
             foreach (UnityTransportNode n in EffectiveNodes())
             {
                 Vector3 p = n.transform.position;
-                cfg.Nodes.Add(SimuLean.Serialization.NetworkNodeConfig.Of(n.NodeId, p.x, p.y, p.z));
+                var node = SimuLean.Serialization.NetworkNodeConfig.Of(n.NodeId, p.x, p.y, p.z);
+                node.Capacity = Mathf.Max(0, n.capacity);
+                cfg.Nodes.Add(node);
             }
             foreach (EdgeDefinition e in edges)
                 if (e.nodeA != null && e.nodeB != null)
-                    cfg.Tracks.Add(SimuLean.Serialization.NetworkTrackConfig.Of(
-                        e.nodeA.NodeId, e.nodeB.NodeId, e.manualLength >= 0 ? e.manualLength : -1, e.bidirectional, e.trackType));
+                {
+                    var track = SimuLean.Serialization.NetworkTrackConfig.Of(
+                        e.nodeA.NodeId, e.nodeB.NodeId, e.manualLength >= 0 ? e.manualLength : -1, e.bidirectional, e.trackType);
+                    track.Capacity = Mathf.Max(0, e.capacity);
+                    cfg.Tracks.Add(track);
+                }
             return cfg;
         }
 

@@ -51,7 +51,8 @@ the MCP's synchronous `run_tests` waiting forever.
 - A run that includes `ExternalRunnerTests` (every full run) first builds the external runner of the engine version when
   it is missing (after an engine change, ~40 s): the status is `running` with `"phase": "building runner"`, and
   `simulean_test_status wait=50` keeps waiting through it. A runner that cannot be built is a failure of the run.
-- Poll `Status()` until `"status":"completed"`. The results are also in `Temp/simulean_test_results.json` (the last full
+- Poll `Status()` until `"status":"completed"` — or `"aborted"`: Unity's Test Runner stopped mid-run (the editor
+  entered Play mode or recompiled; the gate does not count it), so check why and start again. The results are also in `Temp/simulean_test_results.json` (the last full
   run also in `…_full.json`, which the gate reads). A `blocked: compiling …` answer means `Start` found edited scripts:
   call it again once the editor is idle.
 - If it says `blocked`: save the scenes you created; never save or discard a user's scene without asking.

@@ -11,8 +11,10 @@ is and which **function families** it may call. The same value has one name ever
 |---|---|---|---|---|---|---|
 | a time (`time`) | process / cycle / transport / setup / hold / delay / split / inter-arrival times: sampler type *Expression* | `item`, `element` (the element whose time it is) | item label | ✓ | ✓ | ✓ |
 | a request priority (`priority`) | Resources ▸ Process / Transport *Priority*, assembly tasks | `item`, `element` (the requesting station) | item label | ✓ | ✓ | ✓ |
+| a job's crew (`crew`) | Resources ▸ Process *Crew* (`processBy.crew`): the members' names, separated by `;` | `item`, `element` (the requesting station) | item label | ✓ | ✓ | ✓ |
 | a routing expression (`routing`) | output strategy *Expression* | `item`, `element` (the router) | item label | ✓ | ✓ | ✓ |
 | a routing score (`score`) | output strategy *BestScore* (`scoreExpression`): one value per next element, the highest wins | `item`, `element` (the router), `out` (the next element scored) | item label | — | ✓ | ✓ |
+| a storage's lane score (`storageScore`) | Storage *Score* policy (`placementScore`), `retrievalScore` (and its pulls with `scorePulls`): one value per candidate lane, the highest wins | `item` (the load), `element` (the storage), `lane` (the lane scored), `top` (the load at its face) | item label | — | ✓ | ✓ |
 | a queue's offer order (`offerSort`) | Queue *Offer by* (`offerSort`): each order key | `item` (the held item), `element` (the queue) | item label | — | ✓ | ✓ |
 | an admission condition (`admission`) | input strategy *Condition* | `item`, `element` (the receiver), `origin` (the sender) | item label | ✓ | ✓ | ✓ |
 | a label record (`label`) | creation, entry and exit labels (`name = expression`) | `item`, `element` | item label | ✓ | ✓ | ✓ |
@@ -59,6 +61,10 @@ reproducible for a model seed.
   - `origin.x` / `destination.x` — the element an item comes from / goes to (same properties and built-ins);
   - `out.x` — in a routing score, the next element being scored (same properties and built-ins; `out.name` gives its
     name to the model functions: `count(out.name, 'family', item.family)`);
+  - `lane.x` — in a storage's lane score, the lane scored: `id`, `node`, `free` (free positions), `count`, `capacity`,
+    `reserved`, `x` / `y` / `z`, `distance` (from the point of the move: the load's I/O node for a put-away, where a
+    retrieval delivers; along the network when both are nodes) and `lane['to:NODE']` (the distance to a named node);
+    `top.x` — the load at the lane's face (its labels and built-ins; missing for an empty lane);
   - `entry.x` — a list entry's field (the bare name in list and request fields);
   - `signal.x` — what a reaction's signal carries: `time`, and a timeout's `kind`, `waited`, `action`.
 
@@ -78,9 +84,9 @@ reproducible for a model seed.
 
 | Family | Functions |
 |---|---|
-| math | `min(a, b, …)` `max(…)` `abs` `floor` `ceil` `round` (half away from zero) `sqrt` `pow(x, y)` `ln(x)` (x > 0) `exp(x)` `clamp(x, lo, hi)` (lo ≤ hi) `if(c, a, b)` `has(x)` (x not missing) `now()` |
+| math | `min(a, b, …)` `max(…)` `abs` `floor` `ceil` `round` (half away from zero) `sqrt` `pow(x, y)` `ln(x)` (x > 0) `exp(x)` `clamp(x, lo, hi)` (lo ≤ hi) `if(c, a, b)` `has(x)` (x not missing) `now()` `worktime(a, b)` (the element's working time from a to b, from its shifts; `b - a` without one) |
 | random | `rand()` (0–1), `uniform(min, max)` (min ≤ max), `exponential(rate)` (rate > 0; mean 1 / rate, the Exponential sampler's parameter), `normal(mean, sd)` (sd ≥ 0), `triangular(min, mode, max)` (min ≤ mode ≤ max, the Triangular sampler's), `lognormal(mu, sigma)` (sigma ≥ 0; mu and sigma of ln x, the LogNormal sampler's: mean e^(mu + sigma²/2)), `pick(w1, v1, w2, v2, …)` (`v1` with weight `w1`…; weights ≥ 0, all 0 = missing) |
-| model | `content('X')`, `free('X')` (items held / room left), `get('X', 'p')` (a property or built-in of element X), `stat('X', 'statistic')`, `team('T', 'value')`, `list('L', 'value')`, `count('X', 'field', value)` |
+| model | `content('X')`, `free('X')` (items held / room left), `get('X', 'p')` (a property or built-in of element X), `stat('X', 'statistic')`, `param('X', 'key')` (a parameter of element X as the run was built), `team('T', 'value')`, `list('L', 'value')`, `count('X', 'field', value)` |
 | tables | `table('t', key, 'col'[, 'keyCol'])`, `cell('t', row, 'col')`, `rows('t'[, 'col', value])`, `sum('t', 'col'[, 'keyCol', key])` |
 
 - **`stat('M1', 'output')`** reads an element's statistic, live, by its result name — `input`, `output`, `content`,
@@ -89,6 +95,14 @@ reproducible for a model seed.
   `interruptions`, `state:PROCESSING` (share of time), `tally:NAME:mean` and the element's own statistics. The same
   reader fills the results (`RunResults`), so a live read and the result agree; it counts from the start of the run
   (or the warm-up, once the statistics are reset). A statistic the element does not have yet (no last entry) is missing.
+  An element's named port is `Owner.Port` (`stat('Line.Seats', 'input')`: a paced line's station input; `Line.Seats.callOff`
+  its call-off port), the name the results and the metric paths give it.
+- **`param('Line', 'takt.constantValue')`** reads a parameter of an element as the run was built — the catalog key a
+  study varies (`simulean_params` lists them under `catalog`): a number, or a text for a choice. A study's scenario is
+  built with its own levels, so a model KPI such as `performance = stat('Line', 'index_count') * param('Line',
+  'takt.constantValue') / now()` stays right when the takt is varied. An unknown element or key fails when the model is
+  built, naming the closest key; a key holding several values (a vector) is refused, and so is a field of a distribution the
+  element does not use (`takt.constantValue` while the takt is Triangular).
 - **`team('Welders', …)`**: `free` (members free now), `busy` (on a task), `waiting` (requests waiting), and the team's
   results `members`, `utilization`, `served`, `tasks`, `request_wait_avg`, `request_wait_std`, `requests_waiting_avg`.
 - **`list('Orders', …)`**: `content` (entries now), `pending` (pulls waiting), `pushed`, `pulled`, `content_avg`,

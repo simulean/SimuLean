@@ -118,7 +118,7 @@ static partial class Program
         c.Elements.Add(m2);
         var gate = Cfg("gate", "Queue");
         gate.Set("inputStrategy.strategyType", "Condition");
-        gate.Set("inputStrategy.condition", "content('m1') < 1");
+        gate.Set("inputStrategy.condition", "content('m1') < 1 && rand() < 0.9");
         c.Elements.Add(gate);
         var sink = Cfg("sink", "Sink");
         c.Elements.Add(sink);
@@ -233,8 +233,10 @@ static partial class Program
         Check(wake != null && wake.Property == "open" && wake.WrittenBy.SequenceEqual(new[] { "reaction 'Open' actions[0]" }), "m2 woken by 'open'");
         Check(report.Find("m2", "element").WokenBy.SequenceEqual(new[] { "property 'open' (reaction 'Open' actions[0])" }), "m2's wokenBy");
         var gate = report.Find("gate", "element");
-        Check(gate.Notes.Count == 1 && gate.Notes[0].Contains("content('m1')") && gate.Notes[0].Contains("retried by reaction 'Open' actions[3]"),
-              "a condition over content: retried: " + string.Join(" | ", gate.Notes));
+        // what m1 holds wakes it (its entries and exits); the random draw does not: retried by the reaction
+        Check(gate.WokenBy.SequenceEqual(new[] { "an item entering or leaving 'm1'" }), "a content read: woken by m1's flow: " + string.Join(" | ", gate.WokenBy));
+        Check(gate.Notes.Count == 1 && gate.Notes[0].Contains("random") && !gate.Notes[0].Contains("content('m1')")
+              && gate.Notes[0].Contains("retried by reaction 'Open' actions[3]"), "a condition over a draw: retried: " + string.Join(" | ", gate.Notes));
 
         // the property never written and no retry: both noted
         var c = LogicModel();
@@ -248,6 +250,17 @@ static partial class Program
         var m2 = c.Elements.First(e => e.Id == "m2");
         m2.Set("inputStrategy.condition", "get('m2', item.family) == 1");
         Check(ModelLogic.Of(c).WakeUps.Any(w => w.Element == "m2" && w.Property == null), "a computed name: any property");
+
+        // a list read: woken by the list's pushes and pulls, no Retry note for it
+        c.Elements.First(e => e.Id == "gate").Set("inputStrategy.condition", "list('orders', 'content') < 3 && rand() < 0.9");
+        var g = ModelLogic.Of(c).Find("gate", "element");
+        Check(g.WokenBy.SequenceEqual(new[] { "a push or pull on list 'orders'" }), "a list read: woken by its pushes and pulls: " + string.Join(" | ", g.WokenBy));
+        Check(g.Notes.Count == 1 && !g.Notes[0].Contains("list("), "a list read: no Retry note for it: " + string.Join(" | ", g.Notes));
+
+        // a statistic that changes with the clock alone (a time-weighted average) is not woken by flow: the note stays
+        c.Elements.First(e => e.Id == "gate").Set("inputStrategy.condition", "stat('m1', 'content_avg') < 3");
+        g = ModelLogic.Of(c).Find("gate", "element");
+        Check(g.WokenBy.Count == 0 && g.Notes.Count == 1 && g.Notes[0].Contains("stat('m1')"), "a time-weighted statistic: still a Retry note: " + string.Join(" | ", g.Notes));
     }
 
     static void TestData()

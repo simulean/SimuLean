@@ -260,6 +260,15 @@ namespace SimuLean
 
         // ── lifecycle ────────────────────────────────────────────────────────
 
+        /// <summary>Warm-up: trucks, loads released, loads consumed and the lead / unloading times restart; the backlog is
+        /// a state (consumed, not yet ordered) and carries on.</summary>
+        public override void ResetStatistics()
+        {
+            base.ResetStatistics();
+            TrucksOrdered = TrucksReceived = TrucksUnloaded = LoadsReleased = ConsumedCount = 0;
+            LeadTimes.Reset(); UnloadTimes.Reset();
+        }
+
         public override void Start()
         {
             base.Start();

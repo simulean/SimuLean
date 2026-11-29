@@ -53,6 +53,16 @@ namespace SimuLean.Serialization
         /// (ids or names: sinks, or e.g. the queues that hold the finished product) have received <see cref="StopAtCount"/>
         /// items between them (0 = off). <see cref="MaxSimulationTime"/> still caps the run.</summary>
         public List<string> StopAt { get; set; } = new List<string>();
+
+        /// <summary>The model's own KPIs: <c>name = expression</c> records over the run's statistics
+        /// (<see cref="SimuLean.Results.ModelKpis"/>; <c>availability = 1 - stat('Line', 'state:BREAKDOWN')</c>,
+        /// <c>oee = availability * performance * quality</c>), reported as <c>model.kpi:name</c>.</summary>
+        public List<string> Kpis { get; set; } = new List<string>();
+        /// <summary>How KPIs show in the runtime interface and videos (<see cref="SimuLean.Results.Live.KpiDisplay"/>):
+        /// <c>name: label="Jobs per hour" unit=/h format=N1 target=55 warn=50 better=higher</c>, where <c>name</c> is a
+        /// KPI of <see cref="Kpis"/> or a metric path (<c>Exit.output</c>, <c>team:Ops.utilization</c>). Presentation only:
+        /// no run reads them. Checked at build.</summary>
+        public List<string> KpiDisplay { get; set; } = new List<string>();
         /// <summary>End condition: the run ends when the element <see cref="StopAt"/> has counted this many items (0 = off).</summary>
         public int StopAtCount { get; set; }
         /// <summary>End condition: the run stops when nothing is left to do — no event can move items and every
@@ -335,13 +345,26 @@ namespace SimuLean.Serialization
         /// <see cref="Collections.ListQuerySpec"/> text written in place (order part used; "" = first come, first served), or
         /// <c>rule:Type</c> — a dispatch rule (<see cref="SimuLean.Rules.IDispatchRule"/>; also as a named order's query).</summary>
         [Setting(Role = R.ChoiceFrom, OptionsFrom = "namedOrders", Logic = L.Dispatch, Form = F.Query, LogicDefault = "first come, first served")] public string RequestOrder = "";
-        /// <summary>Named request orders (<c>namedOrders[i]</c>: name, query) that <see cref="RequestOrder"/> may name.</summary>
+        /// <summary>Named orders (<c>namedOrders[i]</c>: name, query) that <see cref="RequestOrder"/> or
+        /// <see cref="ResourceOrder"/> may name; a named order's query reads the fields of what it orders.</summary>
         [Setting(Logic = L.Dispatch)] public List<NamedOrderSettings> NamedOrders;
-        /// <summary>The parameters of its dispatch rule (a request order <c>rule:Type</c>; <c>rule[i]</c> records, catalog
-        /// <c>team:T.rule.&lt;Field&gt;</c>).</summary>
+        /// <summary>The parameters of its dispatch rule (a request order <c>rule:Type</c>) and of its
+        /// <see cref="AssignmentRule"/> (<c>rule[i]</c> records, catalog <c>team:T.rule.&lt;Field&gt;</c>).</summary>
         [Setting(Role = R.Properties, Logic = L.None)] public List<PropertySettings> Rule;
-        /// <summary>Order of the free resources ("" = FIFO = longest idle first).</summary>
-        [Setting(Role = R.Structural, Logic = L.Dispatch, Form = F.Query, LogicDefault = "longest idle first")] public string ResourceOrder = "";
+        /// <summary>Order of the free members: the name of one of <see cref="NamedOrders"/> (a choice for a study: nearest
+        /// vs longest idle), or a <see cref="Collections.ListQuerySpec"/> text over the members written in place
+        /// (<c>|distance</c>; "" = longest idle first).</summary>
+        [Setting(Role = R.ChoiceFrom, OptionsFrom = "namedOrders", Logic = L.Dispatch, Form = F.Query, LogicDefault = "longest idle first")] public string ResourceOrder = "";
+        /// <summary>Who chooses (<see cref="SimuLean.Resources.AssignmentMode"/>): TaskFirst (the default: each request, in request
+        /// order, its best free member), ResourceFirst (each free member, in member order, its best request — the request field
+        /// <c>distance</c> is measured from it) or Batch (the free members and the waiting single-member requests matched at once,
+        /// least total distance or best total <see cref="AssignmentRule"/> score).</summary>
+        [Setting("Assignment", Logic = L.Dispatch, LogicDefault = "task first")] public SimuLean.Resources.AssignmentMode Assignment = SimuLean.Resources.AssignmentMode.TaskFirst;
+        /// <summary>Batch: the single-member requests are matched at every multiple of this period (0 = at every dispatch).</summary>
+        [Setting("Batch period", Min = 0, Units = "time", Logic = L.Dispatch, LogicWhen = "assignment=Batch")] public double BatchPeriod;
+        /// <summary>Batch: a choice rule scoring each pair of a request and a free member (<see cref="SimuLean.Rules.IAssignmentRule"/>;
+        /// its parameters in <see cref="Rule"/>); empty = the member's distance to the request.</summary>
+        [Setting(Role = R.Rule, RuleKind = "assignment", Logic = L.Dispatch, Form = F.Rule, LogicWhen = "assignment=Batch")] public string AssignmentRule = "";
         /// <summary>How the members move (<see cref="TravelKind"/>); spatial members start at <see cref="HomeNode"/>. Its
         /// design, not a parameter.</summary>
         [Setting(Role = R.Structural, Logic = L.None)] public TravelKind Travel = TravelKind.Abstract;
@@ -355,13 +378,34 @@ namespace SimuLean.Serialization
         /// <summary>Spatial members walk back to <see cref="HomeNode"/> after each task and are free only there (default off:
         /// a free member waits where its last task ended).</summary>
         [Setting("Return home after each task")] public bool ReturnHome;
+        /// <summary>Spatial teams: parking nodes the members share, one member each (<see cref="SimuLean.Resources.ParkingPool"/>):
+        /// members without a home of their own start on them in order, and with <see cref="ReturnHome"/> a member goes after
+        /// each task to the nearest free one instead of its home — spread over the floor, not stacked on one node.</summary>
+        [Setting(Role = R.Structural)] public List<string> ParkingNodes;
+        /// <summary>Spatial teams with <see cref="ParkingNodes"/>: a free member drives to the nearest free parking node and
+        /// stays available on the way — any request takes it there and then (default off; it replaces
+        /// <see cref="ReturnHome"/>'s walk when both are on).</summary>
+        [Setting("Park when idle", Logic = L.Resources)] public bool ParkWhenIdle;
+        /// <summary>The members' batteries and the team's charging policy (absent = no energy: no battery, no charging).</summary>
+        public EnergySettings Energy;
         /// <summary>What a station's job does when an Immediate stop (a breakdown, a shift) of a member interrupts it
         /// (<see cref="SimuLean.Resources.ResourceStopPolicy"/>: HandOver — the default — or WaitForSame). Only jobs
         /// whose use has a preemption mode take part.</summary>
         [Setting(Logic = L.Resources)] public SimuLean.Resources.ResourceStopPolicy JobOnMemberStop = SimuLean.Resources.ResourceStopPolicy.HandOver;
-        /// <summary>Network travel under traffic control (one vehicle per track — <see cref="NetworkConfig.SegmentCapacity"/> —,
-        /// waits at nodes, deadlocks resolved and counted).</summary>
+        /// <summary>The members' speed while they carry something (the travels with <see cref="Speed"/>); 0 = the same
+        /// as <see cref="Speed"/>.</summary>
+        [Setting("Speed when loaded", Min = 0)] public double SpeedLoaded;
+        /// <summary>Network travel under traffic control (one vehicle per track — <see cref="NetworkConfig.SegmentCapacity"/>,
+        /// or the track's own —, per node with <see cref="NetworkConfig.NodeCapacity"/>; waits at nodes, deadlocks
+        /// resolved and counted).</summary>
         [Setting("Traffic control")] public bool Traffic;
+        /// <summary>Traffic control: what the members do about deadlocks (<see cref="SimuLean.Resources.TrafficDeadlocks"/>:
+        /// Resolve — the default: drive on, a deadlock is resolved when it forms — or Avoid: enter a node only when the
+        /// traffic can still be scheduled to rest, else wait; needs reserved nodes).</summary>
+        [Setting("Deadlocks", Logic = L.Resources)] public SimuLean.Resources.TrafficDeadlocks TrafficDeadlocks = SimuLean.Resources.TrafficDeadlocks.Resolve;
+        /// <summary>Traffic control: the time a member takes to turn 90° on the spot at a node where its heading changes (in
+        /// proportion for other angles); 0 = turning takes no time.</summary>
+        [Setting("Turn time per 90°", Min = 0)] public double TurnTime;
         /// <summary>Matrix travel: id of a <see cref="SimulationConfig.TravelMatrices"/> entry.</summary>
         [Setting(Role = R.Structural)] public string Matrix;
         /// <summary>Grid travel: id of a <see cref="SimulationConfig.WalkGrids"/> entry.</summary>
@@ -418,6 +462,43 @@ namespace SimuLean.Serialization
         [Setting(Role = R.Structural)] public double LoadTime;
         /// <summary>See <see cref="LoadTime"/>.</summary>
         [Setting(Role = R.Structural)] public double UnloadTime;
+        /// <summary>Spatial teams: the node it starts at and goes back to (<see cref="ResourceTeamConfig.ReturnHome"/>);
+        /// empty = the team's next free parking node, else the team's <see cref="ResourceTeamConfig.HomeNode"/>.</summary>
+        [Setting(Role = R.Structural)] public string HomeNode;
+    }
+
+    /// <summary>A team's energy (<c>energy.*</c>): every member has a battery of <see cref="Capacity"/>, used by distance
+    /// (empty / loaded) and by time (idle / busy), charged at <see cref="Chargers"/> (<see cref="SimuLean.Resources.Battery"/>,
+    /// <see cref="SimuLean.Resources.EnergyPolicy"/>). The thresholds are fractions of the capacity (0–1); the uses per hour
+    /// and the charge rate are per hour of model time, converted with the calendar's seconds per time unit.</summary>
+    [Serializable]
+    public sealed class EnergySettings : SettingsGroup
+    {
+        /// <summary>A battery's capacity, in any energy unit (kWh, % …) the uses and the charge rate share.</summary>
+        [Setting("Battery capacity", Min = 0)] public double Capacity = 100;
+        /// <summary>The charge at the start of a run (a fraction of the capacity).</summary>
+        [Setting("Initial charge", Min = 0, Max = 1)] public double Initial = 1;
+        /// <summary>Energy per distance unit driven empty / with a load.</summary>
+        [Setting("Use per distance, empty", Min = 0)] public double UsePerDistanceEmpty;
+        /// <summary>See <see cref="UsePerDistanceEmpty"/>.</summary>
+        [Setting("Use per distance, loaded", Min = 0)] public double UsePerDistanceLoaded;
+        /// <summary>Energy per hour while not busy (idle, waiting, stopped) / while busy (working for a task).</summary>
+        [Setting("Use per hour, idle", Min = 0)] public double UsePerHourIdle;
+        /// <summary>See <see cref="UsePerHourIdle"/>.</summary>
+        [Setting("Use per hour, busy", Min = 0)] public double UsePerHourBusy;
+        /// <summary>Energy gained per hour at a charger.</summary>
+        [Setting("Charge per hour", Min = 0)] public double ChargeRate = 100;
+        /// <summary>A member under it at the end of a task drives to a charger and charges to <see cref="ChargeTo"/>, not
+        /// available meanwhile.</summary>
+        [Setting("Charge below", Min = 0, Max = 1, Logic = L.Resources)] public double ChargeBelow = 0.2;
+        /// <summary>Where a charge ends.</summary>
+        [Setting("Charge to", Min = 0, Max = 1, Logic = L.Resources)] public double ChargeTo = 0.9;
+        /// <summary>A free member under it drives to a free charger and charges while staying available (0 = never).</summary>
+        [Setting("Opportunity charge below", Min = 0, Max = 1, Logic = L.Resources)] public double OpportunityBelow;
+        /// <summary>An opportunity charge gives way to any request once the charge reaches it (0 = from its start).</summary>
+        [Setting("Opportunity charge yields above", Min = 0, Max = 1, Logic = L.Resources)] public double ReleaseAbove;
+        /// <summary>The charger nodes, one member each (absent: a member charges where it stands, with no limit).</summary>
+        [Setting(Role = R.Structural)] public List<string> Chargers;
     }
 
     /// <summary>The observed travel times of one pair of places of a calibrated team (<c>calibrationPairs[i]</c>; it was a
@@ -498,8 +579,14 @@ namespace SimuLean.Serialization
         public List<NetworkNodeConfig> Nodes { get; set; } = new List<NetworkNodeConfig>();
         /// <summary>The tracks between its nodes.</summary>
         public List<NetworkTrackConfig> Tracks { get; set; } = new List<NetworkTrackConfig>();
-        /// <summary>Traffic: vehicles a track holds at once (teams with <c>Traffic</c>).</summary>
+        /// <summary>Traffic: vehicles a track holds at once (teams with <c>Traffic</c>); a track's own
+        /// <see cref="NetworkTrackConfig.Capacity"/> goes first.</summary>
         public int SegmentCapacity { get; set; } = 1;
+        /// <summary>Traffic: vehicles that can stand on a node at once; 0 (the default) = nodes are not reserved — a
+        /// vehicle only reserves tracks. With 1 or more a vehicle holds the node it stands on (idle, parked and working
+        /// members too) and reserves the next track and its end node together. A node's own
+        /// <see cref="NetworkNodeConfig.Capacity"/> goes first.</summary>
+        public int NodeCapacity { get; set; }
     }
 
     /// <summary>A node of the transport network: its id and coordinates.</summary>
@@ -510,6 +597,8 @@ namespace SimuLean.Serialization
         public string Id;
         /// <summary>Its coordinates.</summary>
         public double X, Y, Z;
+        /// <summary>Traffic: vehicles that can stand on it at once (0 = the network's <see cref="NetworkConfig.NodeCapacity"/>).</summary>
+        public int Capacity;
 
         /// <summary>A node.</summary>
         public static NetworkNodeConfig Of(string id, double x, double y, double z) => new NetworkNodeConfig { Id = id, X = x, Y = y, Z = z };
@@ -527,6 +616,8 @@ namespace SimuLean.Serialization
         public bool Bidirectional = true;
         /// <summary>What it is.</summary>
         public SimuLean.Transport.TrackType Type = SimuLean.Transport.TrackType.TravelPath;
+        /// <summary>Traffic: vehicles it holds at once (0 = the network's <see cref="NetworkConfig.SegmentCapacity"/>).</summary>
+        public int Capacity;
 
         /// <summary>A track.</summary>
         public static NetworkTrackConfig Of(string from, string to, double length, bool bidirectional, SimuLean.Transport.TrackType type)
@@ -584,7 +675,11 @@ namespace SimuLean.Serialization
         /// number as a number, anything else as an expression) and returns its number (1 = first).</summary>
         public int AddAction(string kind, string target = null, string name = null, object value = null, string state = null,
                              string mode = null, double duration = 0, string team = null, int count = 0,
-                             string group = null, string condition = null, string color = null, double scale = 0)
+                             string group = null, string condition = null, string color = null, double scale = 0,
+                             string model = null, bool keepScale = false, string modelMode = null,
+                             string durationMode = null, string place = null, string via = null, string part = null,
+                             string motion = null, double? amount = null, string axis = null, string ease = null,
+                             bool returnAfter = false, bool withPrevious = false, string effect = null)
         {
             if (Settings == null) Settings = new ReactionSettings();
             if (Settings.Actions == null) Settings.Actions = new List<ReactionActionSettings>();
@@ -602,8 +697,22 @@ namespace SimuLean.Serialization
                 OnlyIf = string.IsNullOrWhiteSpace(condition) ? null : condition.Trim(),
                 Color = string.IsNullOrWhiteSpace(color) ? null : color.Trim(),
                 Scale = scale != 0 ? scale : (double?)null,
+                Model = string.IsNullOrWhiteSpace(model) ? null : model.Trim(),
+                KeepScale = keepScale ? true : (bool?)null,
+                Place = string.IsNullOrWhiteSpace(place) ? null : place.Trim(),
+                Via = string.IsNullOrWhiteSpace(via) ? null : via.Trim(),
+                Part = string.IsNullOrWhiteSpace(part) ? null : part.Trim(),
+                Effect = string.IsNullOrWhiteSpace(effect) ? null : effect.Trim(),
+                Amount = amount,
+                ReturnAfter = returnAfter ? true : (bool?)null,
+                WithPrevious = withPrevious ? true : (bool?)null,
             };
             if (mode != null) a.Mode = (StopMode)SettingsPaths.Convert(mode, typeof(StopMode), Owner, at + ".mode");
+            if (modelMode != null) a.ModelMode = (ItemModelMode)SettingsPaths.Convert(modelMode, typeof(ItemModelMode), Owner, at + ".modelMode");
+            if (durationMode != null) a.DurationMode = (SimuLean.Signals.VisualDuration)SettingsPaths.Convert(durationMode, typeof(SimuLean.Signals.VisualDuration), Owner, at + ".durationMode");
+            if (motion != null) a.Motion = (SimuLean.Signals.VisualMotion)SettingsPaths.Convert(motion, typeof(SimuLean.Signals.VisualMotion), Owner, at + ".motion");
+            if (axis != null) a.Axis = (SimuLean.Signals.VisualAxis)SettingsPaths.Convert(axis, typeof(SimuLean.Signals.VisualAxis), Owner, at + ".axis");
+            if (ease != null) a.Ease = (SimuLean.Signals.VisualEase)SettingsPaths.Convert(ease, typeof(SimuLean.Signals.VisualEase), Owner, at + ".ease");
             Settings.Actions.Add(a);
             return k + 1;
         }
@@ -659,7 +768,8 @@ namespace SimuLean.Serialization
         [Setting(Role = R.Structural)] public string State;
         /// <summary>See <see cref="State"/>.</summary>
         [Setting(Role = R.Structural, Logic = L.Reaction)] public StopMode Mode = StopMode.Immediate;
-        /// <summary>See <see cref="State"/>.</summary>
+        /// <summary>See <see cref="State"/>. A visual action: its duration, read by <see cref="DurationMode"/> — never a study
+        /// factor (the catalog leaves out a visual action's duration: it changes only what is drawn).</summary>
         [Setting("Action: stop duration", Units = "time", Min = 0)] public double? Duration;
         /// <summary>Stop / resume members of a team: the team and how many (0 = all).</summary>
         [Setting(Role = R.Structural)] public string Team;
@@ -677,6 +787,70 @@ namespace SimuLean.Serialization
         [Setting("Action: item scale", Role = R.Structural, Min = 0,
                  Description = "Set Item Look: the scale of the item's visual, a factor of its own size (absent = unchanged). View only: the item's size labels do not change.")]
         public double? Scale;
+        // Set Item Look's variant is the action's Value: a text expression ('Primer', item.colour) naming the material its
+        // view shows (a name the view does not know = the model's own material).
+        /// <summary>Set Item Model: the 3D model the item's visual becomes, a library model / prefab by name (as
+        /// <c>simulean_place_model</c> names it). View-only, so not a parameter.</summary>
+        [Setting("Action: item model", Role = R.Structural,
+                 Description = "Set Item Model: the 3D model the item's visual becomes, a library model by name (as simulean_place_model names it). View only.")]
+        public string Model;
+        /// <summary>Set Item Model: Replace swaps the item's model, AddInside shows the model inside the item (its scale is
+        /// <see cref="Scale"/>; absent = fitted to the item's inside).</summary>
+        [Setting(Role = R.Structural, Logic = L.Reaction,
+                 Description = "Set Item Model: Replace swaps the item's 3D model; AddInside shows the model inside the item (scale = a factor; absent = fitted to its inside). View only.")]
+        public ItemModelMode ModelMode = ItemModelMode.Replace;
+        /// <summary>Set Item Model (Replace): the new visual keeps the former one's scale (absent / false = the model's own).</summary>
+        [Setting("Action: keep the item's scale", Role = R.Structural,
+                 Description = "Set Item Model, Replace: the new model keeps the scale of the item's former visual (false = the model's own). View only.")]
+        public bool? KeepScale;
+
+        // The visual actions (Move / Turn Item, Animate Part, Attach / Detach Item, Show / Hide Part, Effect) are view only,
+        // so every field of theirs is structural: a design of the picture, never a study factor.
+
+        /// <summary>A visual action: how <see cref="Duration"/> is read (Seconds, a Fraction of the stay known at the signal,
+        /// a Speed, or the Rest).</summary>
+        [Setting(Role = R.Structural, Logic = L.Reaction,
+                 Description = "A visual action: how 'duration' is read: Seconds (model time), Fraction (0..1] of the stay known at the signal (signal.stay), Speed (m/s or degrees/s), Rest (until the next action's signal or the exit; no number). View only.")]
+        public SimuLean.Signals.VisualDuration DurationMode = SimuLean.Signals.VisualDuration.Seconds;
+        /// <summary>Move Item / Turn Item / Animate Part: the place, a socket or node of the element's model, <c>Exit</c>,
+        /// <c>MySlot</c>, <c>Next.Take</c>, or an expression (<c>item.bay</c>); Animate Part also <c>Rest</c>.</summary>
+        [Setting("Action: place", Role = R.Structural,
+                 Description = "Move Item / Turn Item / Animate Part: the place, a socket or node of the element's model (WorkSocket, Exit, MySlot = the item's slot, Next.Take) or an expression (item.bay, item.lane == 1 ? 'Slot_1' : 'Slot_2'); Animate Part also Rest (its rest pose). View only.")]
+        public string Place;
+        /// <summary>Move Item: the waypoints in order (<c>Path_*</c>, or names separated by <c>|</c>); absent = straight.</summary>
+        [Setting("Action: via", Role = R.Structural,
+                 Description = "Move Item: the waypoints in order, a node pattern (Path_*: by their number) or names separated by '|'; absent = straight. View only.")]
+        public string Via;
+        /// <summary>Animate / Attach / Detach / Show / Hide / Effect: the named node of the element's own model.</summary>
+        [Setting("Action: part", Role = R.Structural,
+                 Description = "Animate Part / Attach Item / Detach Item / Show Part / Hide Part / Effect: a named node of the element's own model (Table, Lift, Robot_1). View only.")]
+        public string Part;
+        /// <summary>Turn Item / Animate Part: how (Auto: from the fields given); Move Item: straight (Auto) or Square.</summary>
+        [Setting(Role = R.Structural, Logic = L.Reaction,
+                 Description = "Turn Item / Animate Part: Rotate (by amount, degrees), Translate (by amount, metres; with a place and no amount, along the axis until the item the part carries, else its origin, is level with the place), ToPlace, Flow (Turn Item: to the flow); Move Item: Square (across the element's flow onto the place's line, then along it; no via); Auto = from the fields given (Move Item: straight, or along its via). View only.")]
+        public SimuLean.Signals.VisualMotion Motion = SimuLean.Signals.VisualMotion.Auto;
+        /// <summary>Turn Item / Animate Part: degrees (rotate) or metres (translate).</summary>
+        [Setting("Action: amount", Role = R.Structural,
+                 Description = "Turn Item / Animate Part: degrees for a rotation (+/-), metres for a translation. View only.")]
+        public double? Amount;
+        /// <summary>Animate Part / Turn Item: the local axis (Y up, X the flow).</summary>
+        [Setting(Role = R.Structural, Logic = L.Reaction, Description = "Turn Item / Animate Part: the local axis, Y (up, the default), X (the flow), Z. View only.")]
+        public SimuLean.Signals.VisualAxis Axis = SimuLean.Signals.VisualAxis.Y;
+        /// <summary>The tween's easing.</summary>
+        [Setting(Role = R.Structural, Logic = L.Reaction, Description = "A visual action's easing: InOut (the default), Linear, In, Out. View only.")]
+        public SimuLean.Signals.VisualEase Ease = SimuLean.Signals.VisualEase.InOut;
+        /// <summary>Animate Part: back to the rest pose after (same duration).</summary>
+        [Setting("Action: return after", Role = R.Structural,
+                 Description = "Animate Part: the part goes back to its rest pose after the motion (same duration). View only.")]
+        public bool? ReturnAfter;
+        /// <summary>A visual action: runs alongside the action before it (else after it).</summary>
+        [Setting("Action: with previous", Role = R.Structural,
+                 Description = "A visual action: runs alongside the action before it instead of after it. View only.")]
+        public bool? WithPrevious;
+        /// <summary>Effect: the cue's name.</summary>
+        [Setting("Action: effect", Role = R.Structural,
+                 Description = "Effect: the cue's name, a particle system or light under the part (Sparks, Spray). View only.")]
+        public string Effect;
     }
 
     /// <summary>

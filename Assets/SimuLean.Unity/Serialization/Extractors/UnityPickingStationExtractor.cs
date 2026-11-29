@@ -1,4 +1,4 @@
-﻿using SimuLean.Data;
+using SimuLean.Data;
 using SimuLean.Unity;
 using SimuLean;
 using System.Collections.Generic;
@@ -19,6 +19,33 @@ namespace SimuLean.Serialization
 
             config.Set("stockCapacity", ps.stockCapacity);
             config.Set("returnLeftovers", ps.returnLeftovers);
+
+            // goods-to-person: source containers, their stock and face labels, the turn and the line times
+            config.Set("sourceContainers", ps.sourceContainers);
+            if (ps.sourceContainers)
+            {
+                config.Set("stockLabelPrefix", ps.stockLabelPrefix ?? "");
+                config.Set("faceLabel", ps.faceLabel ?? "");
+                config.Set("faceLabelPrefix", ps.faceLabelPrefix ?? "");
+                config.Set("faces", Mathf.Max(1, ps.faces));
+                config.Set("faceTurnTime", (double)Mathf.Max(0f, ps.faceTurnTime));
+                config.Set("faceTurnBaseTime", (double)Mathf.Max(0f, ps.faceTurnBaseTime));
+                if (ps.lineTime != null) ExtractorHelpers.ExtractRandomProcessConfig(ps.lineTime, config, "lineTime");
+                if (!ps.transportOrders) config.Set("transportOrders", false);
+                if (ps.openOrders != 1)
+                {
+                    config.Set("openOrders", Mathf.Max(1, ps.openOrders));
+                    config.Set("openOrderRule", ps.openOrderRule.ToString());
+                }
+                if (ps.callAhead > 0)
+                {
+                    config.Set("callAhead", ps.callAhead);
+                    if (ps.callOrdersAhead != 1) config.Set("callOrdersAhead", ps.callOrdersAhead);
+                    if (ps.callFrom != null) config.Set("callFrom", ps.callFrom.ListName);
+                    if (ps.callTo != null) config.Set("callTo", ps.callTo.name);
+                    if (ps.waitingOrders != null) config.Set("waitingOrders", ps.waitingOrders.name);
+                }
+            }
 
             if (ps.delayStrategy != null)
                 ExtractorHelpers.ExtractRandomProcessConfig(ps.delayStrategy, config, "delayStrategy");

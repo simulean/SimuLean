@@ -337,7 +337,7 @@ namespace SimuLean.Unity
         }
 
         /// <summary>The engine fingerprint the runner reports (null when it does not answer).</summary>
-        private static string VersionOf(string exe, out string error)
+        public static string VersionOf(string exe, out string error)
         {
             error = null;
             int code = Execute(exe, "version", 30000, out string output);

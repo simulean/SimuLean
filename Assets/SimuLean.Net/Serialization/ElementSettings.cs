@@ -46,7 +46,7 @@ namespace SimuLean.Serialization
         /// <summary>An expression: a number parameter while it is a constant.</summary>
         Expression,
         /// <summary>The type name of a choice rule of the setting's site (<see cref="SettingAttribute.Logic"/>: Routing,
-        /// Order = release, Dispatch): a choice among the rules of that site.</summary>
+        /// Order = release, Dispatch; or <see cref="SettingAttribute.RuleKind"/>): a choice among the rules of that site.</summary>
         Rule,
     }
 
@@ -80,6 +80,9 @@ namespace SimuLean.Serialization
         public double Min { get; set; } = double.NaN;
         /// <summary>The largest value (NaN = none).</summary>
         public double Max { get; set; } = double.NaN;
+        /// <summary>A <see cref="SettingRole.Rule"/> setting whose rule site is not the one <see cref="Logic"/> implies: the site's
+        /// settings key (<c>assignment</c>; <see cref="SimuLean.Rules.RuleSiteBase.SettingsKey"/>). Null = by <see cref="Logic"/>.</summary>
+        public string RuleKind { get; set; }
         /// <summary>The decision site it belongs to, for the logic viewer (<see cref="SimuLean.Logic.ModelLogic"/>):
         /// <see cref="LogicSite.None"/> = not a decision; <see cref="LogicSite.Unset"/> = not declared (a test fails on a
         /// setting that looks like a decision and declares none).</summary>

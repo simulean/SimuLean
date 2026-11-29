@@ -28,6 +28,9 @@ namespace SimuLean.Resources
         /// (or a dynamic train for its next request). The member keeps its task, so it is not available, but it is
         /// <b>not busy</b>: the wait does not count as utilisation.</summary>
         public static readonly ElementState WAITING_DEPARTURE = ElementState.Of("WAITING_DEPARTURE");
+        /// <summary>Charging its battery at a charger (<see cref="Battery"/>). <b>Not busy</b>: charging is not work for a
+        /// task, so it is not utilisation; its share is the member's <c>state:CHARGING</c>.</summary>
+        public static readonly ElementState CHARGING = ElementState.Of("CHARGING");
 
         /// <summary>States in which the resource is working for a task (they count as utilisation).
         /// <see cref="WAITING_DEPARTURE"/> is assigned but not busy.</summary>
@@ -73,8 +76,9 @@ namespace SimuLean.Resources
         /// <summary>The task it is doing (null when free).</summary>
         public TaskSequence CurrentTask { get; protected set; }
 
-        /// <summary>Free for a new task: no task, not stopped and not finishing before a stop.</summary>
-        public bool IsAvailable => CurrentTask == null && !IsDown && !IsInputBlocked;
+        /// <summary>Free for a new task: no task — or only its own work between tasks that gives way to any request (an
+        /// opportunity charge, a drive to parking) —, not stopped and not finishing before a stop.</summary>
+        public bool IsAvailable => (CurrentTask == null || CurrentTask.YieldsNow) && !IsDown && !IsInputBlocked;
 
         /// <summary>Tasks completed (since start or warm-up).</summary>
         public int TasksDone { get; protected set; }

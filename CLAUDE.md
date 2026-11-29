@@ -84,6 +84,10 @@ no third-party numerics); everything else compiles into Unity's `Assembly-CSharp
   kind (`Choice`, `Sampler`, `NumberList`, `Numbers`, `Properties`, `Expression`, `Structural`; team / downtime settings
   by the `[Setting]` of `ResourceTeamConfig` / `DowntimeSettings`). The gate fails on an undecided key
   (`ParameterCatalogTests`, `optimizationtests`) — decide it, never list parameters by hand (architecture §3.19).
+- **A new element, parameter or statistic is done when the conformance suite passes** (`conformancetests`: kind,
+  factor, tooltip, vocabulary, metric / KPI paths, full answer, export, runner) — never by adding it to
+  `known-exceptions.txt` — plus what the gate cannot check (a reference model, the model card, a recipe, a preset, an
+  example). Studies are counted before they are enumerated (`StudyLimits`): keep every new path that way.
 - **Random numbers: one stream per element, keyed by name.** Every sampler gets its stream from the
   model: `clock.Context.AssignRandomStream(sampler, elementName, purpose)` / `CreateRandomStream(owner, purpose)` (engine),
   `ElementBuildHelpers.BuildRandomProcess` / `SamplerOf` / `SamplerSpec.Decode(spec, clock, owner, purpose)` (handlers).
@@ -98,7 +102,7 @@ no third-party numerics); everything else compiles into Unity's `Assembly-CSharp
   (`CanAccept`) — don't bypass them.
 - **`AdvanceClock(t)` leaves the clock at `t`** (not at the last event), so end-of-run statistics include the final interval.
 - **Scene set-up vs. optional components.** Only the editor-only `SimuLeanSceneSetup` adds components (the `UnitySimClock`
-  with `SimRuntimeHud`, `ElementInspectorPanel`, `SimVisualDetail`; a `SimCameraController`; a 100 × 100 m `SceneFloor`
+  with `SimHud`, `ElementInspector`, `SimVisualDetail`; a `SimCameraController`; a 100 × 100 m `SceneFloor`
   when there is no ground) — in new scenes, on first load, when the clock is created, and from *Tools ▸ SimuLean ▸ Set Up
   Scene* (switch *Auto Set-Up New Scenes*, `ProjectSettings/SimuLeanSettings.json`). Never add anything at run time
   (`RuntimeInitializeOnLoadMethod`); keep the other optional pieces (`FloorPlanUnderlay`, building kit, 3D models, paced /

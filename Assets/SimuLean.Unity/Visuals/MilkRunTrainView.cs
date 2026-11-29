@@ -20,7 +20,7 @@ namespace SimuLean.Unity
     /// </list>
     /// Runs in <c>LateUpdate</c>, after the member views (which ride carried items on their load socket in <c>Update</c>).
     /// </summary>
-    public class MilkRunTrainView : MonoBehaviour
+    public class MilkRunTrainView : MonoBehaviour, IViewState
     {
         private MilkRun milkRun;
         private UnityMilkRun owner;
@@ -52,7 +52,7 @@ namespace SimuLean.Unity
         /// <summary>Removes the tractors this view created (the next run binds again).</summary>
         public void Clear()
         {
-            foreach (var t in trains.Values) if (t.own && t.tractor != null) Destroy(t.tractor.gameObject);
+            foreach (var t in trains.Values) if (t.own && t.tractor != null) UnityCompat.DestroyObject(t.tractor.gameObject);
             trains.Clear();
             hitches.Clear();
             slotsOf.Clear();
@@ -73,6 +73,23 @@ namespace SimuLean.Unity
                 if (owner.carrierView == MilkRunCarrierView.OnBoard) { PlaceOnBoard(tv, mt, ex, now); continue; }
                 Record(tv);
                 PlaceTrailers(tv, ex);
+            }
+        }
+
+        /// <summary>The trailers each tractor pulls now (carriers shown as <see cref="MilkRunCarrierView.Trailers"/>), in
+        /// train order with the gap left between two of them: a load coupled behind another is carried, however far it is
+        /// from the tractor. Read-only.</summary>
+        public void DescribeView(ViewState view)
+        {
+            if (milkRun == null || owner == null || owner.carrierView != MilkRunCarrierView.Trailers) return;
+            foreach (var mt in milkRun.TrainStates)
+            {
+                var ex = mt.Executor;
+                if (ex == null || !trains.TryGetValue(mt, out var tv) || tv.tractor == null) continue;
+                var train = new CoupledLoads { Carrier = tv.tractor.gameObject, Gap = Mathf.Max(0f, owner.trailerGap) };
+                foreach (Item item in ex.Carried)
+                    if (item?.vItem is GameObject go && go != null) train.Loads.Add(go);
+                if (train.Loads.Count > 0) view.Coupled.Add(train);
             }
         }
 
@@ -97,7 +114,7 @@ namespace SimuLean.Unity
                     box.transform.localPosition = new Vector3(0f, 0.4f, 0f);
                     box.transform.localScale = new Vector3(0.9f, 0.8f, 1.4f);
                     var col = box.GetComponent<Collider>();
-                    if (col != null) Destroy(col);
+                    if (col != null) UnityCompat.DestroyObject(col);
                 }
                 go.name = owner.name + " " + ex.Name;
                 go.transform.SetParent(transform, worldPositionStays: true);
@@ -413,15 +430,40 @@ namespace SimuLean.Unity
 
         private void Record(Train tv)
         {
-            Vector3 p = tv.tractor.position;
-            if (tv.trail.Count == 0 || (p - tv.trail[tv.trail.Count - 1]).sqrMagnitude > TrailStep * TrailStep) tv.trail.Add(p);
             // keep only what the longest train needs (plus a margin)
             float keep = tv.rearOffset + 4f + 12f * (owner.defaultTrailerLength + owner.trailerGap) + 10f;
-            float len = 0;
-            for (int i = tv.trail.Count - 1; i > 0; i--)
+            RecordTrail(tv.trail, tv.tractor.position, keep);
+        }
+
+        /// <summary>A move back along the trail beyond this angle (degrees) is the tractor turning about.</summary>
+        public const float TurnAboutAngle = 135f;
+
+        /// <summary>
+        /// Adds the tractor's <paramref name="position"/> to its <paramref name="trail"/> (positions, newest last) when it has
+        /// moved on, keeping the last <paramref name="keep"/> metres. A tractor that drives back the way it came (a stop at
+        /// the end of a line, the next one behind it) turns its train about: the trail starts again straight behind it,
+        /// along the way it now goes — the old trail folded back on itself would draw the trailers inside one another.
+        /// </summary>
+        public static void RecordTrail(List<Vector3> trail, Vector3 position, float keep)
+        {
+            int n = trail.Count;
+            if (n > 0 && (position - trail[n - 1]).sqrMagnitude <= TrailStep * TrailStep) return;
+            if (n >= 2)
             {
-                len += Vector3.Distance(tv.trail[i], tv.trail[i - 1]);
-                if (len > keep) { tv.trail.RemoveRange(0, i - 1); break; }
+                Vector3 move = position - trail[n - 1], came = trail[n - 1] - trail[n - 2];
+                move.y = 0f; came.y = 0f;
+                if (came.sqrMagnitude > 1e-8f && move.sqrMagnitude > 1e-8f && Vector3.Angle(move, came) > TurnAboutAngle)
+                {
+                    trail.Clear();
+                    trail.Add(position - move.normalized * TrailStep);   // beyond it the trail goes on straight back
+                }
+            }
+            trail.Add(position);
+            float len = 0;
+            for (int i = trail.Count - 1; i > 0; i--)
+            {
+                len += Vector3.Distance(trail[i], trail[i - 1]);
+                if (len > keep) { trail.RemoveRange(0, i - 1); break; }
             }
         }
 

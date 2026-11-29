@@ -271,6 +271,21 @@ namespace SimuLean.Results
             return t;
         }
 
+        /// <summary>The traffic of each track of the network: <c>run, scenario, replication, from, to, capacity,
+        /// traversals, waits, wait_total, occupancy_avg</c> (the tracks a vehicle entered or waited for).</summary>
+        public ResultTable SegmentsTable()
+        {
+            var t = new ResultTable("segments", "run", "scenario", "replication", "from", "to", "capacity", ResultMetrics.Traversals,
+                                    ResultMetrics.Waits, ResultMetrics.WaitTotal, ResultMetrics.OccupancyAvg);
+            foreach (var r in Runs)
+            {
+                if (r.Results == null) continue;
+                foreach (var s in r.Results.Segments)
+                    t.Add(r.Id, r.Scenario, r.Replication, s.From, s.To, s.Capacity, s.Traversals, s.Waits, Num(s.WaitTotal), Num(s.OccupancyAvg));
+            }
+            return t;
+        }
+
         /// <summary>The optimisation's candidates: <c>candidate, iteration, fitness, error</c>, a column per parameter and per
         /// metric.</summary>
         public ResultTable CandidatesTable()
@@ -301,7 +316,7 @@ namespace SimuLean.Results
         public List<ResultTable> Tables()
         {
             var list = new List<ResultTable> { MetadataTable() };
-            foreach (var t in new[] { ScenariosTable(), RunsTable(), MetricsTable(), MetricSummaryTable(), ResultsTable(), SummaryTable(), SeriesTable(), TimelineTable(), JobsTable(), CandidatesTable() })
+            foreach (var t in new[] { ScenariosTable(), RunsTable(), MetricsTable(), MetricSummaryTable(), ResultsTable(), SummaryTable(), SeriesTable(), TimelineTable(), JobsTable(), SegmentsTable(), CandidatesTable() })
                 if (t.RowCount > 0) list.Add(t);
             list.AddRange(Extra);
             return list;

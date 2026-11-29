@@ -109,6 +109,10 @@ namespace SimuLean.Serialization
                     MatchLabel = st?.MatchLabel ?? "",
                     CallOffPosition = st?.CallOffPosition ?? -1,
                     PortCapacity = Math.Max(1, st?.PortCapacity ?? 2),
+                    FitsParts = st?.FitsParts ?? true,
+                    WorkLocation = string.IsNullOrWhiteSpace(st?.WorkLocation) ? null : st.WorkLocation.Trim(),
+                    // one stream per station's work: "<line>/work:<station>"
+                    WorkTime = st?.WorkTime == null ? null : Sampler(st.WorkTime, clock, config.Name, "work:" + name),
                 });
                 i++;
             }

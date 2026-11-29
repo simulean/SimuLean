@@ -9,7 +9,7 @@
 #   Unity.exe -batchmode -runTests -projectPath . -testPlatform EditMode -testResults results.xml
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$suites = @('referencemodels', 'bugfixtests', 'stackertests', 'sourcestatstests', 'listtests', 'seedtests', 'resourcetests', 'propertytests', 'expressiontests', 'optimizationtests', 'probabilitytests', 'componenttests', 'fittingtests', 'resultstests', 'navaltests', 'datatests', 'signaltests', 'warehousetests', 'linesupplytests', 'milkruntests', 'sequencingtests', 'setuptests', 'preemptiontests', 'primitivetests', 'choicetests', 'logictests', 'maxwaittests', 'agentinterfacetests', 'runnertests', 'extractiontests', 'docsymboltests', 'architecturelint')
+$suites = @('referencemodels', 'bugfixtests', 'stackertests', 'sourcestatstests', 'listtests', 'seedtests', 'resourcetests', 'propertytests', 'expressiontests', 'optimizationtests', 'probabilitytests', 'componenttests', 'fittingtests', 'resultstests', 'livetests', 'navaltests', 'datatests', 'signaltests', 'warehousetests', 'storagepickingtests', 'linesupplytests', 'milkruntests', 'sequencingtests', 'setuptests', 'preemptiontests', 'traffictests', 'primitivetests', 'allocationtests', 'energytests', 'carriertests', 'choicetests', 'logictests', 'maxwaittests', 'agentinterfacetests', 'runnertests', 'conformancetests', 'extractiontests', 'docsymboltests', 'architecturelint')
 $serial = $args -contains '-Serial'
 $suiteArgs = @($args | Where-Object { $_ -ne '-Serial' })
 $failed = @()

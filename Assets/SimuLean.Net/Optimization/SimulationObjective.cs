@@ -9,7 +9,7 @@ using SimuLean.Serialization;
 namespace SimuLean.Optimization
 {
     /// <summary>Where an observed value comes from.</summary>
-    public enum MetricScope { Element, Team, List, Model, Reaction, Downtime }
+    public enum MetricScope { Element, Team, List, Model, Reaction, Downtime, Traffic }
 
     /// <summary>
     /// An observed value of a run: a statistic of an element, a resource team or a list, by name (see
@@ -41,6 +41,10 @@ namespace SimuLean.Optimization
         public static IReadOnlyList<string> ModelStatistics => ResultMetrics.Model;
         /// <summary>A reaction's statistics: fired, not_met.</summary>
         public static IReadOnlyList<string> ReactionStatistics => ResultMetrics.Reaction;
+        /// <summary>The traffic's statistics (<c>traffic.deadlocks_resolved</c>; no target): waits, wait_total,
+        /// deadlocks_resolved, idle_passes and uncertified_entries (0 on a network that does not reserve its nodes).</summary>
+        public static readonly IReadOnlyList<string> TrafficStatistics = new[]
+            { ResultMetrics.Waits, ResultMetrics.WaitTotal, ResultMetrics.DeadlocksResolved, ResultMetrics.IdlePasses, ResultMetrics.UncertifiedEntries, ResultMetrics.WaitMax };
         /// <summary>A downtime's statistics (<c>downtime:Id.stops</c>): stops, downtime_total (time stopped),
         /// downtime_scheduled (stop time as scheduled); with a repair crew also repairs, repair_waits, repair_wait_avg,
         /// repair_time_avg.</summary>
@@ -49,10 +53,15 @@ namespace SimuLean.Optimization
 
         // Preemption statistics appear only where some use of the team has a preemption mode; elsewhere nothing was
         // ever interrupted, and they read 0 (a study may switch the mode on and off between its scenarios).
-        private static readonly string[] TeamPreemption = { ResultMetrics.Preemptions, ResultMetrics.Interruptions };
+        // Fleet distances likewise: only a team that moves has them; a study may switch its travel between scenarios.
+        // Energy likewise: only a team with an energy group has it (its mean charge reads NaN without one).
+        private static readonly string[] TeamPreemption =
+            { ResultMetrics.Preemptions, ResultMetrics.Interruptions, ResultMetrics.Distance, ResultMetrics.DistanceLoaded, ResultMetrics.DistanceEmpty, ResultMetrics.EmptyTrips,
+              ResultMetrics.ChargeAvg, ResultMetrics.ChargingAvg, ResultMetrics.Charges };
 
         /// <summary>Every statistic a team metric (<c>team:T.statistic</c>) reads: <see cref="ResultMetrics.Team"/> and the
-        /// preemption counts (0 without a preemption mode); <c>state:NAME</c> comes on top.</summary>
+        /// preemption counts (0 without a preemption mode), the fleet distances (0 for a team that does not move) and the
+        /// energy (charges and charging 0, the mean charge NaN without an energy group); <c>state:NAME</c> comes on top.</summary>
         public static IReadOnlyList<string> TeamMetricStatistics => System.Linq.Enumerable.ToList(System.Linq.Enumerable.Concat(ResultMetrics.Team, TeamPreemption));
         private static readonly string[] ElementPreemption = { ResultMetrics.Interruptions, ResultMetrics.InterruptedTime, ResultMetrics.InterruptedTimeAvg,
                                                                // setups: a station without a setup rule set up 0 times
@@ -69,11 +78,14 @@ namespace SimuLean.Optimization
         /// <summary>Reads a metric of a finished run; <paramref name="model"/> is only needed for <c>member:</c> metrics.</summary>
         public static double Read(ModelMetric m, RunResults results, HeadlessModelFactory model = null)
         {
+            m = AtPort(m, results);
             var scope = ScopeOf(m);
             string kind = KindOf(m);
             ResultObject o;
-            try { o = results.FindUnique(scope, scope == ResultScope.Model ? "model" : m.Target); }
+            try { o = results.FindUnique(scope, scope == ResultScope.Model ? "model" : scope == ResultScope.Traffic ? "traffic" : m.Target); }
             catch (ArgumentException e) { throw new ArgumentException($"Metric '{m.Name}': {e.Message}", e); }
+            // a run without traffic control (a scenario switched it off): not reached, as a model time never reached
+            if (o == null && scope == ResultScope.Traffic) return double.NaN;
             if (o == null && scope == ResultScope.Downtime && TargetsOf(m.Target, results).Count > 0) return Aggregate(m, TargetsOf(m.Target, results));
             if (o == null) throw new ArgumentException($"Metric '{m.Name}': no {kind} '{m.Target}'.");
             string statistic = m.Statistic ?? "";
@@ -88,6 +100,12 @@ namespace SimuLean.Optimization
                 return PropertyValue(e, statistic.Substring(ResultMetrics.PropertyPrefix.Length).Trim(), m.Name);
             }
             if (o.TryGet(statistic, out double v)) return v;
+            // a network that does not reserve its nodes drives past no idle vehicle (a study may switch node capacity)
+            if (scope == ResultScope.Traffic && (statistic == ResultMetrics.IdlePasses || statistic == ResultMetrics.UncertifiedEntries || statistic == ResultMetrics.WaitMax)) return 0;
+            // on-shift utilisation of an element never off shift (no shift, or a run that ends before one): its utilisation
+            if (scope == ResultScope.Element && statistic == ResultMetrics.UtilizationOnShift && ElementOf(o, model) is Element ue
+                && !(ue.GetStateRatio(ElementState.OFF_SHIFT) >= 1))
+                return o.TryGet(ResultMetrics.Utilization, out double u) ? u : double.NaN;
             // a tally the element defines that got no value in this run (no item, a label never set): count 0, the
             // others NaN — not an unknown statistic, which failed the whole replication and lost its other metrics
             if (scope == ResultScope.Element && ResultMetrics.IsTally(statistic) && ElementOf(o, model) is Element te
@@ -98,6 +116,8 @@ namespace SimuLean.Optimization
             if (scope == ResultScope.Model && System.Linq.Enumerable.Contains(ResultMetrics.Model, statistic)) return double.NaN;
             // A state never entered or a field never recorded is 0; anything else is not a statistic of the scope.
             if ((ResultMetrics.IsState(statistic) && (scope == ResultScope.Element || scope == ResultScope.Team)) || (ResultMetrics.IsField(statistic) && scope == ResultScope.List)) return 0;
+            // a team without batteries has no mean charge (0 would read as always flat); its charges and charging are 0
+            if (scope == ResultScope.Team && statistic == ResultMetrics.ChargeAvg) return double.NaN;
             if ((scope == ResultScope.Team && Array.IndexOf(TeamPreemption, statistic) >= 0)
                 || (scope == ResultScope.Element && Array.IndexOf(ElementPreemption, statistic) >= 0)) return 0;
             if (scope == ResultScope.Downtime && Array.IndexOf(Repair, statistic) >= 0)
@@ -160,7 +180,8 @@ namespace SimuLean.Optimization
         private static ResultScope ScopeOf(ModelMetric m)
             => m.Scope == MetricScope.Team ? ResultScope.Team : m.Scope == MetricScope.List ? ResultScope.List
              : m.Scope == MetricScope.Model ? ResultScope.Model : m.Scope == MetricScope.Reaction ? ResultScope.Reaction
-             : m.Scope == MetricScope.Downtime ? ResultScope.Downtime : ResultScope.Element;
+             : m.Scope == MetricScope.Downtime ? ResultScope.Downtime : m.Scope == MetricScope.Traffic ? ResultScope.Traffic
+             : ResultScope.Element;
 
         /// <summary>The results scope a metric scope reads.</summary>
         public static ResultScope ResultScopeOf(MetricScope scope) => ScopeOf(new ModelMetric { Scope = scope });
@@ -174,11 +195,14 @@ namespace SimuLean.Optimization
         /// </summary>
         public static string Problem(ModelMetric m, RunResults results, HeadlessModelFactory model = null)
         {
+            m = AtPort(m, results);
             var scope = ScopeOf(m);
             string kind = KindOf(m), statistic = m.Statistic ?? "";
             ResultObject o;
-            try { o = results.FindUnique(scope, scope == ResultScope.Model ? "model" : m.Target); }
+            try { o = results.FindUnique(scope, scope == ResultScope.Model ? "model" : scope == ResultScope.Traffic ? "traffic" : m.Target); }
             catch (ArgumentException e) { return $"Metric '{m.Name}': {e.Message}"; }
+            if (o == null && scope == ResultScope.Traffic)
+                return $"Metric '{m.Name}': the model has no traffic control (a team with traffic on a network).";
             if (o == null)
             {
                 var names = new List<string>();
@@ -215,12 +239,42 @@ namespace SimuLean.Optimization
             try { Read(m, results, model); return null; }
             catch (ArgumentException e)
             {
-                var known = new List<string>(scope == ResultScope.Downtime ? DowntimeStatistics : ResultMetrics.Of(scope));
+                var known = new List<string>(scope == ResultScope.Downtime ? DowntimeStatistics : scope == ResultScope.Traffic ? TrafficStatistics : ResultMetrics.Of(scope));
                 if (scope == ResultScope.Team) known.AddRange(TeamPreemption);
                 if (scope == ResultScope.Element) known.AddRange(ElementPreemption);
                 foreach (var kv in o.Metrics) if (!known.Contains(kv.Key)) known.Add(kv.Key);
-                return e.Message + $" Statistics of a {kind}: {string.Join(", ", known)}." + NameSuggestions.DidYouMean(statistic, known);
+                return e.Message + $" Statistics of a {kind}: {string.Join(", ", known)}." + NameSuggestions.DidYouMean(statistic, known) +
+                       (scope == ResultScope.Element ? PortHint(o, results, statistic) : "");
             }
+        }
+
+        /// <summary>
+        /// A named port's statistic, <c>Owner.Port.statistic</c> (<c>line.seats.input</c>): the path splits at the owner — the
+        /// longest name of the model — so the statistic reads <c>Port.statistic</c>; this aims the metric at the port's object
+        /// instead (<see cref="RunResults.FindPort"/>; the longest port name first: <c>line.seats.callOff.output</c>). Any other
+        /// metric is returned as it is. The value is still the results' (statistics have one reader).
+        /// </summary>
+        internal static ModelMetric AtPort(ModelMetric m, RunResults results)
+        {
+            string s = m?.Statistic;
+            if (m == null || results == null || m.Scope != MetricScope.Element || string.IsNullOrEmpty(s) || s.IndexOf('.') <= 0) return m;
+            for (int dot = s.LastIndexOf('.'); dot > 0; dot = s.LastIndexOf('.', dot - 1))
+            {
+                if (dot == s.Length - 1) continue;
+                var port = results.FindPort(m.Target + "." + s.Substring(0, dot));
+                if (port != null) return new ModelMetric(m.Name, MetricScope.Element, port.Id, s.Substring(dot + 1));
+            }
+            return m;
+        }
+
+        // " 'line' has named ports (line.seats, …): a port's statistic is line.seats.input." when the statistic looks like one
+        private static string PortHint(ResultObject owner, RunResults results, string statistic)
+        {
+            var ports = results.PortNames(owner);
+            if (ports.Count == 0) return "";
+            return $" '{owner.Name}' has named ports ({string.Join(", ", ports.Take(8))}{(ports.Count > 8 ? ", …" : "")}): a port's statistic is " +
+                   $"'{ports[0]}.{ResultMetrics.Input}'." +
+                   (statistic.IndexOf('.') > 0 ? NameSuggestions.DidYouMean(owner.Name + "." + statistic.Substring(0, statistic.LastIndexOf('.')), ports) : "");
         }
 
         // tally:NAME[split]:STAT → NAME, STAT
@@ -295,7 +349,12 @@ namespace SimuLean.Optimization
 
         private static Element ElementOf(ResultObject o, HeadlessModelFactory model)
         {
-            if (model != null) foreach (var kv in model.GetAllElements()) if (kv.Key == o.Id) return kv.Value;
+            if (model == null) return null;
+            foreach (var kv in model.GetAllElements()) if (kv.Key == o.Id) return kv.Value;
+            // a named port's object (id ownerId/port): the owner's port
+            int slash = o.Id?.LastIndexOf('/') ?? -1;
+            if (slash > 0 && model.GetAllElements().TryGetValue(o.Id.Substring(0, slash), out var owner) && owner is IPortedElement ported)
+                return ported.GetPort(o.Id.Substring(slash + 1));
             return null;
         }
 

@@ -20,7 +20,8 @@ namespace SimuLean.Unity
 
         [Tooltip("The element whose content is shown (empty = the SElement on this GameObject or above it; none = a zone label).")]
         public SElement target;
-        [Tooltip("The text. {n} = items in the element now, {name} = its name. A zone label is the text itself.")]
+        [Tooltip("The text. {n} = items in the element now, {name} = its name; with the runtime HUD also {content}, {output}, " +
+                 "{util}, {state} (this element, or {util:Other}), {kpi:name}, {metric:Exit.output}, {wip}. A zone label is the text itself.")]
         [TextArea(1, 3)] public string text = "{n} waiting";
         [Tooltip("Hide the element's items (they still flow; only their drawing is switched off).")]
         public bool hideItems;
@@ -84,7 +85,20 @@ namespace SimuLean.Unity
             mesh = null;
         }
 
-        private void LateUpdate() => Refresh();
+        private int shownVersion = -1, shownContent = -1;
+
+        // the text changes when the HUD publishes a capture, or the element's content changes ({n})
+        private void LateUpdate()
+        {
+            SElement s = source != null ? source : Source;
+            Element el = s != null ? s.GetElement() : null;
+            int n = el != null ? (int)System.Math.Round(el.GetStatsContentCurrent()) : 0;
+            textDirty |= shownVersion != LiveValues.Version || shownContent != n;
+            shownVersion = LiveValues.Version; shownContent = n;
+            Refresh();
+        }
+
+        private bool textDirty = true;
 
         /// <summary>The label's text now (the template with {n} and {name} filled in).</summary>
         public string CurrentText
@@ -95,14 +109,15 @@ namespace SimuLean.Unity
                 Element el = s != null ? s.GetElement() : null;
                 int n = el != null ? (int)System.Math.Round(el.GetStatsContentCurrent()) : 0;
                 string name = s != null ? s.name : "";
-                return (text ?? "").Replace("{n}", n.ToString()).Replace("{name}", name);
+                // the live placeholders ({content}, {util}, {state}, {kpi:…}…) from the HUD's last capture
+                return LiveValues.Fill((text ?? "").Replace("{n}", n.ToString()).Replace("{name}", name), name);
             }
         }
 
         private void Refresh()
         {
             if (mesh == null) return;
-            mesh.text = CurrentText;
+            if (textDirty || !Application.isPlaying) { mesh.text = CurrentText; textDirty = false; }   // the rest every frame
             if (facing == Facing.Camera)
             {
                 var cam = SimRecorder.ViewCamera;   // the take's camera while recording

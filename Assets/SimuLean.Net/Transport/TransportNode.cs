@@ -17,6 +17,10 @@ namespace SimuLean.Transport
         public double Y { get; }
         public double Z { get; }
 
+        /// <summary>Traffic: vehicles that can stand on it at once; 0 = the network's node capacity (which may be none:
+        /// the node is then not reserved).</summary>
+        public int Capacity { get; set; }
+
         public TransportNode(string id, double x, double y, double z)
         {
             if (string.IsNullOrEmpty(id))

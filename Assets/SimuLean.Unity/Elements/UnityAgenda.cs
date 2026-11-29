@@ -81,7 +81,7 @@ namespace SimuLean.Unity
         {
             if (theAgenda == null) return;
             foreach (Item it in new List<Item>(theAgenda.Items))
-                if (it.vItem is GameObject g && g != null) Destroy(g);
+                if (it.vItem is GameObject g && g != null) UnityCompat.DestroyObject(g);
         }
     }
 }

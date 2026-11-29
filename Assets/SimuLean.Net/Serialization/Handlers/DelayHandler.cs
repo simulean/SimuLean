@@ -9,8 +9,11 @@ namespace SimuLean.Serialization
         public override string TypeName => "Delay";
 
         public override Element Build(ElementConfig config, SimClock clock, IVElement vElement)
-            => new Delay(ElementBuildHelpers.BuildRandomProcess(config.SettingsAs<DelaySettings>().DelayStrategy, config.Name, "delayStrategy", clock),
-                         config.Name, clock,
-                         ElementBuildHelpers.BuildInputStrategy(config), vElement);
+        {
+            var s = config.SettingsAs<DelaySettings>();
+            return new Delay(ElementBuildHelpers.BuildRandomProcess(s.DelayStrategy, config.Name, "delayStrategy", clock),
+                             config.Name, clock,
+                             ElementBuildHelpers.BuildInputStrategy(config), vElement, s.Capacity);
+        }
     }
 }

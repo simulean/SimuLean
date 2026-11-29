@@ -227,7 +227,7 @@ namespace SimuLean.Optimization.Editor
                 bool remove = GUILayout.Button("✕", GUILayout.Width(22));
                 EditorGUILayout.EndHorizontal();
                 var s = (MetricScope)scope.enumValueIndex;
-                if (s != MetricScope.Model)   // the model's statistics (makespan, deadlocked…) have no target
+                if (s != MetricScope.Model && s != MetricScope.Traffic)   // the model's and the traffic's statistics have no target
                     EditorGUILayout.PropertyField(m.FindPropertyRelative(s == MetricScope.Element ? "element" : s == MetricScope.Team ? "team"
                                                                        : s == MetricScope.Reaction ? "reaction" : s == MetricScope.Downtime ? "downtime" : "list"), new GUIContent(s.ToString()));
                 var stat = m.FindPropertyRelative("statistic");

@@ -7,18 +7,19 @@ namespace SimuLean.Unity
     /// The run-time tools' keyboard and mouse, read through the Input System package (the project's active input
     /// handling): the one place that talks to it, as <see cref="UnityCompat"/> is for object lookup. The tools keep their
     /// keys as <see cref="KeyCode"/> fields (scenes and presets store them), mapped here to the Input System's keys; a key
-    /// with no counterpart, or no keyboard / mouse, reads as not pressed. Positions are screen pixels with the origin at
+    /// with no counterpart, or no keyboard / pointer, reads as not pressed. Positions are screen pixels with the origin at
     /// the bottom left, and the wheel is in notches, as the old <c>Input</c> class gave them.
     /// </summary>
     public static class SimInput
     {
-        /// <summary>The pointer's position in screen pixels (bottom-left origin); zero without a mouse.</summary>
+        /// <summary>The pointer's position in screen pixels (bottom-left origin): the pointer in use — a mouse, a pen or a
+        /// touch screen, whichever was used last —; zero without one.</summary>
         public static Vector3 MousePosition
         {
             get
             {
-                var mouse = Mouse.current;
-                return mouse == null ? Vector3.zero : (Vector3)mouse.position.ReadValue();
+                var pointer = Pointer.current;
+                return pointer == null ? Vector3.zero : (Vector3)pointer.position.ReadValue();
             }
         }
 
@@ -29,12 +30,19 @@ namespace SimuLean.Unity
             {
                 var mouse = Mouse.current;
                 if (mouse == null) return Vector2.zero;
-                Vector2 raw = mouse.scroll.ReadValue();
-                // the Input System reports the platform's raw delta (120 per detent on Windows, ~1 elsewhere)
-                return Application.platform == RuntimePlatform.WindowsEditor || Application.platform == RuntimePlatform.WindowsPlayer
-                    ? raw / 120f : raw;
+                bool platformRange = InputSystem.settings != null
+                    && InputSystem.settings.scrollDeltaBehavior == InputSettings.ScrollDeltaBehavior.KeepPlatformSpecificInputRange;
+                bool windows = Application.platform == RuntimePlatform.WindowsEditor || Application.platform == RuntimePlatform.WindowsPlayer;
+                return Notches(mouse.scroll.ReadValue(), platformRange, windows);
             }
         }
+
+        /// <summary>
+        /// A wheel reading in notches. The Input System scales the wheel to ±1 per notch on every platform by default; only
+        /// when it is set to keep the platform's own range does Windows report 120 per notch (dividing a scaled reading by
+        /// 120 made each notch zoom a hundred-and-twentieth of a step).
+        /// </summary>
+        public static Vector2 Notches(Vector2 raw, bool platformRange, bool windows) => platformRange && windows ? raw / 120f : raw;
 
         /// <summary>Whether mouse button <paramref name="button"/> (0 left, 1 right, 2 middle) is held.</summary>
         public static bool GetMouseButton(int button) => Button(button)?.isPressed ?? false;
@@ -51,16 +59,21 @@ namespace SimuLean.Unity
         /// <summary>Whether <paramref name="key"/> went down this frame.</summary>
         public static bool GetKeyDown(KeyCode key) => Control(key)?.wasPressedThisFrame ?? false;
 
+        // the button of the pointer in use: a mouse's three buttons; a pen's tip (left) and barrel button (right); a touch
+        // screen's touch (left) — so a laptop's pen or touch screen selects and pans as the mouse does
         private static UnityEngine.InputSystem.Controls.ButtonControl Button(int button)
         {
-            var mouse = Mouse.current;
-            if (mouse == null) return null;
-            switch (button)
+            var pointer = Pointer.current;
+            switch (pointer)
             {
-                case 0: return mouse.leftButton;
-                case 1: return mouse.rightButton;
-                case 2: return mouse.middleButton;
-                default: return null;
+                case Mouse mouse:
+                    return button == 0 ? mouse.leftButton : button == 1 ? mouse.rightButton : button == 2 ? mouse.middleButton : null;
+                case Pen pen:
+                    return button == 0 ? pen.tip : button == 1 ? pen.firstBarrelButton : null;
+                case null:
+                    return null;
+                default:
+                    return button == 0 ? pointer.press : null;
             }
         }
 

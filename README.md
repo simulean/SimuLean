@@ -1,12 +1,23 @@
-# SimuLean
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/simulean-logo-dark.svg">
+    <img src="docs/brand/simulean-logo-light.svg" alt="SimuLean" height="64">
+  </picture>
+</h1>
 
+[![CI](https://github.com/simulean/SimuLean/actions/workflows/standalone-tests.yml/badge.svg)](https://github.com/simulean/SimuLean/actions/workflows/standalone-tests.yml)
+[![Release](https://img.shields.io/github/v/release/simulean/SimuLean)](https://github.com/simulean/SimuLean/releases/latest)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Unity 6.6](https://img.shields.io/badge/Unity-6000.6.4f1-black?logo=unity)](ProjectSettings/ProjectVersion.txt)
+[![.NET 10](https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet)](Tools/Runner/README.md)
+[![arXiv](https://img.shields.io/badge/arXiv-2611.10602-b31b1b.svg)](https://doi.org/10.48550/arXiv.2611.10602)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24460337.svg)](https://doi.org/10.5281/zenodo.24460337)
 
 **A discrete-event simulator built to be modelled by AI agents — and by people.**
 
-| ![Healthcare pack: an emergency department](docs/images/healthcare.gif) | ![Shipbuilding pack: block assembly and erection](docs/images/shipbuilding.gif) |
+| ![Automotive plant showcase](docs/images/automotive-plant.gif) | ![AMR goods-to-person warehouse showcase](docs/images/amr-warehouse.gif) |
 |---|---|
-| *Healthcare pack — an emergency department* | *Shipbuilding pack — block assembly and erection* |
+| *Showcase — an automotive plant* | *Showcase — an AMR goods-to-person warehouse* |
 
 SimuLean is a discrete-event simulation (DES) engine in C# with a 3D modelling environment in Unity. Its models are
 built, checked, run, studied and optimised either in the Unity editor or by an AI agent through **domain commands**
@@ -20,7 +31,7 @@ built, checked, run, studied and optimised either in the Unity editor or by an A
   algorithm and random search over any model parameter, distribution fitting, a results store. Studies and optimisations
   run outside the editor in the runner `simulean` ([Tools/Runner](Tools/Runner/README.md), .NET 10): the same results,
   about 10–25× faster on long runs.
-- **Agent interface**: 39 commands that cover the whole modelling cycle, with errors and warnings in every answer and a
+- **Agent interface**: 40 commands that cover the whole modelling cycle, with errors and warnings in every answer and a
   check before every run — see [AGENTS.md](AGENTS.md).
 
 > **Paper.** The design of SimuLean as a simulator for AI agents and its evaluation are described in
@@ -105,13 +116,23 @@ A bigger buffer delivers more (about 203, 218 and 233 items in 8 h here) at the 
 
 ## Example scenes
 
+Open them from the SimuLean window (*Models* tab), where each has its card: what it represents, its KPIs with their
+expected values, its parameters and assumptions.
+
 | Scene | Shows |
 |---|---|
-| `Assets/Scenes/Validation/MM1.unity` | An M/M/1 queue checked against queueing theory ([validation](docs/guide/validation.md)) |
-| `Assets/Scenes/ListsDemo.unity` | Lists: items advertised and pulled by query |
-| `Assets/Scenes/ReactionsDemo.unity` | Signals and reactions |
-| `Assets/Scenes/ChoiceLogicDemo.unity` | Operating logic: BestScore routing by family, a priority offer order, a flex cell opened by a reaction (admission wake-up), items coloured by family, a choice rule — see it in *Tools ▸ SimuLean ▸ Model Logic* and in its card's *Scripts / Logic* |
-| `Assets/Scenes/LibraryExamples/` | The healthcare pack (an emergency department) and the shipbuilding pack (block assembly and erection), each with a Recorder set up for a take; the warehouse that supplies a line; a kitting bench (`Assembly_Kitting`: a Combiner's components travelling into the tote); a gallery of the library's 3D models in a full line (`Factory_3DModels`, a showcase rather than a study model: conveyors, stations, inspection with its reject pusher, palletizer, AS/RS with its stacker crane, robot cell, dashboard); a workshop of shared resources (`Workshop_Resources`: urgent orders take an operator from the normal line, a mechanic repairs the failed machines, an operator breaks down and hands the work over, a results panel); the press changeover (`Setup_Changeover`: a setup matrix and a buffer grouping by setup); an advanced workshop (`Workshop_Advanced`: grouping by setup before a lathe with a setup matrix and its setter, an inspection that reserves room downstream, a mill that secures its machinist before the part, a hall crane then a driver of another team in order, waits with a max wait — Give Up and rush orders rerouted — a reaction on *Wait Timed Out*, repairs and preemption, a results panel) |
+| **Showcases** | |
+| `Assets/Scenes/Showcases/AMR_Warehouse.unity` | An AMR goods-to-person warehouse (reference model `amr_warehouse`): shelf-lifting robots on a one-way grid with deadlock avoidance, pod storage, picking stations with put walls calling their pods, replenishment, batteries and chargers; with its tour |
+| `Assets/Scenes/Showcases/Automotive_Plant.unity` | An automotive plant (reference model `automotive_plant`): body shop, paint shop with dip tank, colour bank and oven, a body store with its crane, a paced final assembly line with sequenced supply, kit supply by tugger trains; with its tour |
+| **Tutorials**, in reading order | |
+| `Assets/Scenes/Tutorials/01_MM1.unity` | The first model: an M/M/1 queue, checked against queueing theory ([validation](docs/guide/validation.md)) |
+| `Assets/Scenes/Tutorials/02_ChoiceLogic.unity` | Operating logic: routing by family with a BestScore expression, a flex cell opened by a reaction, a priority pack queue with a choice rule, items coloured by family — see it in *Tools ▸ SimuLean ▸ Model Logic* and in its card's *Scripts / Logic* |
+| `Assets/Scenes/Tutorials/03_Reactions.unity` | Signals and reactions at their simplest: a buffer that stops its source when full and resumes it when drained |
+| `Assets/Scenes/Tutorials/04_Lists.unity` | Lists: prioritised items advertised and pulled by query, and a list that feeds an assembly |
+| `Assets/Scenes/Tutorials/05_Workshop.unity` | Shared resources in a workshop: a lathe with a setup matrix and its setter, machinists shared between machines, a crane that waits for a driver of another team, waits with a limit, repairs and preemption, a results panel |
+| **Sector packs** | |
+| `Assets/Scenes/Packs/Hospital_Emergency.unity` | The healthcare pack: an emergency department |
+| `Assets/Scenes/Packs/Shipyard_Library.unity` | The shipbuilding pack: block assembly, turning and erection |
 
 ## Documentation
 
@@ -129,7 +150,7 @@ A bigger buffer delivers more (about 203, 218 and 233 items in 8 h here) at the 
 | `Assets/SimuLean.Net/` | The engine (namespace `SimuLean`; its own assembly, no Unity reference) |
 | `Assets/SimuLean.Unity/` | The Unity integration: element wrappers, views, editor window, MCP commands, 3D models |
 | `Assets/SimuLean.Optimization/`, `Assets/SimuLean.Experimentation/` | The Optimizer and Experimenter components |
-| `Assets/Scenes/` | Example scenes |
+| `Assets/Scenes/` | Example scenes: `Tutorials/`, `Showcases/` and the sector `Packs/` |
 | `StandaloneTests/` | Headless test suites and the reference models with their baselines (.NET) |
 | `Tools/` | The runner `simulean`, model authoring (Blender scripts, floor plans), documentation generators |
 | `docs/` | Architecture, the modelling guide, the agent documentation |

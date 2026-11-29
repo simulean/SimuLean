@@ -12,6 +12,12 @@ namespace SimuLean.Unity
         public float distance = 50f;
         [Range(-89f, 89f)] public float pitch = 50f;
         public float yaw;
+        [Tooltip("The objects the view frames (empty = the whole model): a new angle given to simulean_view frames them again, " +
+                 "so they stay in the picture.")]
+        public List<GameObject> targets = new List<GameObject>();
+        [Tooltip("The view frames the whole model (set by simulean_view): a new angle frames the model again. Off with no " +
+                 "targets, the view's objects are not known and a new angle turns it about its own pivot.")]
+        public bool wholeModel;
 
         public CameraPreset() { }
         public CameraPreset(string name, Vector3 pivot, float distance, float pitch, float yaw)
@@ -38,8 +44,9 @@ namespace SimuLean.Unity
     /// yaw. Orbit, zoom and key moves change a target pose that the camera follows with a light critically damped
     /// spring (<see cref="smoothTime"/>); grab panning moves the displayed pose directly, so it never lags. All timing
     /// uses <c>Time.unscaledDeltaTime</c> (clamped to <see cref="maxFrameTime"/>), independent of <c>Time.timeScale</c>
-    /// and of the simulation frame budget. Input that starts over an IMGUI panel registered with
-    /// <see cref="SimRuntimeHud.RegisterScreenRect"/> (or while an IMGUI control holds the mouse) is ignored.
+    /// and of the simulation frame budget. Input that starts over the runtime interface
+    /// (<see cref="HudScreen.IsPointerOverHud"/>: the HUD's panels, the IMGUI panels still drawn) or while an IMGUI control
+    /// holds the mouse is ignored.
     /// Picking uses colliders when present, otherwise renderer bounds (scene builders often strip colliders).
     /// The public methods <see cref="Orbit"/>, <see cref="ZoomAt"/>, <see cref="BeginPan"/>/<see cref="DragPan"/>,
     /// <see cref="MoveKeys"/> and <see cref="Step"/> drive it from scripts or tests without the Input Manager.
@@ -162,7 +169,7 @@ namespace SimuLean.Unity
             EnsureInit();
             float dt = Mathf.Min(Time.unscaledDeltaTime, maxFrameTime);
             Vector3 mouse = SimInput.MousePosition;
-            bool overHud = SimRuntimeHud.IsPointerOverHud(mouse);
+            bool overHud = HudScreen.IsPointerOverHud(mouse);
             bool guiHasMouse = GUIUtility.hotControl != 0;
             bool fast = SimInput.GetKey(KeyCode.LeftShift) || SimInput.GetKey(KeyCode.RightShift);
             Vector3 mDelta = mouse - lastMouse;
@@ -195,7 +202,8 @@ namespace SimuLean.Unity
             float wheel = SimInput.MouseScrollDelta.y;
             if (!overHud && Mathf.Abs(wheel) > 0.01f) ZoomAt(mouse, wheel, fast);
 
-            // Keys
+            // Keys (not while a field of the interface is being typed in)
+            if (!HudScreen.IsTyping)
             {
                 Vector2 planar = Vector2.zero;
                 if (SimInput.GetKey(KeyCode.W) || SimInput.GetKey(KeyCode.UpArrow)) planar.y += 1;
@@ -370,9 +378,11 @@ namespace SimuLean.Unity
             GoTo(new CameraPreset("Frame", b.center, dist, tgt.pitch, tgt.yaw));
         }
 
+        /// <summary>Selects <paramref name="go"/> (null clears). A click on the selected object again raises
+        /// <see cref="SelectionChanged"/> again: a second click on a stored load opens the load after its storage.</summary>
         public void Select(GameObject go)
         {
-            if (go == Selected) return;
+            if (go == null && Selected == null) return;
             Selected = go;
             SelectionChanged?.Invoke(go);
         }
@@ -385,26 +395,32 @@ namespace SimuLean.Unity
         }
 
         /// <summary>
-        /// Object under a screen point, <b>preferring simulation elements</b>: the nearest collider hit that belongs
-        /// to an element; else the nearest element renderer whose bounds the ray crosses (prefabs need no
-        /// colliders); else the nearest collider hit; else the nearest renderer. A floor or wall with a collider
-        /// therefore never hides the elements in front of or on it. Renderers larger than
-        /// <paramref name="maxPickSize"/> (floors) are skipped in the bounds search.
+        /// Object under a screen point, <b>preferring what a click selects</b> — simulation elements and items
+        /// (<see cref="ElementPicking.IsSelectable"/>): the nearest collider hit that belongs to one; else the nearest of
+        /// their renderers whose bounds the ray crosses (prefabs need no colliders) and of the pick volumes
+        /// (<see cref="IPickVolume"/>: a storage's cells on a network); else the nearest collider hit; else the nearest
+        /// renderer. A floor or wall with a collider therefore never hides the elements in front of or on it. Renderers
+        /// larger than <paramref name="maxPickSize"/> (floors) are skipped in the bounds search.
         /// </summary>
         public static GameObject PickObject(Camera camera, Vector3 screenPos, float maxPickSize = 90f)
         {
             if (camera == null) return null;
-            var ray = camera.ScreenPointToRay(screenPos);
-            RaycastHit[] hits = Physics.RaycastAll(ray, camera.farClipPlane);
+            return PickObject(camera.ScreenPointToRay(screenPos), camera.farClipPlane, maxPickSize);
+        }
+
+        /// <summary><see cref="PickObject(Camera, Vector3, float)"/> along a ray.</summary>
+        public static GameObject PickObject(Ray ray, float maxDistance, float maxPickSize = 90f)
+        {
+            RaycastHit[] hits = Physics.RaycastAll(ray, maxDistance);
             System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
             foreach (var h in hits)
                 if (IsElementObject(h.collider.gameObject)) return h.collider.gameObject;
 
-            GameObject bestElement = null, best = null;
-            float bestElementD = float.MaxValue, bestD = float.MaxValue;
-            foreach (var r in UnityCompat.FindAll<Renderer>())
+            GameObject bestElement = ElementPicking.PickVolume(ray, out float bestElementD), best = null;
+            float bestD = float.MaxValue;
+            foreach (var r in PickCandidates())
             {
-                if (!r.enabled || !r.gameObject.activeInHierarchy || r is TrailRenderer || r is LineRenderer) continue;
+                if (r == null || !r.enabled || !r.gameObject.activeInHierarchy || r is TrailRenderer || r is LineRenderer) continue;
                 var b = r.bounds;
                 if (b.size.x > maxPickSize || b.size.z > maxPickSize) continue;
                 if (!b.IntersectRay(ray, out float d)) continue;
@@ -415,7 +431,35 @@ namespace SimuLean.Unity
             return hits.Length > 0 ? hits[0].collider.gameObject : best;
         }
 
-        private static bool IsElementObject(GameObject go) => SimRuntimeHud.FindElement(go, out _) != null;
+        private static bool IsElementObject(GameObject go) => ElementPicking.IsSelectable(go);
+
+        // The renderers a pick tests by bounds, found once and reused (every click scanned all the scene's renderers):
+        // found again when the hierarchy changes (in the editor, Play included) and at most PickCandidatesSeconds later
+        // (objects created at run time in a player, e.g. items). Renderers destroyed since are skipped.
+        private static Renderer[] pickCandidates;
+        private static float pickCandidatesAt;
+        private const float PickCandidatesSeconds = 0.5f;
+#if UNITY_EDITOR
+        private static bool watchingHierarchy;
+#endif
+
+        private static Renderer[] PickCandidates()
+        {
+#if UNITY_EDITOR
+            if (!watchingHierarchy)
+            {
+                watchingHierarchy = true;
+                UnityEditor.EditorApplication.hierarchyChanged += () => pickCandidates = null;
+            }
+#endif
+            float now = Time.realtimeSinceStartup;
+            if (pickCandidates == null || now - pickCandidatesAt > PickCandidatesSeconds || now < pickCandidatesAt)
+            {
+                pickCandidates = UnityCompat.FindAll<Renderer>();
+                pickCandidatesAt = now;
+            }
+            return pickCandidates;
+        }
 
         // ── Pose helpers ──────────────────────────────────────────────────────────────────────
 

@@ -47,6 +47,11 @@ namespace SimuLean.Unity.Editor.Tests
         /// <summary>A new object under the root with a component <typeparamref name="T"/>.</summary>
         public T Make<T>(string name) where T : Component
         {
+            // a scene has one Simulation Clock: the Test Runner's own scene gets one from the automatic scene set-up, and with
+            // two the commands took either (a capture at= checked the other clock's horizon and entered Play mid-run)
+            if (typeof(T) == typeof(UnitySimClock))
+                foreach (var other in UnityCompat.FindAll<UnitySimClock>())
+                    if (other != null && other.gameObject.scene == Scene) Object.DestroyImmediate(other.gameObject);
             var go = new GameObject(name);
             go.transform.SetParent(Root.transform);
             return go.AddComponent<T>();

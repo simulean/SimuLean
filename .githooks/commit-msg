@@ -1,0 +1,13 @@
+#!/bin/sh
+# SimuLean commit-msg: a class C change (random streams, link layer, clock, statistics, results, baselines) needs the
+# user's approval, recorded as a 'Risk-Approved: <who>' trailer (docs/dev/working-method.md section 3).
+# Enabled with the pre-commit hook:  git config core.hooksPath .githooks
+# Without PowerShell the check is skipped.
+root="$(git rev-parse --show-toplevel)"
+for ps in powershell.exe powershell pwsh; do
+    if command -v "$ps" >/dev/null 2>&1; then
+        exec "$ps" -NoProfile -ExecutionPolicy Bypass -File "$root/Tools/risk-class.ps1" -Staged -MessageFile "$1" < /dev/null
+    fi
+done
+echo "risk-class: no PowerShell found: the class C approval check is skipped." >&2
+exit 0

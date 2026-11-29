@@ -29,6 +29,7 @@ static class Program
         Run("Creation labels are 'name = expression' records: quoted text, numbers, pick, own stream, errors", TestCreateLabels);
         Run("Resource member labels: 'name = expression' evaluated once at build; an unquoted text fails", TestMemberLabels);
         Run("A stopped source: Hold, Pause or Lose its arrivals (time-between-arrivals and schedule)", TestStopPolicies);
+        Run("Items per arrival: a batch created at once, sent in order, held when blocked, lost whole; the key and its check", TestBatchArrivals);
         Run("Rate table: the cumulative rate inverted exactly across periods; rate 0 = none; the last rate holds", TestRateTableInversion);
         Run("Rate table: counts per period match the rates; nothing after a closing 0; seeded; labels; demand factor", TestRateTableRuns);
         Run("Rate table: a clinic whose door closes ends at its makespan with stop-when-empty; build errors", TestRateTableClinic);
@@ -233,6 +234,71 @@ static class Program
         Near(e.GetStatsContentCurrent(), 0, who + " content current");
         Near(e.GetStatsContentMax(),     0, who + " content peak");
         Near(e.GetStatsContentAvgTW(),   0, who + " content average");
+    }
+
+    // a next element that takes items only while open
+    sealed class Gate : Element
+    {
+        public bool Open;
+        public readonly List<double> Times = new List<double>();
+        private readonly SimClock clock;
+        public Gate(SimClock c) : base("Gate", c) { clock = c; }
+        public override bool Receive(Item i) { if (!Open) return false; Times.Add(clock.GetSimulationTime()); return true; }
+        public override bool CheckAvailability(Item i) => Open;
+        public override bool Unblock() => false;
+        public override int GetQueueLength() => Times.Count;
+        public override int GetFreeCapacity() => Open ? -1 : 0;
+    }
+
+    static void TestBatchArrivals()
+    {
+        string T(List<double> t) => string.Join(",", t);
+        // three items every 10: all three at each arrival
+        var clock = new SimClock(1);
+        var source = new InterArrivalSource("Src", clock, new ConstantRandomProcess(10.0)) { ItemsPerArrival = 3 };
+        var sink = new TimedCollector(clock);
+        GeneralLink.CreateLink(source, new List<Element> { sink });
+        source.Start(); sink.Start();
+        clock.AdvanceClock(35);
+        Check(T(sink.Times) == "10,10,10,20,20,20,30,30,30", $"a batch of 3 at each arrival ({T(sink.Times)})");
+        Near(source.GetStatsOutputCount(), 9, "the batch counted item by item");
+        CheckZeroContent(source, "a batch source");
+
+        // the next element closed until 15: the batch waits, leaves at 15, the next arrival is drawn then (25)
+        var c2 = new SimClock(1);
+        var s2 = new InterArrivalSource("Src", c2, new ConstantRandomProcess(10.0)) { ItemsPerArrival = 2 };
+        var gate = new Gate(c2);
+        GeneralLink.CreateLink(s2, new List<Element> { gate });
+        s2.Start(); gate.Start();
+        c2.Schedule(() => { gate.Open = true; s2.Unblock(); }, 15);
+        c2.AdvanceClock(30);
+        Check(T(gate.Times) == "15,15,25,25", $"a blocked batch is held and leaves whole when the way opens ({T(gate.Times)})");
+
+        // a stopped source that loses its arrivals loses the whole batch
+        var c3 = new SimClock(1);
+        var s3 = new InterArrivalSource("Src", c3, new ConstantRandomProcess(10.0)) { ItemsPerArrival = 2, ArrivalsOnStop = SourceStopPolicy.Lose };
+        var sink3 = new TimedCollector(c3);
+        GeneralLink.CreateLink(s3, new List<Element> { sink3 });
+        s3.Start(); sink3.Start();
+        c3.Schedule(() => s3.Stop(new StopRequest(ElementState.STOPPED)), 25);
+        c3.AdvanceClock(45);
+        Check(s3.LostArrivals == 4 && sink3.Times.Count == 4, $"Lose: two arrivals of 2 lost ({s3.LostArrivals}), the two before kept ({sink3.Times.Count})");
+
+        // from a config: the key, a study factor, and a value under 1 refused
+        var cfg = new SimuLean.Serialization.SimulationConfig();
+        var e = new SimuLean.Serialization.ElementConfig { Id = "src", Name = "Src", Type = "Source" };
+        e.Set("mode", "InterArrival");
+        e.Set("interArrivalDistribution.strategyType", "Constant");
+        e.Set("interArrivalDistribution.constantValue", 5.0);
+        e.Set("itemsPerArrival", 4);
+        cfg.Elements.Add(e);
+        var built = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1));
+        built.BuildModel(cfg);
+        Check(((InterArrivalSource)built.Find("Src")).ItemsPerArrival == 4, "itemsPerArrival read from the config");
+        Check(SimuLean.Optimization.ModelParameterCatalog.ForElement(e).Any(p => p.Key == "itemsPerArrival"), "itemsPerArrival is a study factor");
+        Exception error = null;
+        try { e.Set("itemsPerArrival", 0); new SimuLean.Headless.HeadlessModelFactory(new SimClock(1)).BuildModel(cfg); } catch (Exception ex) { error = ex; }
+        Check(error != null && error.ToString().Contains("itemsPerArrival"), "itemsPerArrival 0 fails the build naming it: " + error?.Message);
     }
 
     static void TestInterArrival()

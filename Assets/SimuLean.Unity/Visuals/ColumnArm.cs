@@ -72,6 +72,14 @@ namespace SimuLean.Unity
             behind += Mathf.Abs(size.x) + InfeedGap;
         }
 
+        /// <summary>The room the next waiting case takes on the infeed, without placing it (a case a visual reaction draws
+        /// keeps its place: the cases behind it do not close up until it has gone).</summary>
+        public void ReserveWaiting(GameObject go, Transform station, ref float behind)
+        {
+            Vector3 size = Quaternion.Inverse(station.rotation) * ItemVisuals.SizeOf(go);
+            behind += Mathf.Abs(size.x) + InfeedGap;
+        }
+
         /// <summary>Where a waiting case stands <paramref name="behind"/> metres back from the pick point along the
         /// station's −X (its pivot, its bottom on the rollers).</summary>
         public Vector3 InfeedPoint(GameObject go, Transform station, float behind) =>
@@ -109,6 +117,17 @@ namespace SimuLean.Unity
             turn = Mathf.Clamp01((q - 0.25f) / 0.5f);   // the case turns while it goes round
             if (drive) { Pose(grip); lastTop = grip; }
             return frame.TransformPoint(grip + slew.localPosition) - up * top;
+        }
+
+        /// <summary>True when the gripper can take <paramref name="part"/> standing at <paramref name="at"/> (its pivot,
+        /// world): within the arm's reach and lift travel.</summary>
+        public bool Reaches(GameObject part, Vector3 at)
+        {
+            float top = ItemVisuals.SizeOf(part).y - ItemVisuals.PivotHeight(part);
+            Vector3 g = Local(at + frame.up * top);
+            float r = reachRest.x + Radius(g) - restRadius, l = liftRest.y + g.y - restHeight;
+            const float tol = 1e-3f;
+            return r >= reachMin - tol && r <= reachMax + tol && l >= liftMin - tol && l <= liftMax + tol;
         }
 
         // up from a to the clearance, round the column (angle and radius), then down to b; eased in each leg

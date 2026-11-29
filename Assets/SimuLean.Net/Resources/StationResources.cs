@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SimuLean.Collections;
 
 namespace SimuLean.Resources
 {
@@ -225,6 +226,10 @@ namespace SimuLean.Resources
         /// if it is an <see cref="IInterruptibleStation"/>.</summary>
         public IInterruptibleStation Host { get; set; }
 
+        /// <summary>Where this use's members work (null = the station's work points, else its location): a part of a larger
+        /// element — a paced line's station — that has a place of its own.</summary>
+        public string WorkAt { get; set; }
+
         /// <summary>Its requests are served while the requester is stopped (the crew repairing it); other process
         /// requests of a stopped element wait for its resume.</summary>
         public bool ServeWhileDown { get; set; }
@@ -244,6 +249,52 @@ namespace SimuLean.Resources
         // Stations whose Resumed event retries the dispatcher (once each).
         private readonly HashSet<Element> watched = new HashSet<Element>();
         public IReadOnlyList<ResourceRequirement> Requirements => requirements;
+
+        /// <summary>The members who do each job, by name (<c>processBy.crew</c>: "A;B", an expression over the job's item).
+        /// With names, the job asks for exactly those members of <see cref="Dispatcher"/> instead of <see cref="Requirements"/>;
+        /// empty or null = the requirements. Not with parts (<see cref="UsesParts"/>: several teams or an order), whose
+        /// requirements stay as they are. A name that is no member of the team is warned once and left out.</summary>
+        public Func<Item, string> Crew { get; set; }
+
+        // one requirement per crew text: the same query object for the same crew (the dispatcher keeps one choose query per
+        // requirement query, so a crew repeated by many jobs adds none)
+        private readonly Dictionary<string, ResourceRequirement[]> crews = new Dictionary<string, ResourceRequirement[]>(StringComparer.Ordinal);
+
+        /// <summary>The requirements of the job of <paramref name="item"/>: its crew (<see cref="Crew"/>) when one is given,
+        /// else <see cref="Requirements"/>.</summary>
+        public ResourceRequirement[] JobRequirements(Element station, Item item)
+        {
+            if (Crew == null || item == null || UsesParts) return requirements.ToArray();
+            string text = (Crew(item) ?? "").Trim();
+            if (text.Length == 0) return requirements.ToArray();
+            if (crews.TryGetValue(text, out var cached)) return cached;
+            var names = new List<string>();
+            foreach (string part in text.Split(';'))
+            {
+                string n = part.Trim();
+                if (n.Length > 0 && !names.Contains(n)) names.Add(n);
+            }
+            var known = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var m in Dispatcher.Members) if (names.Contains(m.Name)) known.Add(m.Name);
+            var unknown = names.FindAll(n => !known.Contains(n));
+            ResourceRequirement[] reqs;
+            if (known.Count == 0) reqs = requirements.ToArray();
+            else
+            {
+                string label = requirements.Count > 0 ? requirements[0].Label : null;
+                reqs = new[] { new ResourceRequirement(known.Count, ListQuery.All.Where(e => e.Value is TaskExecutor r && known.Contains(r.Name)), label) };
+            }
+            if (unknown.Count > 0)
+            {
+                string message = (station?.Name ?? "A station") + ": crew '" + text + "' names " + string.Join(", ", unknown) +
+                                 ", no member of team '" + Dispatcher.Name + "'" +
+                                 (known.Count == 0 ? "; the job takes its requirements instead." : "; left out.");
+                var context = station?.GetSimClock()?.Context;
+                if (context != null) context.Warn(message); else SimLog.Warning(message);
+            }
+            crews[text] = reqs;
+            return reqs;
+        }
         public ProcessRelease Release { get; set; } = ProcessRelease.EndOfProcess;
 
         /// <summary>How several requirements are taken (default <see cref="AcquireOrder.AllAtOnce"/>, the behaviour
@@ -377,7 +428,7 @@ namespace SimuLean.Resources
             var m = job.Request;
             var a = new Assignment { Owner = this, Station = old.Station, Item = old.Item, OnReady = old.OnReady, Job = job, LimitItem = old.LimitItem };
             job.Assignment = a;
-            job.Request = new ResourceRequest(old.Station, Task, a.OnAssigned, requirements)
+            job.Request = new ResourceRequest(old.Station, Task, a.OnAssigned, JobRequirements(old.Station, old.Item))
             {
                 Priority = m.Priority, Preempt = m.Preempt, Location = m.Location, OldestItemTime = m.OldestItemTime,
                 ServeWhileDown = m.ServeWhileDown,
@@ -479,10 +530,10 @@ namespace SimuLean.Resources
         {
             if (onReady == null) throw new ArgumentNullException(nameof(onReady));
             var assignment = new Assignment { Owner = this, Station = station, Item = item, OnReady = onReady, LimitItem = priorityOf ?? item };
-            var request = new ResourceRequest(station, Task, assignment.OnAssigned, requirements);   // Setup for a setup crew
+            var request = new ResourceRequest(station, Task, assignment.OnAssigned, JobRequirements(station, item));   // Setup for a setup crew
             request.Priority = Priority?.Invoke(priorityOf ?? item) ?? 1;
             request.Preempt = preempt;
-            request.Location = station.Location;   // "nearest operator" rules
+            request.Location = WorkAt ?? station.Location;   // "nearest operator" rules
             request.OldestItemTime = oldestItemTime;
             request.ServeWhileDown = ServeWhileDown;
             var job = assignment.Job = new ResourceJob(request) { WithSetup = withSetup, Assignment = assignment, BeforeEntry = beforeEntry };
@@ -1013,6 +1064,7 @@ namespace SimuLean.Resources
         // station's location.
         private string WorkPointFor(Element station, TaskExecutor ex, ResourceJob job)
         {
+            if (WorkAt != null && ex.Mode == ResourceMode.Spatial) return WorkAt;
             var points = station.WorkLocations;
             if (points.Count == 0 || ex.Mode != ResourceMode.Spatial) return station.Location;
             foreach (string p in points)

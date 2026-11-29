@@ -35,8 +35,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsEmpty(diffs, string.Join("\n", diffs));
         }
 
-        [TestCase("Assets/Scenes/LibraryExamples/Assembly_Kitting.unity")]
-        [TestCase("Assets/Scenes/ListsDemo.unity")]
+        [TestCase("Assets/Scenes/Tutorials/04_Lists.unity")]
         public void SampleSceneRunsHeadless(string path)
         {
             using (var iso = new IsolatedScene(path))

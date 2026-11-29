@@ -94,7 +94,16 @@ namespace SimuLean.Results.Charts
                 scope = path.Substring(0, colon).Trim().ToLowerInvariant();
                 path = path.Substring(colon + 1);
             }
-            int dot = path.IndexOf('.');
+            // the statistic after the last dot outside brackets: an object's name may hold dots (Line 1.Buffer, a port
+            // line.seats), a statistic only inside a split value (tally:wait[1.5]:mean)
+            int dot = -1, depth = 0;
+            for (int i = path.Length - 1; i >= 0 && dot < 0; i--)
+            {
+                char ch = path[i];
+                if (ch == ']') depth++;
+                else if (ch == '[') depth--;
+                else if (ch == '.' && depth == 0) dot = i;
+            }
             bool knownScope = Enum.TryParse(scope, true, out ResultScope rs) && Enum.IsDefined(typeof(ResultScope), rs) && !char.IsDigit(scope[0]);
             if (knownScope && dot > 0 && dot < path.Length - 1)
             {

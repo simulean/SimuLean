@@ -141,6 +141,9 @@ namespace SimuLean.Serialization
             source.ModelSize = ModelSize(config);
             source.DemandFactor = DemandFactor(config);
             source.ArrivalsOnStop = config.SettingsAs<SourceSettings>().ArrivalsOnStop;
+            int batch = config.SettingsAs<SourceSettings>().ItemsPerArrival;
+            if (batch < 1) throw new System.FormatException($"Source '{config.Name}': itemsPerArrival {batch} must be at least 1.");
+            source.ItemsPerArrival = batch;
             return source;
         }
     }

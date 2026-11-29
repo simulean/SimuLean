@@ -171,7 +171,7 @@ namespace SimuLean.Unity
         public void Build()
         {
             var old = transform.Find(GeneratedName);
-            if (old != null) { if (Application.isPlaying) Destroy(old.gameObject); else DestroyImmediate(old.gameObject); }
+            if (old != null) UnityCompat.DestroyObject(old.gameObject);
             var root = new GameObject(GeneratedName).transform;
             root.SetParent(transform, false);
             Vector2 s = BoardSize;
@@ -223,7 +223,7 @@ namespace SimuLean.Unity
             var g = GameObject.CreatePrimitive(PrimitiveType.Cube);
             g.name = name;
             var col = g.GetComponent<Collider>();
-            if (col != null) { if (Application.isPlaying) Destroy(col); else DestroyImmediate(col); }
+            if (col != null) UnityCompat.DestroyObject(col);
             g.transform.SetParent(parent, false);
             g.transform.localPosition = pos;
             g.transform.localScale = size;

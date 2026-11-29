@@ -40,6 +40,14 @@ static class Program
         },
         new Rule
         {
+            Id = "destroy-compat", What = "a bare Destroy( of a runtime object in view code",
+            Pattern = new Regex(@"(?<![\w.])Destroy\s*\(|\b(Object|GameObject|Component|MonoBehaviour)\s*\.\s*Destroy\s*\("),
+            Why = "Unity refuses Destroy outside Play (EditMode tests, scene runs in the editor): UnityCompat.DestroyObject destroys either way",
+            Applies = p => p.StartsWith("Assets/SimuLean.Unity/Elements/") || p.StartsWith("Assets/SimuLean.Unity/Visuals/")
+                           || p.StartsWith("Assets/SimuLean.Unity/Naval/") || p.StartsWith("Assets/SimuLean.Unity/Core/"),
+        },
+        new Rule
+        {
             Id = "no-runtime-setup", What = "[RuntimeInitializeOnLoadMethod]", Pattern = new Regex(@"RuntimeInitializeOnLoadMethod"),
             Why = "nothing is added at run time: the editor-only scene set-up adds the optional components",
         },
@@ -103,7 +111,7 @@ static class Program
         var samples = new Dictionary<string, string>
         {
             ["schedule-work"] = "clock.ScheduleEvent(job, delay);", ["random-streams"] = "var r = new System.Random();",
-            ["unity-compat"] = "var c = Object.FindAnyObjectByType<Camera>();", ["no-runtime-setup"] = "[RuntimeInitializeOnLoadMethod] static void A() { }",
+            ["unity-compat"] = "var c = Object.FindAnyObjectByType<Camera>();", ["destroy-compat"] = "if (go != null) Destroy(go);", ["no-runtime-setup"] = "[RuntimeInitializeOnLoadMethod] static void A() { }",
             ["engine-no-unity"] = "using UnityEngine;",
         };
         foreach (var rule in Rules)

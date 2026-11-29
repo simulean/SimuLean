@@ -1,0 +1,39 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e81bb16ba40385c4bb6dac73ed24daa7, type: 3}
+  m_Name: ModelCard
+  m_EditorClassIdentifier: Assembly-CSharp::SimuLean.Unity.SimuLeanModelCard
+  displayName: AMR goods-to-person warehouse
+  description: 'A goods-to-person warehouse: 36 shelf-lifting robots bring 120 pods over a one-way grid to six picking stations with put walls, with replenishment, batteries and chargers, and the orders packed and shipped. The goods-to-person showcase of the Warehousing pack.'
+  author: SimuLean
+  scenePath: Assets/Scenes/Showcases/AMR_Warehouse.unity
+  copiedFrom: 
+  created: 2026-11-26 21:53:45
+  modified: 2026-11-26 23:16:38
+  represents: 'A goods-to-person warehouse (grey-box, synthetic data): 36 shelf-lifting robots bring 120 pods from 144 single-pod floor cells over a one-way grid to 6 picking stations, each with a put wall of 8 open orders. The robot lifts a pod in its cell, stays under it through the two approach cells and the bay, and takes it back to storage (or first to one of 2 replenishment stations). Each order tote gets a carton as it leaves its station (a view-only reaction) and goes on a take-away conveyor to 4 packing benches and 4 outbound docks; cartons arrive at 4 inbound docks and are decanted into low pods. 8 chargers, 30 parking spurs, batteries.'
+  kpis: 'Measured on the reference model (8 h, warm-up 900 s, 600 orders/h, seeds 1 / 2 / 3): lines per hour 1404 / 1466 / 1427; station utilisation about 0.88; about 4.25 lines per pod presentation; pod wait in the approach cells 48 / 65 / 50 s (pods wait for the put wall, by design); traffic wait about 1.2 % of the fleet time, charging about 9.7 %; 0 forced deadlock resolutions and 0 uncertified entries on every seed. Lines per hour stays under the design 1650 because the stations are the bottleneck (88 % busy at about 240 lines per station hour: 9 s per line, 6 s per order, face turns). Fleet assignment Batch gives the same results here: the empty travel is already about 4 % of the fleet time. The HUD shows these with their targets (lines_per_hour, pick_utilization, lines_per_presentation, pod_queue_wait, traffic.deadlocks_resolved, traffic.uncertified_entries, the fleet state shares, mean charge).'
+  parameters: 'Order Release.demandFactor (3.0 = 600 orders/h), Pick k.openOrders (8, the put wall; openOrderRule OldestOrder), Pick k.callAhead (2 = the two approach cells: no robot waits on the service lane), callOrdersAhead (1), lineTime (9 s), delayStrategy (6 s per order), Pack k delay (20 s: 720 orders/h on 4 benches), team:Fleet.members (36), assignment (TaskFirst), parkWhenIdle (off), energy (52 %/h busy, 10 %/h idle, 300 %/h charging; charge below 40 % to 85 %, no opportunity charging), replenishment threshold (a SKU under 3 pieces).'
+  assumptions: 'CHAOTIC (dynamic) STORAGE: a pod has no fixed cell. A returning pod goes to the free cell nearest the station it comes from, so the busy pods drift towards the stations and the slow ones stay at the back.
+
+    POD CONTENTS: 8 synthetic SKU families, 3 per pod. The stock of each family is counted on the pod (its label stock_<SKU>); each order line takes its pieces from that count.
+
+    REPLENISHMENT: when a family on the pod falls under 3 pieces, the robot takes the pod to a replenishment station before storing it.
+
+    CALLS: for the lines of its 8 open orders not covered by a pod present or on its way, a station calls the pod holding the SKU nearest to its entry (ties: the pod serving more waiting lines), so one presentation serves about 4 lines. One robot request per station visit.
+
+    PUT WALL: 8 open orders per station; an order leaves when its last line is picked.
+
+    ROBOTS: nearest free robot per task; the robot is held under its pod from storage to the bay and back; node capacity 1 with certified deadlock avoidance; energy 52 %/h busy, 10 %/h idle, charge below 40 % up to 85 %.
+
+    ORDERS: 8 SKUs, each in an order with p 0.3 (about 2.4 lines), a pod face per line. Cartons arrive about every 15 min over 4 docks.
+
+    LIMITS: a small synthetic catalogue (a real one has thousands of SKUs: change it in the data tables); the goods drawn on a pod are decoration and do not empty; the picking motion itself is not animated (an order tote shows a carton once it leaves its station: a view-only reaction). Seconds; warm-up 900 s; horizon 8 h.'

@@ -146,9 +146,14 @@ namespace SimuLean.Optimization
             try { condition = Expression.ParseCondition(Where, ExpressionContext.Study); }
             catch (Exception e) { throw new ArgumentException($"where: {e.Message}", e); }
             var names = labels.Select(NameOf).ToList();
-            var plan = study.Plan();
+            // every combination is walked, one at a time (never held): their number is checked first, and the kept ones
+            // stop at the scenario limit
+            long combinations = study.ScenarioCount;
+            long maxScenarios = StudyLimits.Effective(study.MaxScenarios, StudyLimits.DefaultMaxScenarios);
+            long walk = StudyLimits.Multiply(maxScenarios, StudyLimits.FilterWalkFactor);
+            if (combinations > walk) throw new StudyTooLargeException(StudyLimits.TooManyToFilter(combinations, walk));
             var kept = new List<StudyScenario>();
-            foreach (var s in plan)
+            foreach (var s in study.Enumerate())
             {
                 var scope = new Scope();
                 for (int i = 0; i < names.Count; i++) scope.Set(names[i], s.Values[i]);
@@ -158,8 +163,11 @@ namespace SimuLean.Optimization
                 if (scope.Missing.Count > 0)
                     throw new ArgumentException($"where: unknown name {string.Join(", ", scope.Missing.Distinct())} (the factors are {string.Join(", ", names)}).");
                 if (ok) kept.Add(s);
+                if (kept.Count > maxScenarios)
+                    throw new StudyTooLargeException(StudyLimits.TooManyScenarios(kept.Count, maxScenarios, null, true,
+                        $"where keeps more than {StudyLimits.Count(maxScenarios)} of the {StudyLimits.Count(combinations)} combinations"));
             }
-            if (kept.Count == 0) throw new ArgumentException($"where: no combination of the {plan.Count} meets '{Where}'.");
+            if (kept.Count == 0) throw new ArgumentException($"where: no combination of the {StudyLimits.Count(combinations)} meets '{Where}'.");
             foreach (var s in kept) study.Scenario(s.Name, s.Replications, s.Values.ToArray());
         }
 
@@ -221,15 +229,17 @@ namespace SimuLean.Optimization
 
         private static void Expand(ResultSet set, string name, string path)
         {
-            var metric = Study.MetricOf(name, path.Replace("[*]", "[]"));
-            string statistic = metric.Statistic ?? "";
-            int at = statistic.IndexOf("[]", StringComparison.Ordinal);
-            if (at < 0) return;
-            string prefix = statistic.Substring(0, at + 1), suffix = statistic.Substring(at + 1);
-            var scope = MetricCatalog.ResultScopeOf(metric.Scope);
+            var parsed = Study.MetricOf(name, path.Replace("[*]", "[]"));
+            if ((parsed.Statistic ?? "").IndexOf("[]", StringComparison.Ordinal) < 0) return;
+            var scope = MetricCatalog.ResultScopeOf(parsed.Scope);
             var names = new List<string>();
             foreach (var run in set.Runs.Where(r => r.Error == null && r.Results != null))
             {
+                var metric = MetricCatalog.AtPort(parsed, run.Results);   // a port's tally: line.seats.tally:x[*]:mean
+                string statistic = metric.Statistic ?? "";
+                int at = statistic.IndexOf("[]", StringComparison.Ordinal);
+                if (at < 0) continue;
+                string prefix = statistic.Substring(0, at + 1), suffix = statistic.Substring(at + 1);
                 var o = run.Results.Find(scope, scope == ResultScope.Model ? "model" : metric.Target);
                 if (o == null) continue;
                 foreach (var kv in o.Metrics)

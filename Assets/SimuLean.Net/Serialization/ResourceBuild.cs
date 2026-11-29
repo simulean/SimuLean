@@ -50,9 +50,12 @@ namespace SimuLean.Serialization
             var c = ConfigCloner.DeepClone(tc);
             double u = secondsPerUnit;
             c.Speed = tc.Speed * u;
+            c.SpeedLoaded = tc.SpeedLoaded * u;
+            c.TurnTime = tc.TurnTime / u;
             var vs = Triple(tc.AxisSpeed, tc.Id); var acc = Triple(tc.AxisAccel, tc.Id);
             c.AxisSpeed = new[] { vs[0] * u, vs[1] * u, vs[2] * u };
             c.AxisAccel = new[] { acc[0] * u * u, acc[1] * u * u, acc[2] * u * u };
+            c.BatchPeriod = tc.BatchPeriod / u;
             foreach (var m in c.Members) { m.LoadTime /= u; m.UnloadTime /= u; }
             return c;
         }
@@ -90,37 +93,138 @@ namespace SimuLean.Serialization
             {
                 RequestOrder = requestRule != null ? null : OrderOf(requestOrder, ListFields.Request, ListFields.RequestRoots, $"Resource team '{tc.Id}', request order"),
             };
+            ApplyAssignment(tc, d, requestOrder);
+            string assignmentRule = d.Assignment == AssignmentMode.Batch && !string.IsNullOrWhiteSpace(tc.AssignmentRule) ? tc.AssignmentRule.Trim() : null;
+            var ownerRules = new List<string>();
+            if (requestRule != null) ownerRules.Add(requestRule);
+            if (assignmentRule != null) ownerRules.Add(assignmentRule);
+            string owner = "Resource team '" + d.Name + "'";
             if (requestRule != null)
             {
                 // a dispatch rule: it scores the pending requests
-                string owner = "Resource team '" + d.Name + "'";
-                var rule = (SimuLean.Rules.IDispatchRule)SimuLean.Rules.ChoiceRules.Create(requestRule, SimuLean.Rules.RuleSite.Dispatch, tc.Rule, new[] { requestRule }, owner);
+                var rule = (SimuLean.Rules.IDispatchRule)SimuLean.Rules.ChoiceRules.Create(requestRule, SimuLean.Rules.RuleSite.Dispatch, tc.Rule, ownerRules, owner);
                 d.RequestRule = new SimuLean.Rules.RuleRequestOrder(rule, d.Name);
             }
-            else if (tc.Rule != null && tc.Rule.Count > 0)
-                throw new ArgumentException($"Resource team '{tc.Name ?? tc.Id}': rule parameters ({string.Join(", ", tc.Rule.ConvertAll(r => r?.Name))}) but no dispatch rule (requestOrder = rule:Type).");
-            int i = 0;
+            if (assignmentRule != null)
+            {
+                // an assignment rule: it scores the pairs of a batch
+                var rule = (SimuLean.Rules.IAssignmentRule)SimuLean.Rules.ChoiceRules.Create(assignmentRule, SimuLean.Rules.RuleSite.Assignment, tc.Rule, ownerRules, owner);
+                d.AssignmentRule = new SimuLean.Rules.RuleAssignment(rule, d.Name);
+            }
+            // an assignment rule kept while a study runs another mode keeps its records: they are not stray
+            if (ownerRules.Count == 0 && string.IsNullOrWhiteSpace(tc.AssignmentRule) && tc.Rule != null && tc.Rule.Count > 0)
+                throw new ArgumentException($"Resource team '{tc.Name ?? tc.Id}': rule parameters ({string.Join(", ", tc.Rule.ConvertAll(r => r?.Name))}) but no rule " +
+                                            "(requestOrder = rule:Type, or assignment = Batch with an assignmentRule).");
+            var parking = onNetwork && tc.ParkingNodes != null && tc.ParkingNodes.Count > 0 ? new ParkingPool(tc.ParkingNodes, home) : null;
+            if (parking != null)
+                foreach (var n in parking.Nodes)
+                    if (!space.IsLocation(n))
+                        throw new ArgumentException($"Resource team '{tc.Name ?? tc.Id}': parking node '{n}' is not a location of the model: " +
+                                                    "set its parkingNodes to Transport Nodes of the network.");
+            if (tc.ParkWhenIdle && parking == null)
+                throw new ArgumentException($"Resource team '{tc.Name ?? tc.Id}': parkWhenIdle needs parkingNodes on a network (a free member drives to the nearest free one).");
+            var energy = EnergyOf(tc, space, onNetwork);
+            double secondsPerUnit = clock.Context.Calendar.SecondsPerUnit;
+            int i = 0, parked = 0;
             foreach (var m in tc.Members)
             {
                 i++;
+                // its own home, else the next parking node, else the team's
+                string memberHome = !onNetwork ? null
+                                  : !string.IsNullOrWhiteSpace(m.HomeNode) ? m.HomeNode.Trim()
+                                  : parking != null && parked < parking.Nodes.Count ? parking.Nodes[parked++]
+                                  : home;
+                if (onNetwork && !space.IsLocation(memberHome))
+                    throw new ArgumentException($"Resource team '{tc.Name ?? tc.Id}': home '{memberHome}' of member '{MemberName(d.Name, m, i)}' " +
+                                                "is not a location of the model: set its homeNode to a Transport Node of the network.");
                 var ex = new TaskExecutor(MemberName(d.Name, m, i), clock,
                                           onNetwork ? ResourceMode.Spatial : ResourceMode.Abstract)
                 {
                     LoadTime = m.LoadTime, UnloadTime = m.UnloadTime,
-                    HomeNode = onNetwork ? home : null, TravelModel = travel, ReturnHome = onNetwork && tc.ReturnHome,
+                    HomeNode = memberHome, TravelModel = travel, ReturnHome = onNetwork && tc.ReturnHome, Parking = parking,
                     RecordMoves = travel is ExternalTravel,   // moves timed outside: the calibration's input
                     OnStop = StopPolicyOf(tc),
+                    ParkWhenIdle = tc.ParkWhenIdle,
                 };
+                if (energy != null)
+                {
+                    var e = tc.Energy;
+                    double perHour = secondsPerUnit / 3600.0;   // the rates are per hour; the clock counts its time units
+                    ex.Battery = new Battery(clock, e.Capacity, ex.Name)
+                    {
+                        Initial = e.Initial,
+                        UsePerDistanceEmpty = e.UsePerDistanceEmpty, UsePerDistanceLoaded = e.UsePerDistanceLoaded,
+                        UsePerTimeIdle = e.UsePerHourIdle * perHour, UsePerTimeBusy = e.UsePerHourBusy * perHour,
+                        ChargePerTime = e.ChargeRate * perHour,
+                    };
+                    ex.Energy = energy;
+                }
                 // name = expression, evaluated once now (the one label syntax: skill = 'weld', level = 3)
                 LabelAssignments.Parse(m.Properties, $"Resource '{ex.Name}' of team '{d.Name}'", "property", ownerIsDescribed: true)?.ApplyTo(ex);
                 d.Add(ex);
                 executors.Add(ex);
+                (travel as TrafficNetworkTravel)?.Traffic.AddMember(ex);   // it stands on its home node from the start
             }
             clock.Context.RegisterTeam(d.Name, d);
             clock.Context.RegisterTeam(tc.Id, d);
             // a member order reads the members' fields and properties: known once they are built
-            d.ResourceOrder = OrderOf(tc.ResourceOrder, MemberFieldNames(d), ListFields.MemberRoots, $"Resource team '{tc.Id}', resource order");
+            d.ResourceOrder = OrderOf(NamedMemberOrder(tc), MemberFieldNames(d), ListFields.MemberRoots, $"Resource team '{tc.Id}', resource order");
             return d;
+        }
+
+        /// <summary>The team's charging policy (null without an <c>energy</c> group). Fails on a capacity or a charge rate not
+        /// above 0, a threshold outside 0–1, a charge that would end below where it starts (<c>chargeTo</c> under
+        /// <c>chargeBelow</c> or <c>opportunityBelow</c>), an opportunity charge yielding above where it ends, and a charger that
+        /// is not a location of a spatial team.</summary>
+        public static EnergyPolicy EnergyOf(ResourceTeamConfig tc, ModelSpace space, bool spatial)
+        {
+            var e = tc?.Energy;
+            if (e == null) return null;
+            string team = "Resource team '" + (tc.Name ?? tc.Id) + "'";
+            if (!(e.Capacity > 0)) throw new ArgumentException($"{team}: energy.capacity must be above 0.");
+            if (!(e.ChargeRate > 0)) throw new ArgumentException($"{team}: energy.chargeRate must be above 0 (energy gained per hour at a charger).");
+            foreach (var (key, v) in new[] { ("initial", e.Initial), ("chargeBelow", e.ChargeBelow), ("chargeTo", e.ChargeTo),
+                                             ("opportunityBelow", e.OpportunityBelow), ("releaseAbove", e.ReleaseAbove) })
+                if (double.IsNaN(v) || v < 0 || v > 1) throw new ArgumentException($"{team}: energy.{key} is a fraction of the capacity, 0 to 1 (got {v}).");
+            foreach (var (key, v) in new[] { ("usePerDistanceEmpty", e.UsePerDistanceEmpty), ("usePerDistanceLoaded", e.UsePerDistanceLoaded),
+                                             ("usePerHourIdle", e.UsePerHourIdle), ("usePerHourBusy", e.UsePerHourBusy) })
+                if (double.IsNaN(v) || v < 0) throw new ArgumentException($"{team}: energy.{key} must be 0 or more.");
+            if (e.ChargeTo < e.ChargeBelow)
+                throw new ArgumentException($"{team}: energy.chargeTo ({e.ChargeTo}) is under chargeBelow ({e.ChargeBelow}): a charge would end below where it starts.");
+            if (e.OpportunityBelow > e.ChargeTo)
+                throw new ArgumentException($"{team}: energy.opportunityBelow ({e.OpportunityBelow}) is above chargeTo ({e.ChargeTo}): an opportunity charge would never end.");
+            if (e.OpportunityBelow > 0 && e.ReleaseAbove > e.ChargeTo)
+                throw new ArgumentException($"{team}: energy.releaseAbove ({e.ReleaseAbove}) is above chargeTo ({e.ChargeTo}): an opportunity charge would never yield.");
+            var policy = new EnergyPolicy(e.Chargers)
+            {
+                ChargeBelow = e.ChargeBelow, ChargeTo = e.ChargeTo, OpportunityBelow = e.OpportunityBelow, ReleaseAbove = e.ReleaseAbove,
+            };
+            if (spatial && policy.Chargers != null)
+                foreach (var n in policy.Chargers.Nodes)
+                    if (!space.IsLocation(n))
+                        throw new ArgumentException($"{team}: charger '{n}' is not a location of the model: set its energy.chargers to Transport Nodes of the network.");
+            return policy;
+        }
+
+        // The team's assignment mode and batch: a batch period below 0, or a request order reading the request field "distance"
+        // when no member is matched with the requests (only ResourceFirst does), fail. The batch period and the assignment rule
+        // are only read by a batch (a study comparing the modes keeps them while it runs the others).
+        private static void ApplyAssignment(ResourceTeamConfig tc, ResourceDispatcher d, string requestOrder)
+        {
+            string team = tc.Name ?? tc.Id;
+            d.Assignment = tc.Assignment;
+            if (double.IsNaN(tc.BatchPeriod) || tc.BatchPeriod < 0)
+                throw new ArgumentException($"Resource team '{team}': batchPeriod must be 0 (a batch at every dispatch) or more.");
+            d.BatchPeriod = tc.Assignment == AssignmentMode.Batch ? tc.BatchPeriod : 0;
+            if (tc.Assignment == AssignmentMode.ResourceFirst || string.IsNullOrWhiteSpace(requestOrder) || SimuLean.Rules.ChoiceRules.OrderRule(requestOrder) != null) return;
+            var q = ListQuerySpec.Decode(requestOrder);
+            bool readsDistance = false;
+            foreach (var k in q.OrderKeys()) if (k.Key == "distance") readsDistance = true;
+            foreach (var c in q.conditions ?? new List<ListCondition>()) if (c != null && c.field == "distance") readsDistance = true;
+            if (readsDistance)
+                throw new ArgumentException($"Resource team '{team}': its request order '{requestOrder}' reads 'distance', which is measured from the member a " +
+                                            "request is matched with: only assignment = ResourceFirst matches each free member with the requests " +
+                                            "(TaskFirst: order the members by '|distance' with resourceOrder; Batch: the batch minimises the distance itself).");
         }
 
         /// <summary>
@@ -218,25 +322,25 @@ namespace SimuLean.Serialization
                 {
                     if (space.Network == null)
                         throw new ArgumentException("Resource team '" + tc.Id + "' travels on the network, but the model has none.");
-                    var nt = new NetworkTravel(space.Network, tc.Speed);
+                    var nt = new NetworkTravel(space.Network, tc.Speed) { SpeedLoaded = tc.SpeedLoaded };
                     if (!tc.Traffic) return nt;
-                    if (space.Traffic == null) space.Traffic = new TrafficControl();
-                    return new TrafficNetworkTravel(nt, space.Traffic);
+                    if (space.Traffic == null) space.Traffic = new TrafficControl(space.Network);
+                    return new TrafficNetworkTravel(nt, space.Traffic) { Deadlocks = tc.TrafficDeadlocks, TurnTime = Math.Max(0, tc.TurnTime) };
                 }
                 case TravelKind.Matrix:
                     if (tc.Matrix == null || !space.Matrices.TryGetValue(tc.Matrix, out DistanceMatrix m))
                         throw new ArgumentException("Resource team '" + tc.Id + "': travel matrix '" + tc.Matrix + "' does not exist.");
-                    return new MatrixTravel(m, tc.Speed);
+                    return new MatrixTravel(m, tc.Speed) { SpeedLoaded = tc.SpeedLoaded };
                 case TravelKind.Grid:
                     if (tc.WalkGrid == null || !space.Grids.TryGetValue(tc.WalkGrid, out WalkGrid grid))
                         throw new ArgumentException("Resource team '" + tc.Id + "': walk grid '" + tc.WalkGrid + "' does not exist.");
                     if (space.Network == null)
                         throw new ArgumentException("Resource team '" + tc.Id + "' walks between points, but the model has none.");
-                    return new GridTravel(grid, space.Network, tc.Speed);
+                    return new GridTravel(grid, space.Network, tc.Speed) { SpeedLoaded = tc.SpeedLoaded };
                 case TravelKind.Straight:
                     if (space.Network == null)
                         throw new ArgumentException("Resource team '" + tc.Id + "' travels in straight lines between points, but the model has none.");
-                    return new StraightTravel(space.Network, tc.Speed);
+                    return new StraightTravel(space.Network, tc.Speed) { SpeedLoaded = tc.SpeedLoaded };
                 case TravelKind.Axes:
                     if (space.Network == null)
                         throw new ArgumentException("Resource team '" + tc.Id + "' travels by axes between points, but the model has none.");
@@ -283,14 +387,34 @@ namespace SimuLean.Serialization
             };
         }
 
+        /// <summary>A job's crew given by an expression over the item and the element: the members' names, separated by ';'
+        /// (a number is read as its text; nothing = the requirements).</summary>
+        public static Func<Item, string> CrewOf(string expression, Element element, string purpose = "crew")
+        {
+            var ex = SimuLean.Expressions.Expression.Parse(expression, SimuLean.Expressions.ExpressionContext.Crew, element?.Name, purpose);
+            var scope = new SimuLean.Expressions.EntityScope();
+            return item =>
+            {
+                scope.RandomStream = element?.GetSimClock() != null ? element.RandomStreamFor(purpose) : null;
+                var v = ex.Evaluate(scope.Set(item, element));
+                return v.Missing ? "" : v.ToString();
+            };
+        }
+
         public static WalkGrid BuildGrid(WalkGridConfig gc)
             => WalkGrid.FromRows(gc.OriginX, gc.OriginZ, gc.CellSize, gc.Rows, gc.Y);
 
         /// <summary>A team's request order as a query text: one of its named orders by name, else the text written in
         /// place. A plain name that is none of the named orders fails, naming them.</summary>
-        public static string NamedOrder(ResourceTeamConfig tc)
+        public static string NamedOrder(ResourceTeamConfig tc) => Named(tc, tc.RequestOrder, "request order", rules: true);
+
+        /// <summary>A team's member order as a query text: one of its named orders by name, else the text written in
+        /// place; a plain name that is none of them fails, naming them.</summary>
+        public static string NamedMemberOrder(ResourceTeamConfig tc) => Named(tc, tc.ResourceOrder, "resource order", rules: false);
+
+        private static string Named(ResourceTeamConfig tc, string order, string what, bool rules)
         {
-            string text = (tc.RequestOrder ?? "").Trim();
+            string text = (order ?? "").Trim();
             if (text.Length == 0) return text;
             var names = new List<string>();
             foreach (var o in tc.NamedOrders ?? new List<NamedOrderSettings>())
@@ -299,9 +423,9 @@ namespace SimuLean.Serialization
                 if (o.Name.Trim() == text) return (o.Query ?? "").Trim();
                 names.Add(o.Name.Trim());
             }
-            if (names.Count > 0 && text.IndexOf('|') < 0 && !text.Contains(" ") && SimuLean.Rules.ChoiceRules.OrderRule(text) == null)
-                throw new ArgumentException($"Resource team '{tc.Name ?? tc.Id}': request order '{text}' is not one of its named orders " +
-                                            $"({string.Join(", ", names)}) nor a query ('|priority desc')." + NameSuggestions.DidYouMean(text, names));
+            if (names.Count > 0 && text.IndexOf('|') < 0 && !text.Contains(" ") && (!rules || SimuLean.Rules.ChoiceRules.OrderRule(text) == null))
+                throw new ArgumentException($"Resource team '{tc.Name ?? tc.Id}': {what} '{text}' is not one of its named orders " +
+                                            $"({string.Join(", ", names)}) nor a query ('{(rules ? "|priority desc" : "|distance")}')." + NameSuggestions.DidYouMean(text, names));
             return text;
         }
 
@@ -335,6 +459,7 @@ namespace SimuLean.Serialization
             if (use != null)
             {
                 use.Release = p.Release;
+                if (!string.IsNullOrWhiteSpace(p.Crew)) use.Crew = CrewOf(p.Crew, element, "crew:processBy.crew");
                 use.HoldFor = Sampler(p.HoldFor, ec.Name, "processHoldFor", clock);
                 use.AcquireBeforeEntry = p.AcquireBeforeEntry;
             }
@@ -425,6 +550,38 @@ namespace SimuLean.Serialization
         /// station's process use for the rest (its team as the default team, priority, preemption, release, acquisition
         /// order, own time). A task without a team of its own needs the station's process team.
         /// </summary>
+        /// <summary>The operators of a paced line's stations (<c>stations[i].processBy</c>): a team (its own, else its first
+        /// requirement's), the requirements, priority, preemption, acquire order and max wait of each station's work.</summary>
+        public static void LineStationUses(ElementConfig ec, IReadOnlyDictionary<string, ResourceDispatcher> teams, PacedLine line)
+        {
+            var stations = ec.SettingsAs<PacedLineSettings>()?.Stations;
+            if (stations == null || line == null) return;
+            for (int i = 0; i < stations.Count && i < line.Stations.Count; i++)
+            {
+                var own = stations[i]?.ProcessBy;
+                if (own == null || !own.Any) continue;
+                var st = line.Stations[i];
+                string owner = "Paced line '" + ec.Name + "', station '" + st.Name + "'";
+                if (st.WorkTime == null)
+                    throw new FormatException(owner + ": it has operators (processBy) but no work time (workTime).");
+                var reqs = Requirements(own.Requirements, teams, owner);
+                ResourceDispatcher team = null;
+                if (!string.IsNullOrWhiteSpace(own.Team) && !teams.TryGetValue(own.Team.Trim(), out team))
+                    throw new ArgumentException(owner + ": resource team '" + own.Team + "' does not exist.");
+                team = team ?? (reqs.Count > 0 ? reqs[0].Team : null)
+                       ?? throw new FormatException(owner + ": its processBy names no team.");
+                var use = new StationResources(team, reqs.ToArray());
+                string key = "stations[" + i.ToString(CultureInfo.InvariantCulture) + "]";
+                if (!string.IsNullOrWhiteSpace(own.Priority)) use.Priority = PriorityOf(own.Priority, line, "priority:station:" + st.Name);
+                if (own.Preemption != null) use.Preempt = own.Preemption.Value;
+                if (own.Preemptable != null) use.Preemptable = own.Preemptable.Value;
+                if (own.Acquire != null) use.Order = own.Acquire.Value;
+                ApplyMaxWait(use, own.MaxWait, own.OnTimeout, owner, key + ".processBy.onTimeout", "maxWait:station:" + st.Name, line);
+                use.WorkAt = st.WorkLocation;   // its operators work beside its pitch, not at the line's location
+                st.Resources = use;
+            }
+        }
+
         public static void AssemblyTaskUses(ElementConfig ec, IReadOnlyDictionary<string, ResourceDispatcher> teams,
                                             AssemblyStation station, StationResources stationUse)
         {

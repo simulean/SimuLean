@@ -185,6 +185,12 @@ namespace SimuLean.Unity
                                      "its delayStrategy.")]
         public RandomProcessConfig holdFor = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 1 };
 
+        [Tooltip("The members who do each job, by name, separated by ';': an expression over the item and the station (e.g. " +
+                 "table('Jobs', item.job, 'crew'), or a label). With names, the job takes exactly those members of the team, however " +
+                 "many the requirements ask; empty = the requirements. Not when the requirements ask several teams or in order.")]
+        [SimuLean.Unity.SimuLeanExpression("crew")]
+        public string crew = "";
+
         [Tooltip("Secure the resources before taking the part: when an item it would take cannot be sent, the station first " +
                  "asks for its resources and takes an item only once they are there (walked in); the part waits upstream " +
                  "meanwhile. The grant is for the next item that comes in. The Multi-Server only.")]
@@ -201,6 +207,7 @@ namespace SimuLean.Unity
             ExportUse(ec, teamId, "processBy.team", "processBy.requirements", "processBy.priority");
             ExportPreemption(ec, "processBy.preemption", "processBy.preemptable");
             ExportAcquire(ec, "processBy.acquire");
+            if (!string.IsNullOrWhiteSpace(crew)) ec.Set("processBy.crew", crew.Trim());
             // the Multi-Server only: there also at its default (a study may switch it); elsewhere only a stray true, which
             // the build refuses with a clear message
             if (acquireBeforeEntry || ec.Type == "MultiServer") ec.Set("processBy.acquireBeforeEntry", acquireBeforeEntry);
@@ -241,10 +248,16 @@ namespace SimuLean.Unity
         public RandomProcessConfig loadTime = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 0 };
         public RandomProcessConfig unloadTime = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 0 };
 
+        [Tooltip("When the carrier is released. At Delivery: when it delivers the item to the next element. When Item Leaves: " +
+                 "when the next element carries its items on with the same team, the carrier stays under its load, HELD, " +
+                 "while the item is there (queue cells, a station) and carries it on itself — no new request, no empty trip.")]
+        public TransportRelease release = TransportRelease.AtDelivery;
+
         public void Export(ElementConfig ec, string teamId)
         {
             ExportUse(ec, teamId, "transportBy.team", "transportBy.requirements", "transportBy.priority");
             ExportPreemption(ec, "transportBy.preemption", "transportBy.preemptable");
+            if (release != TransportRelease.AtDelivery) ec.Set("transportBy.release", release.ToString());
             if (travelTime != null && !OnNetwork) ec.Set("transportBy.travelTime", travelTime.ToSettings());
             if (!overrideLoadTimes) return;
             if (loadTime != null) ec.Set("transportBy.loadTime", loadTime.ToSettings());

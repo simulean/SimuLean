@@ -36,7 +36,7 @@ namespace SimuLean.Unity
     /// Supports input validation through configurable InputStrategy.
     /// </summary>
     [SimuLean.Unity.SimuLeanElement(SimuLean.Unity.SimuLeanModules.Buffers, "Queue", Description = "FIFO buffer with capacity", Prefab = "Queue.prefab", Order = 0)]
-    public class UnityQueue : SElement, IVElement
+    public class UnityQueue : SElement, IVElement, IViewState
     {
 
         ItemsQueue theQueue;
@@ -177,6 +177,37 @@ namespace SimuLean.Unity
         /// <summary>The cells of one grid layer (columns × rows) for an item of the given size (zero = unknown).</summary>
         public Vector2Int GridCells(Vector3 itemSize) => ItemLayout.GridCells(this, separation, gridArea, itemSize);
 
+        /// <summary>How the queue draws its items now: the layout, a grid's cells per layer and the layers used (for the
+        /// first item's size), the line's length, the seats; the item position as a place. Read-only.</summary>
+        public void DescribeView(ViewState view)
+        {
+            view.Set("layout", layoutMode.ToString());
+            if (UnityElementLabel.HidesItemsOf(this)) view.Set("hiddenByLabel", true);
+            view.Place(itemPosition != null && itemPosition != transform ? itemPosition : null);
+            ItemLayout.DescribeArea(view, transform, layoutMode, gridArea, itemPosition, lineLength);   // its grid / line area
+            if (theQueue == null) return;
+            int n = theQueue.GetQueueLength();
+            switch (layoutMode)
+            {
+                case QueueLayoutMode.Line:
+                    if (lineLength > 0f) view.Set("lineLength", lineLength);
+                    break;
+                case QueueLayoutMode.Seats:
+                    view.Set("seats", Seats().Count);
+                    break;
+                default:
+                    Vector3 size = Vector3.zero;
+                    foreach (Item it in theQueue.GetItems())
+                        if (it.vItem is GameObject g && g != null) { size = ItemVisuals.SizeOf(g); break; }
+                    if (size == Vector3.zero) break;
+                    Vector2Int cells = GridCells(size);
+                    int perLayer = layoutMode == QueueLayoutMode.Stack ? 1 : Mathf.Max(1, cells.x * cells.y);
+                    view.Set("cellsPerLayer", perLayer);
+                    view.Set("layers", (n + perLayer - 1) / perLayer);
+                    break;
+            }
+        }
+
         public override void ClearViews()
         {
             var items = new List<Item>(theQueue.GetItems());
@@ -184,7 +215,7 @@ namespace SimuLean.Unity
 
             foreach (Item it in items)
             {
-                Destroy((GameObject)it.vItem);
+                UnityCompat.DestroyObject((GameObject)it.vItem);
                 i++;
             }
 

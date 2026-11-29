@@ -60,6 +60,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(PersonAnimator.Examine, PersonAnimator.ClipFor(P, false, false, false, PersonAnimator.Work.Examine, false, false));
             Assert.AreEqual(PersonAnimator.WorkDesk, PersonAnimator.ClipFor(P, false, false, false, PersonAnimator.Work.Desk, false, false));
             Assert.AreEqual(PersonAnimator.MachineTend, PersonAnimator.ClipFor(P, false, false, false, PersonAnimator.Work.Machine, false, false));
+            Assert.AreEqual(PersonAnimator.Assemble, PersonAnimator.ClipFor(P, false, false, false, PersonAnimator.Work.Assemble, false, false));
             Assert.AreEqual(PersonAnimator.CarryIdle, PersonAnimator.ClipFor(P, false, true, false, null, false, false));
             Assert.AreEqual(PersonAnimator.Idle2, PersonAnimator.ClipFor(P, false, false, false, null, false, true));
             Assert.AreEqual(PersonAnimator.Work.Examine, PersonAnimator.WorkAt("ConsultationBox"));

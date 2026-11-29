@@ -63,6 +63,8 @@ namespace SimuLean.Optimization
         {
             var batch = inner.BatchFor(candidates);
             batch.Threads = Math.Max(1, parallelism);
+            // the search's size was checked before it started (OptimizationEngine.SizeProblem, its own limits)
+            batch.MaxRuns = Math.Max(StudyLimits.DefaultMaxRuns, batch.RunTotal);
             var set = run(batch, cancellation);
             var byScenario = new Dictionary<string, List<SimuLean.Results.ResultRun>>();
             foreach (var r in set.Runs)
@@ -103,6 +105,12 @@ namespace SimuLean.Optimization
         public int Parallelism { get; set; } = 1;
         /// <summary>Seed of the algorithm's random decisions (same seed + same objective = same search).</summary>
         public int Seed { get; set; } = 1;
+        /// <summary>Candidates one iteration may build and evaluate at once (a generation, a batch: a batch of scenarios;
+        /// ≤ 0 = <see cref="StudyLimits.DefaultMaxScenarios"/>).</summary>
+        public long MaxScenarios { get; set; } = StudyLimits.DefaultMaxScenarios;
+        /// <summary>Runs (candidates × replications) one iteration, and the whole search as planned, may make (≤ 0 =
+        /// <see cref="StudyLimits.DefaultMaxRuns"/>).</summary>
+        public long MaxRuns { get; set; } = StudyLimits.DefaultMaxRuns;
     }
 
     /// <summary>One point of the history: after an iteration.</summary>
@@ -361,7 +369,10 @@ namespace SimuLean.Optimization
             if (space == null || space.Count == 0) throw new ArgumentException("The search space has no decision variables.");
             if (objective == null) throw new ArgumentNullException(nameof(objective));
             if (algorithm == null) throw new ArgumentNullException(nameof(algorithm));
-            var run = new OptimizationRun(space, objective, settings ?? new OptimizationSettings(), progress, cancellation);
+            settings = settings ?? new OptimizationSettings();
+            string size = SizeProblem(algorithm, objective, settings);
+            if (size != null) throw new StudyTooLargeException(size);
+            var run = new OptimizationRun(space, objective, settings, progress, cancellation);
             algorithm.Run(run);
             var r = run.Result;
             r.Algorithm = algorithm.Name;
@@ -371,6 +382,27 @@ namespace SimuLean.Optimization
             r.Seconds = run.Seconds;
             r.StopReason = run.StopReason() ?? "finished";
             return r;
+        }
+
+        /// <summary>
+        /// Why a search is too large to start, or null — known before the algorithm allocates anything
+        /// (<see cref="IPlannedSearch"/>): one iteration's candidates past <see cref="OptimizationSettings.MaxScenarios"/>, or
+        /// its runs (candidates × the objective's replications) or the whole search's as planned (its own end, capped by
+        /// <see cref="OptimizationSettings.MaxEvaluations"/>) past <see cref="OptimizationSettings.MaxRuns"/>. An algorithm that
+        /// does not say what it plans is not checked.
+        /// </summary>
+        public static string SizeProblem(IOptimizationAlgorithm algorithm, IObjective objective, OptimizationSettings settings)
+        {
+            if (!(algorithm is IPlannedSearch planned) || settings == null) return null;
+            long maxScenarios = StudyLimits.Effective(settings.MaxScenarios, StudyLimits.DefaultMaxScenarios);
+            long maxRuns = StudyLimits.Effective(settings.MaxRuns, StudyLimits.DefaultMaxRuns);
+            var simulation = objective as SimulationObjective ?? (objective as BatchedObjective)?.Objective;
+            int replications = Math.Max(1, simulation?.Replications ?? 1);
+            long batch = planned.LargestIteration, evaluations = planned.PlannedEvaluations;
+            if (settings.MaxEvaluations > 0) { evaluations = Math.Min(evaluations, settings.MaxEvaluations); batch = Math.Min(batch, settings.MaxEvaluations); }
+            if (batch <= maxScenarios && StudyLimits.Multiply(batch, replications) <= maxRuns && StudyLimits.Multiply(evaluations, replications) <= maxRuns)
+                return null;
+            return StudyLimits.TooLargeSearch(algorithm.Name, batch, evaluations, replications, maxScenarios, maxRuns);
         }
     }
 }

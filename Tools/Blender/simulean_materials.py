@@ -11,8 +11,14 @@ the asset's frame; parts that are built locally (wheels, steering wheel) get
 local coordinates.
 
 Aesthetic intent: "well-kept industrial equipment" - crisp, clean paint with
-restrained wear on exposed edges, soft grime in cavities, a light dust film on
-upward faces.  Not a wreck.
+restrained wear on exposed edges, a light dust film on upward faces.  Not a wreck.
+
+The albedo carries colour only.  Occlusion has its own baked map, which the engine
+applies to the ambient light; a cavity (ambient-occlusion) term mixed into the albedo
+as well darkens every recess twice and turns light-coloured models grey at distance
+(a shelf pod's atlas mean fell from (213, 198, 109) to (70, 65, 32)).  Cavity grime in
+the albedo is an explicit opt-in: ``set_cavity_grime(True)`` before building the
+materials, or ``cavity_grime=True`` on one material.  Roughness still follows it.
 """
 
 import bpy
@@ -22,6 +28,22 @@ from simulean_kit import NB, finalize_material
 GRIME = (0.030, 0.026, 0.022)
 DUST = (0.26, 0.245, 0.22)
 BARE_STEEL = (0.42, 0.42, 0.41)
+
+CAVITY_GRIME = False            # cavity grime mixed into the albedo (opt-in, see the module docstring)
+
+
+def set_cavity_grime(on):
+    """Opt in (or out) of cavity grime in the albedo for the materials built after this call."""
+    global CAVITY_GRIME
+    CAVITY_GRIME = bool(on)
+
+
+def grime_into(nb, col, mask, color=GRIME, opt=None):
+    """Mix `color` into the albedo `col` by the cavity-based `mask` only when cavity grime is opted in
+    (opt, or the module's CAVITY_GRIME); otherwise the albedo is left as colour only."""
+    if not (CAVITY_GRIME if opt is None else opt):
+        return col
+    return nb.mixc(mask, col, color)
 
 
 def _new(name):
@@ -36,9 +58,10 @@ def _new(name):
 # -----------------------------------------------------------------------------
 
 def paint(name, color, rough=0.36, wear=1.0, dirt=1.0, decals=(), color_fn=None,
-          edge=0.008, flake=0.0):
+          edge=0.008, flake=0.0, cavity_grime=None):
     """color: linear RGB tuple. color_fn(nb) may return a colour socket instead
-    (e.g. hazard stripes). decals: list of dicts (see _apply_decal)."""
+    (e.g. hazard stripes). decals: list of dicts (see _apply_decal).  cavity_grime: mix the cavity grime into
+    the albedo (None = the module's CAVITY_GRIME, off by default); it always roughens."""
     mat = _new(name)
     nb = NB(mat)
     base = color_fn(nb) if color_fn else color
@@ -67,7 +90,7 @@ def paint(name, color, rough=0.36, wear=1.0, dirt=1.0, decals=(), color_fn=None,
     streak = nb.m('MULTIPLY', streak, nb.m('MULTIPLY', 0.22 * dirt, nb.m('SUBTRACT', 1.0, nb.up_mask(0.3, 0.8))))
 
     col = nb.mixc(streak, col, nb.multc(col, (0.55, 0.52, 0.48)))
-    col = nb.mixc(grime, col, GRIME)
+    col = grime_into(nb, col, grime, opt=cavity_grime)
     col = nb.mixc(dust, col, DUST)
     col = nb.mixc(nb.m('MULTIPLY', primer, 0.6), col, (0.09, 0.09, 0.085))
     col = nb.mixc(chips, col, BARE_STEEL)
@@ -87,12 +110,21 @@ def paint(name, color, rough=0.36, wear=1.0, dirt=1.0, decals=(), color_fn=None,
 
 
 def _apply_decal(nb, col, d):
-    """d = {image, origin(xyz), u(xyz), v(xyz), size(w,h), normal(xyz), color}.
-    Projects `image` onto faces facing `normal` near the decal plane."""
+    """d = {image, origin(xyz), u(xyz), v(xyz), size(w,h), normal(xyz), color[, rect]}.
+    Projects `image` onto faces facing `normal` near the decal plane.  rect (u0, v0, u1, v1): use only that
+    part of the image - one label of a sheet from simulean_kit.render_text_sheet."""
     rel = nb.vm('SUBTRACT', nb.obj, d['origin'])
     u = nb.m('ADD', nb.m('DIVIDE', nb.vm('DOT_PRODUCT', rel, d['u']), d['size'][0]), 0.5)
     v = nb.m('ADD', nb.m('DIVIDE', nb.vm('DOT_PRODUCT', rel, d['v']), d['size'][1]), 0.5)
+    rect = d.get('rect')
+    if rect:
+        inside = nb.m('MULTIPLY', nb.m('MULTIPLY', nb.m('GREATER_THAN', u, 0.0), nb.m('LESS_THAN', u, 1.0)),
+                      nb.m('MULTIPLY', nb.m('GREATER_THAN', v, 0.0), nb.m('LESS_THAN', v, 1.0)))
+        u = nb.m('ADD', rect[0], nb.m('MULTIPLY', u, rect[2] - rect[0]))
+        v = nb.m('ADD', rect[1], nb.m('MULTIPLY', v, rect[3] - rect[1]))
     _, alpha = nb.image(d['image'], nb.vec(u, v, 0.0), 'CLIP', 'Cubic')
+    if rect:
+        alpha = nb.m('MULTIPLY', alpha, inside)
     facing = nb.mr(nb.vm('DOT_PRODUCT', nb.geo.outputs['Normal'], d['normal']), 0.55, 0.75)
     depth = nb.vm('DOT_PRODUCT', rel, d['normal'])
     near = nb.mr(nb.m('ABSOLUTE', depth), d.get('depth', 0.06), d.get('depth', 0.06) * 0.8)
@@ -130,8 +162,7 @@ def forged_steel(name, top_wear=True):
     if not top_wear:
         polish = nb.m('MULTIPLY', polish, 0.3)
     col = nb.mixc(polish, base, (0.50, 0.50, 0.49))
-    cav = nb.cavity(0.1)
-    col = nb.mixc(nb.m('MULTIPLY', cav, 0.6), col, GRIME)
+    col = grime_into(nb, col, nb.m('MULTIPLY', nb.cavity(0.1), 0.6))
     r = nb.mixf(polish, 0.6, nb.mr(scratch, 0.2, 0.8, 0.18, 0.4))
     metal = nb.mixf(polish, 0.35, 1.0)
     nrm = nb.bump(nb.m('MULTIPLY', scratch, polish), 0.2, 0.0005)
@@ -152,8 +183,7 @@ def dark_steel(name, color=(0.055, 0.055, 0.058), rough=0.45, metal=0.75):
     nb = NB(mat)
     edge = nb.edge_mask(0.006)
     col = nb.mixc(nb.m('MULTIPLY', edge, 0.6), color, (0.30, 0.30, 0.30))
-    cav = nb.cavity(0.1)
-    col = nb.mixc(nb.m('MULTIPLY', cav, 0.7), col, GRIME)
+    col = grime_into(nb, col, nb.m('MULTIPLY', nb.cavity(0.1), 0.7))
     r = nb.m('ADD', rough, nb.mr(nb.noise(12), 0.3, 0.7, -0.05, 0.08))
     return finalize_material(nb, col, r, metal)
 
@@ -186,7 +216,7 @@ def tread_plate(name):
     h = nb.m('MAXIMUM', d1, d2)
     wear = nb.m('MULTIPLY', h, nb.mr(nb.noise(12), 0.4, 0.6))
     col = nb.mixc(wear, (0.35, 0.35, 0.34), (0.70, 0.70, 0.68))
-    col = nb.mixc(nb.m('MULTIPLY', nb.cavity(0.05), 0.8), col, GRIME)
+    col = grime_into(nb, col, nb.m('MULTIPLY', nb.cavity(0.05), 0.8))
     nrm = nb.bump(h, 1.0, 0.0015)
     return finalize_material(nb, col, nb.mixf(wear, 0.5, 0.25), 1.0, nrm)
 
@@ -234,7 +264,7 @@ def rubber(name, color=(0.02, 0.02, 0.021), rough=0.75, ribs=None):
 
 def wood(name, color=(0.50, 0.33, 0.17), grain='y', rough=0.78, dirt=1.0):
     """Sawn softwood (pallets, crates): streaky grain along `grain` ('x' | 'y' | 'z', the board's long
-    axis in object space), a few dark knots, cavity grime and dust."""
+    axis in object space), a few dark knots and dust."""
     mat = _new(name)
     nb = NB(mat)
     aniso = {'x': (1.0, 28.0, 28.0), 'y': (28.0, 1.0, 28.0), 'z': (28.0, 28.0, 1.0)}[grain]
@@ -245,8 +275,7 @@ def wood(name, color=(0.50, 0.33, 0.17), grain='y', rough=0.78, dirt=1.0):
     col = nb.multc(col, nb.vec(tone, tone, tone))
     knots = nb.mr(nb.noise(9.0, 2, 0.5), 0.74, 0.80)
     col = nb.mixc(nb.m('MULTIPLY', knots, 0.8), col, tuple(c * 0.35 for c in color))
-    grime = nb.m('MULTIPLY', nb.cavity(0.06, 16), 0.8 * dirt)
-    col = nb.mixc(grime, col, GRIME)
+    col = grime_into(nb, col, nb.m('MULTIPLY', nb.cavity(0.06, 16), 0.8 * dirt))
     dust = nb.m('MULTIPLY', nb.up_mask(0.5, 0.95), nb.mr(nb.noise(5.0, 6, 0.6), 0.4, 0.8, 0.1, 0.5 * dirt))
     col = nb.mixc(dust, col, DUST)
     nrm = nb.bump(g, 0.25, 0.0008)
@@ -256,8 +285,7 @@ def wood(name, color=(0.50, 0.33, 0.17), grain='y', rough=0.78, dirt=1.0):
 def plastic(name, color=(0.022, 0.022, 0.024), rough=0.55, grain=0.08):
     mat = _new(name)
     nb = NB(mat)
-    cav = nb.cavity(0.08)
-    col = nb.mixc(nb.m('MULTIPLY', cav, 0.5), color, GRIME)
+    col = grime_into(nb, color, nb.m('MULTIPLY', nb.cavity(0.08), 0.5))
     col = nb.mixc(nb.m('MULTIPLY', nb.up_mask(), nb.mr(nb.noise(6, 6), 0.4, 0.8, 0.0, 0.35)), col, DUST)
     nrm = nb.bump(nb.noise(900, 2), grain, 0.0005)
     return finalize_material(nb, col, rough, 0.0, nrm)
@@ -321,13 +349,13 @@ def mirror(name):
 # -----------------------------------------------------------------------------
 
 def galvanised(name, rough=0.42):
-    """Hot-dip galvanised steel: light zinc with faint spangle and cavity grime."""
+    """Hot-dip galvanised steel: light zinc with faint spangle."""
     mat = _new(name)
     nb = NB(mat)
     spangle = nb.noise(90.0, 2, 0.5)
     col = nb.mixc(nb.mr(spangle, 0.35, 0.65), (0.40, 0.41, 0.42), (0.56, 0.57, 0.58))
     col = nb.mixc(nb.mr(nb.noise(4.0, 6, 0.6), 0.45, 0.75, 0.0, 0.35), col, (0.30, 0.30, 0.29))
-    col = nb.mixc(nb.m('MULTIPLY', nb.cavity(0.06), 0.7), col, GRIME)
+    col = grime_into(nb, col, nb.m('MULTIPLY', nb.cavity(0.06), 0.7))
     r = nb.m('ADD', rough, nb.mr(spangle, 0.3, 0.7, -0.08, 0.08))
     return finalize_material(nb, col, r, 1.0)
 
@@ -346,7 +374,7 @@ def concrete(name, color=(0.30, 0.29, 0.27), rough=0.85, pores=1.0, splash=0.0, 
     col = nb.mixc(nb.m('MULTIPLY', pore, 0.8), col, tuple(c * 0.35 for c in color))
     chip = nb.m('MULTIPLY', nb.edge_mask(edge, 0.15, 0.5), nb.mr(nb.noise(30.0, 6, 0.6), 0.45, 0.6))
     col = nb.mixc(chip, col, tuple(min(1.0, c * 1.25) for c in color))
-    col = nb.mixc(nb.m('MULTIPLY', nb.cavity(0.1), 0.6), col, GRIME)
+    col = grime_into(nb, col, nb.m('MULTIPLY', nb.cavity(0.1), 0.6))
     if splash:
         x, y, z = nb.xyz(nb.obj)
         low = nb.m('MULTIPLY', nb.mr(z, splash, 0.0), nb.mr(nb.noise(6.0, 6, 0.6), 0.25, 0.75, 0.3, 1.0))
@@ -363,7 +391,7 @@ def glass(name, tint=(0.018, 0.024, 0.030)):
     mat = _new(name)
     nb = NB(mat)
     dust = nb.m('MULTIPLY', nb.cavity(0.08), 0.8)
-    col = nb.mixc(dust, tint, (0.10, 0.10, 0.095))
+    col = grime_into(nb, tint, dust, (0.10, 0.10, 0.095))
     smear = nb.mr(nb.noise(3.0, 6, 0.6), 0.4, 0.8, 0.03, 0.12)
     r = nb.mixf(dust, smear, 0.6)
     return finalize_material(nb, col, r, 0.0)

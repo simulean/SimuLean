@@ -39,7 +39,9 @@ namespace SimuLean.Logic
                             foreach (var d in o.Decisions.Where(x => x.Site == Name(LogicSite.Dispatch)))
                             {
                                 Put(d, "served", (long)team.Served, $"served {team.Served}");
+                                if (team.Batches > 0) Put(d, "batches", (long)team.Batches, $"batches {team.Batches}");
                                 if (team.RequestRule != null) RuleLive(d, team.RequestRule);
+                                else if (team.AssignmentRule != null) RuleLive(d, team.AssignmentRule);
                             }
                         break;
                     case "reaction":

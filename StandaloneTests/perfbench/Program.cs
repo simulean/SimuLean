@@ -1,7 +1,7 @@
 // SimuLean engine performance benchmark. Not part of the test gate: run it by hand before and
 // after a change on the hot path (Release; DOTNET_TieredCompilation=0 for steady-state numbers).
 //   dotnet run -c Release --project StandaloneTests/perfbench -- ref              reference models (time, events/s, bytes/event)
-//   dotnet run -c Release --project StandaloneTests/perfbench -- scale [family]   scaling families (line, arrival, overload, team, teamprio, teamdist, list, traffic, notraffic)
+//   dotnet run -c Release --project StandaloneTests/perfbench -- scale [family]   scaling families (line, arrival, overload, team, teamprio, teamdist, list, traffic, notraffic, amr, amrnodes)
 //   dotnet run -c Release --project StandaloneTests/perfbench -- study [reps]     Study replications vs threads
 //   dotnet run -c Release --project StandaloneTests/perfbench -- mem <spec>       retained memory
 //   dotnet run -c Release --project StandaloneTests/perfbench -- verify <dir>     the reference baselines still match
@@ -143,6 +143,8 @@ static class Program
             ["list"] = (ListModel, new[] { 500, 2000, 5000, 20000 }),
             ["traffic"] = (TrafficModel, new[] { 5, 10, 20, 40 }),
             ["notraffic"] = (n => TrafficModel(n, traffic: false), new[] { 5, 10, 20, 40 }),
+            ["amr"] = (v => AmrModel(v), new[] { 20, 40, 80 }),
+            ["amrnodes"] = (v => AmrModel(v, nodes: true), new[] { 20, 40, 80 }),
         };
 
     static void Scale(string only)
@@ -318,9 +320,47 @@ static class Program
             Connect(c, "src" + i, "o" + i); Connect(c, "o" + i, "dock");
         }
         // total arrival rate = v / (4v) per unit... scale it: one arrival per 40/v time units per origin
-        foreach (var e in c.Elements.Where(e => e.Id.StartsWith("src"))) e.Set("delayStrategy.exponentialRate", 1.0 / (6.0 * v));
+        foreach (var e in c.Elements.Where(e => e.Id.StartsWith("src"))) e.Set("interArrivalDistribution.exponentialRate", 1.0 / (6.0 * v));
         var t = new ResourceTeamConfig { Id = "fleet", Name = "fleet", ResourceOrder = "|distance", Travel = TravelKind.Network, Speed = 2.0, HomeNode = "n0", Traffic = traffic };
         for (int i = 1; i <= v; i++) t.Members.Add(new ResourceMemberConfig { Name = "agv" + i, LoadTime = 1, UnloadTime = 1 });
+        c.ResourceTeams.Add(t);
+        return c;
+    }
+
+    // A 20 × 12 grid of 1.5 m two-way tracks (the AMR showcase's floor); v robots with traffic, nearest free first;
+    // v / 2 origins spread over the grid send to 6 stations on its west edge. One hour at one time unit per second.
+    // nodes: the vehicles hold their nodes and look ahead for deadlocks (the cost of node reservation and of Avoid).
+    static SimulationConfig AmrModel(int v, bool nodes = false)
+    {
+        const int cols = 20, rows = 12;
+        var c = New(17, 3600);
+        c.Network = new NetworkConfig();
+        string N(int r, int k) => "g" + r + "_" + k;
+        for (int r = 0; r < rows; r++)
+            for (int k = 0; k < cols; k++)
+            {
+                c.Network.Nodes.Add(NetworkNodeConfig.Of(N(r, k), k * 1.5, 0, r * 1.5));
+                if (k > 0) c.Network.Tracks.Add(NetworkTrackConfig.Of(N(r, k - 1), N(r, k), 1.5, true, SimuLean.Transport.TrackType.TravelPath));
+                if (r > 0) c.Network.Tracks.Add(NetworkTrackConfig.Of(N(r - 1, k), N(r, k), 1.5, true, SimuLean.Transport.TrackType.TravelPath));
+            }
+        var sink = El("sink", "Sink"); c.Elements.Add(sink);
+        for (int s = 0; s < 6; s++)
+        {
+            var st = Queue("st" + s, 100000); st.Set("location", N(1 + 2 * s, 0));
+            c.Elements.Add(st); Connect(c, "st" + s, "sink");
+        }
+        int origins = Math.Max(1, v / 2);
+        for (int i = 0; i < origins; i++)
+        {
+            int r = (i * 5) % rows, k = 4 + (i * 7) % (cols - 4);
+            c.Elements.Add(Source("src" + i, 30.0));
+            var q = Queue("o" + i, 100000); q.Set("location", N(r, k)); q.Set("transportBy.team", "fleet");
+            c.Elements.Add(q);
+            Connect(c, "src" + i, "o" + i); Connect(c, "o" + i, "st" + (i % 6));
+        }
+        var t = new ResourceTeamConfig { Id = "fleet", Name = "fleet", ResourceOrder = "|distance", Travel = TravelKind.Network, Speed = 1.5, HomeNode = N(0, 0), Traffic = true };
+        for (int i = 1; i <= v; i++) t.Members.Add(new ResourceMemberConfig { Name = "amr" + i, LoadTime = 2, UnloadTime = 2 });
+        if (nodes) { c.Network.NodeCapacity = 1; t.TrafficDeadlocks = SimuLean.Resources.TrafficDeadlocks.Avoid; }
         c.ResourceTeams.Add(t);
         return c;
     }

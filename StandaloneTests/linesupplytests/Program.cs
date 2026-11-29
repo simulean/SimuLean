@@ -48,6 +48,8 @@ static class Program
         Run("PacedLine: optional positions ('-' = no part) are not fitted and do not starve the line", TestLineOptionalPosition);
         Run("CallOffPoint + buffer + line: requisition time = buffer + positions x takt", TestCallOffPointRequisition);
         Run("Builders + headless factory: line ports (PortInput), results, determinism, codecs", TestLineBuildersFactory);
+        Run("PacedLine station work: operators, the index waits for the work, work_stops, a work-only station", TestLineStationWork);
+        Run("PacedLine station work: spatial operators walk to their station's work location", TestLineStationWorkLocation);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
@@ -653,6 +655,12 @@ static class Program
         Near(st.CallOffPort.StatsCollector.VarOutput.Value, 8, "call-off port output = orders");
         Near(st.CallOffPort.StatsCollector.VarContent.Max, 0, "generator port holds no content");
         Check(Throws(() => line.AddStation(new LineStation("Bad", 0))), "a station at position 0 is refused");
+        // the warm-up restarts the call-off orders with the other counters
+        line.ResetStatistics();
+        var lm = new Dictionary<string, double>();
+        line.ReportMetrics((k, v) => lm[k] = v);
+        Check(st.Family.OrdersEmitted == 0 && lm[ResultMetrics.CallOffs] == 0 && lm[ResultMetrics.IndexCount] == 0,
+              $"the warm-up resets the line's call_offs ({st.Family.OrdersEmitted})");
     }
 
     static void TestLineOptionalPosition()
@@ -717,6 +725,94 @@ static class Program
         cp.ReportMetrics((k, v) => m[k] = v);
         Near(m[ResultMetrics.CallOffs], 12, "call_offs metric");
         Near(cp.StatsCollector.VarOutput.Value, 12, "every vehicle passed the point");
+        cp.ResetStatistics();
+        cp.ReportMetrics((k, v) => m[k] = v);
+        Near(m[ResultMetrics.CallOffs], 0, "the warm-up resets the call-off point's call_offs");
+    }
+
+    // Vehicles every 2 → line of 5 positions, takt 2, a work-only station "Trim" at position 2 worked by one operator for
+    // `work` per vehicle. Shorter than the takt: the line never waits and the operator works work / takt of the time; longer:
+    // each index waits work − takt for the operator (work_stops, work_stop_time) and the line runs at one vehicle per work.
+    static (RunResults r, SimulationConfig c) LineWithWork(double work, bool withOperator = true)
+    {
+        var c = new SimulationConfig { UseFixedSeed = true, Seed = 5, MaxSimulationTime = 300 };
+        var cars = new ElementConfig("cars", "Source", "cars");
+        cars.Set("mode", "InterArrival");
+        cars.Set("interArrivalDistribution.strategyType", "Constant");
+        cars.Set("interArrivalDistribution.constantValue", 2.0);
+        var buf = new ElementConfig("buf", "Queue", "buf"); buf.Set("capacity", 1000);
+        var line = new ElementConfig("line", "PacedLine", "line")
+        {
+            Settings = new PacedLineSettings
+            {
+                Positions = 5, Takt = SamplerSettings.Constant(2),
+                Stations = new List<LineStationSettings>
+                {
+                    new LineStationSettings
+                    {
+                        Name = "Trim", Position = 2, FitsParts = false, WorkTime = SamplerSettings.Constant(work),
+                        ProcessBy = withOperator ? new TaskUseSettings { Team = "ops" } : null,
+                    },
+                },
+            },
+        };
+        c.Elements.Add(cars); c.Elements.Add(buf); c.Elements.Add(line); c.Elements.Add(new ElementConfig("sink", "Sink", "sink"));
+        c.Connections.Add(new ConnectionConfig("cars", "buf", "General"));
+        c.Connections.Add(new ConnectionConfig("buf", "line", "General"));
+        c.Connections.Add(new ConnectionConfig("line", "sink", "General"));
+        var team = new ResourceTeamConfig { Id = "ops", Name = "ops" };
+        team.Members.Add(new ResourceMemberConfig { Name = "Op1" });
+        c.ResourceTeams.Add(team);
+        var model = new HeadlessModelFactory(new SimuLean.SimClock(1));
+        model.BuildModel(c);
+        model.StartModel();
+        model.Clock.AdvanceClock(300);
+        return (RunResults.Capture(model), c);
+    }
+
+    // The line stands at L; station Trim's operators work at W (20 m away on the network): the operator walks there and
+    // works there, not at the line's location — and the walk, at 1 m per time unit, delays the first index.
+    static void TestLineStationWorkLocation()
+    {
+        var c = LineWithWork(1.5).c;
+        c.Network = new NetworkConfig();
+        c.Network.Nodes.Add(NetworkNodeConfig.Of("L", 0, 0, 0));
+        c.Network.Nodes.Add(NetworkNodeConfig.Of("W", 20, 0, 0));
+        c.Network.Tracks.Add(NetworkTrackConfig.Of("L", "W", 20, true, SimuLean.Transport.TrackType.TravelPath));
+        c.Elements.Find(e => e.Id == "line").Set("location", "L");
+        ((PacedLineSettings)c.Elements.Find(e => e.Id == "line").Settings).Stations[0].WorkLocation = "W";
+        var t = c.ResourceTeams[0];
+        t.Travel = TravelKind.Network; t.Speed = 1; t.HomeNode = "L";
+        var model = new HeadlessModelFactory(new SimuLean.SimClock(1));
+        model.BuildModel(c);
+        model.StartModel();
+        model.Clock.AdvanceClock(300);
+        var op = model.Teams["ops"].Members[0];
+        Check(op.Location == "W", $"the operator works at the station's location ({op.Location})");
+        var r = RunResults.Capture(model);
+        Check(r.Find(ResultScope.Element, "line")[ResultMetrics.IndexCount] > 100, "the line runs");
+    }
+
+    static void TestLineStationWork()
+    {
+        var (fast, cfg) = LineWithWork(1.5);
+        var line = fast.Find(ResultScope.Element, "line");
+        var op = fast.Find(ResultScope.Resource, "Op1");
+        Check(line[ResultMetrics.WorkStops] == 0 && line[ResultMetrics.WorkStopTime] == 0, "work shorter than the takt: the line never waits");
+        Check(line[ResultMetrics.IndexCount] >= 145, $"one index per takt ({line[ResultMetrics.IndexCount]})");
+        Near(op[ResultMetrics.Utilization], 0.75, "the operator works 1.5 of every 2", 0.02);
+        Check(line[ResultMetrics.LineStops] == 0, "no part stops (a work-only station never waits for parts)");
+
+        var (slow, _) = LineWithWork(3);
+        line = slow.Find(ResultScope.Element, "line");
+        Check(line[ResultMetrics.WorkStops] > 90, $"work longer than the takt: every index waits for it ({line[ResultMetrics.WorkStops]})");
+        Near(line[ResultMetrics.WorkStopTime], line[ResultMetrics.WorkStops] * 1.0, "each wait is work − takt = 1", 1.5);
+        Check(line[ResultMetrics.IndexCount] < 105, $"one index per 3 ({line[ResultMetrics.IndexCount]})");
+        Check(slow.Find(ResultScope.Resource, "Op1")[ResultMetrics.Utilization] > 0.95, "the operator is the bottleneck");
+
+        var (machine, _) = LineWithWork(3, withOperator: false);
+        Check(machine.Find(ResultScope.Element, "line")[ResultMetrics.WorkStops] > 90, "work without operators holds the line too");
+        Check(SimuLean.Optimization.ModelParameterCatalog.Undecided(cfg).Count == 0, "every key decided");
     }
 
     static void TestLineBuildersFactory()

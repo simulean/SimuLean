@@ -9,6 +9,14 @@ namespace SimuLean.Unity
         void Bind(Item item);
     }
 
+    /// <summary>An item view chosen by labels (<see cref="LookByLabel"/>): bound again when one of the labels it reads
+    /// changes (<see cref="Item.LabelChanged"/>), so a reaction that sets the label changes the look.</summary>
+    public interface ILabelItemView : IItemView
+    {
+        /// <summary>True when the view reads <paramref name="label"/>.</summary>
+        bool Reads(string label);
+    }
+
     /// <summary>
     /// Binds the item views (<see cref="IItemView"/>: <see cref="ItemLabelView"/>, <see cref="ParametricBlockLook"/>,
     /// <see cref="LookByLabel"/>…) of an item's visual to the item when the visual is assigned — by a source creating
@@ -23,13 +31,57 @@ namespace SimuLean.Unity
         {
             if (installed) return;
             Item.VisualAttached += OnVisual;
-            Item.LookChanged += ItemLooks.Apply;   // a reaction's Set Item Look (view only)
+            Item.LookChanged += ItemLooks.Apply;   // a reaction's Set Item Look / Set Item Model (view only)
+            Item.LabelChanged += OnLabel;          // a look by label follows its label
             installed = true;
         }
 
         private static void OnVisual(Item item)
         {
-            if (item.vItem is GameObject go && go != null) Bind(item, go);
+            if (!(item.vItem is GameObject go) || go == null) return;
+            Remember(item, go);
+            Bind(item, go);
+        }
+
+        // visual → item, so a click on an item's visual finds the item (weak: a destroyed visual or a finished item is not kept)
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GameObject, Item> byVisual =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<GameObject, Item>();
+
+        /// <summary>Records that <paramref name="go"/> is <paramref name="item"/>'s visual (done for every visual assigned
+        /// once <see cref="Install"/> ran).</summary>
+        public static void Remember(Item item, GameObject go)
+        {
+            if (item == null || go == null) return;
+            byVisual.Remove(go);
+            byVisual.Add(go, item);
+        }
+
+        /// <summary>The item whose visual is <paramref name="go"/> or one of its parents (the nearest), or null; the object
+        /// found is <paramref name="visual"/>. A visual an item no longer has (a look replaced) does not count.</summary>
+        public static Item ItemOf(GameObject go, out GameObject visual)
+        {
+            for (var t = go != null ? go.transform : null; t != null; t = t.parent)
+                if (byVisual.TryGetValue(t.gameObject, out var item) && item != null && ReferenceEquals(item.vItem, t.gameObject))
+                {
+                    visual = t.gameObject;
+                    return item;
+                }
+            visual = null;
+            return null;
+        }
+
+        private static readonly System.Collections.Generic.List<ILabelItemView> labelViews = new System.Collections.Generic.List<ILabelItemView>();
+
+        // the views that read the label are bound again (only those, and without allocating: labels are written often)
+        private static void OnLabel(Item item, string label)
+        {
+            if (!(item.vItem is GameObject go) || go == null) return;
+            go.GetComponentsInChildren(true, labelViews);
+            if (labelViews.Count == 0) return;
+            var views = labelViews.ToArray();   // a bound view may build looks with views of their own
+            labelViews.Clear();
+            foreach (var v in views)
+                if (v is Object o && o != null && v.Reads(label)) v.Bind(item);
         }
 
         /// <summary>Binds every item view on <paramref name="go"/> (and its children) to <paramref name="item"/>, then shows the

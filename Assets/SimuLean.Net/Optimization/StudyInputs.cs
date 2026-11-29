@@ -97,9 +97,53 @@ namespace SimuLean.Optimization
             {
                 if (string.IsNullOrWhiteSpace(part)) continue;
                 int eq = SplitAt(part);
-                if (eq <= 0) throw new ArgumentException($"{what}: '{part}' is not 'name=value'.");
-                yield return (part.Substring(0, eq).Trim(), part.Substring(eq + 1).Trim());
+                if (eq <= 0) throw new ArgumentException($"{what}: '{part.Trim()}' is not 'name=value'." + Hint(part.Trim(), what));
+                string value = part.Substring(eq + 1).Trim();
+                // 'a=X.input,b=Y.setups': a ',' then another name= — read as one path, it failed as "unknown statistic 'input,b=…'"
+                if (what == "metrics" && CommaJoined(value))
+                    throw new ArgumentException($"metrics: '{part.Trim()}' holds several metrics joined by ',': separate them with ';' " +
+                                                "(e.g. 'out=Exit.input;setups=Press.setups').");
+                yield return (part.Substring(0, eq).Trim(), value);
             }
+        }
+
+        /// <summary>The form meant, for a metric written as a caption's placeholder (<c>output:Shipped</c>) or as a bare
+        /// path (<c>Shipped.output</c>): <c>Shipped_output=Shipped.output</c>. Empty when nothing is recognised.</summary>
+        internal static string Hint(string part, string what)
+        {
+            if (what != "metrics" || part.Length == 0) return "";
+            string element = null, statistic = null;
+            int colon = part.IndexOf(':');
+            int dot = part.LastIndexOf('.');
+            if (colon > 0 && colon < part.Length - 1 && part.IndexOf(':', colon + 1) < 0 && !part.StartsWith("team:", StringComparison.OrdinalIgnoreCase))
+            {
+                statistic = part.Substring(0, colon).Trim();   // {output:Shipped}, a caption's placeholder
+                element = part.Substring(colon + 1).Trim().TrimEnd('}');
+                statistic = statistic.TrimStart('{');
+            }
+            else if (dot > 0 && dot < part.Length - 1)
+            {
+                element = part.Substring(0, dot).Trim();
+                statistic = part.Substring(dot + 1).Trim();
+            }
+            if (string.IsNullOrEmpty(element) || string.IsNullOrEmpty(statistic)) return " A metric is name=path, e.g. 'out=Sink.input'.";
+            string name = (element + "_" + statistic).Replace(' ', '_');
+            return $" A metric is name=path (the path is Element.statistic): did you mean '{name}={element}.{statistic}'?";
+        }
+
+        // a ',' outside brackets followed by another '=' outside brackets: two metrics joined by ','
+        private static bool CommaJoined(string value)
+        {
+            int depth = 0;
+            bool comma = false;
+            foreach (char c in value)
+            {
+                if (c == '[') depth++;
+                else if (c == ']') depth = Math.Max(0, depth - 1);
+                else if (depth == 0 && c == ',') comma = true;
+                else if (depth == 0 && c == '=' && comma) return true;
+            }
+            return false;
         }
 
         // the first '=' outside brackets (-1 = none)

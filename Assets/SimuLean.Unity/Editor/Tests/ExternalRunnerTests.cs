@@ -140,8 +140,11 @@ namespace SimuLean.Unity.Editor.Tests
         [Test]
         public void TheRunnerAnswersWithTheEditorsEngine()
         {
+            // the runner found may be the one built here (Library/SimuLeanRunner/<fingerprint>/) or the release's shipped
+            // one (SimuLeanRunner/<rid>/): either way it reports the editor's engine
             var executor = Runner();
-            Assert.That(executor.RunnerPath, Does.Contain(ExternalRunner.Fingerprint(ResultsOutput.ProjectRoot)), "the runner of this engine version");
+            string engine = ExternalRunner.VersionOf(executor.RunnerPath, out string error);
+            Assert.AreEqual(ExternalRunner.Fingerprint(ResultsOutput.ProjectRoot), engine, "the runner of this engine version: " + (error ?? executor.RunnerPath));
         }
     }
 }

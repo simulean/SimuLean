@@ -8,11 +8,14 @@ namespace SimuLean.Unity
     /// An item's look chosen by one of its labels (look by stage): a label value → prefab map, so one station's
     /// output look turns a plate kit into a panel and a panel into a sub-block, or a kind label picks a model. The chosen
     /// prefab is built as the child <c>Look</c>; its own item views (a parametric block look, a label) are bound too.
-    /// No match = <see cref="fallback"/> (none = nothing shown). Bound to its item by <see cref="ItemViews"/>. View only.
+    /// No match = <see cref="fallback"/> (none = nothing shown). Bound to its item by <see cref="ItemViews"/> when the item
+    /// gets its visual and again when the label changes (a reaction's Set Item Label drives the look). View only.
     /// </summary>
     [AddComponentMenu("SimuLean/Visuals/Look By Label")]
-    public class LookByLabel : MonoBehaviour, IItemView
+    public class LookByLabel : MonoBehaviour, ILabelItemView
     {
+        public bool Reads(string name) => string.Equals(name, label, StringComparison.Ordinal);
+
         [Serializable]
         public class Entry
         {
@@ -44,8 +47,7 @@ namespace SimuLean.Unity
             {
                 if (look != null)
                 {
-                    if (Application.isPlaying) { look.SetActive(false); Destroy(look); }
-                    else DestroyImmediate(look);
+                    UnityCompat.DestroyObject(look, hideNow: true);
                 }
                 look = null;
                 lookPrefab = prefab;

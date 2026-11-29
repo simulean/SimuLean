@@ -5,7 +5,7 @@ using SimuLean.Expressions;
 
 namespace SimuLean.Signals
 {
-    /// <summary>What a reaction does (first version).</summary>
+    /// <summary>What a reaction does. New values go at the end (scenes store the number).</summary>
     public enum ReactionActionKind
     {
         /// <summary>Sets a label of the signal's item (<c>item.name = value</c>).</summary>
@@ -30,6 +30,31 @@ namespace SimuLean.Signals
         /// <summary>Changes how the signal's item looks in the 3D view: its colour and / or scale. View-only:
         /// nothing scheduled, no label or property written, every result unchanged (headless runs ignore it).</summary>
         SetItemLook,
+        /// <summary>Gives the signal's item a library model / prefab by name: <see cref="ItemModelMode.Replace"/> swaps its 3D
+        /// model, <see cref="ItemModelMode.AddInside"/> shows the model inside it (a carton in an order tote when it enters
+        /// the take-away conveyor; each firing adds one more). View-only, as <see cref="SetItemLook"/>: recorded on the item
+        /// (<see cref="Item.Look"/>), applied by the 3D view now and to any visual the item gets later.</summary>
+        SetItemModel,
+        /// <summary>Moves the signal's item to a place of the element's model (a socket, <c>Exit</c>, <c>MySlot</c>,
+        /// <c>Next.Take</c>, or computed per item: item.bay), straight or through waypoints (<c>via = Path_*</c>). View-only, as the
+        /// visual actions below: data for the 3D view, timed by its duration; nothing scheduled, every result unchanged,
+        /// absent headless (<see cref="ReactionActionKinds.IsVisual"/>).</summary>
+        MoveItem,
+        /// <summary>Turns the signal's item: to a place's heading, to the flow, or by an angle. View-only.</summary>
+        TurnItem,
+        /// <summary>Moves a named node of the element's own model: rotate / translate along an axis or to a place, eased,
+        /// optionally back to its rest pose after. View-only.</summary>
+        AnimatePart,
+        /// <summary>The signal's item rides a named part from now on (its pose continuous). View-only.</summary>
+        AttachItem,
+        /// <summary>The signal's item leaves the part it rides (it stays where it is drawn). View-only.</summary>
+        DetachItem,
+        /// <summary>Shows a named node of the element's model. View-only.</summary>
+        ShowPart,
+        /// <summary>Hides a named node of the element's model. View-only.</summary>
+        HidePart,
+        /// <summary>Plays a particle / light cue at a part for its duration. View-only.</summary>
+        Effect,
     }
 
     /// <summary>A value of an action: a plain number (a study can vary it) or an expression over the item and the
@@ -70,8 +95,13 @@ namespace SimuLean.Signals
         /// <summary>Only if: the action runs only when this holds (null = always), evaluated when its turn comes, after the
         /// actions before it (e.g. decrement a counter, then stop if it reached zero).</summary>
         public Expression Condition;
-        /// <summary>Set Item Look: the colour / scale it gives the item.</summary>
+        /// <summary>Set Item Look: the colour / scale it gives the item; Set Item Model: the model.</summary>
         public ItemLook Look;
+        /// <summary>A visual action's data (<see cref="ReactionActionKinds.IsVisual"/>), else null.</summary>
+        public VisualAction Visual;
+        /// <summary>Its number in the reaction's settings (<c>actions[i]</c>; an empty record is skipped, so it may differ
+        /// from its place in <see cref="Reaction.Actions"/>).</summary>
+        public int Index;
     }
 
     /// <summary>
@@ -98,6 +128,34 @@ namespace SimuLean.Signals
         public SignalDelivery Delivery { get; set; } = SignalDelivery.NextEvent;
         public List<ReactionAction> Actions { get; } = new List<ReactionAction>();
         public IReadOnlyList<Element> Sources => sources;
+
+        /// <summary>Every action is view-only (Set Item Look / Model, the visual actions): the reaction changes only what is
+        /// drawn. It never gets an event of its own: <see cref="SignalDelivery.Immediate"/> runs it inside the raising step,
+        /// <see cref="SignalDelivery.NextEvent"/> right after the next-event reaction built before it on the same signal
+        /// (inside that one's event, so it sees the labels it wrote), else inside the step. A model's results and event
+        /// counts are the same with or without it. A reaction is either view-only or a model reaction: the builder refuses
+        /// a mix.</summary>
+        public bool ViewOnly
+        {
+            get
+            {
+                if (Actions.Count == 0) return false;
+                foreach (var a in Actions) if (!ReactionActionKinds.IsViewOnly(a.Kind)) return false;
+                return true;
+            }
+        }
+
+        /// <summary>Every action is a visual action: it only posts cues to the view, so it is hooked only while a view is
+        /// attached (<see cref="SignalHub.AttachViews"/>) — absent headless.</summary>
+        public bool NeedsView
+        {
+            get
+            {
+                if (Actions.Count == 0) return false;
+                foreach (var a in Actions) if (!ReactionActionKinds.IsVisual(a.Kind)) return false;
+                return true;
+            }
+        }
 
         /// <summary>True when it listens to <paramref name="element"/> or one of its actions acts on it.</summary>
         public bool Involves(Element element)
@@ -135,7 +193,10 @@ namespace SimuLean.Signals
             if (source == null || sources.Contains(source)) return;
             sources.Add(source);
             clock.Context.Signals.Register(this);
-            clock.Context.Signals.Subscribe(source, Signal, this, Delivery);
+            // view-only: no event of its own (it rides the step or the model reaction before it); visual cues only while
+            // a view draws them
+            if (NeedsView) clock.Context.Signals.SubscribeView(source, Signal, this, Delivery);
+            else clock.Context.Signals.Subscribe(source, Signal, this, Delivery, viewOnly: ViewOnly);
         }
 
         /// <summary>A new run: counts and the reactions' stops forgotten.</summary>
@@ -189,8 +250,20 @@ namespace SimuLean.Signals
                 Fired++;
                 LastFired = s.Time; LastSource = s.Source;
                 LastItem = s.Item != null ? $"{s.Item.Name} #{s.Item.GetId()}" : null;
-                foreach (var a in Actions)
-                    if (a.Condition == null || a.Condition.Condition(scope)) Run(a, s);
+                List<VisualStep> steps = null;
+                var views = clock.Context.Signals.Views;
+                for (int i = 0; i < Actions.Count; i++)
+                {
+                    var a = Actions[i];
+                    if (a.Condition != null && !a.Condition.Condition(scope)) continue;
+                    if (a.Visual != null)
+                    {
+                        if (views == null) continue;   // nothing draws it
+                        (steps ?? (steps = new List<VisualStep>(Actions.Count))).Add(Step(i, a, s));
+                    }
+                    else Run(a, s);
+                }
+                if (steps != null) views.OnCue(new VisualCue(this, s, steps));
             }
             catch (Exception e) when (!(e is OutOfMemoryException) && !(e is ReactionException))
             {
@@ -250,9 +323,39 @@ namespace SimuLean.Signals
                     target.WakeInput();
                     return;
                 case ReactionActionKind.SetItemLook:
-                    s.Item?.SetLook(a.Look);   // view-only: nothing scheduled, nothing read by the model
+                {
+                    // view-only: nothing scheduled, nothing read by the model; the variant may be computed from the item
+                    var look = a.Look;
+                    if (a.Value.IsSet && s.Item != null)
+                    {
+                        var v = a.Value.Evaluate(scope);
+                        string variant = v.Missing ? "" : v.ToString();
+                        look = (look ?? new ItemLook(null)).With(new ItemLook(null, double.NaN, variant));
+                    }
+                    if (look != null) s.Item?.SetLook(look);
+                    return;
+                }
+                case ReactionActionKind.SetItemModel:
+                    // view-only: the model's name recorded on the item; the 3D view swaps the visual
+                    if (a.Look != null) s.Item?.SetLook(a.Look);
                     return;
             }
+        }
+
+        // a visual action for this firing: its place evaluated for the item, its duration in model seconds when known
+        private VisualStep Step(int index, ReactionAction a, in SignalArgs s)
+        {
+            var v = a.Visual;
+            string place = v.Place;
+            if (v.PlaceExpression != null)
+            {
+                var value = v.PlaceExpression.Evaluate(scope);
+                place = value.Missing ? null : value.ToString();
+            }
+            double duration = v.DurationMode == VisualDuration.Seconds ? v.Duration
+                            : v.DurationMode == VisualDuration.Fraction && !double.IsNaN(s.Stay) ? v.Duration * s.Stay
+                            : double.NaN;
+            return new VisualStep(a.Index, a.Kind, v, place, duration);
         }
 
         private void StopOne(Element target, ReactionAction a)
@@ -368,6 +471,8 @@ namespace SimuLean.Signals
                     case "waited": return double.IsNaN(Signal.Waited) ? ExprValue.None : ExprValue.Of(Signal.Waited);
                     case "kind": return Signal.WaitKind != null ? ExprValue.Of(Signal.WaitKind) : ExprValue.None;
                     case "action": return Signal.WaitAction != null ? ExprValue.Of(Signal.WaitAction) : ExprValue.None;
+                    case "stay": return double.IsNaN(Signal.Stay) ? ExprValue.None : ExprValue.Of(Signal.Stay);
+                    case "pitch": return Signal.Pitch < 0 ? ExprValue.None : ExprValue.Of(Signal.Pitch);
                 }
                 return ExprValue.None;
             }

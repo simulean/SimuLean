@@ -14,7 +14,7 @@ namespace SimuLean.Unity
     [AttributeUsage(AttributeTargets.Field)]
     public sealed class SimuLeanExpressionAttribute : PropertyAttribute
     {
-        /// <summary>The <c>ExpressionContext</c> key: <c>time</c>, <c>priority</c>, <c>routing</c>, <c>admission</c>,
+        /// <summary>The <c>ExpressionContext</c> key: <c>time</c>, <c>priority</c>, <c>crew</c>, <c>routing</c>, <c>admission</c>,
         /// <c>label</c>, <c>tally</c>, <c>maxWait</c>, <c>agenda</c>, <c>callOff</c>, <c>sequencing</c>, <c>milkRunFilter</c>,
         /// <c>memberProperty</c>, <c>listField</c>, <c>requestField</c>, <c>reaction</c>, <c>fitness</c>.</summary>
         public string Context { get; }

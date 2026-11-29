@@ -19,14 +19,29 @@ namespace SimuLean
         private bool accepting;
 
         /// <param name="generates">True when the port creates its items (orders): content is not tracked.</param>
+        /// <param name="vElement">Its view; none = a pass-through one (<see cref="PassThroughView"/>).</param>
         public OutboundPort(string name, SimClock simClock, bool generates = false, IVElement vElement = null)
-            : base(name, simClock, vElement)
+            : base(name, simClock, vElement ?? new PassThroughView())
         {
             Generates = generates;
             if (generates) StatsCollector.TracksContent = false;
         }
 
         public bool Generates { get; }
+
+        /// <summary>
+        /// The view of a port built without one: it shows nothing and leaves an item's visual as it is. An item handed to
+        /// the port (an emptied container) keeps the visual its owner's view gave it, so the next element's view, or the
+        /// owner's while it waits here, can still draw it — unlike <see cref="NoView"/>, the view of an element that stands
+        /// for a place of its own and so drops what an item looked like elsewhere.
+        /// </summary>
+        private sealed class PassThroughView : IVElement
+        {
+            public void ReportState(string msg) { }
+            public object GenerateItem(int type) => null;
+            public void LoadItem(Item item) { }
+            public void UnloadItem(Item item) { }
+        }
 
         /// <summary>Items dropped because the port has no output link.</summary>
         public int DiscardedCount { get; private set; }

@@ -25,7 +25,7 @@ AREAS = [
     ('Running and studying', ['simulean_run_headless', 'simulean_run_start', 'simulean_run_status', 'simulean_diagnose']),
     ('Optimising', ['simulean_optimize_start', 'simulean_optimize_status']),
     ('Results and data', ['simulean_results', 'simulean_query', 'simulean_fit']),
-    ('Seeing and recording', ['simulean_capture', 'simulean_record_shot', 'simulean_record_start', 'simulean_record_status']),
+    ('Seeing and recording', ['simulean_capture', 'simulean_view', 'simulean_record_shot', 'simulean_record_start', 'simulean_record_status']),
     ('Tests', ['simulean_test', 'simulean_test_status']),
 ]
 

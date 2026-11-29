@@ -31,6 +31,7 @@ static class Program
         Run("Immediate stop pauses the task; AfterCurrent finishes it first", TestDowntime);
         Run("Availability: busy / stopped executors refuse tasks; BecameAvailable", TestAvailability);
         Run("Travel: instant when abstract, timed and located when spatial; load / unload", TestTravel);
+        Run("A job's crew from its data takes exactly the named members, however many the requirements ask", TestCrewPerJob);
         Run("Labels, durations read when the step starts, warm-up resets counters", TestLabelsAndWarmup);
         Run("Dispatcher: FIFO if available (requests in arrival order, longest idle resource)", TestDispatchFifo);
         Run("Dispatcher: request priority rule", TestDispatchPriority);
@@ -69,10 +70,14 @@ static class Program
         Run("Storage: pass-through after a minimum dwell time (one release at a time, by the crane); a store keeps its loads", TestStorageMinimumDwell);
         Run("Stacker: cycles done by a gantry crane (pick → position)", TestGantryStacker);
         Run("Walk grid: A* around walls, no corner cutting, smoothing, unreachable, blocked locations", TestWalkGrid);
+        Run("Walk grid solids: a model's triangles block the cells under it, its closed inside, not a room; floor and overhead parts block nothing; lanes to blocked points", TestWalkGridSolids);
         Run("Grid travel: path length / speed, path points on the leg, cache", TestGridTravel);
+        Run("Grid travel: a path to a raised point stays on the grid's floor", TestGridPathStaysOnTheFloor);
         Run("Move log: loaded / empty, durations without stops; external (physics) moves ended by Arrive", TestMoveLogExternal);
         Run("Calibration: least-squares fit, pair statistics, calibrated travel (pair mean vs general model), config", TestCalibration);
         Run("Traffic: follow (wait for the track), head-on deadlock resolved, capacity 2, segment times on the leg", TestTraffic);
+        Run("Routes: one search per origin gives the routes of a search per pair (ties, one-way tracks, track types)", TestRoutesMatchPairSearch);
+        Run("Member homes and parking: own home, parking nodes in order, the nearest free parking place after each task", TestMemberHomesAndParking);
         Run("Traffic: a segment's time is its length on the route's track types", TestTrafficSegmentOnRouteTypes);
         Run("Work points: an operator's point stays taken while it works there for another job (HoldFor)", TestWorkPointKeptForNextJob);
         Run("Walking items: route and time on the network, room counted on the way, waiting at the door, same place at once", TestItemsWalk);
@@ -97,6 +102,7 @@ static class Program
         Run("Repair crews: MTBF calendar basis counts from the end of the repair", TestRepairMtbfBasis);
         Run("Repair crews: a team member's breakdown hands its preemptable work over and is repaired", TestRepairTeamMemberBreakdown);
         Run("Repair crews: config keys, a team as target (a generator per member), shifts refuse a crew", TestRepairBuild);
+        Run("A team's shift / timetable pauses the station's job without the station holding the member (with a preemption mode)", TestTeamCalendarPausesTheJob);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
@@ -438,6 +444,51 @@ static class Program
 
     // resource_shared_team reproduces the former operator pool exactly (its baseline values were kept through
     // the migration); here: the operators' own statistics, which the pool never had.
+    // processBy.crew: the members who do each job, by name (an expression over the item), instead of the requirements'
+    // count and filter — the big station asks for two members, a crew may name one or two, from a label or a constant
+    static void TestCrewPerJob()
+    {
+        SimuLean.Serialization.SimulationConfig With(string crew, string label = null)
+        {
+            var cfg = SimuLean.Testing.ReferenceModels.ResourceCountTwo();
+            cfg.Elements.Find(e => e.Id == "big").Set("processBy.crew", crew);
+            if (label != null) cfg.Elements.Find(e => e.Id == "srcBig").Set("createLabels", new List<string> { label });
+            return cfg;
+        }
+        double UsedBy(List<TaskExecutor> ops, string member, string station)
+            => ops.First(o => o.Name == member).UsageByRequester.TryGetValue(station, out double u) ? u : 0;
+
+        var r = RunModel(With("'Op3'"), out var ops);
+        Check(UsedBy(ops, "Op3", "big") > 0 && UsedBy(ops, "Op1", "big") == 0 && UsedBy(ops, "Op2", "big") == 0,
+              "a crew of one named member: only Op3 works at the station that asks for two");
+        Check(r["big.out"] > 0, "and its jobs are done: " + r["big.out"]);
+
+        RunModel(With("'Op1; Op2'"), out ops);
+        Check(UsedBy(ops, "Op1", "big") > 0 && UsedBy(ops, "Op2", "big") > 0 && UsedBy(ops, "Op3", "big") == 0,
+              "a crew of two named members: Op1 and Op2, never Op3");
+
+        RunModel(With("crew", "crew='Op2'"), out ops);
+        Check(UsedBy(ops, "Op2", "big") > 0 && UsedBy(ops, "Op1", "big") == 0 && UsedBy(ops, "Op3", "big") == 0,
+              "the crew read from the item's label");
+
+        // an empty crew keeps the requirements: the same run as without a crew
+        var plain = RunModel(SimuLean.Testing.ReferenceModels.ResourceCountTwo(), out _);
+        var empty = RunModel(With("''"), out _);
+        Check(plain["big.out"] == empty["big.out"] && plain["small.out"] == empty["small.out"],
+              "an empty crew is the requirements' job (same flow as without one)");
+
+        // a name that is no member is warned and left out; with none known, the job takes its requirements
+        var cfg = With("'Nobody'");
+        var clock = new SimClock(cfg.Seed);
+        var factory = new SimuLean.Headless.HeadlessModelFactory(clock, enableLogging: false);
+        factory.BuildModel(cfg);
+        factory.StartModel();
+        clock.AdvanceClock(200);
+        Check(clock.Context.ModelWarnings.Any(w => w.Contains("Nobody") && w.Contains("no member of team")),
+              "an unknown name is warned: " + string.Join(" | ", clock.Context.ModelWarnings));
+        Check(factory.Executors.Any(o => o.UsageByRequester.ContainsKey("big")), "and the job is done with its requirements");
+    }
+
     static void TestSharedTeamStats()
     {
         var r = RunModel(SimuLean.Testing.ReferenceModels.ResourceSharedTeam(), out var ops);
@@ -1447,6 +1498,97 @@ static class Program
         Check(wall.NearestWalkable(2, 1, out int fx, out int fz) && wall.IsWalkable(fx, fz) && Math.Abs(fx - 2) == 1, "a blocked cell maps to a free neighbour");
     }
 
+    static int Blocked(WalkGrid g) { int n = 0; foreach (var r in g.ToRows()) foreach (char c in r) if (c == '#') n++; return n; }
+
+    // The four side faces of an upright box (no top, no bottom): a model drawn by its skin.
+    static void AddWalls(WalkGridSolid s, double x0, double z0, double x1, double z1, double y0, double y1)
+    {
+        void Quad(double ax, double az, double bx, double bz)
+        {
+            s.AddTriangle(ax, y0, az, bx, y0, bz, bx, y1, bz);
+            s.AddTriangle(ax, y0, az, bx, y1, bz, ax, y1, az);
+        }
+        Quad(x0, z0, x1, z0); Quad(x1, z0, x1, z1); Quad(x1, z1, x0, z1); Quad(x0, z1, x0, z0);
+    }
+
+    static void TestWalkGridSolids()
+    {
+        // a 10 × 10 grid of 1 m cells from (0, 0); band 0.05 … 1.85 m
+        WalkGrid Fresh() => new WalkGrid(0, 0, 1, 10, 10);
+
+        // a closed box (skin only) from (2.2, 2.2) to (5.8, 5.8): its walls and its inside block, cells 2..5 on both axes
+        var g = Fresh();
+        var box = new WalkGridSolid(g, 0.05, 1.85, 0);
+        AddWalls(box, 2.2, 2.2, 5.8, 5.8, 0, 2);
+        int newly = box.Apply();
+        Check(newly == 16, $"the box blocks its 4 × 4 cells, inside too ({newly})");
+        Check(!g.IsWalkable(3, 3) && !g.IsWalkable(4, 4), "the inside of a closed model is solid");
+        Check(g.IsWalkable(1, 3) && g.IsWalkable(6, 3), "the cells beside it stay free");
+
+        // the same box with someone standing inside: a room — its walls block, its inside stays free
+        g = Fresh();
+        box = new WalkGridSolid(g, 0.05, 1.85, 0);
+        AddWalls(box, 2.2, 2.2, 5.8, 5.8, 0, 2);
+        box.Apply(new HashSet<int> { 4 * g.Width + 4 });
+        Check(g.IsWalkable(3, 3) && g.IsWalkable(4, 4) && !g.IsWalkable(2, 3), "a pocket with a work place inside is a room");
+
+        // a U open towards +z: nothing closed in, its inside stays free
+        g = Fresh();
+        var u = new WalkGridSolid(g, 0.05, 1.85, 0);
+        u.AddTriangle(2.2, 0, 2.2, 5.8, 0, 2.2, 5.8, 2, 2.2); u.AddTriangle(2.2, 0, 2.2, 5.8, 2, 2.2, 2.2, 2, 2.2);
+        u.AddTriangle(2.2, 0, 2.2, 2.2, 0, 5.8, 2.2, 2, 5.8); u.AddTriangle(2.2, 0, 2.2, 2.2, 2, 5.8, 2.2, 2, 2.2);
+        u.AddTriangle(5.8, 0, 2.2, 5.8, 0, 5.8, 5.8, 2, 5.8); u.AddTriangle(5.8, 0, 2.2, 5.8, 2, 5.8, 5.8, 2, 2.2);
+        u.Apply();
+        Check(g.IsWalkable(3, 4) && g.IsWalkable(4, 4) && !g.IsWalkable(3, 2) && !g.IsWalkable(2, 4), "an open booth keeps its inside free");
+
+        // a floor marking (below the band) and a roof (above it) block nothing; a sloped face only where it is in the band
+        g = Fresh();
+        var flat = new WalkGridSolid(g, 0.05, 1.85, 0);
+        flat.AddTriangle(0, 0.01, 0, 9, 0.01, 0, 9, 0.01, 9);
+        flat.AddTriangle(0, 4, 0, 9, 4, 0, 9, 4, 9);
+        Check(flat.MarkedCells == 0 && flat.Apply() == 0, "floor markings and roofs are not obstacles");
+        var ramp = new WalkGridSolid(g, 0.05, 1.85, 0);
+        ramp.AddTriangle(0.5, 0, 0.5, 9.5, 9, 0.5, 9.5, 9, 0.6);   // rises 1 m per metre along x: in the band from x ≈ 0.55 to 2.35
+        ramp.Apply();
+        Check(!g.IsWalkable(1, 0) && !g.IsWalkable(2, 0) && g.IsWalkable(4, 0), "a slope blocks only where it crosses the band");
+
+        // clearance: the cell beside a thin wall is blocked once its grown square reaches the wall
+        g = Fresh();
+        var wall = new WalkGridSolid(g, 0.05, 1.85, 0.3);
+        wall.AddTriangle(5.0, 0, 0.5, 5.0, 0, 9.5, 5.0, 2, 9.5);   // a wall on the border of columns 4 and 5
+        wall.Apply();
+        Check(!g.IsWalkable(4, 5) && !g.IsWalkable(5, 5) && g.IsWalkable(3, 5) && g.IsWalkable(6, 5),
+              "a wall on a cell border closes both cells; the clearance reaches no further than it should");
+
+        // a box given by its axes (a mesh that cannot be read), turned 45°
+        g = Fresh();
+        var turned = new WalkGridSolid(g, 0.05, 1.85, 0);
+        double a = Math.Sqrt(0.5);
+        turned.AddBox(5, 1, 5, new[] { 2 * a, 0, 2 * a }, new[] { 0, 1.0, 0 }, new[] { -0.3 * a, 0, 0.3 * a });
+        turned.Apply();
+        Check(!g.IsWalkable(5, 5) && !g.IsWalkable(3, 3) && !g.IsWalkable(6, 6) && g.IsWalkable(3, 6) && g.IsWalkable(6, 3),
+              "a turned box blocks its diagonal strip, not the square around it");
+
+        // a lane from a blocked work point to the nearest free cell: side to side, so A* can walk it
+        g = WalkGrid.FromRows(0, 0, 1, new[] { ".......", ".#####.", ".#####.", ".#####.", "......." });
+        Check(g.OpenTo(3.5, 2.5), "a blocked point opens a lane");
+        var path = g.FindPath(0, 0, 3, 2);
+        Check(path != null, "and the point is reachable through it");
+        Check(Blocked(g) == 15 - 2, $"the lane opened only the cells to the edge ({15 - Blocked(g)} opened)");
+        Check(!g.OpenTo(0.5, 0.5) && !g.OpenTo(-3, 0.5), "a free point or one outside the grid opens nothing");
+
+        // a point inside a wall one cell thick: opening it would make a doorway joining both sides — refused
+        g = WalkGrid.FromRows(0, 0, 1, new[] { ".....", ".....", "#####", ".....", "....." });
+        Check(!g.OpenTo(2.5, 2.5) && !g.IsWalkable(2, 2) && g.FindPath(2, 0, 2, 4) == null, "no doorway through a thin wall");
+
+        // a closed body standing across the grid's edge is solid inside up to the edge
+        g = Fresh();
+        var edge = new WalkGridSolid(g, 0.05, 1.85, 0);
+        AddWalls(edge, -2.8, 3.2, 2.8, 6.8, 0, 2);   // its west half lies off the grid
+        edge.Apply();
+        Check(!g.IsWalkable(0, 4) && !g.IsWalkable(1, 5) && g.IsWalkable(3, 5), "the edge closes a body cut by it");
+    }
+
     static void TestGridTravel()
     {
         var grid = WalkGrid.FromRows(0, 0, 1, new[] { "..#..", "..#..", "..#..", "....." });
@@ -1474,6 +1616,20 @@ static class Program
         bool threw = false;
         try { shut.Plan(walker, "A", "B"); } catch (InvalidOperationException ex) { threw = ex.Message.Contains("walk grid"); }
         Check(threw, "planning it fails loudly");
+    }
+
+    // a forklift on a walk grid going to a rack level's point (3 m up) drives on the floor: every point of its path is at
+    // the grid's height, and the length is the floor distance
+    static void TestGridPathStaysOnTheFloor()
+    {
+        var grid = WalkGrid.FromRows(0, 0, 1, new[] { ".....", "....." });
+        var pts = new TransportNetwork();
+        pts.AddNode("Dock", 0.5, 0, 0.5); pts.AddNode("Level3", 4.5, 3, 0.5);
+        var gt = new GridTravel(grid, pts, 2);
+        Near(gt.Distance("Dock", "Level3"), 4, "the floor distance");
+        var plan = gt.Plan(null, "Dock", "Level3");
+        foreach (var w in plan.Path) Near(w.Y, grid.Y, "every point on the grid's floor");
+        foreach (var w in gt.Plan(null, "Level3", "Dock").Path) Near(w.Y, grid.Y, "back down: on the floor too");
     }
 
     static void TestMoveLogExternal()
@@ -1790,6 +1946,148 @@ static class Program
         Check(op1.Location == "w1" && op2.Location == "w2", $"Op1 at w1, Op2 at the free point w2 (Op1 {op1.Location}, Op2 {op2.Location})");
     }
 
+    // A vehicle team on A(0) – D(25) – B(50) with two parking spurs (PA beside A, PD beside D): members without a home of
+    // their own start on the parking nodes in order, then at the team's home; one with its own home starts there. With
+    // Return Home every member goes after each task to the nearest free parking node, or home when all are taken (the
+    // team's home for a member whose own is a parking node).
+    static void TestMemberHomesAndParking()
+    {
+        SimuLean.Serialization.SimulationConfig Model(bool ownHome)
+        {
+            var c = SimuLean.Testing.ReferenceModels.ResourceAgvTraffic();
+            c.Network.Nodes.Add(SimuLean.Serialization.NetworkNodeConfig.Of("PA", 0, 0, 5));
+            c.Network.Nodes.Add(SimuLean.Serialization.NetworkNodeConfig.Of("PD", 25, 0, 5));
+            c.Network.Tracks.Add(SimuLean.Serialization.NetworkTrackConfig.Of("A", "PA", 5, true, TrackType.TravelPath));
+            c.Network.Tracks.Add(SimuLean.Serialization.NetworkTrackConfig.Of("D", "PD", 5, true, TrackType.TravelPath));
+            var t = c.ResourceTeams[0];
+            t.ReturnHome = true;
+            t.ParkingNodes = new List<string> { "PA", "PD" };
+            if (ownHome) t.Members[0].HomeNode = "B";
+            return c;
+        }
+        (SimuLean.Headless.HeadlessModelFactory model, List<TaskExecutor> members) Build(SimuLean.Serialization.SimulationConfig c, double until)
+        {
+            var model = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1));
+            model.BuildModel(c);
+            model.StartModel();
+            if (until > 0) model.Clock.AdvanceClock(until);
+            return (model, model.Teams["fleet"].Members.ToList());
+        }
+        var start = Build(Model(false), 0).members;
+        Check(string.Join(" ", start.Select(m => m.Location)) == "PA PD A", "parking nodes in order, then the team's home: " + string.Join(" ", start.Select(m => m.Location)));
+        Check(start[0].Parking.HolderOf("PA") == start[0] && start[0].Parking.HolderOf("PD") == start[1], "each starting member holds its parking node");
+        var own = Build(Model(true), 0).members;
+        Check(string.Join(" ", own.Select(m => m.Location)) == "B PA PD", "a member's own home first; the others take the parking nodes: " + string.Join(" ", own.Select(m => m.Location)));
+
+        // every time a member becomes free (and stays free): it stands on a parking node it holds (alone), or — every node
+        // taken — at home: the team's when its own home is a parking node
+        var c = Model(false);
+        var model = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1));
+        model.BuildModel(c);
+        var members = model.Teams["fleet"].Members.ToList();
+        int freed = 0, parkedFree = 0; var wrong = new List<string>();
+        foreach (var m in members)
+            m.BecameAvailable += r =>
+            {
+                var ex = (TaskExecutor)r;
+                if (ex.CurrentTask != null) return;   // the team gave it its next task at once: it left the place
+                freed++;
+                bool parked = ex.Location == "PA" || ex.Location == "PD";
+                if (parked) parkedFree++;
+                if (parked ? ex.Parking.HolderOf(ex.Location) != ex : ex.Location != ex.Parking.Fallback(ex))
+                    wrong.Add($"{ex.Name}@{ex.Location} t={model.Clock.GetSimulationTime():0.##}");
+            };
+        model.StartModel();
+        model.Clock.AdvanceClock(3000);
+        Check(model.GetElement("sink").GetStatsInputCount() > 50, $"items carried ({model.GetElement("sink").GetStatsInputCount()})");
+        Check(freed > 0 && parkedFree > 0 && wrong.Count == 0,
+              $"each member freed on a parking node it holds or at home ({freed} freed, {parkedFree} parked): " + string.Join(", ", wrong.Take(5)));
+
+        // a second run of the same model: the claims of the first give way to the starting places
+        model.StartModel();
+        Check(members[0].Parking.HolderOf("PA") == members[0] && members[0].Parking.HolderOf("PD") == members[1]
+              && members[0].Parking.NodeOf(members[2]) == null, "a new run: each member holds its starting place again");
+
+        // a parking node that is no location fails the build, naming it
+        var bad = Model(false); bad.ResourceTeams[0].ParkingNodes.Add("Nowhere");
+        string err = null;
+        try { Build(bad, 0); } catch (ArgumentException e) { err = e.Message; }
+        Check(err != null && err.Contains("Nowhere") && err.Contains("parking"), "an unknown parking node fails the build: " + err);
+    }
+
+    // The routes read off one shortest-path tree per origin are those of a search per (from, to) pair — the O(V²) scan
+    // over the sorted ids that broke ties by id ordinal, kept here as the reference — on random grids with many equal
+    // lengths, one-way tracks and two track types; every pair, both with and without a type filter.
+    static void TestRoutesMatchPairSearch()
+    {
+        var rng = new Random(5);
+        int pairs = 0, mismatches = 0;
+        for (int trial = 0; trial < 12; trial++)
+        {
+            var net = new TransportNetwork();
+            int w = 4 + trial % 3, h = 3 + trial % 4;
+            string N(int r, int k) => "n" + (r * w + k);   // "n10" < "n2" in ordinal order: ties exercise the id rule
+            for (int r = 0; r < h; r++) for (int k = 0; k < w; k++) net.AddNode(N(r, k), k, 0, r);
+            for (int r = 0; r < h; r++)
+                for (int k = 0; k < w; k++)
+                {
+                    TrackType Type() => rng.Next(5) == 0 ? TrackType.Conveyor : TrackType.TravelPath;
+                    if (k > 0 && rng.Next(6) > 0) net.AddTrack(N(r, k - 1), N(r, k), rng.Next(1, 3), rng.Next(3) > 0, Type());
+                    if (r > 0 && rng.Next(6) > 0) net.AddTrack(N(r - 1, k), N(r, k), rng.Next(1, 3), rng.Next(3) > 0, Type());
+                }
+            var ids = net.Nodes.Select(x => x.Id).ToList();
+            foreach (var types in new[] { null, new[] { TrackType.TravelPath } })
+                foreach (var a in ids)
+                    foreach (var b in ids)
+                    {
+                        pairs++;
+                        var got = net.GetRoute(a, b, types);
+                        var want = PairSearch(net, a, b, types);
+                        bool same = got == null ? want == null
+                                  : want != null && got.Distance == want.Value.dist && got.Nodes.Select(x => x.Id).SequenceEqual(want.Value.path);
+                        if (!same && mismatches++ < 3)
+                            Console.WriteLine($"  {a} → {b}: {(got == null ? "none" : string.Join(" ", got.Nodes.Select(x => x.Id)))} vs " +
+                                              $"{(want == null ? "none" : string.Join(" ", want.Value.path))}");
+                    }
+        }
+        Check(mismatches == 0, $"every route equals the per-pair search's ({mismatches} of {pairs} differ)");
+    }
+
+    // The per-pair search the network used before: scan for the least unsettled node, ties to the lowest id ordinal.
+    static (List<string> path, double dist)? PairSearch(TransportNetwork net, string from, string to, TrackType[] types)
+    {
+        var ids = net.Nodes.Select(x => x.Id).OrderBy(x => x, StringComparer.Ordinal).ToList();
+        var adj = ids.ToDictionary(x => x, x => new List<(string to, double len, TrackType type)>());
+        foreach (var t in net.Tracks)
+        {
+            adj[t.FromId].Add((t.ToId, t.Length, t.Type));
+            if (t.Bidirectional) adj[t.ToId].Add((t.FromId, t.Length, t.Type));
+        }
+        var dist = ids.ToDictionary(x => x, x => double.PositiveInfinity);
+        var prev = new Dictionary<string, string>();
+        var visited = new HashSet<string>();
+        dist[from] = 0;
+        while (true)
+        {
+            string current = null; double best = double.PositiveInfinity;
+            foreach (var id in ids) if (!visited.Contains(id) && dist[id] < best) { best = dist[id]; current = id; }
+            if (current == null) return null;
+            if (current == to) break;
+            visited.Add(current);
+            foreach (var (nb, len, type) in adj[current])
+            {
+                if (visited.Contains(nb) || (types != null && !types.Contains(type))) continue;
+                double c = dist[current] + len;
+                if (c < dist[nb] || (c == dist[nb] && prev.ContainsKey(nb) && string.CompareOrdinal(current, prev[nb]) < 0))
+                { dist[nb] = c; prev[nb] = current; }
+            }
+        }
+        var path = new List<string>();
+        for (string walk = to; ; walk = prev[walk]) { path.Add(walk); if (walk == from) break; }
+        path.Reverse();
+        return (path, dist[to]);
+    }
+
     static void TestTrafficSegmentOnRouteTypes()
     {
         // a 2-long conveyor between the same nodes is not the vehicle's road: A → B takes the 10-long road
@@ -1837,6 +2135,30 @@ static class Program
         clock.AdvanceClock(100);
         Check(log.Count == 2 && log.TrueForAll(x => Math.Abs(x.Item2 - 20) < 1e-9), $"both arrive at 20 ({string.Join(", ", log)})");
         Check(traffic.DeadlocksResolved == 1, $"the deadlock was detected and resolved ({traffic.DeadlocksResolved})");
+
+        // the warm-up discards the counters: the same head-on deadlock (at 10) before a warm-up at 50 is not counted
+        clock = new SimClock(1);
+        traffic = new TrafficControl();
+        model = new TrafficNetworkTravel(new NetworkTravel(Line("A", "B", "C"), 1), traffic);
+        log = new List<(string, double)>();
+        Vehicle(clock, model, "East", "A", "C", 0, log);
+        Vehicle(clock, model, "West", "C", "A", 0, log);
+        Element.ScheduleWarmup(clock, new IWarmupStatistics[] { traffic }, 50);
+        clock.AdvanceClock(100);
+        Check(log.Count == 2 && traffic.DeadlocksResolved == 0 && traffic.Waits == 0 && traffic.TotalWait == 0,
+            $"the warm-up resets the traffic counters (deadlocks {traffic.DeadlocksResolved}, waits {traffic.Waits})");
+
+        // a wait under way at the warm-up counts from it: V2 waits 1 → 10 (follow case), warm-up at 4 → 6 observed
+        clock = new SimClock(1);
+        traffic = new TrafficControl();
+        model = new TrafficNetworkTravel(new NetworkTravel(Line("A", "B", "C"), 1), traffic);
+        log = new List<(string, double)>();
+        Vehicle(clock, model, "V1", "A", "C", 0, log);
+        Vehicle(clock, model, "V2", "A", "C", 1, log);
+        Element.ScheduleWarmup(clock, new IWarmupStatistics[] { traffic }, 4);
+        clock.AdvanceClock(100);
+        Check(traffic.Waits == 1, $"the wait ending after the warm-up is counted ({traffic.Waits})");
+        Near(traffic.TotalWait, 6, "only its part after the warm-up");
 
         // two vehicles per track: nobody waits
         clock = new SimClock(1);
@@ -2565,5 +2887,76 @@ static class Program
         try { SimuLean.Serialization.DowntimeBuilder.Build(new SimuLean.Serialization.DowntimeConfig("y", "MtbfMttr", "ghost"), elements, clock, teams); }
         catch (FormatException e) { failed = e.Message.Contains("ghost"); }
         Check(failed, "an unknown target fails the build");
+    }
+
+    // A calendar on the crew, not on the station: a shift or a timetable whose target is the team stops each member.
+    // One item at t = 0 (Monday 06:00, hours) on a station of 10 h; its one operator works Mon-Fri 06:00-14:00 (the
+    // timetable: off 8 -> 24). With an Immediate stop and a preemption mode on the station's use the member's stop pauses
+    // the job in hand: the station waits for its resource, the member is off (not held), the job goes on when the shift
+    // starts again. Without either the member finishes the job first (the shift's default stop is AfterCurrent).
+    static void TestTeamCalendarPausesTheJob()
+    {
+        (double done, string stationAt12, string memberAt12, SimuLean.Headless.HeadlessModelFactory model) Run(
+            string kind, string mode, string preemption, ResourceStopPolicy policy)
+        {
+            var c = new SimuLean.Serialization.SimulationConfig
+            {
+                UseFixedSeed = true, Seed = 1, MaxSimulationTime = 48, StartDateTime = "2026-11-02 06:00", TimeUnitSeconds = 3600,
+            };
+            var src = new SimuLean.Serialization.ElementConfig("src", "Source", "src");
+            src.Set("mode", "Schedule");
+            src.Set("arrivalsTable", new Dictionary<string, List<string>>
+            {
+                ["Time"] = new List<string> { "0" }, ["Name"] = new List<string> { "part" }, ["Q"] = new List<string> { "1" },
+            });
+            var st = new SimuLean.Serialization.ElementConfig("st", "MultiServer", "st");
+            st.Set("capacity", 1); st.Set("delayStrategy.strategyType", "Constant"); st.Set("delayStrategy.constantValue", 10.0);
+            st.Set("processBy.team", "crew");
+            if (preemption != null) st.Set("processBy.preemption", preemption);
+            c.Elements.Add(src); c.Elements.Add(st); c.Elements.Add(new SimuLean.Serialization.ElementConfig("sink", "Sink", "sink"));
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("src", "st", "General"));
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("st", "sink", "General"));
+            var team = new SimuLean.Serialization.ResourceTeamConfig { Id = "crew", Name = "crew", JobOnMemberStop = policy };
+            team.Members.Add(new SimuLean.Serialization.ResourceMemberConfig { Name = "op" });
+            c.ResourceTeams.Add(team);
+            var hours = new SimuLean.Serialization.DowntimeConfig("hours", kind, "crew");
+            if (kind == "Shift") hours.Set("shiftPattern", "Mon-Fri 06:00-14:00");
+            else hours.Settings.Rows = new List<SimuLean.Serialization.DowntimeIntervalSettings> { SimuLean.Serialization.DowntimeIntervalSettings.Of("", 8, 16) };
+            if (mode != null) hours.Set("mode", mode);
+            c.Downtimes.Add(hours);
+
+            var clock = new SimClock(1);
+            var model = new SimuLean.Headless.HeadlessModelFactory(clock);
+            model.BuildModel(c);
+            double done = double.NaN;
+            model.Find("sink").ItemEntered += (e, it) => done = clock.GetSimulationTime();
+            model.StartModel();
+            clock.AdvanceClock(12);
+            string stationAt12 = model.Find("st").CurrentState.Name, memberAt12 = model.Executors.Single().CurrentState.Name;
+            clock.AdvanceClock(48);
+            return (done, stationAt12, memberAt12, model);
+        }
+
+        foreach (var (kind, policy) in new[] { ("Shift", ResourceStopPolicy.WaitForSame), ("Shift", ResourceStopPolicy.HandOver),
+                                               ("Timetable", ResourceStopPolicy.WaitForSame) })
+        {
+            string what = $"{kind} on the team, Immediate, Resume, {policy}";
+            var r = Run(kind, "Immediate", "Resume", policy);
+            Near(r.done, 26, $"{what}: 8 h worked, paused 8 -> 24 (off), the remaining 2 h", 1e-4);   // a shift's dates: to 0.01 s
+            Check(r.stationAt12 == ElementState.WAITING_FOR_RESOURCE.Name, $"{what}: the station waits for its resource at 12 ({r.stationAt12})");
+            Check(r.memberAt12 == (kind == "Shift" ? "OFF_SHIFT" : "STOPPED"), $"{what}: the member is off at 12, not held ({r.memberAt12})");
+            var op = r.model.Executors.Single();
+            Near(op.GetTimeInState(ElementState.PROCESSING), 10, $"{what}: the member's working time is the job's 10 h, not the night");
+            Near(r.model.Find("st").GetTimeInState(ElementState.WAITING_FOR_RESOURCE), 16, $"{what}: the station waited the 16 h off", 1e-4);
+        }
+
+        // Restart: the job starts again when the member is back (24 + 10); in an 8 h shift a 10 h job would never end
+        var restart = Run("Timetable", "Immediate", "Restart", ResourceStopPolicy.WaitForSame);
+        Near(restart.done, 34, "Restart: the job starts again when the member is back (24 + 10)");
+
+        var afterCurrent = Run("Shift", null, "Resume", ResourceStopPolicy.WaitForSame);
+        Near(afterCurrent.done, 10, "a shift's default stop (AfterCurrent): the member finishes the job in hand first");
+        var noMode = Run("Shift", "Immediate", null, ResourceStopPolicy.WaitForSame);
+        Near(noMode.done, 10, "no preemption mode on the use: the station keeps its process time while the member is off");
     }
 }

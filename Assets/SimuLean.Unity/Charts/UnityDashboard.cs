@@ -7,7 +7,8 @@ using UnityEngine;
 namespace SimuLean.Unity
 {
     /// <summary>
-    /// A live dashboard in Play: <see cref="ChartDefinition"/>s drawn over the scene while the model runs, from the
+    /// A live dashboard in Play: <see cref="ChartDefinition"/>s shown in the runtime HUD's charts strip
+    /// (<see cref="SimHud"/>) while the model runs, from the
     /// run going on (<see cref="UnitySimClock.CaptureLive"/>: the statistics so far and, with the clock's Series Interval, the
     /// series) — or from their stored sets. Refreshed every <see cref="refreshSeconds"/> of real time, drawn by the engine
     /// (<see cref="ChartRenderer"/>, the Results tab's charts) <b>on a worker thread</b>: the frame only captures the
@@ -16,30 +17,36 @@ namespace SimuLean.Unity
     /// event or moves an item, so the run is unchanged. Optional (create it from the SimuLean window ▸ Experiments ▸ Analysis).
     /// </summary>
     [SimuLeanTool(SimuLeanToolCategories.Analysis, "Dashboard",
-        Description = "Charts (chart assets) drawn live over the scene in Play, from the run going on. Set the clock's Series Interval " +
-                      "for charts over time.", Order = 30)]
+        Description = "Charts (chart assets) shown live in the HUD's charts strip in Play, from the run going on. Set the clock's " +
+                      "Series Interval for charts over time.", Order = 30)]
     [AddComponentMenu("SimuLean/Dashboard")]
     [DisallowMultipleComponent]
     public sealed class UnityDashboard : MonoBehaviour
     {
-        public enum Corner { BottomLeft, BottomRight, TopLeft, TopRight }
-
         [Tooltip("The charts shown (Assets ▸ Create ▸ SimuLean ▸ Chart, or Results tab ▸ Charts ▸ New chart).")]
         public List<ChartDefinition> charts = new List<ChartDefinition>();
         [Tooltip("The clock whose run is charted (empty = the scene's).")]
         public UnitySimClock simClock;
         [Tooltip("Seconds of real time between refreshes.")]
         [Min(0.1f)] public float refreshSeconds = 1f;
-        [Tooltip("Where the dashboard sits on the screen.")]
-        public Corner corner = Corner.BottomLeft;
-        [Tooltip("Size of one chart (reference 1600 × 900 screen: scaled with the screen like the HUD).")]
+        [Tooltip("The shape of a chart card in the strip (width × height; the strip sets the height, the width follows).")]
         public Vector2 chartSize = new Vector2(480, 300);
-        [Tooltip("Charts per row.")]
-        [Min(1)] public int columns = 2;
-        [Tooltip("Key that shows / hides the dashboard (None = only its header button).")]
+        [Tooltip("Key that shows / hides the charts (None = only the strip's header button).")]
         public KeyCode toggleKey = KeyCode.None;
         [Tooltip("Shown when Play starts (else collapsed to its header).")]
         public bool expanded = true;
+
+        /// <summary>True while the runtime HUD shows the charts (set by its strip each frame): they are drawn only then.</summary>
+        public bool Shown { get; set; }
+
+        /// <summary>The pixel size the strip asks the charts to be drawn at (zero: from <see cref="chartSize"/> and the screen).</summary>
+        public Vector2Int TargetSize { get; set; }
+        /// <summary>The theme the charts are drawn in (null: the panel theme): the HUD's colours.</summary>
+        public ChartTheme Theme { get; set; }
+        /// <summary>The charts' images, in the order of <see cref="charts"/> (an entry is null until drawn).</summary>
+        public IReadOnlyList<Texture2D> Textures => textures;
+        /// <summary>What the last refresh read ("t = …", an error, or waiting for the run).</summary>
+        public string Status => status;
 
         private readonly List<Texture2D> textures = new List<Texture2D>();
         private readonly Dictionary<ChartDefinition, ChartData> stored = new Dictionary<ChartDefinition, ChartData>();
@@ -50,6 +57,9 @@ namespace SimuLean.Unity
         private void Awake()
         {
             if (simClock == null) simClock = UnityCompat.FindAny<UnitySimClock>();
+            // the runtime HUD's strip shows the charts: without it nothing would
+            if (Application.isPlaying && UnityCompat.FindAny<SimHud>() == null)
+                Debug.LogWarning("[SimuLean] The Dashboard's charts are shown by the Runtime HUD's charts strip: add the Runtime HUD (Tools ▸ SimuLean ▸ Set Up Scene).");
         }
 
         private void Update()
@@ -61,7 +71,7 @@ namespace SimuLean.Unity
                 Finish(job);
                 job = null;
             }
-            if (!expanded || Time.unscaledTime < nextRefresh) return;
+            if (!expanded || !Shown || Time.unscaledTime < nextRefresh) return;
             nextRefresh = Time.unscaledTime + refreshSeconds;
             job = Begin().Draw();
         }
@@ -85,6 +95,7 @@ namespace SimuLean.Unity
             public string Model;
             public Vector2Int Size;
             public float Ui;
+            public ChartTheme Theme;
             public readonly List<(ChartQuery spec, string title, ChartData stored)> Charts = new List<(ChartQuery, string, ChartData)>();
             public ChartImage[] Images;
             public ChartBuffers[] Buffers;   // the dashboard's, one per chart: drawn into again (one refresh at a time)
@@ -103,7 +114,7 @@ namespace SimuLean.Unity
                     var data = stored ?? (tables != null ? ChartBuilder.Build(spec, tables)
                                                          : new ChartData { Title = title, Message = "No results yet: run the model." });
                     if (string.IsNullOrWhiteSpace(data.Title)) data.Title = title;
-                    Images[i] = ChartRenderer.Render(data, Size.x, Size.y, ChartTheme.Panel, Ui, Buffers[i]);
+                    Images[i] = ChartRenderer.Render(data, Size.x, Size.y, Theme ?? ChartTheme.Panel, Ui, Buffers[i]);
                 }
             }
         }
@@ -114,13 +125,15 @@ namespace SimuLean.Unity
         private Work Begin()
         {
             bool gantt = charts.Exists(c => c != null && (c.spec.Kind == ChartKind.Gantt || c.spec.Kind == ChartKind.JobGantt));
-            float ui = SimRuntimeHud.ReferenceScale;
+            float ui = Mathf.Max(1f, Screen.height / 1080f);
+            var size = TargetSize.x > 0 && TargetSize.y > 0 ? TargetSize
+                     : new Vector2Int(Mathf.Max(80, Mathf.RoundToInt(chartSize.x * ui)), Mathf.Max(60, Mathf.RoundToInt(chartSize.y * ui)));
             var work = new Work
             {
-                Live = simClock != null ? simClock.CaptureLive(gantt) : null, Model = gameObject.scene.name, Ui = ui,
-                Size = new Vector2Int(Mathf.Max(80, Mathf.RoundToInt(chartSize.x * ui)), Mathf.Max(60, Mathf.RoundToInt(chartSize.y * ui))),
+                Live = simClock != null ? simClock.CaptureLive(gantt) : null, Model = gameObject.scene.name, Ui = ui, Theme = Theme,
+                Size = new Vector2Int(Mathf.Max(80, size.x), Mathf.Max(60, size.y)),
             };
-            if (work.Live != null) status = $"t = {work.Live.Info.EndTime:0.##}";
+            if (work.Live != null) status = "t = " + work.Live.Info.EndTime.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
             ChartTextures.UseResourceFonts();   // Unity's Resources: on this thread
             string root = ResultsOutput.ProjectRoot;
             foreach (var def in charts)
@@ -156,37 +169,6 @@ namespace SimuLean.Unity
                 textures.RemoveAt(i);
             }
             renderedSize = work.Size;
-        }
-
-        private void OnGUI()
-        {
-            if (charts.Count == 0) return;
-            float ui = SimRuntimeHud.ReferenceScale;
-            var old = GUI.matrix;
-            GUI.matrix = Matrix4x4.Scale(new Vector3(ui, ui, 1));
-            float W = Screen.width / ui, H = Screen.height / ui;
-            int cols = Mathf.Clamp(columns, 1, Mathf.Max(1, charts.Count));
-            int rows = (charts.Count + cols - 1) / cols;
-            const float pad = 6, header = 22;
-            float w = cols * chartSize.x + (cols + 1) * pad, h = header + (expanded ? rows * chartSize.y + (rows + 1) * pad : 0);
-            float x = corner == Corner.BottomLeft || corner == Corner.TopLeft ? 10 : W - w - 10;
-            float y = corner == Corner.TopLeft || corner == Corner.TopRight ? 10 : H - h - 10;
-            var box = new Rect(x, y, w, h);
-            if (Event.current.type == EventType.Layout) SimRuntimeHud.RegisterScreenRect(new Rect(box.x * ui, box.y * ui, box.width * ui, box.height * ui));
-
-            GUI.color = new Color(0.075f, 0.085f, 0.105f, 0.96f);
-            GUI.DrawTexture(box, Texture2D.whiteTexture);
-            GUI.color = Color.white;
-            if (GUI.Button(new Rect(x + 4, y + 2, 22, header - 4), expanded ? "–" : "+")) { expanded = !expanded; if (expanded) nextRefresh = 0; }
-            GUI.Label(new Rect(x + 30, y + 2, w - 34, header - 2), "Dashboard · " + status);
-            if (expanded)
-                for (int i = 0; i < charts.Count && i < textures.Count; i++)
-                {
-                    if (textures[i] == null) continue;
-                    int c = i % cols, r = i / cols;
-                    GUI.DrawTexture(new Rect(x + pad + c * (chartSize.x + pad), y + header + pad + r * (chartSize.y + pad), chartSize.x, chartSize.y), textures[i]);
-                }
-            GUI.matrix = old;
         }
 
         private void OnDestroy()

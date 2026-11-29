@@ -87,6 +87,10 @@ namespace SimuLean.Unity
         [SimuLean.Unity.SimuLeanExpression("maxWait")]
         public string pullMaxWait = "";
 
+        [Tooltip("Pulls under way at once: matched items not arrived yet (a carrier on its way, a storage retrieving). 1 = the " +
+                 "next pull waits for the item to arrive; more keeps a station fed while its items travel (each needs a free place).")]
+        [Min(1)] public int pullsInTransit = 1;
+
         // ── resources: what a resource team does for this element ──
         [Tooltip("Resources for the process (stations): team, requirements, when they are released.")]
         public ProcessResourceUse processBy = new ProcessResourceUse();

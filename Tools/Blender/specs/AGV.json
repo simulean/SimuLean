@@ -1,0 +1,21 @@
+{
+  "name": "AGV",
+  "description": "Warehouse drive-unit AGV (goods-to-person): lifts a shelf pod on its turntable. Vehicle frame: front = travel = Unity +Z, pivot on the floor at the drive-axle centre.",
+  "turn": 0,
+  "size": [0.806, 0.368, 1.119],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "LoadSocket": [0.0, 0.362, 0.0]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [25000, 7500, 2000], "renderers": [12, 12, 4]},
+  "values": {
+    "width": [0.80, 0.002],
+    "length": [1.05, 0.002],
+    "highest_point": [0.368, 0.002],
+    "turntable_top": [0.362, 0.0],
+    "lift_stroke": [0.06, 0.0],
+    "wheel_radius": [0.10, 0.0]
+  }
+}

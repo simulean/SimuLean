@@ -25,6 +25,9 @@ namespace SimuLean.Unity
         [Tooltip("Where its view appears: its own place — e.g. two robots of one team in two cells. Empty = the team's " +
                  "transform. Members moving on the network go to their home node.")]
         public Transform spawnPoint;
+        [Tooltip("Network or Straight travel: the node it starts at and goes back to (Return Home). Empty = the team's next " +
+                 "free parking node, else the team's Home Node.")]
+        public UnityTransportNode homeNode;
     }
 
     /// <summary>
@@ -42,7 +45,7 @@ namespace SimuLean.Unity
         Description = "Operators (and later vehicles) assigned to stations for their process or to carry their items, by a priority rule")]
     [AddComponentMenu("SimuLean/Resource Team")]
     [SelectionBase]   // its members' edit-mode preview selects the team
-    public class UnityResourceTeam : MonoBehaviour
+    public class UnityResourceTeam : MonoBehaviour, IViewState
     {
         [Tooltip("Name of the team in the model (empty = the GameObject name).")]
         public string teamName = "";
@@ -54,8 +57,9 @@ namespace SimuLean.Unity
                  "the jobs' Priority orders the queue only with an order by it (priority desc); preemption uses it always.")]
         public ListQuerySpec requestOrder = new ListQuerySpec();
 
-        [Tooltip("Named request orders (name = query text, e.g. Urgent = |priority desc). Request Order Name may name one instead " +
-                 "of the Request Order, which makes the order a choice for the Experimenter / optimiser.")]
+        [Tooltip("Named orders (name = query text, e.g. Urgent = |priority desc, Nearest = |distance). Request Order Name or " +
+                 "Resource Order Name may name one instead of the order written in place, which makes the order a choice for the " +
+                 "Experimenter / optimiser.")]
         public List<NamedOrder> namedOrders = new List<NamedOrder>();
         [Tooltip("Optional: the named order used as the request order (overrides Request Order), or rule:Type - a dispatch rule " +
                  "(a class implementing IDispatchRule in Assets/SimuLean.UserLogic) that scores each pending request.")]
@@ -65,6 +69,19 @@ namespace SimuLean.Unity
 
         [Tooltip("Which free member gets a request (order by a member field: idleTime, utilization, tasks, distance, a property…). Empty = longest idle first.")]
         public ListQuerySpec resourceOrder = new ListQuerySpec();
+        [Tooltip("Optional: the named order used as the resource order (overrides Resource Order), e.g. Nearest = |distance " +
+                 "against LongestIdle = (empty), for a study to compare.")]
+        public string resourceOrderName = "";
+        [Tooltip("Who chooses: Task First (default) = each request, in request order, its best free member; Resource First = each " +
+                 "free member its best request (a request order |distance = the nearest task); Batch = the free members and the " +
+                 "waiting single-member requests matched at once (least total distance, or best total score of the assignment rule).")]
+        public SimuLean.Resources.AssignmentMode assignment = SimuLean.Resources.AssignmentMode.TaskFirst;
+        [Tooltip("Batch: the waiting requests are matched at every multiple of this period (0 = at every request or freed member) — " +
+                 "seconds with the team's Physical units, else model time units.")]
+        [Min(0)] public float batchPeriod = 0;
+        [Tooltip("Batch: an assignment rule (a class implementing IAssignmentRule) scoring each pair of a request and a free member; " +
+                 "empty = the member's distance to the request. Its parameters go in Rule Parameters.")]
+        public string assignmentRule = "";
 
         [Header("Travel")]
         [Tooltip("Straight (default): the members go in straight lines between the elements at the team speed, no obstacles (as " +
@@ -74,8 +91,17 @@ namespace SimuLean.Unity
         public TeamTravel travel = TeamTravel.Straight;
         [Tooltip("Network travel: the network (empty = the scene's).")]
         public UnityTransportNetwork network;
-        [Tooltip("Network travel under traffic control: one vehicle per track (the network's capacity), vehicles wait at nodes, deadlocks resolved and counted.")]
+        [Tooltip("Network travel under traffic control: one vehicle per track (the network's capacity, or the track's own) and, " +
+                 "when the network reserves its nodes, per node; vehicles wait at nodes, deadlocks are resolved and counted.")]
         public bool traffic;
+        [Tooltip("Traffic control: what the members do about deadlocks. Resolve (default): drive on; a deadlock is resolved when it " +
+                 "forms (the vehicle closing it is let through) and counted. Avoid: enter a node only when the traffic can " +
+                 "still be scheduled to rest, else wait — it needs the network's Node Capacity (1) and one-way aisles; entries it " +
+                 "cannot certify are counted (uncertified_entries).")]
+        public SimuLean.Resources.TrafficDeadlocks trafficDeadlocks = SimuLean.Resources.TrafficDeadlocks.Resolve;
+        [Tooltip("Traffic control: time to turn 90° on the spot at a node where the heading changes (in proportion for other " +
+                 "angles); 0 = turning takes no time. Seconds with Physical units, else model time units.")]
+        [Min(0f)] public float turnTime;
         [Tooltip("Matrix travel: the distance matrix.")]
         public UnityTravelMatrix matrix;
         [Tooltip("Grid travel: the walkable area (free movement around obstacles, paths by A*).")]
@@ -94,15 +120,29 @@ namespace SimuLean.Unity
         [SimuLeanHelp("A Transport Node of the scene's network. Straight travel uses it too (the members start there and, with " +
                       "returnHome, go back there); Straight without one: the team's own position; Network without one: the network's first node.")]
         public UnityTransportNode homeNode;
+        [Tooltip("Network or Straight travel: parking nodes the members share, one member each. Members without a home of their own start " +
+                 "on them in order; with Return Home a member goes after each task to the nearest free one instead of its " +
+                 "home (spread over the floor, not stacked on one node).")]
+        public List<UnityTransportNode> parkingNodes = new List<UnityTransportNode>();
         [Tooltip("Spatial travel: after each task a member walks back to the home node and is free only there (a waiting point). " +
                  "Off: a free member waits where its last task ended.")]
         public bool returnHome;
+        [Tooltip("Network or Straight travel with Parking Nodes: a freed member with nothing to do drives to the nearest free " +
+                 "parking node and stays available on the way (any request takes it). Replaces Return Home's walk.")]
+        public bool parkWhenIdle;
+        [Tooltip("The members have batteries (the Energy settings): they use energy driving and working and charge at the " +
+                 "chargers. Off: no energy (setting any Energy value turns it on).")]
+        public bool useEnergy;
+        [Tooltip("Batteries and the charging policy (used with Use Energy).")]
+        public TeamEnergySpec energy = new TeamEnergySpec();
         [Tooltip("A member's breakdown or shift end (an Immediate stop) during work that has a preemption mode: Hand Over = the " +
                  "work goes back to the queue and any member that meets the requirements takes it (default); Wait For Same = it " +
                  "waits, paused, for that member. Work without a preemption mode keeps its member through the stop.")]
         public SimuLean.Resources.ResourceStopPolicy jobOnMemberStop = SimuLean.Resources.ResourceStopPolicy.HandOver;
         [Tooltip("Spatial travel: speed — distance per second with Physical units, else distance per model time unit.")]
         [Min(0.0001f)] public float speed = 1f;
+        [Tooltip("Spatial travel: the speed while a member carries something; 0 = the same as Speed.")]
+        [Min(0f)] public float speedLoaded;
         [Tooltip("Units of the speeds, accelerations and the members' load / unload times. Model: per model time unit (the clock's " +
                  "Time Unit). Physical: per second (m/s, s), converted with the clock's Time Unit at build — e.g. 1.2 m/s in a 1 h model.")]
         public SimuLean.Serialization.ResourceUnits units = SimuLean.Serialization.ResourceUnits.Model;
@@ -126,6 +166,14 @@ namespace SimuLean.Unity
         public Vector3 carriedItemOffset = new Vector3(0f, 0.75f, 0f);
         [Tooltip("Show the members in Play mode (spatial teams move; abstract ones stand at the team or their spawn point).")]
         public bool showMembers = true;
+        [Tooltip("A member's load keeps its world heading while the member turns under it (a robot under a shelf pod): it " +
+                 "keeps the heading it stood with when lifted, stands with it where it is set down, and turns only at a " +
+                 "station that presents a face (a Picking Station's face turn, over that turn's time). Off (default): the " +
+                 "load turns with the member.")]
+        public bool loadKeepsHeading;
+        [Tooltip("With Use Energy: a small battery bar over each member, and the Lamp of a charger model standing on a charger " +
+                 "node lit while a member charges there (views only; off by default).")]
+        public bool showBatteries;
 
         private readonly List<GameObject> memberViews = new List<GameObject>();
         private SimuLean.Transport.TransportNetwork builtNetwork;
@@ -139,6 +187,16 @@ namespace SimuLean.Unity
 
         /// <summary>The members built for the current run.</summary>
         public IReadOnlyList<TaskExecutor> Executors => executors;
+
+        /// <summary>The member a view of this team stands for (the view or an object under it; the member views carry the
+        /// member's name); null when it is none of them.</summary>
+        public TaskExecutor ExecutorOf(GameObject view)
+        {
+            for (var t = view != null ? view.transform : null; t != null && t != transform; t = t.parent)
+                foreach (var ex in executors)
+                    if (ex != null && ex.Name == t.name) return ex;
+            return null;
+        }
         private readonly List<TaskExecutor> executors = new List<TaskExecutor>();
 
         /// <summary>Builds the dispatcher and its members (before the elements initialise).</summary>
@@ -164,7 +222,7 @@ namespace SimuLean.Unity
         }
 
         /// <summary>The run started: one view per spatial member.</summary>
-        public void OnRunStarted() => SpawnMemberViews();
+        public void OnRunStarted() { SpawnMemberViews(); AddBatteryViews(); }
 
         /// <summary>
         /// The run is cleared (Restart / Stop): the item views its members carry and the member views go, as the
@@ -174,9 +232,51 @@ namespace SimuLean.Unity
         {
             foreach (var ex in executors)
                 foreach (var item in ex.Carried)
-                    if (item?.vItem is GameObject carried && carried != null) Destroy(carried);
-            foreach (var go in memberViews) if (go != null) Destroy(go);
+                    if (item?.vItem is GameObject carried && carried != null) UnityCompat.DestroyObject(carried);
+            foreach (var go in memberViews) if (go != null) UnityCompat.DestroyObject(go);
             memberViews.Clear();
+        }
+
+        /// <summary>The members' views of this run, in member order (a scene gantry a member drives — <see cref="craneRigs"/> —
+        /// is its view; null for a member not drawn): empty before the run or with <see cref="showMembers"/> off.</summary>
+        public IReadOnlyList<GameObject> MemberViews
+        {
+            get
+            {
+                var byName = new Dictionary<string, GameObject>();
+                foreach (var go in memberViews) if (go != null) byName[go.name] = go;
+                var views = new List<GameObject>(executors.Count);
+                for (int i = 0; i < executors.Count; i++)
+                {
+                    GantryRig rig = craneRigs != null && i < craneRigs.Count ? craneRigs[i] : null;
+                    views.Add(rig != null && showMembers && builtNetwork != null ? rig.gameObject
+                              : byName.TryGetValue(executors[i].Name, out var go) ? go : null);
+                }
+                return views;
+            }
+        }
+
+        /// <summary>What the team shows now: its travel, and per member its view, where it stands and the member's view's
+        /// own state (a stacker crane's carriage). Read-only.</summary>
+        public void DescribeView(ViewState view)
+        {
+            view.Set("travel", travel.ToString());
+            if (!showMembers) view.Set("shown", false);
+            var views = MemberViews;
+            for (int i = 0; i < executors.Count; i++)
+            {
+                var go = views[i];
+                var part = new ViewPart { Name = executors[i].Name, Role = "member", View = go, Executor = executors[i],
+                                          At = go != null ? go.transform.position : transform.position };
+                if (go != null)
+                    foreach (var own in go.GetComponents<IViewState>())
+                    {
+                        var sub = new ViewState();
+                        own.DescribeView(sub);
+                        part.Values.AddRange(sub.Values);
+                    }
+                view.Parts.Add(part);
+            }
         }
 
         // One animated GameObject per spatial member (views only: skipped headless).
@@ -188,8 +288,8 @@ namespace SimuLean.Unity
         private void SpawnMemberViews()
         {
             var preview = transform.Find("MembersPreview");   // the editor's preview of the members gives way to the run's
-            if (preview != null) Destroy(preview.gameObject);
-            foreach (var go in memberViews) if (go != null) Destroy(go);
+            if (preview != null) UnityCompat.DestroyObject(preview.gameObject);
+            foreach (var go in memberViews) if (go != null) UnityCompat.DestroyObject(go);
             memberViews.Clear();
             if (!showMembers) return;
             if (builtNetwork == null) { SpawnStandingViews(); return; }
@@ -269,6 +369,7 @@ namespace SimuLean.Unity
                 }
                 var animator = go.GetComponent<UnityVehicleAnimator>();
                 if (animator == null) animator = go.AddComponent<UnityVehicleAnimator>();
+                if (loadKeepsHeading) animator.loadKeepsHeading = true;   // the team's choice over the prefab's (a prefab may turn it on by itself)
                 animator.Bind(ex, builtNetwork, carriedItemOffset);
             }
         }
@@ -329,7 +430,7 @@ namespace SimuLean.Unity
                 bool uses = (el.processBy != null && el.processBy.team == this) || (el.transportBy != null && el.transportBy.team == this);
                 if (!uses) continue;
                 if (el.location != null) pts.Add(el.location.transform.position);
-                else if (travel == TeamTravel.Straight) pts.Add(AutoPoint(el));   // the extractor's point in front of it
+                else if (ExtractionRules.UsesAutoPoints(travel)) pts.Add(AutoPoint(el));   // the extractor's point in front of it
                 if (el is UnityStacker st && st.pickNode != null)
                 {
                     pts.Add(st.pickNode.transform.position);
@@ -339,14 +440,14 @@ namespace SimuLean.Unity
                     if (next != null && el.transportBy != null && el.transportBy.team == this)
                     {
                         if (next.location != null) pts.Add(next.location.transform.position);
-                        else if (travel == TeamTravel.Straight) pts.Add(AutoPoint(next));
+                        else if (ExtractionRules.UsesAutoPoints(travel)) pts.Add(AutoPoint(next));
                     }
             }
-            if (homeNode == null && travel == TeamTravel.Straight) pts.Add(transform.position);
+            if (homeNode == null && ExtractionRules.UsesAutoPoints(travel)) pts.Add(transform.position);
             return pts;
         }
 
-        /// <summary>Where a Straight team goes at an element without a location: where a person works at it, on its floor
+        /// <summary>Where a Straight or Grid team goes at an element without a location: where a person works at it, on its floor
         /// (the point the extractor adds).</summary>
         public static Vector3 AutoPoint(SElement element)
         {
@@ -366,5 +467,84 @@ namespace SimuLean.Unity
         {
             for (int i = 0; i < n; i++) members.Add(new ResourceMemberSpec { name = $"{TeamName}_{members.Count + 1}" });
         }
+
+        // The battery bars over the members and the lamps of the chargers (views only, with Show Batteries).
+        private void AddBatteryViews()
+        {
+            if (!showBatteries || !useEnergy) return;
+            var lamps = ChargerLamps();
+            foreach (var go in memberViews)   // the views this run spawned (not a scene gantry)
+            {
+                if (go == null) continue;
+                var ex = FindExecutor(go.name);
+                if (ex?.Battery == null) continue;
+                var view = go.GetComponent<ResourceBatteryView>() ?? go.AddComponent<ResourceBatteryView>();
+                view.Bind(ex, lamps);
+            }
+        }
+
+        private TaskExecutor FindExecutor(string name)
+        {
+            foreach (var ex in executors) if (ex != null && ex.Name == name) return ex;
+            return null;
+        }
+
+        /// <summary>The lamp of the charger model standing on each charger node, by node id: every renderer under (or on) the
+        /// nearest object named <c>Lamp</c> within <see cref="ResourceBatteryView.LampReach"/> of the node on the floor — a
+        /// model's <c>Lamp</c> node holds one renderer per LOD. None when there is no such model.</summary>
+        public Dictionary<string, Renderer[]> ChargerLamps()
+        {
+            var map = new Dictionary<string, Renderer[]>();
+            if (energy?.chargers == null || energy.chargers.Count == 0) return map;
+            var lamps = new List<Transform>();
+            foreach (var t in UnityCompat.FindAll<Transform>())
+                if (t != null && t.name == "Lamp" && t.GetComponentsInChildren<Renderer>(true).Length > 0) lamps.Add(t);
+            foreach (var node in energy.chargers)
+            {
+                if (node == null) continue;
+                Transform best = null;
+                float bestD = ResourceBatteryView.LampReach;
+                foreach (var t in lamps)
+                {
+                    Vector3 d = t.position - node.transform.position;
+                    float flat = new Vector2(d.x, d.z).magnitude;
+                    if (flat <= bestD) { best = t; bestD = flat; }
+                }
+                if (best != null) map[node.NodeId] = best.GetComponentsInChildren<Renderer>(true);
+            }
+            return map;
+        }
+    }
+
+    /// <summary>A team's batteries and charging policy (<c>energy.*</c>, exported with <see cref="UnityResourceTeam.useEnergy"/>):
+    /// the engine's <c>EnergySettings</c>. Thresholds are fractions of the capacity; uses and the charge rate per hour.</summary>
+    [Serializable]
+    public class TeamEnergySpec
+    {
+        [Tooltip("A battery's capacity, in any energy unit (kWh, %…) the uses and the charge rate share.")]
+        [Min(0.0001f)] public float capacity = 100f;
+        [Tooltip("The charge at the start of a run (fraction of the capacity).")]
+        [Range(0f, 1f)] public float initial = 1f;
+        [Tooltip("Energy per distance unit driven empty.")]
+        [Min(0f)] public float usePerDistanceEmpty;
+        [Tooltip("Energy per distance unit driven with a load.")]
+        [Min(0f)] public float usePerDistanceLoaded;
+        [Tooltip("Energy per hour while not working for a task (idle, waiting, stopped).")]
+        [Min(0f)] public float usePerHourIdle;
+        [Tooltip("Energy per hour while working for a task.")]
+        [Min(0f)] public float usePerHourBusy;
+        [Tooltip("Energy gained per hour at a charger.")]
+        [Min(0.0001f)] public float chargeRate = 100f;
+        [Tooltip("Under this charge (fraction) at the end of a task a member drives to the nearest free charger (or waits for " +
+                 "one) and charges to Charge To, not available meanwhile.")]
+        [Range(0f, 1f)] public float chargeBelow = 0.2f;
+        [Tooltip("Where a charge ends (fraction).")]
+        [Range(0f, 1f)] public float chargeTo = 0.9f;
+        [Tooltip("A free member under this charge (fraction) charges at a free charger while staying available (0 = never).")]
+        [Range(0f, 1f)] public float opportunityBelow;
+        [Tooltip("An opportunity charge gives way to any request once the charge reaches this (fraction; 0 = from its start).")]
+        [Range(0f, 1f)] public float releaseAbove;
+        [Tooltip("The charger nodes, one member each (empty: a member charges where it stands).")]
+        public List<UnityTransportNode> chargers = new List<UnityTransportNode>();
     }
 }

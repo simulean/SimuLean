@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using R = SimuLean.Results.ResultMetrics;
 
 namespace SimuLean.Expressions
 {
@@ -94,6 +95,15 @@ namespace SimuLean.Expressions
     /// elements (<c>content('Ward')</c>, <c>free('Ward')</c>, <c>get('Ward', 'beds')</c>), and the model's warnings (an item
     /// label read but not set).
     /// </summary>
+    /// <summary>
+    /// A scope whose element has a calendar: <c>worktime(a, b)</c> is that element's working time from <c>a</c> to
+    /// <c>b</c> (<see cref="SimuLean.SimContext.WorkTime"/>).
+    /// </summary>
+    public interface ICalendarScope
+    {
+        double WorkTime(double from, double to);
+    }
+
     public interface IModelScope
     {
         /// <summary>The model the expression is evaluated in (null = none).</summary>
@@ -380,6 +390,88 @@ namespace SimuLean.Expressions
             return names;
         }
 
+        // the statistics that change only when an item enters or leaves (stat('X', m)) or a list is pushed / pulled
+        // (list('L', m)): what the admission wake-up follows; time-weighted or age-based ones change with the clock alone
+        private static readonly HashSet<string> ElementFlowMetrics = new HashSet<string>(StringComparer.Ordinal)
+        {
+            R.Input, R.Output, R.Content, R.ContentMax, R.StayAvg, R.StayStd, R.StayMin, R.StayMax, R.StayCount, R.StayP90, R.StayP95,
+        };
+        private static readonly HashSet<string> ListChangeMetrics = new HashSet<string>(StringComparer.Ordinal)
+        {
+            R.Content, R.Pushed, R.Pulled, R.ContentMax, R.WaitAvg, R.WaitStd,
+        };
+
+        // A call whose value changes only with item flow / list pushes and pulls: what the wake-up follows.
+        private static bool FlowDriven(Call c)
+        {
+            switch (c.Fn)
+            {
+                case "content": case "free": case "count": return true;
+                case "get": return c.SecondName == "content" || c.SecondName == "free";
+                case "stat": return c.SecondName != null && ElementFlowMetrics.Contains(c.SecondName);
+                case "list": return c.SecondName != null && ListChangeMetrics.Contains(c.SecondName);
+            }
+            return false;
+        }
+
+        /// <summary>The elements whose item flow (an item entering or leaving) changes its value: what they hold or have
+        /// passed — <c>element.content</c> / <c>element.free</c> (<paramref name="own"/>: the element the expression belongs
+        /// to), <c>content('X')</c>, <c>free('X')</c>, <c>count('X', ...)</c>, <c>get('X', 'content' | 'free')</c>,
+        /// <c>stat('X', m)</c> of a count or stay statistic (the names returned). <paramref name="any"/> when one of them names
+        /// its element by a computed text, or reads the sender's <c>origin.content</c> / <c>origin.free</c> (any element's flow
+        /// may change it).</summary>
+        public HashSet<string> ElementFlowRead(out bool own, out bool any)
+        {
+            own = false; any = false;
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var r in refNodes)
+            {
+                if (r.Name != "content" && r.Name != "free") continue;
+                if (r.Root == "element") own = true;
+                else if (r.Root == "origin") any = true;
+            }
+            foreach (var c in callNodes)
+            {
+                if (c.Fn == "list" || !FlowDriven(c)) continue;
+                if (c.FirstName == null) any = true; else names.Add(c.FirstName);
+            }
+            return names;
+        }
+
+        /// <summary>The lists it reads whose pushes and pulls change its value — <c>count('L', ...)</c>, <c>list('L', m)</c> of
+        /// a count, content or wait statistic (a <c>count</c> name that is an element's is the element's:
+        /// <see cref="ElementFlowRead"/>). <paramref name="any"/> when one is named by a computed text (any list may be read).</summary>
+        public HashSet<string> ListsRead(out bool any)
+        {
+            any = false;
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var c in callNodes)
+            {
+                if ((c.Fn != "list" && c.Fn != "count") || !FlowDriven(c)) continue;
+                if (c.FirstName == null) any = true; else names.Add(c.FirstName);
+            }
+            return names;
+        }
+
+        /// <summary>The texts of <see cref="Reads"/> whose every read changes only with item flow or a list's pushes and pulls
+        /// (<see cref="ElementFlowRead"/>, <see cref="ListsRead"/>): what the admission wake-up follows, so the logic viewer
+        /// does not ask for a Retry action for them.</summary>
+        public HashSet<string> FlowDrivenReads()
+        {
+            var driven = new HashSet<string>(StringComparer.Ordinal);
+            var not = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var c in callNodes)
+                if (c.NameKind != null) (FlowDriven(c) ? driven : not).Add(ReadText(c));
+            driven.ExceptWith(not);
+            return driven;
+        }
+
+        private static string ReadText(Call c)
+        {
+            string Q(string name) => name == null ? "…" : "'" + name + "'";
+            return c.Fn + "(" + Q(c.FirstName) + (c.Fn == "get" || c.Fn == "param" ? ", " + Q(c.SecondName) : "") + ")";
+        }
+
         /// <summary>What it reads, as texts for the logic viewer (<see cref="SimuLean.Logic.ModelLogic"/>), each
         /// once in order of appearance: a value as <c>root.name</c> (<c>item.family</c>, <c>element.open</c>, <c>out.content</c>;
         /// a bare name under the context's bare root), a model or table read as its function and the name it reads
@@ -389,13 +481,12 @@ namespace SimuLean.Expressions
         {
             var reads = new List<string>();
             void Add(string s) { if (!reads.Contains(s)) reads.Add(s); }
-            string Q(string name) => name == null ? "…" : "'" + name + "'";
             foreach (var r in refNodes)
                 Add(r.Root != null ? r.Root + "." + r.Name : Context.Bare != null ? Context.Bare + "." + r.Name : r.Name);
             foreach (var c in callNodes)
             {
-                if (c.NameKind != null) Add(c.Fn + "(" + Q(c.FirstName) + (c.Fn == "get" ? ", " + Q(c.SecondName) : "") + ")");
-                else if (c.Fn == "now") Add("now()");
+                if (c.NameKind != null) Add(ReadText(c));
+                else if (c.Fn == "now" || c.Fn == "worktime") Add("now()");
                 else if (((IList<string>)RandomFunctions).Contains(c.Fn)) Add("random");
             }
             return reads;
@@ -406,7 +497,7 @@ namespace SimuLean.Expressions
         public IEnumerable<string> NamedElements()
         {
             foreach (var c in callNodes)
-                if ((c.Fn == "content" || c.Fn == "free" || c.Fn == "get" || c.Fn == "stat") && c.FirstName != null) yield return c.FirstName;
+                if ((c.Fn == "content" || c.Fn == "free" || c.Fn == "get" || c.Fn == "stat" || c.Fn == "param") && c.FirstName != null) yield return c.FirstName;
         }
 
         internal static bool PropertyKnown(Element e, string name, ICollection<string> reactionProperties)
@@ -608,6 +699,8 @@ namespace SimuLean.Expressions
             {
                 public SimContext Model; public Element Element;
                 public SimuLean.Resources.ResourceDispatcher Team; public SimuLean.Collections.SimList List;
+                /// <summary><c>param()</c> with a constant key: the parameter's value, constant for the model.</summary>
+                public ExprValue Value; public bool HasValue;
             }
             private Target target;
 
@@ -626,7 +719,7 @@ namespace SimuLean.Expressions
                 {
                     switch (Fn)
                     {
-                        case "content": case "free": case "get": case "stat": return "element";
+                        case "content": case "free": case "get": case "stat": case "param": return "element";
                         case "count": return "element or list";
                         case "team": return "resource team";
                         case "list": return "list";
@@ -642,7 +735,7 @@ namespace SimuLean.Expressions
             {
                 switch (Fn)
                 {
-                    case "content": case "free": case "get": case "stat":
+                    case "content": case "free": case "get": case "stat": case "param":
                         if (model.FindElement(name) != null) return null;
                         return $"no element '{name}' in the model" + (model.GetList(name) != null ? $" ('{name}' is a list)" : "") + Suggest(name, ElementNames(model));
                     case "count":
@@ -711,6 +804,16 @@ namespace SimuLean.Expressions
                                   " (statistics: the ResultMetrics element names, state:X, tally:NAME:STAT)");
                         return;
                     }
+                    case "param":
+                    {
+                        string key = ConstText(1);
+                        if (key == null) return;   // a computed key: read at its evaluation
+                        if (model.Parameters == null) { error("'param': this model was not built from a configuration, so it has no parameter values"); return; }
+                        string why = model.Parameters.Get(first, key, out double number, out string text);
+                        if (why != null) { error($"'param': {why}"); return; }
+                        target = new Target { Model = model, Value = text != null ? ExprValue.Of(text) : ExprValue.Of(number), HasValue = true };
+                        return;
+                    }
                     case "team":
                     {
                         var d = model.FindTeam(first);
@@ -765,6 +868,13 @@ namespace SimuLean.Expressions
                     case "if": return args[0].Eval(s).AsBool() ? args[1].Eval(s) : args[2].Eval(s);
                     case "has": return ExprValue.Of(args[0].Eval(s).Missing ? 0 : 1);
                     case "now": return ExprValue.Of(s.Now);
+                    case "worktime":
+                    {
+                        double a = Arg(s, 0), b = Arg(s, 1);
+                        if (s is ICalendarScope c) return ExprValue.Of(c.WorkTime(a, b));
+                        throw new InvalidOperationException("'worktime': there is no element here whose shifts it could read " +
+                                                            "(it is for an element's own expressions: a process or setup time, a priority, a routing score).");
+                    }
                     case "rand": return ExprValue.Of(Rng(s).NextDouble());
                     // an invalid parameter stops the run (a constant one fails the parse): RandomProblem
                     case "uniform":
@@ -835,6 +945,7 @@ namespace SimuLean.Expressions
                         throw new InvalidOperationException($"'list': '{what}' is not a list value ({string.Join(", ", SimuLean.Results.ListMetrics.Names)}).");
                     }
                     case "count": return Count(s);
+                    case "param": return Param(s);
                 }
                 double x = args.Length > 0 ? Arg(s, 0) : 0;
                 switch (Fn)
@@ -919,6 +1030,23 @@ namespace SimuLean.Expressions
                 var d = model.FindTeam(name) ?? throw new InvalidOperationException($"'{Fn}': " + NameProblem(model, name));
                 if (Constant) target = new Target { Model = model, Team = d };
                 return d;
+            }
+
+            // param(X, key): a parameter value of element X as the model was built (the catalog key a study varies) —
+            // constant for the model, so a constant name and key are read once (at the build's check, or here)
+            private ExprValue Param(IExpressionScope s)
+            {
+                var model = ModelOf(s);
+                var t = Cached(model);
+                if (t != null && t.HasValue) return t.Value;
+                string name = args[0].Eval(s).ToString(), key = args[1].Eval(s).ToString();
+                var parameters = model.Parameters
+                                 ?? throw new InvalidOperationException("'param': this model was not built from a configuration, so it has no parameter values.");
+                string why = parameters.Get(name, key, out double number, out string text);
+                if (why != null) throw new InvalidOperationException("'param': " + why);
+                var v = text != null ? ExprValue.Of(text) : ExprValue.Of(number);
+                if (Constant && args[1] is Const) target = new Target { Model = model, Value = v, HasValue = true };
+                return v;
             }
 
             // count(X, field, value): the items X holds (its link-layer content) whose label / built-in equals the value, or
@@ -1080,23 +1208,23 @@ namespace SimuLean.Expressions
         /// <summary>The roots of a reference — <c>item</c>, <c>element</c>, <c>origin</c>, <c>destination</c>, <c>entry</c>,
         /// <c>signal</c>, <c>out</c> (a routing score's output; one meaning each); a context serves some of them
         /// (<see cref="ExpressionContext.Roots"/>), a bare name is its default.</summary>
-        public static readonly IReadOnlyList<string> Roots = new[] { "item", "element", "origin", "destination", "entry", "signal", "out" };
+        public static readonly IReadOnlyList<string> Roots = new[] { "item", "element", "origin", "destination", "entry", "signal", "out", "lane", "top" };
 
         /// <summary>The random functions (they draw from the use's stream; <see cref="ExpressionContext.Random"/>).</summary>
         public static readonly IReadOnlyList<string> RandomFunctions = new[] { "rand", "uniform", "exponential", "normal", "triangular", "lognormal", "pick" };
         /// <summary>The functions that read the model (<see cref="ExpressionContext.Model"/>).</summary>
-        public static readonly IReadOnlyList<string> ModelFunctions = new[] { "content", "free", "get", "stat", "team", "list", "count" };
+        public static readonly IReadOnlyList<string> ModelFunctions = new[] { "content", "free", "get", "stat", "param", "team", "list", "count" };
         /// <summary>The data-table functions (<see cref="ExpressionContext.Data"/>).</summary>
         public static readonly IReadOnlyList<string> DataFunctions = new[] { "table", "cell", "rows", "sum" };
 
         private static readonly Dictionary<string, (int min, int max)> Functions = new Dictionary<string, (int, int)>
         {
             ["min"] = (1, 64), ["max"] = (1, 64), ["abs"] = (1, 1), ["floor"] = (1, 1), ["ceil"] = (1, 1),
-            ["round"] = (1, 1), ["sqrt"] = (1, 1), ["pow"] = (2, 2), ["if"] = (3, 3), ["has"] = (1, 1), ["now"] = (0, 0),
+            ["round"] = (1, 1), ["sqrt"] = (1, 1), ["pow"] = (2, 2), ["if"] = (3, 3), ["has"] = (1, 1), ["now"] = (0, 0), ["worktime"] = (2, 2),
             ["ln"] = (1, 1), ["exp"] = (1, 1), ["clamp"] = (3, 3),
             ["rand"] = (0, 0), ["uniform"] = (2, 2), ["exponential"] = (1, 1), ["normal"] = (2, 2), ["pick"] = (2, 64),
             ["triangular"] = (3, 3), ["lognormal"] = (2, 2),
-            ["content"] = (1, 1), ["free"] = (1, 1), ["get"] = (2, 2), ["stat"] = (2, 2), ["team"] = (2, 2), ["list"] = (2, 2), ["count"] = (3, 3),
+            ["content"] = (1, 1), ["free"] = (1, 1), ["get"] = (2, 2), ["stat"] = (2, 2), ["param"] = (2, 2), ["team"] = (2, 2), ["list"] = (2, 2), ["count"] = (3, 3),
             ["table"] = (3, 4), ["cell"] = (3, 3), ["rows"] = (1, 3), ["sum"] = (2, 4),
         };
 
@@ -1369,8 +1497,9 @@ namespace SimuLean.Expressions
                         return call;
                     }
                     string root = Root(id);
-                    // 'out' is a root only before '.' / '[' (a routing score's output): a bare label named out stays a label
-                    if (root == "out" && !(i < s.Length && (s[i] == '.' || s[i] == '['))) root = null;
+                    // 'out', 'lane' and 'top' are roots only before '.' / '[' (a routing score's output, a storage score's
+                    // lane and the load at its face): a bare label of that name stays a label
+                    if ((root == "out" || root == "lane" || root == "top") && !(i < s.Length && (s[i] == '.' || s[i] == '['))) root = null;
                     if (root != null)
                     {
                         if (!context.Roots.ContainsKey(root) && context != ExpressionContext.Any)
@@ -1401,7 +1530,7 @@ namespace SimuLean.Expressions
             private string Family(string fn)
             {
                 if (!context.Random && ((IList<string>)RandomFunctions).Contains(fn)) return "random functions draw from an element's stream";
-                if (!context.Model && ((IList<string>)ModelFunctions).Contains(fn)) return "it reads the model's elements";
+                if (!context.Model && (((IList<string>)ModelFunctions).Contains(fn) || fn == "worktime")) return "it reads the model's elements";
                 if (!context.Data && ((IList<string>)DataFunctions).Contains(fn)) return "it reads the model's data tables";
                 return null;
             }
@@ -1428,6 +1557,8 @@ namespace SimuLean.Expressions
                     case "destination": return "destination";
                     case "entry": return "entry";
                     case "out": return "out";
+                    case "lane": return "lane";
+                    case "top": return "top";
                 }
                 return null;
             }

@@ -252,7 +252,7 @@ static partial class Program
 
     // ── #61 ──────────────────────────────────────────────────────────────────
 
-    // A Delay has no capacity — ten items arriving together with delays 10, 9, …, 1 all start at once and
+    // A Delay without a capacity — ten items arriving together with delays 10, 9, …, 1 all start at once and
     // leave in delay order; with the output blocked they wait and leave in the order they finished.
     static void TestDelayElement()
     {
@@ -292,6 +292,13 @@ static partial class Program
         model.StartModel();
         clock.AdvanceClock(0.5);
         Check(delay.RunningCount == 10, $"all ten in their delay at once (running {delay.RunningCount})");
+        // the view's progress: the item of delay 10 (id 1) is 5 % through at t = 0.5, the one of delay 1 (id 10) half-way
+        foreach (var it in delay.Items)
+        {
+            double want = 0.5 / (11 - it.GetId());
+            Check(Math.Abs(delay.Progress(it, 0.5) - want) < 1e-9, $"progress of #{it.GetId()} {delay.Progress(it, 0.5)} (want {want})");
+        }
+        Check(delay.Progress(new Item(0), 0.5) == -1, "an item not held has no progress");
         Check(delay.CurrentState == ElementState.PROCESSING, "processing while items wait");
         clock.AdvanceClock(5.5);
         Check(delay.GetQueueLength() == 5, $"five left by t=5.5 (held {delay.GetQueueLength()})");
@@ -307,7 +314,179 @@ static partial class Program
         clock.AdvanceClock(20);
         Check(delay.RunningCount == 0 && delay.GetQueueLength() == 9, $"one item passed, nine wait to leave (held {delay.GetQueueLength()})");
         Check(delay.CurrentState == ElementState.BLOCKED, "blocked when only finished items are held");
+        foreach (var it in delay.Items) Check(delay.Progress(it, 20) == 1, $"a finished item waiting to leave is at the end (#{it.GetId()})");
         Check(Math.Abs(delay.GetStatsContentCurrent() - 9) < 1e-9, "content from the links: nine");
+    }
+
+    // An admission condition that reads how many items an element holds is checked again when that element's content
+    // changes: an item leaving a Delay (it never frees a place: it has none) offers the waiting items again, and so
+    // does an item leaving another element the condition names (content('d2')). Without it the buffer waits for ever.
+    static void TestContentAdmissionWokenByExits()
+    {
+        (SimClock clock, SimuLean.Headless.HeadlessModelFactory model) Build(string admission, bool twoDelays)
+        {
+            var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 100 };
+            var src = new SimuLean.Serialization.ElementConfig("src", "Source", "src");
+            src.Set("mode", "InterArrival");
+            src.Set("interArrivalDistribution.strategyType", "Constant");
+            src.Set("interArrivalDistribution.constantValue", 1.0);
+            var q = new SimuLean.Serialization.ElementConfig("q", "Queue", "q");
+            q.Set("capacity", 1000);
+            var d = new SimuLean.Serialization.ElementConfig("d", "Delay", "d");
+            d.Set("delayStrategy.strategyType", "Constant");
+            d.Set("delayStrategy.constantValue", 5.0);
+            d.Set("inputStrategy.strategyType", "Condition");
+            d.Set("inputStrategy.condition", admission);
+            c.Elements.Add(src); c.Elements.Add(q); c.Elements.Add(d);
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("src", "q", "General"));
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("q", "d", "General"));
+            string last = "d";
+            if (twoDelays)
+            {
+                var d2 = new SimuLean.Serialization.ElementConfig("d2", "Delay", "d2");
+                d2.Set("delayStrategy.strategyType", "Constant");
+                d2.Set("delayStrategy.constantValue", 5.0);
+                c.Elements.Add(d2);
+                c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("d", "d2", "General"));
+                last = "d2";
+            }
+            c.Elements.Add(new SimuLean.Serialization.ElementConfig("sink", "Sink", "sink"));
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig(last, "sink", "General"));
+            var clock = new SimClock(1);
+            var model = new SimuLean.Headless.HeadlessModelFactory(clock);
+            model.BuildModel(c);
+            model.StartModel();
+            return (clock, model);
+        }
+
+        // three at a time in a delay of 5: 3 items every 5 time units
+        var (clk, m) = Build("element.content < 3", false);
+        int maxHeld = 0;
+        for (double t = 1; t <= 100; t += 1) { clk.AdvanceClock(t); maxHeld = Math.Max(maxHeld, m.Find("d").GetQueueLength()); }
+        double done = m.Find("sink").GetStatsInputCount();
+        Check(done >= 54 && done <= 60, $"own content: a Delay exit wakes its admission (sink got {done}, want ~57)");
+        Check(maxHeld == 3, $"own content: the admission still bounds the Delay (held at most {maxHeld})");
+
+        // four at a time over two delays: an exit of the second delay (named by the condition) wakes the first's admission
+        (clk, m) = Build("element.content + content('d2') < 4", true);
+        int maxWip = 0;
+        for (double t = 1; t <= 100; t += 1)
+        {
+            clk.AdvanceClock(t);
+            maxWip = Math.Max(maxWip, m.Find("d").GetQueueLength() + m.Find("d2").GetQueueLength());
+        }
+        done = m.Find("sink").GetStatsInputCount();
+        Check(done >= 34 && done <= 40, $"named content: an exit of the element read wakes the admission (sink got {done}, want ~36)");
+        Check(maxWip == 4, $"named content: the admission still bounds the two delays (held at most {maxWip})");
+
+        // the sender's content (a batch rule): each arrival at the buffer wakes the admission once it holds five
+        (clk, m) = Build("origin.content >= 5", false);
+        clk.AdvanceClock(100);
+        done = m.Find("sink").GetStatsInputCount();
+        Check(done >= 85 && done <= 95, $"origin.content: an entry at the sender wakes the admission (sink got {done}, want ~90)");
+    }
+
+    // An admission condition that reads a list is checked again when the list changes: a pull from the list (by an
+    // element the condition does not read) offers the waiting items again. Without it the buffer waits for ever.
+    static void TestListAdmissionWokenByPulls()
+    {
+        double Run(string admission, string pullerAdmission = null)
+        {
+            var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 100 };
+            var src = new SimuLean.Serialization.ElementConfig("src", "Source", "src");
+            src.Set("mode", "InterArrival");
+            src.Set("interArrivalDistribution.strategyType", "Constant");
+            src.Set("interArrivalDistribution.constantValue", 1.0);
+            var q = new SimuLean.Serialization.ElementConfig("q", "Queue", "q");
+            q.Set("capacity", 1000);
+            var d = new SimuLean.Serialization.ElementConfig("d", "Delay", "d");
+            d.Set("delayStrategy.strategyType", "Constant");
+            d.Set("delayStrategy.constantValue", 0.5);
+            d.Set("inputStrategy.strategyType", "Condition");
+            d.Set("inputStrategy.condition", admission);
+            var buf = new SimuLean.Serialization.ElementConfig("buf", "Queue", "buf");
+            buf.Set("capacity", 100);
+            var m = new SimuLean.Serialization.ElementConfig("m", "MultiServer", "m");   // pulls one at a time, 5 each
+            m.Set("capacity", 1); m.Set("delayStrategy.strategyType", "Constant"); m.Set("delayStrategy.constantValue", 5.0);
+            if (pullerAdmission != null) { m.Set("inputStrategy.strategyType", "Condition"); m.Set("inputStrategy.condition", pullerAdmission); }
+            foreach (var e in new[] { src, q, d, buf, m }) c.Elements.Add(e);
+            c.Elements.Add(new SimuLean.Serialization.ElementConfig("sink", "Sink", "sink"));
+            c.Lists.Add(new SimuLean.Serialization.ListConfig { Id = "wip", Name = "wip" });
+            foreach (var (f, t) in new[] { ("src", "q"), ("q", "d"), ("d", "buf"), ("m", "sink") })
+                c.Connections.Add(new SimuLean.Serialization.ConnectionConfig(f, t, "General"));
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("buf", "wip", "PushToList"));
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("wip", "m", "PullFromList") { Query = "" });
+            var clock = new SimClock(1);
+            var model = new SimuLean.Headless.HeadlessModelFactory(clock);
+            model.BuildModel(c);
+            model.StartModel();
+            clock.AdvanceClock(100);
+            return model.Find("sink").GetStatsInputCount();
+        }
+
+        // the station takes one every 5: ~19 done by t = 100 when each pull wakes the admission
+        double done = Run("list('wip', 'content') < 2");
+        Check(done >= 18 && done <= 20, $"list('wip', 'content'): a pull wakes the admission (sink got {done}, want ~19)");
+        done = Run("count('wip', 'id', 0) + list('wip', 'content') < 2");
+        Check(done >= 18 && done <= 20, $"count('wip', …): a pull wakes the admission (sink got {done}, want ~19)");
+        // the puller reads the list it pulls from, which starts empty: its waiting pull wakes nothing (no endless
+        // cancel-and-renew at one time), and each push still lets it take the entry
+        done = Run("list('wip', 'content') < 2", "list('wip', 'content') >= 0");
+        Check(done >= 18 && done <= 20, $"a puller reading its own list runs on (sink got {done}, want ~19)");
+    }
+
+    // A Delay's capacity bounds the items it holds, in their delay or finished and waiting to leave; a freed place asks
+    // upstream. 0 (the default) is no limit.
+    static void TestDelayCapacity()
+    {
+        (SimClock clock, SimuLean.Headless.HeadlessModelFactory model) Build(int? capacity, double outTime)
+        {
+            var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 100 };
+            var src = new SimuLean.Serialization.ElementConfig("src", "Source", "src");
+            src.Set("mode", "InterArrival");
+            src.Set("interArrivalDistribution.strategyType", "Constant");
+            src.Set("interArrivalDistribution.constantValue", 1.0);
+            var q = new SimuLean.Serialization.ElementConfig("q", "Queue", "q");
+            q.Set("capacity", 1000);
+            var d = new SimuLean.Serialization.ElementConfig("d", "Delay", "d");
+            d.Set("delayStrategy.strategyType", "Constant");
+            d.Set("delayStrategy.constantValue", 5.0);
+            if (capacity.HasValue) d.Set("capacity", capacity.Value);
+            var m = new SimuLean.Serialization.ElementConfig("m", "MultiServer", "m");   // the exit: one at a time
+            m.Set("capacity", 1); m.Set("delayStrategy.strategyType", "Constant"); m.Set("delayStrategy.constantValue", outTime);
+            c.Elements.Add(src); c.Elements.Add(q); c.Elements.Add(d); c.Elements.Add(m);
+            c.Elements.Add(new SimuLean.Serialization.ElementConfig("sink", "Sink", "sink"));
+            foreach (var (f, t) in new[] { ("src", "q"), ("q", "d"), ("d", "m"), ("m", "sink") })
+                c.Connections.Add(new SimuLean.Serialization.ConnectionConfig(f, t, "General"));
+            var clock = new SimClock(1);
+            var model = new SimuLean.Headless.HeadlessModelFactory(clock);
+            model.BuildModel(c);
+            model.StartModel();
+            return (clock, model);
+        }
+
+        // capacity 3, a fast exit: 3 items every 5 time units, never more than 3 held
+        var (clk, mdl) = Build(3, 0.1);
+        var delay = (Delay)mdl.Find("d");
+        Check(delay.Capacity == 3 && delay.GetFreeCapacity() == 3, $"built with capacity 3 (free {delay.GetFreeCapacity()})");
+        int maxHeld = 0;
+        for (double t = 1; t <= 100; t += 1) { clk.AdvanceClock(t); maxHeld = Math.Max(maxHeld, delay.GetQueueLength()); }
+        double done = mdl.Find("sink").GetStatsInputCount();
+        Check(maxHeld == 3, $"capacity 3: at most 3 held (held {maxHeld})");
+        Check(done >= 54 && done <= 60, $"capacity 3: a freed place takes the next item (sink got {done}, want ~57)");
+
+        // a slow exit (10 per item): finished items waiting to leave keep their places, so the Delay fills and refuses
+        (clk, mdl) = Build(3, 10);
+        delay = (Delay)mdl.Find("d");
+        clk.AdvanceClock(50);
+        Check(delay.GetQueueLength() == 3 && delay.GetFreeCapacity() == 0, $"slow exit: full with finished items (held {delay.GetQueueLength()})");
+        Check(Math.Abs(delay.GetStatsInputCount() - (3 + 5)) < 1e-9, $"slow exit: one item enters per item leaving (in {delay.GetStatsInputCount()})");
+
+        // no capacity set: unlimited, as before
+        (clk, mdl) = Build(null, 0.1);
+        delay = (Delay)mdl.Find("d");
+        clk.AdvanceClock(20);
+        Check(delay.Capacity == 0 && delay.GetFreeCapacity() < 0 && delay.GetQueueLength() == 5, $"default: no limit (held {delay.GetQueueLength()})");
     }
 
     // Patients take Uniform(1, 3) at a station; the sink records time_in_system = age and

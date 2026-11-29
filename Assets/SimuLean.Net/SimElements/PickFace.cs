@@ -140,6 +140,14 @@ namespace SimuLean
 
         // ── lifecycle ────────────────────────────────────────────────────────
 
+        /// <summary>Warm-up: pieces taken, loads received / ordered / emptied and stock-outs restart (a stock-out under
+        /// way counts once, in the observed period).</summary>
+        public override void ResetStatistics()
+        {
+            base.ResetStatistics();
+            PiecesTaken = LoadsReceived = LoadsEmptied = LoadsOrdered = stockOuts = 0;
+        }
+
         public override void Start()
         {
             base.Start();

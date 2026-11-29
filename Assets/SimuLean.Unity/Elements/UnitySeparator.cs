@@ -19,7 +19,7 @@ namespace SimuLean.Unity
     [SimuLeanElement(SimuLeanModules.Processors, "Separator", Order = 2, Model = "UnpackingStation/UnpackingStation.fbx",
         Description = "The inverse of the Combiner: unpacks containers (contents out, the empty container through its own port) or splits an item into N",
         Icon = "Assets/SimuLean.Unity/Art/Models/UnpackingStation/UnpackingStation.fbx")]
-    public class UnitySeparator : SElement, IVElement
+    public class UnitySeparator : SElement, IVElement, IViewState, IStagePlaces
     {
         [Header("Separation")]
         [Tooltip("Unpack: the contents of each container leave, then the empty container. Split: each item leaves as N items.")]
@@ -74,7 +74,7 @@ namespace SimuLean.Unity
         protected override void OnBound(Element built)
         {
             separator = (Separator)built;
-            separator.ItemArrived += (s, it) => { AttachPieces(it); Layout(); };
+            separator.ItemArrived += (s, it) => { departed.Remove(it); AttachPieces(it); Layout(); };   // back again (a loop): drawn
             separator.ProcessStarted += (s, it, start, duration) => { if (animateSeparation) StartMoves(it, start, duration); };
             separator.PieceReleased += (s, from, p) =>
             {
@@ -85,28 +85,77 @@ namespace SimuLean.Unity
                 // their pallet and fell to the world's origin)
                 if (from?.vItem is GameObject container && container != null && go.transform.IsChildOf(container.transform))
                     go.transform.SetParent(null, true);
+                if (separator.Mode == SeparatorMode.Split)
+                {
+                    if (p == from) departed.Add(p);   // still listed until its last copy leaves: never laid out again
+                    Layout();   // the copies still waiting move down onto its slot
+                }
             };
-            separator.CarrierEmptied += (s, c) => Layout();
+            // the empty container has left (into its next element, whose view placed it) or waits at the empties port: the
+            // held items are laid out without it, and the empties waiting at the port at their own spot
+            separator.CarrierEmptied += (s, c) => { Layout(c); LayoutEmpties(); };
+            separator.EmptiesPort.ItemLeft += (p, it, discarded) => LayoutEmpties();
             separator.ItemSplit += (s, original, copy) =>
             {
+                // the layout stacks the copies on the item's slot, the item listed first (the one being split): put back on
+                // its slot now, its copies above it — never where it happened to be drawn, nor on another item's slot
                 if (original.vItem is GameObject g && g != null)
-                    copy.vItem = Instantiate(g, g.transform.position + Vector3.up * ItemVisuals.SizeOf(g).y * (1.05f * (separator.SplitCopies + 1)), g.transform.rotation);
+                    copy.vItem = Instantiate(g, g.transform.position, g.transform.rotation);
+                Layout();
             };
         }
+
+        // Split: items that have left while their copies still wait (the engine lists them until the last copy leaves)
+        private readonly HashSet<Item> departed = new HashSet<Item>();
+
+        /// <summary>How high above its slot the <paramref name="index"/>-th piece of a split item stands (0 = the bottom: the
+        /// item itself while held, else its first copy still waiting): stacked, a little apart. The index counts within
+        /// that item's split only.</summary>
+        public static float CopyHeight(float itemHeight, int index) => itemHeight * 1.05f * index;
 
         public override void ClearViews()
         {
             moves.Clear();
+            departed.Clear();
             if (separator == null) return;
-            foreach (var p in separator.HeldPieces) Destroy(p);
-            foreach (var it in separator.Items) Destroy(it);
-            Destroy(separator.ReadyPiece);
-            foreach (var e in separator.EmptiesPort.Pending) Destroy(e);
+            foreach (var p in separator.HeldPieces) DestroyView(p);
+            foreach (var it in separator.Items) DestroyView(it);
+            DestroyView(separator.ReadyPiece);
+            foreach (var e in separator.EmptiesPort.Pending) DestroyView(e);
         }
 
-        private static void Destroy(Item it)
+        private static void DestroyView(Item it)
         {
-            if (it?.vItem is GameObject go && go != null) Object.Destroy(go);
+            if (it?.vItem is GameObject go && go != null) UnityCompat.DestroyObject(go);
+        }
+
+        /// <summary>Where the view draws its items: its slots and the pieces' place. Read-only.</summary>
+        public void DescribeView(ViewState view)
+        {
+            int n = Mathf.Max(1, capacity);
+            view.Set("slots", n);
+            for (int i = 0; i < n; i++) view.Places.Add((SlotWorld(i), Mathf.Max(0.75f, slotStep.magnitude * 0.6f)));
+            view.Place(PiecesAt(), 1f);
+        }
+
+        /// <summary>Where the <paramref name="k"/>-th empty container waiting at the empties port stands (the bottom of it): the
+        /// slots past the last item slot, so a container waiting to leave never stands where the next one is unpacked.</summary>
+        public Vector3 EmptiesWorld(int k) => SlotWorld(Mathf.Max(1, capacity) + k);
+
+        // the empty containers waiting at the empties port (its output refused them), in order, past the item slots
+        private void LayoutEmpties()
+        {
+            if (separator == null) return;
+            int k = 0;
+            foreach (var it in separator.EmptiesPort.Pending)
+            {
+                if (it?.vItem is GameObject go && go != null && !VisualStage.Drives(it, this))
+                {
+                    go.transform.rotation = transform.rotation * ItemVisuals.AlongFlow;
+                    go.transform.position = EmptiesWorld(k) + transform.up * ItemVisuals.PivotHeight(go);
+                }
+                k++;
+            }
         }
 
         /// <summary>World position of item slot <paramref name="i"/> (the bottom of the item there): from the work point
@@ -136,18 +185,41 @@ namespace SimuLean.Unity
                     pgo.transform.SetParent(cgo.transform, true);
         }
 
-        private void Layout()
+        // The items held, on their slots; `leaving` (an empty container handed on during this event, still listed until the
+        // event ends) and a split item that went on ahead of its copies are left where their receiver put them.
+        private void Layout(Item leaving = null)
         {
             if (separator == null) return;
+            if (departed.Count > 0) departed.IntersectWith(separator.Items);   // forget the ones whose copies have all left
             int i = 0;
             foreach (var it in separator.Items)
             {
-                if (it?.vItem is GameObject go && go != null)
+                if (it == leaving) continue;
+                // a split item gone on ahead of its copies: drawn by its receiver; its slot keeps its waiting copies
+                if (departed.Contains(it)) { i++; continue; }
+                if (it?.vItem is GameObject go && go != null && !VisualStage.Drives(it, this))   // a visual reaction draws it (the visual stage): its slot waits
                 {
                     go.transform.rotation = transform.rotation * ItemVisuals.AlongFlow;   // lying along the flow (a pallet on the rollers)
                     go.transform.position = SlotWorld(i) + transform.up * ItemVisuals.PivotHeight(go);   // its bottom on the slot
                 }
                 i++;
+            }
+            if (separator.Mode != SeparatorMode.Split) return;
+            // the copies waiting belong to the item listed first (only it is split): stacked on its slot, above it while it
+            // is held, from the slot up once it has gone on
+            Item first = null;
+            foreach (var it in separator.Items) { first = it; break; }
+            if (first == null) return;
+            int k = departed.Contains(first) ? 0 : 1;
+            foreach (var p in separator.HeldPieces)
+            {
+                if (p?.vItem is GameObject go && go != null && !VisualStage.Drives(p, this))
+                {
+                    go.transform.rotation = transform.rotation * ItemVisuals.AlongFlow;
+                    float h = ItemVisuals.SizeOf(go).y;
+                    go.transform.position = SlotWorld(0) + transform.up * (ItemVisuals.PivotHeight(go) + CopyHeight(h, k));
+                }
+                k++;
             }
         }
 
@@ -212,6 +284,9 @@ namespace SimuLean.Unity
                 if (p >= 1f) moves.RemoveAt(i);
             }
         }
+
+        // the visual stage lets one of its items go (or asks where it would draw it): its items laid out now
+        void IStagePlaces.PlaceItems(Item item) { Layout(); LayoutEmpties(); }
 
         void IVElement.ReportState(string msg) { }
         object IVElement.GenerateItem(int type) => null;

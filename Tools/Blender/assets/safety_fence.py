@@ -18,7 +18,9 @@ black, 2.0 m of wire mesh from 0.15 m above the floor (machine-guarding practice
 
 Nodes: Fence_Door '- Door  the leaf, hinge axis at (0, 0, 0.04) (Unity): rotate about local Y to open.
 Runs are laid out like the other kits (ModularKit.Strip: n = round(run / 1.0) panels, stretched to fit,
-an end post after the last).
+an end post after the last).  The pitch is PERIOD (1.0 m post to post); a panel's bounding box is longer
+(about 1.03 m: the foot plate of its own post behind the origin, the clamps round the next post), so a row
+of panels is stepped at 1.0 m, not at its box size.
 """
 
 import os

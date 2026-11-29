@@ -7,7 +7,7 @@ namespace SimuLean.Unity.Editor
 {
     /// <summary>
     /// Prepares a scene for modelling: one <see cref="UnitySimClock"/> with the default runtime views
-    /// on the same object (<see cref="SimRuntimeHud"/>, <see cref="ElementInspectorPanel"/>,
+    /// on the same object (<see cref="SimHud"/>, <see cref="ElementInspector"/>,
     /// <see cref="SimVisualDetail"/>) and a <see cref="SimCameraController"/> on the main camera, all
     /// wired to each other, and a 100 × 100 m floor when the scene has no ground (<see cref="SceneFloor"/>). Editor-only (nothing is added at run time); the views never change
     /// simulation results.
@@ -103,15 +103,10 @@ namespace SimuLean.Unity.Editor
             GameObject host = clock.gameObject;
             Scene scene = host.scene;
 
-            SimCameraController cam = InScene<SimCameraController>(scene);
-            if (cam == null)
-            {
-                Camera main = InScene<Camera>(scene, c => c.CompareTag("MainCamera")) ?? InScene<Camera>(scene);
-                if (main != null) cam = Undo.AddComponent<SimCameraController>(main.gameObject);
-            }
+            SimCameraController cam = EnsureCameraController(scene);
 
-            var hud = InScene<SimRuntimeHud>(scene) ?? Undo.AddComponent<SimRuntimeHud>(host);
-            var panel = InScene<ElementInspectorPanel>(scene) ?? Undo.AddComponent<ElementInspectorPanel>(host);
+            var hud = InScene<SimHud>(scene) ?? Undo.AddComponent<SimHud>(host);
+            var panel = InScene<ElementInspector>(scene) ?? Undo.AddComponent<ElementInspector>(host);
             if (InScene<SimVisualDetail>(scene) == null) Undo.AddComponent<SimVisualDetail>(host);
 
             // wired inside this scene only: a reference to another open scene's clock or camera (a model made beside an
@@ -123,6 +118,17 @@ namespace SimuLean.Unity.Editor
             if (!InThisScene(panel.cameraController, scene)) panel.cameraController = cam;
             EditorUtility.SetDirty(hud);
             EditorUtility.SetDirty(panel);
+        }
+
+        /// <summary>The scene's navigation camera: its <see cref="SimCameraController"/>, else one added (undoable) to its
+        /// main camera (the camera tagged MainCamera, else its first camera); null when the scene has no camera. Only the
+        /// controller: the clock's views are <see cref="AddDefaultViews"/>'s.</summary>
+        internal static SimCameraController EnsureCameraController(Scene scene)
+        {
+            SimCameraController cam = InScene<SimCameraController>(scene);
+            if (cam != null) return cam;
+            Camera main = InScene<Camera>(scene, c => c.CompareTag("MainCamera")) ?? InScene<Camera>(scene);
+            return main != null ? Undo.AddComponent<SimCameraController>(main.gameObject) : null;
         }
 
         /// <summary>True when <paramref name="c"/> is set and lives in <paramref name="scene"/>.</summary>

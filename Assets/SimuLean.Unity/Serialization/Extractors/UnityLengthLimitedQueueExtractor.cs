@@ -23,6 +23,7 @@ namespace SimuLean.Serialization
             s.MaxItems = lane.maxItems;
             s.AcceptOversizeOnEmptyLane = lane.acceptOversizeOnEmptyLane;
             s.Speed = lane.speed;
+            s.MoveUpAtSpeed = lane.moveUpAtSpeed;
         }
     }
 }

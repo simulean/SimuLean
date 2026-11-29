@@ -122,8 +122,7 @@ namespace SimuLean.Unity
                 var c = transform.GetChild(i).gameObject;
                 bool built = c == builtMale || c == femaleModel || (c.hideFlags & HideFlags.DontSave) != 0;
                 if (!built) continue;
-                if (Application.isPlaying) { c.SetActive(false); Destroy(c); }
-                else DestroyImmediate(c);
+                UnityCompat.DestroyObject(c, hideNow: true);
             }
             builtMale = null;
         }

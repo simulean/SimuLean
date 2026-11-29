@@ -6,6 +6,8 @@
 //   dotnet run -- --update          (re)write the baselines from the current engine
 //   dotnet run -- --model combiner  only that model (combinable with --update)
 //   dotnet run -- --tolerance 1e-4  relative tolerance (default 1e-6)
+//   dotnet run -- --on-demand       the full-size variants (ReferenceModels.OnDemand: no baseline) on seeds 1–3
+//                                   (--seeds 1,2,3), their model KPIs and traffic counts; --model picks one
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -21,6 +23,7 @@ static class Program
         string only = Arg(args, "--model");
         double tol = double.TryParse(Arg(args, "--tolerance"), NumberStyles.Float, CultureInfo.InvariantCulture, out double t)
             ? t : ReferenceModelRunner.DefaultTolerance;
+        if (args.Contains("--on-demand")) return OnDemand(only, Arg(args, "--seeds") ?? "1,2,3");
         string dir = Path.Combine(ProjectDir(), "baselines");
         Directory.CreateDirectory(dir);
 
@@ -68,6 +71,41 @@ static class Program
         }
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
+    }
+
+    // the full-size variants: run, never compared (reading only the model's KPIs and the traffic through RunResults)
+    static int OnDemand(string only, string seeds)
+    {
+        if (only != null && !ReferenceModels.OnDemand().Any(m => m.Key == only))
+        {
+            Console.WriteLine($"  no on-demand model '{only}' (one of {string.Join(", ", ReferenceModels.OnDemand().Select(m => m.Key))})");
+            return 1;
+        }
+        foreach (var model in ReferenceModels.OnDemand())
+        {
+            if (only != null && model.Key != only) continue;
+            foreach (string s in seeds.Split(','))
+            {
+                var config = model.Value.Clone();
+                config.Seed = int.Parse(s.Trim(), CultureInfo.InvariantCulture);
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var clock = new SimuLean.SimClock(config.Seed);
+                var factory = new SimuLean.Headless.HeadlessModelFactory(clock, enableLogging: false);
+                factory.BuildModel(config);
+                factory.StartModel();
+                clock.AdvanceClock(config.MaxSimulationTime);
+                var results = SimuLean.Results.RunResults.Capture(factory, model.Key);
+                Console.WriteLine($"  {model.Key} seed {config.Seed} ({watch.Elapsed.TotalSeconds:F1} s)");
+                foreach (var o in results.Objects.Where(o => o.Scope == SimuLean.Results.ResultScope.Model || o.Scope == SimuLean.Results.ResultScope.Traffic))
+                    foreach (var kv in o.Metrics.Where(m => !m.Key.StartsWith("kpi:_", StringComparison.Ordinal)))
+                        Console.WriteLine($"      {kv.Key} = {kv.Value.ToString("G6", CultureInfo.InvariantCulture)}");
+                // the time shares of the moving teams (traffic waits, charging)
+                foreach (var o in results.Of(SimuLean.Results.ResultScope.Team).Where(t => t.TryGet(SimuLean.Results.ResultMetrics.Distance, out double d) && d > 0))
+                    foreach (var kv in o.Metrics.Where(m => SimuLean.Results.ResultMetrics.IsState(m.Key)))
+                        Console.WriteLine($"      team:{o.Name}.{kv.Key} = {kv.Value.ToString("G4", CultureInfo.InvariantCulture)}");
+            }
+        }
+        return 0;
     }
 
     static string Summary(ReferenceModelRunner.Result r)

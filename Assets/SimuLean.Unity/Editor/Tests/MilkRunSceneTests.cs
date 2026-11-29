@@ -105,5 +105,28 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.That(Vector3.Distance(MilkRunTrainView.PointBehind(trail, 17f, back), new Vector3(-2, 0, 0)), Is.LessThan(1e-4f), "beyond the trail: straight on");
             Assert.That(Vector3.Distance(MilkRunTrainView.PointBehind(new List<Vector3>(), 2f, back), new Vector3(0, 0, -2)), Is.LessThan(1e-4f), "no trail yet");
         }
+
+        // Without the turn-about (the trail folded back on itself), the trailers beyond the fold are drawn back over the
+        // ones before it: a pair of trailers stands inside one another and some stand on the tractor's far side.
+        [Test]
+        public void ATractorDrivingBackTheWayItCameTurnsItsTrainAboutWithoutFoldingItsTrailers()
+        {
+            // east 10 m to a stop at the end of the line, then back west 1 m towards the next stop
+            var trail = new List<Vector3>();
+            for (int i = 0; i <= 100; i++) MilkRunTrainView.RecordTrail(trail, new Vector3(i * 0.1f, 0, 0), 40f);
+            for (int i = 1; i <= 10; i++) MilkRunTrainView.RecordTrail(trail, new Vector3(10f - i * 0.1f, 0, 0), 40f);
+            Vector3 tractor = new Vector3(9f, 0, 0);
+            const float rear = 0.7f, length = 1.6f, gap = 0.4f;
+            var spans = new List<(float front, float back)>();
+            float d = rear;
+            for (int k = 0; k < 4; k++, d += length + gap)
+                spans.Add((MilkRunTrainView.PointBehind(trail, d, Vector3.right).x, MilkRunTrainView.PointBehind(trail, d + length, Vector3.right).x));
+            for (int k = 0; k < spans.Count; k++)
+            {
+                Assert.Greater(spans[k].front, tractor.x + rear - 1e-3f, $"trailer {k + 1} behind the tractor as it now goes (east of it)");
+                Assert.AreEqual(length, spans[k].back - spans[k].front, 1e-3f, $"trailer {k + 1} laid straight, not folded");
+                if (k > 0) Assert.AreEqual(gap, spans[k].front - spans[k - 1].back, 1e-3f, $"trailer {k + 1} a gap behind the one ahead");
+            }
+        }
     }
 }

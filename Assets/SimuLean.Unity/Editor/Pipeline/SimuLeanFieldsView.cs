@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using UnityEditor;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
@@ -41,6 +42,8 @@ namespace SimuLean.Unity.Editor
             if (prefixes.Count > 0)
             {
                 shown = all.Where(f => prefixes.Any(p => f.path == p || f.path.StartsWith(p + ".", StringComparison.Ordinal))).ToList();
+                // a list item by its index (stations[3], stations[3].vehicleSocket): its fields whole, never cut short
+                foreach (string item in prefixes.Where(x => x.IndexOf('[') > 0)) shown.AddRange(ItemFields(c, item));
                 if (shown.Count == 0)
                     throw new ArgumentException($"fields: no field under '{string.Join(", ", prefixes)}'." +
                                                 SimuLean.Serialization.NameSuggestions.DidYouMean(prefixes[0], all.Select(f => f.path.Split('.')[0]).Distinct()));
@@ -62,6 +65,11 @@ namespace SimuLean.Unity.Editor
             }
             var listed = full ? shown : Collapsed(shown);
             answer["fields"] = listed;
+            // a list shown in one line keeps the answer small: say how to read an item whole
+            var cut = listed.FirstOrDefault(f => f.type == "list" && f.value != null && f.value.Contains("…"));
+            if (cut != null)
+                answer["items"] = $"Lists show their items in one line, cut short ('…'): fields={cut.path}[i] lists item i whole, " +
+                                  $"fields={cut.path}[i].<field> one of its fields (e.g. fields={cut.path}[0]).";
             if (hidden.Count > 0)
             {
                 answer["shared"] = hidden;
@@ -208,33 +216,116 @@ namespace SimuLean.Unity.Editor
                 .Where(f => (f.IsPublic || f.IsDefined(typeof(SerializeField), true)) && !f.IsNotSerialized
                             && !f.IsDefined(typeof(HideInInspector), true));
 
-        // the C# field of a serialized path (null when a part is not a field: a list item)
+        // the C# field of a serialized path (a list item's field by its index: stations[3].vehicleSocket); null when a part
+        // is not a field
         private static System.Reflection.FieldInfo FieldOf(Type root, string path)
         {
             Type t = root;
             System.Reflection.FieldInfo f = null;
-            foreach (string part in path.Split('.'))
+            foreach (string raw in path.Split('.'))
             {
                 if (t == null) return null;
+                int bracket = raw.IndexOf('[');
+                string part = bracket > 0 ? raw.Substring(0, bracket) : raw;
                 f = null;
                 for (var x = t; x != null && f == null; x = x.BaseType)
                     f = x.GetField(part, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
                 t = f?.FieldType;
+                if (bracket > 0 && t != null) t = ItemType(t);   // past the index: the item's type
             }
             return f;
+        }
+
+        /// <summary>
+        /// One list item whole, by its index — <c>stations[3]</c>: every field of item 3 by its path (a nested group by its
+        /// fields, a distribution as its text, a nested list in one line); <c>stations[3].vehicleSocket</c>: that field. A
+        /// list's one-line text cuts an item short (six fields, 40 characters each); this never does. An index past the
+        /// list's end, or a field the item does not have, fails naming what there is.
+        /// </summary>
+        private static List<FieldInfo> ItemFields(Component c, string friendly)
+        {
+            var so = new SerializedObject(c);
+            string path = ReadItemPath(so, friendly);
+            var p = so.FindProperty(path);
+            if (p == null)
+            {
+                int close = path.LastIndexOf(']');
+                var item = close > 0 ? so.FindProperty(path.Substring(0, close + 1)) : null;
+                var names = new List<string>();
+                if (item != null)
+                {
+                    var child = item.Copy();
+                    var end = item.GetEndProperty();
+                    bool enter = true;
+                    while (child.NextVisible(enter) && !SerializedProperty.EqualContents(child, end)) { enter = false; names.Add(child.name); }
+                }
+                string leaf = friendly.Substring(friendly.LastIndexOf(']') + 1).TrimStart('.');
+                throw new ArgumentException($"fields: '{friendly}': the item has no field '{leaf}'" +
+                                            (names.Count > 0 ? $" (its fields: {string.Join(", ", names)})." : ".") +
+                                            SimuLean.Serialization.NameSuggestions.DidYouMean(leaf, names));
+            }
+            var list = new List<FieldInfo>();
+            AddWhole(p, list);
+            return list;
+        }
+
+        // a property as fields: a group (an item, a nested group) by its children, anything else as one field
+        private static void AddWhole(SerializedProperty p, List<FieldInfo> into)
+        {
+            if (p.propertyType == SerializedPropertyType.Generic && !p.isArray && !IsDistribution(p))
+            {
+                var child = p.Copy();
+                var end = p.GetEndProperty();
+                bool enter = true;
+                while (child.NextVisible(enter) && !SerializedProperty.EqualContents(child, end))
+                {
+                    enter = false;
+                    AddWhole(child.Copy(), into);
+                }
+                return;
+            }
+            into.Add(new FieldInfo { path = Friendly(p.propertyPath), type = IsDistribution(p) ? "distribution" : TypeOf(p), value = ValueOf(p) });
+        }
+
+        // stations[3].vehicleSocket → stations.Array.data[3].vehicleSocket, each list there and the index inside it (read
+        // only: simulean_set's path grows a list instead)
+        private static string ReadItemPath(SerializedObject so, string friendly)
+        {
+            var sb = new System.Text.StringBuilder();
+            int at = 0;
+            foreach (System.Text.RegularExpressions.Match x in System.Text.RegularExpressions.Regex.Matches(friendly, @"\[(\d+)\]"))
+            {
+                sb.Append(friendly, at, x.Index - at);
+                var list = so.FindProperty(sb.ToString());
+                if (list == null || !list.isArray || list.propertyType == SerializedPropertyType.String)
+                    throw new ArgumentException($"fields: '{Friendly(sb.ToString())}' is not a list (in '{friendly}'; an item is list[i], from 0).");
+                if (!int.TryParse(x.Groups[1].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int i))
+                    i = int.MaxValue;   // past any list's end
+                if (i >= list.arraySize)
+                    throw new ArgumentException($"fields: '{Friendly(sb.ToString())}' has {list.arraySize} item(s), so [{i}] is past its end" +
+                                                (list.arraySize > 0 ? $" (0–{list.arraySize - 1})." : "."));
+                sb.Append(".Array.data[").Append(i).Append(']');
+                at = x.Index + x.Length;
+            }
+            if (at == 0) throw new ArgumentException($"fields: '{friendly}': an item is list[i] (a number from 0), e.g. stations[0].");
+            sb.Append(friendly, at, friendly.Length - at);
+            return sb.ToString();
         }
 
         // the C# type of a serialized path ('pullQuery.conditions', 'processBy.requirements')
         private static Type FieldTypeOf(Type root, string path)
         {
             Type t = root;
-            foreach (string part in path.Split('.'))
+            foreach (string raw in path.Split('.'))
             {
                 if (t == null) return null;
+                int bracket = raw.IndexOf('[');
+                string part = bracket > 0 ? raw.Substring(0, bracket) : raw;
                 System.Reflection.FieldInfo f = null;
                 for (var x = t; x != null && f == null; x = x.BaseType)
                     f = x.GetField(part, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
                 t = f?.FieldType;
+                if (bracket > 0 && t != null) t = ItemType(t);   // past the index: the item's type
             }
             return t;
         }

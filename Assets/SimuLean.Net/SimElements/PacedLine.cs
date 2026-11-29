@@ -46,12 +46,34 @@ namespace SimuLean
         /// <summary>The call-off port (null without a call-off at the line).</summary>
         public OutboundPort CallOffPort => CallOffPosition >= 0 ? Family.Port : null;
 
+        /// <summary>The station fits parts from its port (false: a work-only station, it never waits for parts).</summary>
+        public bool FitsParts { get; set; } = true;
+
+        /// <summary>The work on each vehicle that reaches the station and its family applies to (null = none): the line
+        /// indexes only once it is done.</summary>
+        public IRandomSampler WorkTime { get; set; }
+
+        /// <summary>The operators of that work (null = it needs none).</summary>
+        public SimuLean.Resources.StationResources Resources { get; set; }
+
+        /// <summary>Where its operators work (null = the line's location).</summary>
+        public string WorkLocation { get; set; }
+
         public int LineStops { get; internal set; }
         public int Fitted { get; internal set; }
         public int Mismatches { get; internal set; }
+        /// <summary>Indexes the station's unfinished work held back (episodes).</summary>
+        public int WorkStops { get; internal set; }
         internal bool Starving;
+        internal bool Working, WorkHolding;
+        internal SimuLean.Resources.ResourceJob Job;
+        internal WorkHandle Work;
 
-        internal void Reset() { LineStops = 0; Fitted = 0; Mismatches = 0; Starving = false; Family.Reset(); }
+        internal void Reset()
+        {
+            LineStops = 0; Fitted = 0; Mismatches = 0; WorkStops = 0; Starving = false; Family.Reset();
+            Working = false; WorkHolding = false; Job = null; Work = null;
+        }
     }
 
     /// <summary>
@@ -173,7 +195,7 @@ namespace SimuLean
     /// <c>mismatches</c>, <c>call_offs</c>; per station port <c>line_stops</c>, <c>line_stop_time</c>, <c>fitted</c>,
     /// <c>mismatches</c>. States: IDLE (empty line), PROCESSING (takt running with vehicles), STARVED, BLOCKED.</para>
     /// </summary>
-    public class PacedLine : Element, IPortedElement, IElementMetrics
+    public class PacedLine : Element, IPortedElement, IElementMetrics, SimuLean.Resources.IInterruptibleStation
     {
         public const string CallOffSuffix = ".callOff";
 
@@ -246,6 +268,10 @@ namespace SimuLean
         public int LineStops { get; private set; }
         /// <summary>Simulation time of the last index (NaN before the first).</summary>
         public double LastIndexTime { get; private set; } = double.NaN;
+        /// <summary>The takt running now (the last one drawn; NaN before the start): the time from an index to the next one
+        /// when nothing stops the line — a stop (downtime, a starved station, a blocked exit) lengthens the gap, not this.
+        /// Read by the views (the index motion lasts a fraction of it).</summary>
+        public double CurrentTakt { get; private set; } = double.NaN;
 
         public IReadOnlyList<KeyValuePair<string, Element>> Ports => ports;
 
@@ -265,14 +291,17 @@ namespace SimuLean
 
         // ── Element contract ─────────────────────────────────────────────────
 
-        /// <summary>Warm-up: the line's and its stations' counters and the station ports' statistics restart.</summary>
+        /// <summary>Warm-up: the line's and its stations' counters (call-off orders included) and the station ports'
+        /// statistics restart.</summary>
         public override void ResetStatistics()
         {
             base.ResetStatistics();
-            IndexCount = 0; EmptyPitches = 0; LineStops = 0;
+            IndexCount = 0; EmptyPitches = 0; LineStops = 0; WorkStops = 0;
+            WorkWait.Restart(simClock.GetSimulationTime());
             foreach (var st in stations)
             {
-                st.LineStops = 0; st.Fitted = 0; st.Mismatches = 0;
+                st.LineStops = 0; st.Fitted = 0; st.Mismatches = 0; st.WorkStops = 0;
+                st.Family.ResetCount();   // its call_offs from the warm-up too
                 st.Port.ResetStatistics();
                 st.Family.Port?.ResetStatistics();
             }
@@ -282,8 +311,10 @@ namespace SimuLean
         {
             base.Start();
             Array.Clear(pitch, 0, pitch.Length);
-            indexDue = false; starvedOpen = false; checkPending = false; seq = 0;
-            IndexCount = 0; EmptyPitches = 0; LineStops = 0; LastIndexTime = double.NaN;
+            indexDue = false; starvedOpen = false; checkPending = false; seq = 0; workHeld = false;
+            taktWork = null; blockedVehicle = null;
+            IndexCount = 0; EmptyPitches = 0; LineStops = 0; WorkStops = 0; LastIndexTime = double.NaN;
+            WorkWait.Reset(); WorkWait.Update(0, simClock.GetSimulationTime());
             foreach (var st in stations)
             {
                 st.Reset();
@@ -335,7 +366,51 @@ namespace SimuLean
             set(Results.ResultMetrics.Fitted, fitted);
             set(Results.ResultMetrics.Mismatches, mismatches);
             set(Results.ResultMetrics.CallOffs, orders);
+            if (HasWork)
+            {
+                set(Results.ResultMetrics.WorkStops, WorkStops);
+                set(Results.ResultMetrics.WorkStopTime, WorkWait.GetIntegral(simClock.GetSimulationTime()));
+            }
         }
+
+        /// <summary>Indexes held back by a station's unfinished work (episodes; the line's own count).</summary>
+        public int WorkStops { get; private set; }
+
+        // time the index was due but held back by unfinished work (a 0/1 level integrated over time)
+        private readonly SimuLean.Statistics.StatTimeWeightedVariable WorkWait = new SimuLean.Statistics.StatTimeWeightedVariable();
+        private bool workHeld;
+
+        private bool HasWork { get { foreach (var st in stations) if (st.WorkTime != null) return true; return false; } }
+
+        // ── station work ─────────────────────────────────────────────────────
+
+        // a vehicle reached a station with work: its operators are asked for (if any), then the work runs
+        private void StartWork(LineStation st, Item vehicle)
+        {
+            st.Working = true;
+            if (st.Resources != null) st.Job = st.Resources.Acquire(this, vehicle, () => BeginWork(st, vehicle));
+            else BeginWork(st, vehicle);
+        }
+
+        private void BeginWork(LineStation st, Item vehicle)
+        {
+            double d = Math.Max(0, Expressions.Samplers.Sample(st.WorkTime, vehicle, this));
+            st.Work = ScheduleWork(new ActionEvent(() => EndWork(st)), d);
+            if (st.Job != null) st.Resources.ProcessStarted(st.Job, st.Work);
+            RaiseProcessStarted(vehicle, d);
+        }
+
+        private void EndWork(LineStation st)
+        {
+            st.Work = null;
+            st.Working = false;
+            if (st.Job != null) { st.Resources.ProcessEnded(st.Job); st.Resources.ItemLeft(st.Job); st.Job = null; }
+            if (indexDue) TryIndex();
+        }
+
+        /// <summary>A station's operator was taken (preemption): its work waits; the line shows it.</summary>
+        void SimuLean.Resources.IInterruptibleStation.JobPaused(SimuLean.Resources.ResourceJob job, bool paused, bool restart)
+            => UpdateState();
 
         // ── takt and index ───────────────────────────────────────────────────
 
@@ -343,7 +418,23 @@ namespace SimuLean
         {
             double t = Expressions.Samplers.Sample(Takt, null, this);
             if (!(t > 0)) throw new InvalidOperationException($"Paced line '{Name}': the takt must be positive (got {t}).");
-            ScheduleWork(new ActionEvent(OnTakt), t);
+            CurrentTakt = t;
+            taktWork = ScheduleWork(new ActionEvent(OnTakt), t);
+        }
+
+        private WorkHandle taktWork;
+        // the last vehicle refused at the exit (its ItemBlocked is raised once, not at every retry)
+        private Item blockedVehicle;
+
+        /// <summary>A vehicle's stay at its pitch is the takt: an entry carries what is left of it.</summary>
+        public override bool KnowsStay => true;
+
+        /// <summary>What is left of the takt for a vehicle on the line (until it moves on), NaN for an item not on it.</summary>
+        public override double KnownStay(Item item)
+        {
+            if (item == null || taktWork == null || taktWork.IsDone || taktWork.IsCancelled) return double.NaN;
+            foreach (var v in pitch) if (v == item) return taktWork.GetRemaining(simClock.GetSimulationTime());
+            return double.NaN;
         }
 
         private void OnTakt()
@@ -360,7 +451,7 @@ namespace SimuLean
             ScheduleWork(new ActionEvent(() => { checkPending = false; TryIndex(); }), 0);
         }
 
-        private bool Needs(LineStation st, Item vehicle) => vehicle != null && st.Family.Applies(vehicle, this);
+        private bool Needs(LineStation st, Item vehicle) => vehicle != null && st.FitsParts && st.Family.Applies(vehicle, this);
 
         private bool TryIndex()
         {
@@ -385,11 +476,33 @@ namespace SimuLean
                 return false;
             }
 
+            // 1b. every station's work on its vehicle must be done
+            bool working = false;
+            foreach (var st in stations)
+            {
+                if (st.Working && !st.WorkHolding) { st.WorkHolding = true; st.WorkStops++; }
+                working |= st.Working;
+            }
+            if (working)
+            {
+                if (!workHeld) { workHeld = true; WorkStops++; WorkWait.Update(1, simClock.GetSimulationTime()); }
+                SetState(ElementState.WAITING_FOR_RESOURCE);
+                return false;
+            }
+            if (workHeld) { workHeld = false; WorkWait.Update(-1, simClock.GetSimulationTime()); }
+            foreach (var st in stations) st.WorkHolding = false;
+
             // 2. the last vehicle must leave
             Item last = pitch[pitch.Length - 1];
             if (last != null)
             {
-                if (!SendOut(last)) { SetState(ElementState.BLOCKED); return false; }
+                if (!SendOut(last))
+                {
+                    SetState(ElementState.BLOCKED);
+                    if (blockedVehicle != last) { blockedVehicle = last; RaiseItemBlocked(last); }
+                    return false;
+                }
+                blockedVehicle = null;
                 pitch[pitch.Length - 1] = null;
                 vElement.UnloadItem(last);
                 VehicleLeft?.Invoke(this, last);
@@ -409,6 +522,7 @@ namespace SimuLean
             {
                 Item v = pitch[st.Position];
                 if (Needs(st, v)) Fit(st, v);
+                if (st.WorkTime != null && v != null && st.Family.Applies(v, this)) StartWork(st, v);
             }
             for (int i = 1; i < pitch.Length; i++)
                 if (pitch[i] != null) EmitCallOffs(i, pitch[i]);
@@ -416,6 +530,9 @@ namespace SimuLean
             Indexed?.Invoke(this);
             vElement.ReportState("Indexed");
             StartTakt();
+            if (ItemIndexedHooked)
+                for (int i = 0; i < pitch.Length; i++)
+                    if (pitch[i] != null) RaiseItemIndexed(pitch[i], i, CurrentTakt);
             UpdateState();
             foreach (var st in stations) st.Port.Refill();
             NotifyInput();   // position 0 is free

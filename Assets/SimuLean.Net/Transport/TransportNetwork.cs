@@ -10,9 +10,12 @@ namespace SimuLean.Transport
     /// (e.g. vehicles route over TravelPath tracks only).
     ///
     /// Deterministic: same network + same query → same path (ties broken by
-    /// node-id ordinal). Routes are cached per (from, to, mode) and the cache
-    /// is invalidated on any topology edit; topology is expected to be static
-    /// during a run.
+    /// node-id ordinal). One search per origin and set of track types settles the
+    /// whole shortest-path tree from it (a heap ordered by distance, then node-id
+    /// ordinal — the order of a scan over the nodes sorted by id), so every route
+    /// from that origin is read off the tree; routes are cached per
+    /// (from, to, mode). Every cache is invalidated on any topology edit; topology
+    /// is expected to be static during a run.
     ///
     /// Engine-side and Unity-free: coordinates/lengths are resolved by the
     /// caller (Unity layer or config) before or while building the network.
@@ -31,6 +34,19 @@ namespace SimuLean.Transport
         // routes by (from, to, allowed track types): a tuple key, no string built per lookup
         private readonly Dictionary<(string, string, string), RouteResult> routeCache
             = new Dictionary<(string, string, string), RouteResult>();
+
+        // the shortest-path trees by (origin, allowed track types), over node indexes in id-ordinal order
+        private readonly Dictionary<(string, string), Tree> trees = new Dictionary<(string, string), Tree>();
+        private string[] ids;                         // node ids, ordinal order: index order = id order
+        private Dictionary<string, int> indexOf;
+        private Adjacency[][] adjacencyByIndex;
+        private int[][] adjacencyTarget;              // the neighbour's index, beside adjacencyByIndex
+
+        private sealed class Tree
+        {
+            public double[] Dist;
+            public int[] Prev;                        // -1: the origin or unreached
+        }
 
         private struct Adjacency
         {
@@ -71,7 +87,7 @@ namespace SimuLean.Transport
                 throw new ArgumentException($"Duplicate transport node id '{node.Id}'.");
             nodes[node.Id] = node;
             adjacency[node.Id] = new List<Adjacency>();
-            routeCache.Clear();
+            Invalidate();
         }
 
         public TransportNode GetNode(string id)
@@ -103,7 +119,7 @@ namespace SimuLean.Transport
             if (bidirectional)
                 adjacency[toId].Add(new Adjacency { ToId = fromId, Length = resolved, Track = track });
 
-            routeCache.Clear();
+            Invalidate();
             return track;
         }
 
@@ -126,7 +142,7 @@ namespace SimuLean.Transport
             if (routeCache.TryGetValue(cacheKey, out cached))
                 return cached;
 
-            RouteResult result = Dijkstra(fromId, toId, allowedTypes);
+            RouteResult result = Route(fromId, toId, allowedTypes, cacheKey.Item3);
             routeCache[cacheKey] = result;   // negative results cached too
             return result;
         }
@@ -147,8 +163,9 @@ namespace SimuLean.Transport
         {
             TransportNode best = null;
             double bestDist = double.PositiveInfinity;
-            // iterate in deterministic id order
-            foreach (string id in SortedNodeIds())
+            // iterate in deterministic id order (the sorted ids kept for the route searches)
+            if (ids == null) BuildIndex();
+            foreach (string id in ids)
             {
                 TransportNode n = nodes[id];
                 double dx = n.X - x, dy = n.Y - y, dz = n.Z - z;
@@ -201,76 +218,129 @@ namespace SimuLean.Transport
             return false;
         }
 
-        private RouteResult Dijkstra(string fromId, string toId, TrackType[] allowedTypes)
+        private void Invalidate()
         {
-            // Networks are editor-authored (tens to low hundreds of nodes);
-            // a simple O(V^2) scan with deterministic tie-breaks is plenty and
-            // avoids priority-queue nondeterminism.
-            var sortedIds = SortedNodeIds();   // once per search, not once per settled node
-            var dist = new Dictionary<string, double>();
-            var prev = new Dictionary<string, string>();
-            var visited = new HashSet<string>();
+            routeCache.Clear();
+            trees.Clear();
+            ids = null; indexOf = null; adjacencyByIndex = null; adjacencyTarget = null;
+        }
 
-            foreach (string id in nodes.Keys)
-                dist[id] = double.PositiveInfinity;
-            dist[fromId] = 0;
-
-            while (true)
+        private void BuildIndex()
+        {
+            ids = new List<string>(SortedNodeIds()).ToArray();
+            indexOf = new Dictionary<string, int>(ids.Length);
+            for (int i = 0; i < ids.Length; i++) indexOf[ids[i]] = i;
+            adjacencyByIndex = new Adjacency[ids.Length][];
+            adjacencyTarget = new int[ids.Length][];
+            for (int i = 0; i < ids.Length; i++)
             {
-                // pick unvisited node with min dist; tie → lowest id ordinal
-                string current = null;
-                double best = double.PositiveInfinity;
-                foreach (string id in sortedIds)
-                {
-                    if (visited.Contains(id))
-                        continue;
-                    double d = dist[id];
-                    if (d < best)
-                    {
-                        best = d;
-                        current = id;
-                    }
-                }
-
-                if (current == null || double.IsPositiveInfinity(best))
-                    return null;                         // unreachable
-                if (current == toId)
-                    break;
-
-                visited.Add(current);
-
-                foreach (Adjacency adj in adjacency[current])
-                {
-                    if (visited.Contains(adj.ToId))
-                        continue;
-                    if (!TypeAllowed(adj.Track.Type, allowedTypes))
-                        continue;
-
-                    double candidate = dist[current] + adj.Length;
-                    double existing = dist[adj.ToId];
-                    // strict improvement, or equal-cost tie broken by predecessor id
-                    if (candidate < existing ||
-                        (candidate == existing && prev.ContainsKey(adj.ToId) &&
-                         string.CompareOrdinal(current, prev[adj.ToId]) < 0))
-                    {
-                        dist[adj.ToId] = candidate;
-                        prev[adj.ToId] = current;
-                    }
-                }
+                var list = adjacency[ids[i]];
+                adjacencyByIndex[i] = list.ToArray();
+                adjacencyTarget[i] = new int[list.Count];
+                for (int k = 0; k < list.Count; k++) adjacencyTarget[i][k] = indexOf[list[k].ToId];
             }
+        }
 
-            // reconstruct path
+        private RouteResult Route(string fromId, string toId, TrackType[] allowedTypes, string modeKey)
+        {
+            if (ids == null) BuildIndex();
+            if (!trees.TryGetValue((fromId, modeKey), out var tree))
+                trees[(fromId, modeKey)] = tree = Search(indexOf[fromId], allowedTypes);
+            int to = indexOf[toId], from = indexOf[fromId];
+            if (double.IsPositiveInfinity(tree.Dist[to])) return null;   // unreachable
             var path = new List<TransportNode>();
-            string walk = toId;
-            while (true)
+            for (int walk = to; ; walk = tree.Prev[walk])
             {
-                path.Add(nodes[walk]);
-                if (walk == fromId)
-                    break;
-                walk = prev[walk];
+                path.Add(nodes[ids[walk]]);
+                if (walk == from) break;
             }
             path.Reverse();
-            return new RouteResult(path, dist[toId]);
+            return new RouteResult(path, tree.Dist[to]);
+        }
+
+        // Dijkstra from one origin over the whole network. The next node settled is the unsettled one of least distance,
+        // ties to the lowest id ordinal (= lowest index): a heap of (distance, index) with stale entries skipped gives the
+        // order of a scan over the sorted ids. A neighbour takes a strict improvement, or an equal one from a predecessor of
+        // lower id. Settling further nodes never changes a settled node's predecessor, so each route read off the tree is
+        // the one a search stopped at its target would find.
+        private Tree Search(int from, TrackType[] allowedTypes)
+        {
+            int n = ids.Length;
+            var dist = new double[n];
+            var prev = new int[n];
+            var settled = new bool[n];
+            for (int i = 0; i < n; i++) { dist[i] = double.PositiveInfinity; prev[i] = -1; }
+            dist[from] = 0;
+            var heap = new MinHeap(n);
+            heap.Push(0, from);
+            while (heap.Count > 0)
+            {
+                heap.Pop(out double d, out int current);
+                if (settled[current] || d > dist[current]) continue;   // stale entry
+                settled[current] = true;
+                var adj = adjacencyByIndex[current];
+                var target = adjacencyTarget[current];
+                for (int k = 0; k < adj.Length; k++)
+                {
+                    int to = target[k];
+                    if (settled[to] || !TypeAllowed(adj[k].Track.Type, allowedTypes)) continue;
+                    double candidate = d + adj[k].Length;
+                    double existing = dist[to];
+                    if (candidate < existing)
+                    {
+                        dist[to] = candidate;
+                        prev[to] = current;
+                        heap.Push(candidate, to);
+                    }
+                    else if (candidate == existing && prev[to] >= 0 && current < prev[to])
+                        prev[to] = current;                             // same distance: the lower predecessor id
+                }
+            }
+            return new Tree { Dist = dist, Prev = prev };
+        }
+
+        // A binary min-heap of (distance, node index), ordered by distance then index.
+        private sealed class MinHeap
+        {
+            private double[] keys;
+            private int[] values;
+            public int Count { get; private set; }
+
+            public MinHeap(int capacity) { keys = new double[Math.Max(4, capacity)]; values = new int[keys.Length]; }
+
+            private bool Less(int a, int b) => keys[a] < keys[b] || (keys[a] == keys[b] && values[a] < values[b]);
+
+            private void Swap(int a, int b)
+            {
+                double k = keys[a]; keys[a] = keys[b]; keys[b] = k;
+                int v = values[a]; values[a] = values[b]; values[b] = v;
+            }
+
+            public void Push(double key, int value)
+            {
+                if (Count == keys.Length) { Array.Resize(ref keys, Count * 2); Array.Resize(ref values, Count * 2); }
+                keys[Count] = key; values[Count] = value;
+                for (int i = Count++; i > 0;)
+                {
+                    int parent = (i - 1) / 2;
+                    if (!Less(i, parent)) break;
+                    Swap(i, parent); i = parent;
+                }
+            }
+
+            public void Pop(out double key, out int value)
+            {
+                key = keys[0]; value = values[0];
+                keys[0] = keys[--Count]; values[0] = values[Count];
+                for (int i = 0; ;)
+                {
+                    int l = 2 * i + 1, r = l + 1, least = i;
+                    if (l < Count && Less(l, least)) least = l;
+                    if (r < Count && Less(r, least)) least = r;
+                    if (least == i) break;
+                    Swap(i, least); i = least;
+                }
+            }
         }
     }
 }

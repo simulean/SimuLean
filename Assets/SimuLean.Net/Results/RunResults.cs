@@ -8,6 +8,15 @@ using SimuLean.Resources;
 namespace SimuLean.Results
 {
     /// <summary>What a set of statistics belongs to.</summary>
+    /// <summary>A model's own KPIs, evaluated when its results are captured (implemented by the expressions'
+    /// <c>ModelKpis</c>): <c>set(name, value)</c> for each, in order.</summary>
+    public interface IModelKpis
+    {
+        /// <summary>The KPI names, in order.</summary>
+        IReadOnlyList<string> Names { get; }
+        void Evaluate(SimContext model, Action<string, double> set);
+    }
+
     public enum ResultScope { Model, Element, Slot, Resource, Team, List, Downtime, Traffic, Reaction }
 
     /// <summary>
@@ -18,13 +27,14 @@ namespace SimuLean.Results
     {
         public const string Input = "input", Output = "output", Content = "content", ContentAvg = "content_avg", ContentMax = "content_max";
         public const string StayAvg = "stay_avg", StayStd = "stay_std", StayMin = "stay_min", StayMax = "stay_max", StayCount = "stay_count";
-        /// <summary>A queue's (<see cref="ItemsQueue"/>) 90th percentile of the stay — its wait, zero waits included (only
-        /// queues keep their stay times).</summary>
-        public const string StayP90 = "stay_p90";
+        /// <summary>A queue's (<see cref="ItemsQueue"/>) 90th and 95th percentiles of the stay — its wait, zero waits
+        /// included (only queues keep their stay times).</summary>
+        public const string StayP90 = "stay_p90", StayP95 = "stay_p95";
         /// <summary>A sink's time in system of the items it received after the warm-up: each one's age as it entered (now −
-        /// its creation time) — mean, standard deviation, minimum, maximum, 90th percentile; 0 before the first item, as
-        /// <c>stay_*</c>. Recorded by the link layer, as the tally <c>tis = age</c> on the sink would be.</summary>
-        public const string TisAvg = "tis_avg", TisStd = "tis_std", TisMin = "tis_min", TisMax = "tis_max", TisP90 = "tis_p90";
+        /// its creation time) — mean, standard deviation, minimum, maximum, 90th and 95th percentiles; 0 before the first
+        /// item, as <c>stay_*</c>. Recorded by the link layer, as the tally <c>tis = age</c> on the sink would be.</summary>
+        public const string TisAvg = "tis_avg", TisStd = "tis_std", TisMin = "tis_min", TisMax = "tis_max", TisP90 = "tis_p90",
+                            TisP95 = "tis_p95";
         public const string Utilization = "utilization", Stops = "stops", Tasks = "tasks", Members = "members", Served = "served";
         public const string RequestWaitAvg = "request_wait_avg", RequestWaitStd = "request_wait_std", RequestsWaitingAvg = "requests_waiting_avg";
         public const string Pushed = "pushed", Pulled = "pulled", WaitAvg = "wait_avg", WaitStd = "wait_std", PendingPullsAvg = "pending_pulls_avg";
@@ -33,6 +43,18 @@ namespace SimuLean.Results
         /// (<c>downtime_scheduled</c>: each stop's planned length from when it was due); equal for Immediate stops.</summary>
         public const string DowntimeTotal = "downtime_total", DowntimeScheduled = "downtime_scheduled";
         public const string Waits = "waits", WaitTotal = "wait_total", DeadlocksResolved = "deadlocks_resolved";
+        /// <summary>Traffic on a network that reserves its nodes: times a vehicle drove past idle vehicles standing on a node
+        /// of its route (the node went over its capacity for it).</summary>
+        public const string IdlePasses = "idle_passes";
+        /// <summary>Traffic on a network that reserves its nodes: entries a vehicle of a team that avoids deadlocks made
+        /// without a certificate (0 = no deadlock could form among such teams; see <c>TrafficControl</c>).</summary>
+        public const string UncertifiedEntries = "uncertified_entries";
+        /// <summary>Traffic on a network that reserves its nodes: the longest a vehicle waited for a track or a node, a
+        /// wait under way at the end included — a floor that stops making progress shows here.</summary>
+        public const string WaitMax = "wait_max";
+        /// <summary>A track of the network (the <c>segments</c> table): vehicles that entered it and the time-weighted mean
+        /// of the vehicles on it (its waits are <c>waits</c> / <c>wait_total</c>).</summary>
+        public const string Traversals = "traversals", OccupancyAvg = "occupancy_avg";
         /// <summary>Preemption (only for teams some use of which has a preemption mode): a resource's tasks taken by
         /// requests of higher priority (<c>preemptions</c>) and interrupted in all (<c>interruptions</c>: also by its own
         /// Immediate stop); a team's sums; a station's interruptions of its jobs and the time its jobs' processes stood
@@ -88,6 +110,17 @@ namespace SimuLean.Results
         public const string DepartureWaitAvg = "departure_wait_avg", DepartureWaitTotal = "departure_wait_total";
         public const string Delivered = "delivered", EmptiesReturned = "empties_returned";
         public const string LoadAvg = "load_avg", Distance = "distance";
+        /// <summary>Fleet distances (a member of a spatial team, from its own counters: <c>TaskExecutor.DistanceLoaded</c>…;
+        /// its team's sums): the distance travelled (<c>distance</c>, the milk run's name), loaded and empty (walks home and
+        /// to parking included), and the empty moves — moves that ended since the warm-up. Only for spatial members.</summary>
+        public const string DistanceLoaded = "distance_loaded", DistanceEmpty = "distance_empty", EmptyTrips = "empty_trips";
+        /// <summary>Energy (a member of a team with an <c>energy</c> group, from its own <c>Battery</c>; its team's): the
+        /// time-weighted mean and the lowest charge (fractions of the capacity), the charges begun and the energy used
+        /// (driving, idle and busy; energy units), since the warm-up. A team: the mean of its members' <c>charge_avg</c>,
+        /// the members charging at once on average (<c>charging_avg</c>: the sum of their <c>state:CHARGING</c> shares,
+        /// from their state trackers) and the charges in all.</summary>
+        public const string ChargeAvg = "charge_avg", ChargeMin = "charge_min", Charges = "charges", EnergyUsed = "energy_used",
+                            ChargingAvg = "charging_avg";
         /// <summary>Paced line / call-off point (<see cref="IElementMetrics"/>): line indexes, empty pitches that entered
         /// the line, time the line was STARVED, line stops caused by a station (episodes) and their time, parts fitted and
         /// fitted with a mismatching match / reference label, call-off orders emitted. (<c>line_stops</c> is not
@@ -95,6 +128,34 @@ namespace SimuLean.Results
         public const string IndexCount = "index_count", EmptyPitches = "empty_pitches", StarvedTime = "starved_time";
         public const string LineStops = "line_stops", LineStopTime = "line_stop_time", Fitted = "fitted", Mismatches = "mismatches";
         public const string CallOffs = "call_offs";
+        /// <summary>Paced line with station work (<c>stations[i].workTime</c>): indexes held back by unfinished work
+        /// (episodes) and the time they were held.</summary>
+        public const string WorkStops = "work_stops", WorkStopTime = "work_stop_time";
+        /// <summary>Storage system (<see cref="SimuLean.Storage.StorageSystem"/>): blockers re-homed to reach a load (the
+        /// rehandles; per move: over the element's <c>output</c>).</summary>
+        public const string Relocations = "relocations";
+        /// <summary>Storage system: loads placed in a lane (stored at once, put away by the team or brought to their lane),
+        /// loads retrieved (at the end of their retrieval move), and the occupancy — the time-weighted content over the total
+        /// lane capacity (its <c>content_avg</c> / capacity). From the warm-up.</summary>
+        public const string Putaways = "putaways", Retrievals = "retrievals", Occupancy = "occupancy";
+        /// <summary>A storage system's own counters besides <see cref="Relocations"/> (kept out of the reference baselines:
+        /// <c>storagepickingtests</c> checks them).</summary>
+        public static readonly IReadOnlyList<string> StorageCounters = new[] { Putaways, Retrievals, Occupancy };
+        /// <summary>Picking station from source containers (<c>sourceContainers</c>; only then reported): pieces picked into
+        /// order containers, order lines completed, source containers presented at the station and turns to a line's face; the
+        /// lines completed per presentation (<c>pick_lines / source_containers</c>, 0 with none presented).</summary>
+        public const string Picks = "picks", PickLines = "pick_lines", SourceContainers = "source_containers", FaceTurns = "face_turns",
+                            LinesPerPresentation = "lines_per_presentation";
+        /// <summary>Resequencing bank (<see cref="ResequencingBuffer"/>): items released in the planned sequence (the expected
+        /// number) and out of it (late, or given up on), the share in sequence, the blocks of one group value released one
+        /// after another and the items per block.</summary>
+        public const string ReleasedInSequence = "released_in_sequence", OutOfSequence = "out_of_sequence",
+                            SequenceAdherence = "sequence_adherence", GroupRuns = "group_runs", GroupRunAvg = "group_run_avg";
+        /// <summary>A resequencing bank's items that took one lane (lanes from 0): <c>lane_entries:0</c>. Kept out of the
+        /// reference baselines (counts the bank's input already pins; <c>sequencingtests</c> checks them).</summary>
+        public const string LaneEntriesPrefix = "lane_entries:";
+        /// <summary>See <see cref="LaneEntriesPrefix"/>.</summary>
+        public static string LaneEntries(int lane) => LaneEntriesPrefix + lane.ToString(System.Globalization.CultureInfo.InvariantCulture);
         /// <summary>Sequencing station (<see cref="SequencingStation"/>): carriers completed, pieces placed
         /// (<c>pieces</c>), empty slots, stock-out waits (<c>stockouts</c>, total time), order wait (call-off → placed: mean,
         /// max), lot wait (oldest order → carrier start: mean), orders waiting (time-weighted mean).</summary>
@@ -140,6 +201,9 @@ namespace SimuLean.Results
         /// <summary>The time the end condition "stop when no progress for T" ended the run (absent = it did not).</summary>
         public const string NoProgressTime = "no_progress_time";
 
+        /// <summary>Prefix of a model KPI (<see cref="ModelKpis"/>): <c>model.kpi:oee</c>.</summary>
+        public const string KpiPrefix = "kpi:";
+        public static string Kpi(string name) => KpiPrefix + name;
         /// <summary>Prefix of the share of time in a state: <c>state:PROCESSING</c>.</summary>
         public const string StatePrefix = "state:";
         /// <summary>Prefix of a list field statistic: <c>field:weight:push_avg</c>.</summary>
@@ -152,7 +216,8 @@ namespace SimuLean.Results
         public const string PropertyPrefix = "property:";
         public static bool IsProperty(string metric) => metric != null && metric.StartsWith(PropertyPrefix, StringComparison.Ordinal);
         /// <summary>The statistics of a tally.</summary>
-        public const string TallyMean = "mean", TallyStd = "std", TallyMin = "min", TallyMax = "max", TallyP50 = "p50", TallyP90 = "p90", TallyCount = "count";
+        public const string TallyMean = "mean", TallyStd = "std", TallyMin = "min", TallyMax = "max", TallyP50 = "p50", TallyP90 = "p90", TallyP95 = "p95",
+                            TallyCount = "count";
         /// <summary>Utilisation over the time the element was on shift: the utilisation divided by the share of
         /// time not OFF_SHIFT; only for elements with a shift.</summary>
         public const string UtilizationOnShift = "utilization_onshift";
@@ -182,22 +247,28 @@ namespace SimuLean.Results
         public static readonly IReadOnlyList<string> Downtime = new[] { Stops, DowntimeTotal, DowntimeScheduled };
         public static readonly IReadOnlyList<string> Traffic = new[] { Waits, WaitTotal, DeadlocksResolved };
         public static readonly IReadOnlyList<string> Reaction = new[] { Fired, NotMet };
-        /// <summary>A queue's stay percentile (<see cref="StayP90"/>).</summary>
-        public static readonly IReadOnlyList<string> QueueStay = new[] { StayP90 };
+        /// <summary>A queue's stay percentiles (<see cref="StayP90"/>, <see cref="StayP95"/>).</summary>
+        public static readonly IReadOnlyList<string> QueueStay = new[] { StayP90, StayP95 };
         /// <summary>A sink's time in system (<see cref="TisAvg"/>…).</summary>
-        public static readonly IReadOnlyList<string> TimeInSystem = new[] { TisAvg, TisStd, TisMin, TisMax, TisP90 };
+        public static readonly IReadOnlyList<string> TimeInSystem = new[] { TisAvg, TisStd, TisMin, TisMax, TisP90, TisP95 };
         /// <summary>Repair crews: a downtime's, per target.</summary>
         public static readonly IReadOnlyList<string> Repair = new[] { Repairs, RepairWaits, RepairWaitAvg, RepairTimeAvg };
         /// <summary>Preemption: a team's / a resource's (preemptions, interruptions) and a station's (interruptions and
         /// the time its jobs stood paused).</summary>
         public static readonly IReadOnlyList<string> Preemption = new[] { Preemptions, Interruptions, InterruptedTime, InterruptedTimeAvg };
+        /// <summary>Fleet distances: a spatial member's and its team's sums.</summary>
+        public static readonly IReadOnlyList<string> Fleet = new[] { Distance, DistanceLoaded, DistanceEmpty, EmptyTrips };
+        /// <summary>Energy: a member's (of a team with an <c>energy</c> group).</summary>
+        public static readonly IReadOnlyList<string> Energy = new[] { ChargeAvg, ChargeMin, Charges, EnergyUsed };
+        /// <summary>Energy: a team's.</summary>
+        public static readonly IReadOnlyList<string> TeamEnergy = new[] { ChargeAvg, ChargingAvg, Charges };
         /// <summary>Setups (a station with a setup rule).</summary>
         public static readonly IReadOnlyList<string> Setup = new[] { Setups, SetupTime, SetupTimeAvg };
         /// <summary>Max-wait timeouts (an element with a wait limit): in all, and per kind.</summary>
         public static readonly IReadOnlyList<string> Timeout = new[]
             { Timeouts, TimeoutsOf(WaitKind.Resource), TimeoutsOf(WaitKind.Queue), TimeoutsOf(WaitKind.ListPull) };
         /// <summary>The statistics of a tally (<see cref="Tally"/>).</summary>
-        public static readonly IReadOnlyList<string> TallyStatistics = new[] { TallyMean, TallyStd, TallyMin, TallyMax, TallyP50, TallyP90, TallyCount };
+        public static readonly IReadOnlyList<string> TallyStatistics = new[] { TallyMean, TallyStd, TallyMin, TallyMax, TallyP50, TallyP90, TallyP95, TallyCount };
 
         /// <summary>The fixed statistics of a scope (states and fields come on top, by prefix).</summary>
         public static IReadOnlyList<string> Of(ResultScope scope)
@@ -278,6 +349,11 @@ namespace SimuLean.Results
         public double EndTime { get; set; }
         /// <summary>Statistics were reset at this time (0 = no warm-up).</summary>
         public double WarmupTime { get; set; }
+        /// <summary>The model's warm-up when the capture is taken before it ends (the statistics not reset yet: a live view
+        /// shows "warming up" instead of their values); 0 otherwise. Presentation only: no metric reads it.</summary>
+        public double WarmupPending { get; set; }
+        /// <summary>True while the run has not reached its warm-up's end (<see cref="WarmupPending"/>).</summary>
+        public bool WarmingUp => WarmupPending > EndTime;
         /// <summary>Seconds per model time unit (the calendar's; 1 = seconds): the unit of every time in the results.</summary>
         public double TimeUnitSeconds { get; set; } = 1.0;
         /// <summary>Why the run ended (<see cref="RunEndReason"/>: Horizon, StopAtCount, Empty, Deadlock, Stalled, Finished, NoProgress).</summary>
@@ -313,8 +389,15 @@ namespace SimuLean.Results
         /// <summary>Where each item was and when (the job Gantt), when the run recorded its timeline with a
         /// <see cref="JobRecorder"/> attached; empty otherwise.</summary>
         public List<JobEntry> Jobs { get; } = new List<JobEntry>();
+        /// <summary>The traffic of each track of the network a vehicle entered or waited for (traversals, waits, time
+        /// waited, mean vehicles on it), in the order of its node ids; empty without traffic control. A table of its own,
+        /// not statistics of the model's objects.</summary>
+        public List<TrafficSegmentStatistics> Segments { get; } = new List<TrafficSegmentStatistics>();
         /// <summary>The raw samples of the elements that recorded them, by element name; empty otherwise.</summary>
         public Dictionary<string, ElementSamples> Samples { get; } = new Dictionary<string, ElementSamples>(StringComparer.Ordinal);
+        /// <summary>What the model was doing at the capture (current states, team counts), when a live view asked for it
+        /// (<see cref="Live.NowState.Capture"/>); null otherwise — never part of exports or baselines.</summary>
+        public Live.NowState Now { get; set; }
 
         /// <summary>At most this many timeline rows per run (a longer timeline is cut at that row, with a warning).</summary>
         public const int MaxTimelineRows = 1000000;
@@ -352,6 +435,44 @@ namespace SimuLean.Results
             if (named > 1)
                 throw new ArgumentException($"{named} objects of scope {scope} are named '{idOrName}': give them different names.");
             return byName;
+        }
+
+        /// <summary>
+        /// A named port's object by its path name <c>Owner.Port</c> — the owner element's name, a dot and the port's name
+        /// (<see cref="IPortedElement.Ports"/>: <c>Final Assembly.seats</c>, <c>line.seats.callOff</c>, <c>face.empties</c>)
+        /// — whatever the port element calls itself; null when no port has that path name. A port object's id is
+        /// <c>ownerId/port</c> and its group the owner's name (<see cref="Capture"/>); its owner is found by that id, so two
+        /// owners of one name keep their own ports.
+        /// </summary>
+        public ResultObject FindPort(string ownerDotPort)
+        {
+            if (string.IsNullOrEmpty(ownerDotPort) || ownerDotPort.IndexOf('.') <= 0) return null;
+            foreach (var p in objects)
+                if (PortOf(p, out var owner, out string port) && ownerDotPort == owner.Name + "." + port) return p;
+            return null;
+        }
+
+        /// <summary>The ports of the element object <paramref name="owner"/> as path names (<c>Owner.Port</c>), in order.</summary>
+        public List<string> PortNames(ResultObject owner)
+        {
+            var names = new List<string>();
+            if (owner == null || owner.Id == null) return names;
+            foreach (var p in objects)
+                if (PortOf(p, out var o, out string port) && ReferenceEquals(o, owner)) names.Add(owner.Name + "." + port);
+            return names;
+        }
+
+        // a port object (element scope, a group, id ownerId/port) with its owner's object, found by the id's prefix
+        private bool PortOf(ResultObject p, out ResultObject owner, out string port)
+        {
+            owner = null; port = null;
+            if (p.Scope != ResultScope.Element || string.IsNullOrEmpty(p.Group) || p.Id == null) return false;
+            int slash = p.Id.LastIndexOf('/');
+            if (slash <= 0 || slash == p.Id.Length - 1) return false;
+            string ownerId = p.Id.Substring(0, slash);
+            foreach (var o in objects)
+                if (o.Scope == ResultScope.Element && o.Id == ownerId && o.Name == p.Group) { owner = o; port = p.Id.Substring(slash + 1); return true; }
+            return false;
         }
 
         public ResultObject Add(ResultObject o) { objects.Add(o); return o; }
@@ -411,6 +532,15 @@ namespace SimuLean.Results
             foreach (var ts in Series)
                 for (int i = 0; i < ts.Times.Count; i++)
                     table.Add(ts.Scope.ToString().ToLowerInvariant(), ts.Name, ts.Metric, ts.Times[i], ts.Values[i]);
+            return table;
+        }
+
+        /// <summary>The tracks' traffic as a table: <c>from, to, capacity, traversals, waits, wait_total, occupancy_avg</c>.</summary>
+        public ResultTable ToSegmentsTable()
+        {
+            var table = new ResultTable("segments", "from", "to", "capacity", ResultMetrics.Traversals, ResultMetrics.Waits,
+                                        ResultMetrics.WaitTotal, ResultMetrics.OccupancyAvg);
+            foreach (var s in Segments) table.Add(s.From, s.To, s.Capacity, s.Traversals, s.Waits, s.WaitTotal, s.OccupancyAvg);
             return table;
         }
 
@@ -495,6 +625,7 @@ namespace SimuLean.Results
             r.Info.EndTime = now;
             r.Info.TimeUnitSeconds = clock.Context.Calendar != null ? clock.Context.Calendar.SecondsPerUnit : 1.0;
             r.Info.WarmupTime = model.WarmupTime > 0 && model.WarmupTime <= now ? model.WarmupTime : 0;
+            r.Info.WarmupPending = model.WarmupTime > now ? model.WarmupTime : 0;
             var run = clock.Context.Run;
             r.Info.EndReason = run.EndReason.ToString();
             r.Info.Deadlocked = run.Deadlocked;
@@ -553,6 +684,8 @@ namespace SimuLean.Results
             if (!double.IsNaN(run.FinishTime)) modelObject.Set(ResultMetrics.FinishTime, run.FinishTime);
             modelObject.Set(ResultMetrics.Stopped, clock.IsStopped ? 1 : 0);
             if (run.NoProgress) modelObject.Set(ResultMetrics.NoProgressTime, run.NoProgressTime);   // only when it ended the run
+            // the model's own KPIs: arithmetic over the statistics above, in their order
+            model.Kpis?.Evaluate(model.Clock.Context, (name, value) => modelObject.Set(ResultMetrics.Kpi(name), value));
 
             var ids = ResourceIds(model);
             // a member's team by membership: the team's key is its id, which differs from its name in a scene model
@@ -568,6 +701,22 @@ namespace SimuLean.Results
                 {
                     o.Set(ResultMetrics.Preemptions, ex.Preemptions);
                     o.Set(ResultMetrics.Interruptions, ex.Interruptions);
+                }
+                if (ex.Mode == SimuLean.Resources.ResourceMode.Spatial)
+                {
+                    // its own move counters (a member of an abstract team does not move)
+                    o.Set(ResultMetrics.Distance, ex.DistanceTravelled);
+                    o.Set(ResultMetrics.DistanceLoaded, ex.DistanceLoaded);
+                    o.Set(ResultMetrics.DistanceEmpty, ex.DistanceEmpty);
+                    o.Set(ResultMetrics.EmptyTrips, ex.EmptyTrips);
+                }
+                if (ex.Battery != null)
+                {
+                    // its battery's own statistics (a team without energy: none)
+                    o.Set(ResultMetrics.ChargeAvg, ex.Battery.AverageFraction);
+                    o.Set(ResultMetrics.ChargeMin, ex.Battery.MinFraction);
+                    o.Set(ResultMetrics.Charges, ex.Battery.Charges);
+                    o.Set(ResultMetrics.EnergyUsed, ex.Battery.EnergyUsed);
                 }
                 if (ex.LimitedWaits.Count > 0)
                 {
@@ -586,6 +735,8 @@ namespace SimuLean.Results
                 foreach (string m in ResultMetrics.Team) Put(m);
                 TeamStates(o, d.Members);
                 Put(ResultMetrics.Preemptions); Put(ResultMetrics.Interruptions);
+                foreach (string m in ResultMetrics.Fleet) Put(m);
+                foreach (string m in ResultMetrics.TeamEnergy) Put(m);
             }
 
             foreach (var kv in model.Lists)
@@ -632,6 +783,13 @@ namespace SimuLean.Results
                 o.Set(ResultMetrics.Waits, traffic.Waits);
                 o.Set(ResultMetrics.WaitTotal, traffic.TotalWait);
                 o.Set(ResultMetrics.DeadlocksResolved, traffic.DeadlocksResolved);
+                if (traffic.ReservesNodes)   // only where nodes are held
+                {
+                    o.Set(ResultMetrics.IdlePasses, traffic.IdlePasses);
+                    o.Set(ResultMetrics.UncertifiedEntries, traffic.UncertifiedEntries);
+                    o.Set(ResultMetrics.WaitMax, traffic.LongestWait(now));
+                }
+                r.Segments.AddRange(traffic.SegmentStatistics(now));
             }
             return r;
         }

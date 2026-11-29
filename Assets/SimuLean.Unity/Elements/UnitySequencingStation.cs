@@ -31,7 +31,7 @@ namespace SimuLean.Unity
     [AddComponentMenu("SimuLean/Sequencing Station")]
     [SimuLeanElement(SimuLeanModules.Assembly, "Sequencing Station", Model = "AssemblyWorkstation/AssemblyWorkstation.fbx",
         Description = "Fills carriers with one piece per call-off order, in sequence (JIS kitting), lot by lot", Order = 4, Pack = SimuLeanPacks.Manufacturing, Icon = "Assets/SimuLean.Unity/Art/Models/TuggerTrain/SteeringWheelWagon.fbx")]
-    public class UnitySequencingStation : SElement, IVElement, IProcessResourceUser
+    public class UnitySequencingStation : SElement, IVElement, IProcessResourceUser, IStagePlaces
     {
         [Header("Carriers")]
         [Tooltip("Slots of a carrier without a numeric capacity label.")]
@@ -158,15 +158,15 @@ namespace SimuLean.Unity
         public override void ClearViews()
         {
             if (station == null) return;
-            Destroy(station.Carrier);
-            Destroy(station.CurrentPiece);
-            foreach (Item o in station.OrderPort.Orders) Destroy(o);
-            Destroy(station.CurrentOrder);
+            DestroyView(station.Carrier);
+            DestroyView(station.CurrentPiece);
+            foreach (Item o in station.OrderPort.Orders) DestroyView(o);
+            DestroyView(station.CurrentOrder);
         }
 
-        private static void Destroy(Item it)
+        private static void DestroyView(Item it)
         {
-            if (it?.vItem is GameObject go && go != null) UnityEngine.Object.Destroy(go);
+            if (it?.vItem is GameObject go && go != null) UnityCompat.DestroyObject(go);
         }
 
         // ── layout ───────────────────────────────────────────────────────────
@@ -221,7 +221,11 @@ namespace SimuLean.Unity
             if (station == null) return;
             int i = 0;
             foreach (Item o in station.OrderPort.Orders)
-                if (o.vItem is GameObject go && go != null) go.transform.position = OrderWorld(i++);
+                if (o.vItem is GameObject go && go != null)
+                {
+                    if (!VisualStage.Drives(o, this)) go.transform.position = OrderWorld(i);
+                    i++;
+                }
         }
 
         private void ShowState(ElementState s)
@@ -240,6 +244,7 @@ namespace SimuLean.Unity
 
         private void OnPieceTaken(SequencingStation s, Item carrier, Item piece, int slot, double duration)
         {
+            VisualStage.TakeOver(piece);   // the station picks it: a visual reaction drawing it lets it go
             if (piece?.vItem is GameObject go && go != null) { go.transform.SetParent(null, true); go.transform.position = PickWorld; }
             LayOutOrders();
         }
@@ -249,18 +254,21 @@ namespace SimuLean.Unity
         private void OnOrderServed(SequencingStation s, Item order)
         {
             // An order that ends here (no Served Orders destination) has no further view.
-            if (s.OrderPort.GetOutput() == null) Destroy(order);
+            if (s.OrderPort.GetOutput() == null) DestroyView(order);
             LayOutOrders();
         }
 
         // ── IVElement ────────────────────────────────────────────────────────
+
+        // the visual stage lets one of its items go (or asks where it would draw it): its items laid out now
+        void IStagePlaces.PlaceItems(Item item) => LayOutOrders();
 
         void IVElement.ReportState(string msg) { }
         object IVElement.GenerateItem(int type) => null;
 
         void IVElement.LoadItem(Item item)
         {
-            if (item?.vItem is GameObject go && go != null) go.transform.SetPositionAndRotation(CarrierWorld, transform.rotation);
+            if (item?.vItem is GameObject go && go != null && !VisualStage.Drives(item, this)) go.transform.SetPositionAndRotation(CarrierWorld, transform.rotation);
         }
 
         void IVElement.UnloadItem(Item item) { }

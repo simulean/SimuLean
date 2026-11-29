@@ -15,11 +15,16 @@ warns on a rule without one, and on a rule used where the primitive it declares 
 | Routing | `IRoutingRule` | the element's next elements | `outputStrategy.strategyType = Rule`, `outputStrategy.rule = <Type>` (and `whenBestFull`) |
 | Release | `IReleaseRule` | the items a Queue holds | the Queue's `offerRule = <Type>` (not with `offerSort`) |
 | Dispatch | `IDispatchRule` | a team's pending requests | the team's request order `rule:<Type>` (in place, or as a named order's query) |
+| Assignment | `IAssignmentRule` | each pair of a waiting request and a free member in a team's batch | the team's `assignment = Batch`, `assignmentRule = <Type>` |
 
 Each mirrors the declarative form of the same site: **the highest score wins**, ties keep the candidates' order
 (connection order, arrival order, request order). Eligibility stays the engine's: a routing rule scores only the outputs
 that can take the item (`whenBestFull = Wait`: those that admit it, and the item waits for the best), a team still serves
-only requests it can serve now. To keep an item from an output, use that output's admission.
+only requests it can serve now. To keep an item from an output, use that output's admission. An assignment rule scores
+pairs, not single candidates: the batch picks the matching with the highest total score (the most pairs first), and a
+score of minus infinity forbids a pair; without a rule a pair scores minus the member's distance to the request
+(`member.Distance`). Its `Score(context, request, member)` reads the request as a dispatch rule does and the member
+through `MemberView` (`Name`, `Location`, `Distance`, `IdleTime`, `Utilization`, `Tasks`, `Get`, `Text`).
 
 ## Writing one
 
@@ -97,4 +102,4 @@ the engine; the runner's fingerprint covers those sources, so a runner built bef
 the declarative forms they mirror: each declares it (`[ChoiceRule(Equivalent = …)]`, valid with its parameters at their
 initial values), and `simulean_validate` warns when a model uses one so.
 
-**Try it:** open `Assets/Scenes/ChoiceLogicDemo.unity`, then *Tools ▸ SimuLean ▸ Model Logic* — the *Pack Queue* routes by `ShortestQueueRule` (with `FreeWeight = 0.5`, so not at its `Equivalent`), next to the declarative forms of the other rungs; select its card `Assets/Scenes/ChoiceLogicDemo/ModelCard.asset` to see the rule under *Scripts / Logic*.
+**Try it:** open `Assets/Scenes/Tutorials/02_ChoiceLogic.unity`, then *Tools ▸ SimuLean ▸ Model Logic* — the *Pack Queue* routes by `ShortestQueueRule` (with `FreeWeight = 0.5`, so not at its `Equivalent`), next to the declarative forms of the other rungs; select its card `Assets/Scenes/Tutorials/02_ChoiceLogic/ModelCard.asset` to see the rule under *Scripts / Logic*.

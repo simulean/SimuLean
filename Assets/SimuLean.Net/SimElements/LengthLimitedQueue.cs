@@ -17,7 +17,9 @@ namespace SimuLean
     /// length + <see cref="Gap"/> + its length fits the lane length. With
     /// <see cref="AcceptOversizeOnEmptyLane"/> (default true) an empty lane always takes one item,
     /// however long, so an item longer than every lane cannot deadlock the flow.
-    /// <see cref="MaxItems"/> adds an optional count limit.</para>
+    /// <see cref="MaxItems"/> adds an optional count limit. With a <see cref="Speed"/> a lane also needs its entry
+    /// clear: the last item that entered it has moved its own length + <see cref="Gap"/> (stops pause that move);
+    /// until then the item waits upstream and the input is told when the entry clears (<see cref="EntryClear"/>).</para>
     ///
     /// <para><b>Exit.</b> Global FIFO. Each lane is FIFO and items are assigned in arrival
     /// order, so the oldest item is always at the front of its lane: global FIFO equals the
@@ -37,12 +39,21 @@ namespace SimuLean
         private readonly double[] used;
         private readonly int[] count;
         private readonly List<Item> items = new List<Item>();
+        // each lane's items, front first (the same order as in items): the exit reads only the lane fronts
+        private readonly List<Item>[] laneItems;
+        private readonly IReadOnlyList<Item>[] laneView;   // read-only wrappers handed out by ItemsOnLane
+        // the order of entry, to break ties between lane fronts that reached the end at the same time (oldest first)
+        private readonly Dictionary<Item, long> entrySeq = new Dictionary<Item, long>();
+        private long nextSeq;
         private readonly Dictionary<Item, int> laneOf = new Dictionary<Item, int>();
         private readonly Dictionary<Item, double> lengthOf = new Dictionary<Item, double>();
         // Conveying (Speed > 0): items still travelling to the end of their lane, and when each one reached it.
         private readonly HashSet<Item> inTransit = new HashSet<Item>();
         private readonly Dictionary<Item, double> arrivedAt = new Dictionary<Item, double>();
         private readonly Dictionary<Item, double> enteredAt = new Dictionary<Item, double>();
+        private readonly Dictionary<Item, double> dueAt = new Dictionary<Item, double>();   // when its last scheduled arrival is due
+        // Conveying: per lane, the last item that entered while it still covers the entry (null: the entry is clear).
+        private readonly Item[] entryHolder;
         private double speed;
 
         /// <summary>Conveying speed (length units per time unit). 0 (default) = an accumulation lane with no transit time;
@@ -61,9 +72,13 @@ namespace SimuLean
         /// <summary>For views: distance from the lane exit to the leading edge of <paramref name="item"/> — its place in the
         /// accumulation (<see cref="OffsetFromExit"/>), or, while it is still travelling, how far it still has to go at
         /// <see cref="Speed"/> (stops not subtracted: a view only), whichever is further.</summary>
-        public double DistanceToExit(Item item)
+        public double DistanceToExit(Item item) => DistanceToExit(item, OffsetFromExit(item));
+
+        /// <summary><see cref="DistanceToExit(Item)"/> with the item's <see cref="OffsetFromExit"/> already known (a view
+        /// walking a lane front to back adds the lengths and gaps as it goes: one pass per lane).</summary>
+        public double DistanceToExit(Item item, double offsetFromExit)
         {
-            double off = OffsetFromExit(item);
+            double off = offsetFromExit;
             if (!InTransit(item) || !enteredAt.TryGetValue(item, out double t0)) return off;
             double left = laneLength[LaneOf(item)] - LengthOf(item) - (simClock.GetSimulationTime() - t0) * speed;
             return Math.Max(off, left);
@@ -88,6 +103,11 @@ namespace SimuLean
         /// <summary>An empty lane takes one item even if it is longer than the lane (default true: no deadlock).</summary>
         public bool AcceptOversizeOnEmptyLane { get; set; } = true;
 
+        /// <summary>With a <see cref="Speed"/>: an item standing in the accumulation rolls up at the speed when the item ahead
+        /// of it leaves, and leaves itself only once it has reached the end (default false: it is at its new place at once,
+        /// so the next item may leave the moment the one ahead has gone).</summary>
+        public bool MoveUpAtSpeed { get; set; }
+
         /// <param name="laneLengths">Length of each lane (at least one lane, each &gt; 0).</param>
         public LengthLimitedQueue(string name, SimClock clock, double[] laneLengths,
                                   InputStrategy inputStrategy = null, IVElement vElement = null)
@@ -100,6 +120,10 @@ namespace SimuLean
             laneLength = (double[])laneLengths.Clone();
             used = new double[laneLength.Length];
             count = new int[laneLength.Length];
+            laneItems = new List<Item>[laneLength.Length];
+            laneView = new IReadOnlyList<Item>[laneLength.Length];
+            entryHolder = new Item[laneLength.Length];
+            for (int i = 0; i < laneItems.Length; i++) { laneItems[i] = new List<Item>(); laneView[i] = laneItems[i].AsReadOnly(); }
             this.inputStrategy = inputStrategy;
         }
 
@@ -146,11 +170,8 @@ namespace SimuLean
         /// <summary>Length the item occupies (as resolved when it entered, or now if not held).</summary>
         public double LengthOf(Item item) => item != null && lengthOf.TryGetValue(item, out double l) ? l : ResolveLength(item);
 
-        /// <summary>Items on a lane, front first.</summary>
-        public IEnumerable<Item> ItemsOnLane(int lane)
-        {
-            foreach (var it in items) if (laneOf[it] == lane) yield return it;
-        }
+        /// <summary>Items on a lane, front first (a live read-only view: copy it before moving items while walking it).</summary>
+        public IReadOnlyList<Item> ItemsOnLane(int lane) => laneView[lane];
 
         /// <summary>
         /// Distance from the lane exit to the leading edge of <paramref name="item"/>: 0 for the front item,
@@ -161,9 +182,8 @@ namespace SimuLean
             int lane = LaneOf(item);
             if (lane < 0) return 0;
             double off = 0;
-            foreach (var it in items)
+            foreach (var it in laneItems[lane])
             {
-                if (laneOf[it] != lane) continue;
                 if (it == item) return off;
                 off += lengthOf[it] + Gap;
             }
@@ -174,9 +194,12 @@ namespace SimuLean
 
         public override void Start()
         {
-            items.Clear(); laneOf.Clear(); lengthOf.Clear(); inTransit.Clear(); arrivedAt.Clear(); enteredAt.Clear();
+            items.Clear(); laneOf.Clear(); lengthOf.Clear(); inTransit.Clear(); arrivedAt.Clear(); enteredAt.Clear(); dueAt.Clear();
+            foreach (var l in laneItems) l.Clear();
+            entrySeq.Clear(); nextSeq = 0;
             Array.Clear(used, 0, used.Length);
             Array.Clear(count, 0, count.Length);
+            Array.Clear(entryHolder, 0, entryHolder.Length);
             base.Start();
         }
 
@@ -192,11 +215,18 @@ namespace SimuLean
             return l > 0 ? l : DefaultItemLength;
         }
 
-        /// <summary>First lane where an item of length <paramref name="len"/> fits now (−1: none).</summary>
+        /// <summary>True when nothing covers the entry of <paramref name="lane"/>: with a <see cref="Speed"/>, the last item
+        /// that entered it has moved its own length + <see cref="Gap"/> away from the entry (a stop pauses that move).
+        /// Always true with no speed (items take their place in the accumulation at once).</summary>
+        public bool EntryClear(int lane) => entryHolder[lane] == null;
+
+        /// <summary>First lane where an item of length <paramref name="len"/> fits now (−1: none): its entry is clear and
+        /// the length rule holds.</summary>
         public int FindLane(double len)
         {
             for (int i = 0; i < laneLength.Length; i++)
             {
+                if (entryHolder[i] != null) continue;   // the last item still covers the entry
                 if (count[i] == 0)
                 {
                     if (AcceptOversizeOnEmptyLane || len <= laneLength[i] + 1e-9) return i;
@@ -214,7 +244,29 @@ namespace SimuLean
 
         // In its own method: a closure that captures a parameter is allocated at every call, used or not
         //.
-        private void ScheduleArrival(Item theItem, double time) => ScheduleWork(new ActionEvent(() => Arrived(theItem)), time);
+        private void ScheduleArrival(Item theItem, double time)
+        {
+            double due = simClock.GetSimulationTime() + time;
+            dueAt[theItem] = due;
+            ScheduleWork(new ActionEvent(() => Arrived(theItem, due)), time);
+        }
+
+        // The item enters with its leading edge at the entry: the entry is covered until it has moved its length + the
+        // gap (work of the element, so a stop pauses it). One event per item, none while nothing is offered.
+        private void HoldEntry(int lane, Item theItem, double len)
+        {
+            double clearance = len + Gap;
+            if (!(clearance > 0)) return;   // zero-length items with no gap never cover the entry
+            entryHolder[lane] = theItem;
+            ScheduleWork(new ActionEvent(() => EntryCleared(lane, theItem)), clearance / speed);
+        }
+
+        private void EntryCleared(int lane, Item theItem)
+        {
+            if (entryHolder[lane] != theItem) return;   // left already (an item longer than the lane) or a new run
+            entryHolder[lane] = null;
+            if (!IsInputBlocked) NotifyInput();         // the item waiting upstream is offered again
+        }
 
         public override bool Receive(Item theItem)
         {
@@ -230,6 +282,8 @@ namespace SimuLean
             used[lane] += (count[lane] > 0 ? Gap : 0) + len;
             count[lane]++;
             items.Add(theItem);
+            laneItems[lane].Add(theItem);
+            entrySeq[theItem] = nextSeq++;
             laneOf[theItem] = lane;
             lengthOf[theItem] = len;
             vElement.LoadItem(theItem);
@@ -239,6 +293,7 @@ namespace SimuLean
                 inTransit.Add(theItem);
                 enteredAt[theItem] = simClock.GetSimulationTime();
                 ScheduleArrival(theItem, laneLength[lane] / speed);   // paused by stops
+                HoldEntry(lane, theItem, len);
                 return true;
             }
             arrivedAt[theItem] = simClock.GetSimulationTime();
@@ -248,27 +303,30 @@ namespace SimuLean
         }
 
         // A conveyed item reached the end of its lane: it may leave now (advertised to a list, or offered).
-        private void Arrived(Item item)
+        private void Arrived(Item item, double due)
         {
+            if (dueAt.TryGetValue(item, out double last) && last != due) return;   // moved up since: a later arrival is due
             if (!inTransit.Remove(item) || !laneOf.ContainsKey(item)) return;
+            dueAt.Remove(item);
             arrivedAt[item] = simClock.GetSimulationTime();
             if (GetOutput() is IAdvertisingLink list) list.Advertise(item, this);
             else if (!IsOutputBlocked) Unblock();
         }
 
         // The next item to leave: the oldest (global FIFO) with no speed; with a speed, among the lane fronts that reached
-        // the end, the first to arrive there (null: none is there yet).
+        // the end, the first to arrive there — at the same time, the one that entered first (null: none is there yet).
         private Item NextToLeave()
         {
             if (items.Count == 0) return null;
             if (speed <= 0) return items[0];
             Item best = null;
-            var seen = new HashSet<int>();
-            foreach (var it in items)
+            foreach (var lane in laneItems)
             {
-                if (!seen.Add(laneOf[it])) continue;   // not the front of its lane
+                if (lane.Count == 0) continue;
+                var it = lane[0];
                 if (inTransit.Contains(it)) continue;
-                if (best == null || arrivedAt[it] < arrivedAt[best]) best = it;
+                if (best == null || arrivedAt[it] < arrivedAt[best] || (arrivedAt[it] == arrivedAt[best] && entrySeq[it] < entrySeq[best]))
+                    best = it;
             }
             return best;
         }
@@ -276,7 +334,7 @@ namespace SimuLean
         /// <summary>Hands over a specific held item (pulled from a list), whichever lane holds it.</summary>
         public override bool SendHeldItem(Item item)
         {
-            if (!items.Contains(item) || inTransit.Contains(item) || GetOutput() == null || !SendOut(item))
+            if (!laneOf.ContainsKey(item) || inTransit.Contains(item) || GetOutput() == null || !SendOut(item))
                 return false;
             Remove(item);
             vElement.ReportState("Exit");
@@ -342,12 +400,66 @@ namespace SimuLean
 
         private void Remove(Item it)
         {
-            items.Remove(it);
             int lane = laneOf[it];
+            // an item listed for a puller or with a carrier on its way stays where it is (its hand-over is promised)
+            List<(Item item, double offset)> standing = MoveUpAtSpeed && speed > 0 && !(GetOutput() is IAdvertisingLink) && !OutputRequestsCarriers
+                ? Standing(lane, it) : null;
+            if (items.Count > 0 && items[0] == it) items.RemoveAt(0); else items.Remove(it);
+            var onLane = laneItems[lane];
+            if (onLane.Count > 0 && onLane[0] == it) onLane.RemoveAt(0); else onLane.Remove(it);
             double len = lengthOf[it];
-            laneOf.Remove(it); lengthOf.Remove(it); arrivedAt.Remove(it); inTransit.Remove(it); enteredAt.Remove(it);
+            laneOf.Remove(it); lengthOf.Remove(it); arrivedAt.Remove(it); inTransit.Remove(it); enteredAt.Remove(it); entrySeq.Remove(it);
             count[lane]--;
+            if (entryHolder[lane] == it) entryHolder[lane] = null;   // its callers wake the input
             used[lane] = count[lane] == 0 ? 0 : Math.Max(0, used[lane] - len - Gap);
+            dueAt.Remove(it);
+            if (standing != null) MoveUp(standing);
+        }
+
+        // the items of `lane` behind `gone` standing in the accumulation, with how far each stands from the exit now; those
+        // ahead of it do not move. An item still travelling that has caught up with the accumulation stands too (drawn at
+        // its place in it, DistanceToExit): it rolls on from there, not from where its travel alone would have taken it
+        private List<(Item, double)> Standing(int lane, Item gone)
+        {
+            List<(Item, double)> list = null;
+            double off = 0;
+            bool behind = false;
+            foreach (var x in laneItems[lane])
+            {
+                if (behind && (!inTransit.Contains(x) || DistanceToExit(x, off) <= off + SimTime.Epsilon))
+                    (list ?? (list = new List<(Item, double)>())).Add((x, off));
+                if (x == gone) behind = true;
+                off += lengthOf[x] + Gap;
+            }
+            return list;
+        }
+
+        // the items that stood behind the one gone roll on from where they stood, at the speed: travelling again, each
+        // reaches the end that far later (its place, as drawn, follows DistanceToExit)
+        private void MoveUp(List<(Item item, double offset)> standing)
+        {
+            double now = simClock.GetSimulationTime();
+            foreach (var (x, offset) in standing)
+            {
+                if (!laneOf.TryGetValue(x, out int lane) || !(offset > 0)) continue;
+                inTransit.Add(x);
+                arrivedAt.Remove(x);
+                enteredAt[x] = now - (laneLength[lane] - lengthOf[x] - offset) / speed;
+                ScheduleArrival(x, offset / speed);
+                // the lane's last item rolling up still covers the entry until its rear is its own length + the gap past
+                // it, as an item that has just come in does: a new one would otherwise come in on top of it
+                var onLane = laneItems[lane];
+                if (onLane.Count > 0 && onLane[onLane.Count - 1] == x)
+                {
+                    double rearFromEntry = laneLength[lane] - offset - lengthOf[x];
+                    double toClear = lengthOf[x] + Gap - rearFromEntry;
+                    if (toClear > 1e-9)
+                    {
+                        entryHolder[lane] = x;
+                        ScheduleWork(new ActionEvent(() => EntryCleared(lane, x)), toClear / speed);
+                    }
+                }
+            }
         }
 
         public override int GetQueueLength() => items.Count;
@@ -362,6 +474,7 @@ namespace SimuLean
             double unit = DefaultItemLength + Gap;
             for (int i = 0; i < laneLength.Length; i++)
             {
+                if (entryHolder[i] != null) continue;   // takes nothing until its entry clears
                 double room = count[i] == 0 ? laneLength[i] + Gap : laneLength[i] - used[i];
                 int n = unit > 0 ? (int)Math.Floor((room + 1e-9) / unit) : 0;
                 if (count[i] == 0 && n < 1 && AcceptOversizeOnEmptyLane) n = 1;

@@ -44,7 +44,7 @@ Assets/
                        SimVisualDetail + GantryStackerView (Auto/Detailed/Fast machine animation, §4.10)
   SimuLean.Optimization/   Optimizer component (algorithms in the engine, pluggable)
   SimuLean.Experimentation/ Batch design-of-experiments runner
-  Scenes/              Example scenes (lines, lists, reactions, resources, library examples, Validation/MM1)
+  Scenes/              Example scenes (Tutorials/ 01_MM1 … 05_Workshop, sector Packs/, Showcases/)
   Docs/                Feature guides (headless runs & experiments, downtime & calendar, expressions,
                        optional runtime tools)
 docs/                  ← this documentation folder (architecture.md, this file, guide/, agents/, api/)
@@ -113,7 +113,7 @@ Tools/FloorPlan/       CAD drawing (DWG/DXF) -> floor-plan texture for FloorPlan
   *GameObject → SimuLean → Stacking*), animated by `GantryStackerView` with the `GantryStacker`
   model; `SimVisualDetail` switches machine animations Auto / Detailed / Fast by sim speed.
 - **Optional Unity tools:** paced / maximum-speed mode of `UnitySimClock`,
-  `SimCameraController`, `SimRuntimeHud`, `ElementInspectorPanel`, `FloorPlanUnderlay`,
+  `SimCameraController`, `SimHud`, `ElementInspector`, `FloorPlanUnderlay`,
   the building kit and the 3D models are **opt-in**: nothing is added to scenes and the
   clock defaults keep the legacy behaviour. Guide: `Assets/Docs/Optional_Runtime_Tools.md`.
   Since 2026-10-05 `SimCameraController` navigates map-like (left / middle-drag grab pan on

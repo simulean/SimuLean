@@ -46,6 +46,12 @@ namespace SimuLean.Optimization
         /// each other scenario's answer then carries <c>paired</c>, per metric the mean difference against it over the
         /// runs with the same seed and the half-width of that difference (<see cref="Answer"/>).</summary>
         public string CompareTo = "";
+        /// <summary>Scenarios the study may have (0 = the study's limit, by default <see cref="StudyLimits.DefaultMaxScenarios"/>):
+        /// above it the study is refused before any scenario is enumerated. Raised on purpose.</summary>
+        public long MaxScenarios;
+        /// <summary>Runs (scenarios × replications) the study may have (0 = the study's, by default
+        /// <see cref="StudyLimits.DefaultMaxRuns"/>).</summary>
+        public long MaxRuns;
 
         /// <summary>Whether the answer carries every element's and resource's KPIs (<see cref="Detail"/>).</summary>
         public bool Full
@@ -73,6 +79,11 @@ namespace SimuLean.Optimization
             _ = Full;   // an unknown detail fails before anything is applied
             if (!(Horizon > 0) && Horizon != -1)
                 throw new ArgumentException($"horizon: {Horizon.ToString(CultureInfo.InvariantCulture)} — a horizon is > 0 (−1 or omitted = the model's).");
+            if (MaxScenarios < 0) throw new ArgumentException($"maxScenarios: {MaxScenarios} — a count > 0 (0 = the default, {StudyLimits.Count(StudyLimits.DefaultMaxScenarios)}).");
+            if (MaxRuns < 0) throw new ArgumentException($"maxRuns: {MaxRuns} — a count > 0 (0 = the default, {StudyLimits.Count(StudyLimits.DefaultMaxRuns)}).");
+            // the limits before anything enumerates the scenarios (a where filter, a compareTo)
+            if (MaxScenarios > 0) study.MaxScenarios = MaxScenarios;
+            if (MaxRuns > 0) study.MaxRuns = MaxRuns;
             var options = Options();
             var factors = StudyInputs.FactorsOf(Factors);
             if (designed)
@@ -93,7 +104,7 @@ namespace SimuLean.Optimization
             options.AddMetrics(study, StudyInputs.MetricsOf(Metrics));
             options.Apply(study, factors.Count > 0);
             // a reference that names no scenario fails before any run
-            if (!string.IsNullOrWhiteSpace(CompareTo)) ScenarioNamed(study.Plan().Select(s => s.Name).ToList(), CompareTo);
+            if (!string.IsNullOrWhiteSpace(CompareTo)) ScenarioNamed(study.Plan().Select(s => s.Name).ToList(), CompareTo);   // Plan checks the size first
             return options;
         }
 
@@ -135,7 +146,27 @@ namespace SimuLean.Optimization
 
         private static readonly string[] ElementKpis =
             { ResultMetrics.Input, ResultMetrics.Output, ResultMetrics.ContentAvg, ResultMetrics.ContentMax, ResultMetrics.StayAvg, ResultMetrics.Utilization };
-        private static readonly string[] ResourceKpis = { ResultMetrics.Utilization, ResultMetrics.Tasks };
+        // a member's statistics in a full answer: the vocabulary's (Vocabulary.MemberStatistics) and preemption
+        private static readonly string[] ResourceStatistics = Vocabulary.MemberStatistics.Concat(ResultMetrics.Preemption).Distinct().ToArray();
+        // the statistics every element reports: an element's own are the others it carries (not its states, tallies, fields)
+        private static readonly HashSet<string> CommonElementStatistics = new HashSet<string>(ResultMetrics.Element, StringComparer.Ordinal);
+
+        private static IEnumerable<string> OwnStatistics(SummaryObject o)
+            => o.Metrics.Where(m => !CommonElementStatistics.Contains(m) && !ResultMetrics.IsState(m) && !ResultMetrics.IsTally(m) && !ResultMetrics.IsField(m)
+                                    && !ResultMetrics.TimeInSystem.Contains(m) && !ResultMetrics.QueueStay.Contains(m));
+        private static readonly string[] SourceKpis = { ResultMetrics.Output };
+        private static readonly string[] SinkKpis = { ResultMetrics.Input, ResultMetrics.TisAvg };
+        private static readonly string[] HolderKpis =
+            { ResultMetrics.Input, ResultMetrics.Output, ResultMetrics.ContentAvg, ResultMetrics.ContentMax, ResultMetrics.StayAvg };
+
+        // the KPIs that mean something for an element's type: a source only sends (its content and stays are 0), a sink
+        // only receives (stay 0, utilisation ≈ 1, content the count: its time in system is tis_avg), and an element that
+        // only holds its items has no utilisation (ResultMetrics.IsFlowOnly)
+        private static string[] ElementKpisOf(string type)
+            => type == "Sink" ? SinkKpis
+             : type != null && type.EndsWith("Source", StringComparison.Ordinal) ? SourceKpis
+             : ResultMetrics.IsFlowOnly(type) ? HolderKpis
+             : ElementKpis;
 
         /// <summary>The end condition "no progress" as the settings and the model description name it.</summary>
         public static string NoProgressText(double t)
@@ -196,7 +227,8 @@ namespace SimuLean.Optimization
         /// each metric as mean ± half-width over the completed runs (<c>n</c> = the runs that gave a number), and the model
         /// block when a run deadlocked, stalled or ended on no progress. The compact answer (not <paramref name="full"/>)
         /// gives its numbers to <see cref="CompactDigits"/> significant digits; with <paramref name="full"/> every digit, the
-        /// model block always, the elements' and resources' KPIs (means) and <c>perRun</c> (each run's seed, end reason and
+        /// model block always, the elements' KPIs that mean something for their type (a source its output, a sink its input and time in system, an element that only holds items no utilisation) and the resources' KPIs (means), the teams' and lists' statistics (means; only
+        /// when the model has teams / lists) and <c>perRun</c> (each run's seed, end reason and
         /// metric values, or its error). A large answer is paged by <see cref="AnswerPages.Study"/>. <c>errors</c> lists the
         /// scenarios with failed runs; <c>warnings</c> the model's own warnings of the runs (<see cref="ModelWarningNotes"/>).
         /// With the study's <paramref name="model"/>, a Queue left at the default capacity that a
@@ -214,7 +246,7 @@ namespace SimuLean.Optimization
                 warnings.Add("The study was cancelled: the scenarios hold the runs done so far.");
             warnings.AddRange(ModelWarningNotes(resultSet));
             if (model != null) warnings.AddRange(DefaultCapacityNotes(model, resultSet));
-            warnings.AddRange(IdenticalLevelNotes(resultSet));
+            warnings.AddRange(IdenticalLevelNotes(resultSet, model));
             string reference = null;
             if (!string.IsNullOrWhiteSpace(compareTo))
             {
@@ -266,10 +298,23 @@ namespace SimuLean.Optimization
                     };
                 if (full)
                 {
+                    // each element: the KPIs of its type, then the statistics its type reports of its own (a picking station's
+                    // picks, a storage's putaways, setups, timeouts…: every one the run recorded beyond the common ones)
                     answer["elements"] = summary?.Of(ResultScope.Element).Select(o => (object)new Dictionary<string, object>
-                        { ["name"] = o.Name, ["type"] = o.Type, ["stats"] = Stats(o, ElementKpis) }).ToList();
+                        { ["name"] = o.Name, ["type"] = o.Type, ["stats"] = Stats(o, ElementKpisOf(o.Type).Concat(OwnStatistics(o)).ToArray()) }).ToList();
+                    // each member: the statistics the vocabulary gives a member (fleet distances and energy when it has them)
                     answer["resources"] = summary?.Of(ResultScope.Resource).Select(o => (object)new Dictionary<string, object>
-                        { ["name"] = o.Name, ["team"] = o.Group, ["stats"] = Stats(o, ResourceKpis) }).ToList();
+                        { ["name"] = o.Name, ["team"] = o.Group, ["stats"] = Stats(o, ResourceStatistics) }).ToList();
+                    // the network's traffic, when the model has it
+                    var traffic = summary?.Of(ResultScope.Traffic).FirstOrDefault();
+                    if (traffic != null) answer["traffic"] = Stats(traffic, Vocabulary.TrafficStatistics.ToArray());
+                    // teams and lists only when the model has them: an answer without them keeps its shape
+                    var teams = summary?.Of(ResultScope.Team).Select(o => (object)new Dictionary<string, object>
+                        { ["name"] = o.Name, ["stats"] = Stats(o, null) }).ToList();
+                    if (teams != null && teams.Count > 0) answer["teams"] = teams;
+                    var lists = summary?.Of(ResultScope.List).Select(o => (object)new Dictionary<string, object>
+                        { ["name"] = o.Name, ["stats"] = Stats(o, null) }).ToList();
+                    if (lists != null && lists.Count > 0) answer["lists"] = lists;
                     answer["perRun"] = runs.Select(PerRun).ToList();
                 }
                 return (object)answer;
@@ -348,7 +393,7 @@ namespace SimuLean.Optimization
         /// element's largest <c>content_max</c> when it stayed below the smallest level. None without named metrics, with a
         /// single scenario or a scenario without completed runs.
         /// </summary>
-        public static List<string> IdenticalLevelNotes(ResultSet resultSet)
+        public static List<string> IdenticalLevelNotes(ResultSet resultSet, SimulationConfig model = null)
         {
             var notes = new List<string>();
             if (resultSet?.Scenarios == null || resultSet.Scenarios.Count < 2 || resultSet.MetricNames.Count == 0) return notes;
@@ -383,10 +428,29 @@ namespace SimuLean.Optimization
                 }
                 if (!compared || differs) continue;
                 var levels = resultSet.Scenarios.Select(sc => ValueOf(sc, key)).Where(v => v != null).Distinct().ToList();
+                if (ViewOnlyReaction(model, key) is string reaction)
+                {
+                    // expected, not a factor that fails to bind: the reaction only changes what is drawn
+                    notes.Add($"Factor '{key}': every level ({string.Join("|", levels)}) gave the same results, as expected: " +
+                              $"reaction '{reaction}' only changes what is drawn (view only).");
+                    continue;
+                }
                 notes.Add($"Factor '{key}': every level ({string.Join("|", levels)}) gave the same results" + CapacityNote(resultSet, key, levels) +
                           " — the factor may not bind (with common random numbers a change that does nothing gives identical runs).");
             }
             return notes;
+        }
+
+        // the reaction a 'reaction:<id>.<key>' factor sets when every action of it only changes what is drawn; else null
+        private static string ViewOnlyReaction(SimulationConfig model, string key)
+        {
+            const string prefix = "reaction:";
+            if (model?.Reactions == null || !key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
+            int dot = key.IndexOf('.', prefix.Length);
+            string id = (dot > 0 ? key.Substring(prefix.Length, dot - prefix.Length) : key.Substring(prefix.Length)).Trim();
+            var r = model.Reactions.FirstOrDefault(x => string.Equals(x?.Id, id, StringComparison.OrdinalIgnoreCase));
+            var actions = r?.Settings?.Actions;
+            return actions != null && actions.Count > 0 && actions.All(a => a != null && SimuLean.Signals.ReactionActionKinds.IsViewOnly(a.Kind)) ? r.Id : null;
         }
 
         // " (content_max 1 never reached the smallest capacity, 2)" for an element capacity factor whose element never filled
@@ -470,8 +534,9 @@ namespace SimuLean.Optimization
                     if (o != null && o.TryGet(ResultMetrics.ContentMax, out double max) && max >= byDefault) full++;
                 }
                 if (full > 0)
-                    notes.Add($"Queue '{e.Name}' reached its capacity {byDefault}, the default ({ResultMetrics.ContentMax} = {byDefault} in {full} of {runs} runs): " +
-                              "raise it if it is meant to be unlimited (there is no unlimited value: e.g. capacity = 1000000).");
+                    notes.Add($"Queue '{e.Name}' reached its capacity {byDefault}, the default value ({ResultMetrics.ContentMax} = {byDefault} in {full} of {runs} runs): " +
+                              "raise it if it is meant to be unlimited (there is no unlimited value: e.g. capacity = 1000000); " +
+                              "a capacity of 100 set on purpose needs nothing.");
             }
             return notes;
         }
@@ -484,6 +549,71 @@ namespace SimuLean.Optimization
                 if (o.TryGet(m, out StatSummary s)) d[m] = Finite(s.Mean);
             return d;
         }
+
+        /// <summary>The metadata key prefix under which an optimisation's set names the rows of a sequence variable
+        /// (<c>rows.&lt;variable&gt;</c> = the JSON list of row ids in the base order): a candidate's order is then given by id.</summary>
+        public const string SequenceRowsKey = "rows.";
+
+        /// <summary>The candidates shown when <c>top</c> is not given.</summary>
+        public const int DefaultCandidates = 10;
+
+        /// <summary>
+        /// What an optimisation's set (<see cref="ResultSet.Source"/> <c>optimization</c>) adds to its read answer, beside
+        /// its scenarios: <c>candidates</c>, the best <paramref name="top"/> distinct evaluated candidates by fitness
+        /// (0 = <see cref="DefaultCandidates"/>; each with its values, the order of each sequence by row id, its fitness and
+        /// metrics), and <c>history</c>, the convergence (<c>[iteration, evaluations, best fitness]</c> where it changed).
+        /// Empty for any other set. The numbers as the study answer gives them (<paramref name="full"/>: every digit).
+        /// </summary>
+        public static Dictionary<string, object> OptimizationExtras(ResultSet set, int top, bool full)
+        {
+            var extras = new Dictionary<string, object>();
+            if (set == null || set.Source != "optimization") return extras;
+            var rows = new Dictionary<string, List<string>>();
+            foreach (var kv in set.Metadata)
+                if (kv.Key.StartsWith(SequenceRowsKey, StringComparison.Ordinal) && MiniJson.Parse(kv.Value) is List<object> ids)
+                    rows[kv.Key.Substring(SequenceRowsKey.Length)] = ids.Select(i => Convert.ToString(i, CultureInfo.InvariantCulture)).ToList();
+            object Number(double v) => Finite(full ? v : Significant(v, CompactDigits));
+
+            extras["candidates"] = set.Candidates
+                .Where(c => c.Error == null && !double.IsNaN(c.Fitness) && !double.IsInfinity(c.Fitness))
+                .OrderByDescending(c => c.Fitness)
+                .GroupBy(c => string.Join("|", c.Parameters.Select(p => p.Value))).Select(g => g.First())
+                .Take(top > 0 ? top : DefaultCandidates)
+                .Select(c =>
+                {
+                    var entry = new Dictionary<string, object>
+                    {
+                        ["values"] = c.Parameters.Where(p => !rows.ContainsKey(p.Key)).ToDictionary(p => p.Key, p => (object)p.Value),
+                    };
+                    if (rows.Count > 0)
+                        entry["orders"] = c.Parameters.Where(p => rows.ContainsKey(p.Key)).ToDictionary(p => p.Key, p => (object)OrderOf(p.Value, rows[p.Key]));
+                    entry["fitness"] = Number(c.Fitness);
+                    entry["metrics"] = c.Metrics.ToDictionary(m => m.Key, m => Number(m.Value));
+                    return (object)entry;
+                }).ToList();
+
+            var history = new List<object>();
+            var table = set.Extra.FirstOrDefault(t => t.Name == "history");
+            List<object> last = null;
+            if (table != null)
+                foreach (var r in table.Rows)
+                {
+                    object best = r.Length > 2 && r[2] != null ? Finite(Convert.ToDouble(r[2], CultureInfo.InvariantCulture)) : null;
+                    var point = new List<object> { r[0], r[1], best };
+                    // a random search repeats cached points: a point only where something changed
+                    if (last != null && Equals(last[1], point[1]) && Equals(last[2], point[2])) continue;
+                    history.Add(point);
+                    last = point;
+                }
+            extras["history"] = history;
+            return extras;
+        }
+
+        // a permutation's text (0-based rows, comma-separated) as its rows' ids
+        private static List<object> OrderOf(string text, List<string> ids)
+            => (text ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(t => (int)double.Parse(t.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture))
+                .Select(r => (object)(r >= 0 && r < ids.Count ? ids[r] : "row " + (r + 1))).ToList();
 
         /// <summary>A metric over the replications: mean, half-width of the <paramref name="confidence"/> interval (null with
         /// fewer than two values) and n, the finite values (a time not reached is NaN and left out); with

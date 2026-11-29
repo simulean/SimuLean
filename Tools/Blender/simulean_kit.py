@@ -33,6 +33,7 @@ import bpy
 import bmesh
 import math
 import os
+import re
 import struct
 import zlib
 from math import radians, pi, sin, cos, atan2, sqrt
@@ -235,16 +236,44 @@ def arc_points(center, radius, a0, a1, n, plane='YZ'):
 # Part: a bmesh under construction with named material slots
 # =============================================================================
 
+NO_BEVEL_ATTR = 'simulean_no_bevel'       # face attribute: 1 = never bevelled by finish()
+TEXEL_ATTR = 'simulean_texel'              # face attribute: texel-density weight that survives join()
+SRC_MAT_ATTR = 'simulean_src_mat'          # face attribute: 1 + index of the source material (SRC_MAT_NAMES)
+
+
 class Part:
-    def __init__(self, name):
+    """A bmesh under construction.  bevel=False: finish() never bevels this part (springs, hex bolts, thin
+    sweeps), whatever bevel width the caller passes; `with part.no_bevel():` does the same for the geometry
+    added inside the block only (a bolt inside a bevelled bracket).  texel: the part's texel-density weight,
+    stored per face so that it survives join() (atlas_unwrap reads it)."""
+
+    def __init__(self, name, bevel=True, texel=None):
         self.name = name
         self.bm = bmesh.new()
         self.mats = []
+        self.bevel = bevel
+        self.texel = texel
 
     def mi(self, matname):
         if matname not in self.mats:
             self.mats.append(matname)
         return self.mats.index(matname)
+
+    def no_bevel(self):
+        """Context manager: faces added inside the block are left out of finish()'s bevel."""
+        bm = self.bm
+
+        class _Flat:
+            def __enter__(self):
+                self.n0 = len(bm.faces)
+
+            def __exit__(self, *exc):
+                layer = bm.faces.layers.int.get(NO_BEVEL_ATTR) or bm.faces.layers.int.new(NO_BEVEL_ATTR)
+                bm.faces.ensure_lookup_table()
+                for i in range(self.n0, len(bm.faces)):
+                    bm.faces[i][layer] = 1
+                return False
+        return _Flat()
 
     # -- low level -------------------------------------------------------------
     def add(self, verts, faces, mats, recalc=True, smooth=True):
@@ -403,6 +432,10 @@ class Part:
             me.materials.append(materials[m])
         ob = bpy.data.objects.new(self.name, me)
         (coll or bpy.context.scene.collection).objects.link(ob)
+        if not self.bevel:
+            ob[NO_BEVEL_ATTR] = True
+        if self.texel is not None:
+            texel_weight(ob, self.texel)
         return ob
 
 
@@ -449,14 +482,86 @@ def cull_faces(ob, predicate):
     bm.free()
 
 
-def finish(ob, bevel=0.006, segments=2, angle=30.0, sharp=35.0, weighted=True, profile=0.5):
-    """Bevel (angle limited) -> triangulate -> smooth + sharp edges -> weighted normals."""
+def _weight_edges_by_angle(ob, angle):
+    """Edge bevel weights reproducing the ANGLE limit, except on faces flagged NO_BEVEL_ATTR (a bolt inside a
+    bevelled part): weight 1 on edges sharper than `angle` whose faces are both unflagged.  -> True if any edge
+    was left out (else the plain ANGLE limit is used)."""
+    attr = ob.data.attributes.get(NO_BEVEL_ATTR)
+    if attr is None:
+        return False
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    flag = bm.faces.layers.int.get(NO_BEVEL_ATTR)
+    if flag is None or not any(f[flag] for f in bm.faces):
+        bm.free()
+        return False
+    w = bm.edges.layers.float.get('bevel_weight_edge') or bm.edges.layers.float.new('bevel_weight_edge')
+    lim = radians(angle)
+    for e in bm.edges:
+        fs = e.link_faces
+        sharp = len(fs) == 2 and e.calc_face_angle(0.0) >= lim
+        e[w] = 1.0 if sharp and not any(f[flag] for f in fs) else 0.0
+    bm.to_mesh(ob.data)
+    bm.free()
+    return True
+
+
+def check_bevel_clearance(ob, share=0.05):
+    """Warn when the shader bevel (`NB.bevel_normal`) of a material will darken a part.  The Bevel node reads
+    any surface of the SAME object nearer than its radius as an edge, even one facing away (back-to-back walls,
+    a sheet thinner than the radius), and shades - and bakes - it black.  A ray along each face's normal and
+    against it, as long as the face material's bevel radius, finds such neighbours.  -> share of the area hit."""
+    me = ob.data
+    radii = {}
+    for i, mat in enumerate(me.materials):
+        if mat is not None and mat.node_tree is not None:
+            r = [n.inputs['Radius'].default_value for n in mat.node_tree.nodes
+                 if n.type == 'BEVEL' and not n.inputs['Radius'].is_linked]
+            if r:
+                radii[i] = max(r)
+    if not radii:
+        return 0.0
+    from mathutils.bvhtree import BVHTree
+    bvh = BVHTree.FromPolygons([v.co for v in me.vertices], [tuple(p.vertices) for p in me.polygons])
+    hit_area = total = 0.0
+    worst = {}
+    for p in me.polygons:
+        r = radii.get(p.material_index)
+        if r is None:
+            continue
+        total += p.area
+        n = p.normal
+        for d in (n, -n):
+            loc, _, idx, dist = bvh.ray_cast(p.center + d * 1e-5, d, r)
+            if loc is not None and idx != p.index and dist > 1e-4:
+                hit_area += p.area
+                m = me.materials[p.material_index].name
+                worst[m] = worst.get(m, 0.0) + p.area
+                break
+    frac = hit_area / total if total else 0.0
+    if frac > share:
+        mats = ', '.join(f'{m} {a / total:.0%}' for m, a in sorted(worst.items(), key=lambda kv: -kv[1])[:4])
+        print(f"[kit] WARNING {ob.name}: {frac:.0%} of its shader-bevelled area faces another surface of the part "
+              f"within the bevel radius ({mats}): it may shade and bake dark (README, 'Shader bevels')")
+    return frac
+
+
+def finish(ob, bevel=0.006, segments=2, angle=30.0, sharp=35.0, weighted=True, profile=0.5, check=True):
+    """Bevel (angle limited) -> triangulate -> smooth + sharp edges -> weighted normals.
+    No bevel when `bevel` is 0 / None, when the part was built with Part(..., bevel=False), and never on the faces
+    added inside `with part.no_bevel():`.  check: warn when a shader bevel would darken the part
+    (check_bevel_clearance)."""
+    if ob.get(NO_BEVEL_ATTR):
+        bevel = 0.0
     if bevel:
         m = ob.modifiers.new('bevel', 'BEVEL')
         m.width = bevel
         m.segments = segments
-        m.limit_method = 'ANGLE'
-        m.angle_limit = radians(angle)
+        if _weight_edges_by_angle(ob, angle):
+            m.limit_method = 'WEIGHT'
+        else:
+            m.limit_method = 'ANGLE'
+            m.angle_limit = radians(angle)
         m.use_clamp_overlap = True
         m.profile = profile
         m.miter_outer = 'MITER_ARC'
@@ -478,6 +583,8 @@ def finish(ob, bevel=0.006, segments=2, angle=30.0, sharp=35.0, weighted=True, p
         w.weight = 50
         w.keep_sharp = True
         apply_modifiers(ob)
+    if check:
+        check_bevel_clearance(ob)
     return ob
 
 
@@ -944,11 +1051,51 @@ def select_only(objs, active=None):
     bpy.context.view_layer.objects.active = active or objs[0]
 
 
+def texel_weight(ob, w):
+    """Give every face of `ob` the texel-density weight `w` (a face attribute, so it survives join(): a body
+    joined from many parts keeps each part's weight).  atlas_unwrap multiplies it into the object's weight."""
+    me = ob.data
+    a = me.attributes.get(TEXEL_ATTR) or me.attributes.new(TEXEL_ATTR, 'FLOAT', 'FACE')
+    a.data.foreach_set('value', np.full(len(me.polygons), float(w), np.float32))
+    return ob
+
+
+def _face_texel_scales(ob):
+    """Per-loop UV scale from the faces' TEXEL_ATTR, one value per UV island (the area-weighted mean of its
+    faces' weights, so an island is never torn); faces without a weight (0, e.g. joined from an untagged part)
+    count as 1.  None when the object carries no weights."""
+    me = ob.data
+    a = me.attributes.get(TEXEL_ATTR)
+    if a is None:
+        return None
+    w = np.empty(len(me.polygons), np.float32)
+    a.data.foreach_get('value', w)
+    w[w <= 0] = 1.0
+    if np.allclose(w, 1.0):
+        return None
+    from bpy_extras.mesh_utils import mesh_linked_uv_islands
+    area = np.empty(len(me.polygons), np.float32)
+    me.polygons.foreach_get('area', area)
+    face_scale = np.ones(len(me.polygons), np.float32)
+    for isl in mesh_linked_uv_islands(me):
+        isl = np.asarray(isl, np.int64)
+        face_scale[isl] = float(np.average(w[isl], weights=np.maximum(area[isl], 1e-12)))
+    start = np.empty(len(me.polygons), np.int64)
+    total = np.empty(len(me.polygons), np.int64)
+    me.polygons.foreach_get('loop_start', start)
+    me.polygons.foreach_get('loop_total', total)
+    loop_face = np.empty(len(me.loops), np.int64)
+    loop_face[np.concatenate([np.arange(s, s + t) for s, t in zip(start, total)])] = \
+        np.repeat(np.arange(len(me.polygons)), total)
+    return face_scale[loop_face]
+
+
 def atlas_unwrap(objs, angle=55.0, margin=0.0035, weights=None, default_weight=1.0, project=True):
     """One shared UV atlas across all objects (multi-object edit mode).
     weights: {object_name: texel-density factor} (e.g. 0.7 for dark, rarely seen
     parts) - applied before packing so important surfaces get more pixels.
-    Objects not listed get `default_weight`.
+    Objects not listed get `default_weight`.  Face weights set with texel_weight() /
+    Part(texel=...) multiply in, per UV island: they survive join().
     project=False keeps the active UV map's islands (e.g. an imported character's
     hand-made UVs) and only scales and packs them into the atlas."""
     select_only(objs)
@@ -969,10 +1116,13 @@ def atlas_unwrap(objs, angle=55.0, margin=0.0035, weights=None, default_weight=1
         bpy.ops.object.mode_set(mode='OBJECT')
     for o in objs:
         k = (weights or {}).get(o.name, default_weight)
-        if k != 1.0:
+        per_loop = _face_texel_scales(o)
+        if k != 1.0 or per_loop is not None:
             uv = o.data.uv_layers.active.data
             co = np.empty(len(uv) * 2, np.float32)
             uv.foreach_get('uv', co)
+            if per_loop is not None:
+                co = (co.reshape(-1, 2) * per_loop[:, None]).ravel()
             uv.foreach_set('uv', co * k)
     bpy.ops.object.mode_set(mode='EDIT')
     bpy.ops.mesh.select_all(action='SELECT')
@@ -1092,8 +1242,111 @@ def write_png(path, arr, channels):
     print(f"[kit] wrote {path} ({w}x{h}, {channels}ch)")
 
 
+# ---- source-material tags (read back by the --baked preview: mean albedo per material region) ----------------
+
+SRC_MAT_NAMES = []
+
+
+def tag_source_materials(objs):
+    """Store each face's source material as a face attribute (1 + index into SRC_MAT_NAMES, kept on the scene
+    as 'simulean_src_mats') before the bake replaces the materials: it survives the single runtime material,
+    join(), decimation and the saved .blend.  Objects already tagged are left alone."""
+    for o in objs:
+        me = o.data
+        if me.attributes.get(SRC_MAT_ATTR) is not None:
+            continue
+        ids = []
+        for m in me.materials:
+            n = m.name if m is not None else '?'
+            if n not in SRC_MAT_NAMES:
+                SRC_MAT_NAMES.append(n)
+            ids.append(SRC_MAT_NAMES.index(n) + 1)
+        mi = np.empty(len(me.polygons), np.int32)
+        me.polygons.foreach_get('material_index', mi)
+        a = me.attributes.new(SRC_MAT_ATTR, 'INT', 'FACE')
+        a.data.foreach_set('value', np.array(ids, np.int32)[np.clip(mi, 0, len(ids) - 1)] if ids
+                           else np.zeros(len(mi), np.int32))
+    bpy.context.scene['simulean_src_mats'] = list(SRC_MAT_NAMES)
+
+
+# ---- atlas coverage and gutter fill ---------------------------------------------------------------------------
+
+ATLAS_UNUSED_WARN = 0.45        # warn when more of the atlas than this is not on any island
+
+
+def uv_cover(objs, size):
+    """Which texels of a size x size atlas lie on (or half a texel from) a UV triangle."""
+    cover = np.zeros((size, size), bool)
+    for o in objs:
+        me = o.data
+        if not me.uv_layers:
+            continue
+        me.calc_loop_triangles()
+        uv = np.empty(len(me.loops) * 2, np.float32)
+        me.uv_layers.active.data.foreach_get('uv', uv)
+        uv = uv.reshape(-1, 2) * size
+        tri = np.empty(len(me.loop_triangles) * 3, np.int32)
+        me.loop_triangles.foreach_get('loops', tri)
+        for a, b, c in uv[tri.reshape(-1, 3)]:
+            x0, x1 = int(max(0, np.floor(min(a[0], b[0], c[0]) - 1))), int(min(size, np.ceil(max(a[0], b[0], c[0]) + 1)))
+            y0, y1 = int(max(0, np.floor(min(a[1], b[1], c[1]) - 1))), int(min(size, np.ceil(max(a[1], b[1], c[1]) + 1)))
+            if x1 <= x0 or y1 <= y0:
+                continue
+            px, py = np.meshgrid(np.arange(x0, x1) + 0.5, np.arange(y0, y1) + 0.5)
+            inside = np.ones(px.shape, bool)
+            flip = 1.0 if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) >= 0 else -1.0
+            for p, q in ((a, b), (b, c), (c, a)):
+                e = ((q[0] - p[0]) * (py - p[1]) - (q[1] - p[1]) * (px - p[0])) * flip
+                inside &= e >= -0.5 * max(float(np.hypot(q[0] - p[0], q[1] - p[1])), 1e-6)
+            cover[y0:y1, x0:x1] |= inside
+    return cover
+
+
+def push_pull(arr, cover):
+    """Fill the texels outside `cover` from the covered ones around them (averages of ever larger
+    neighbourhoods), leaving the covered texels as they are.  arr (H, W, C), H = W a power of two."""
+    levels = [(arr * cover[..., None], cover.astype(np.float32))]
+    while levels[-1][1].shape[0] > 1:
+        c, w = levels[-1]
+        h, wd = w.shape
+        levels.append((c.reshape(h // 2, 2, wd // 2, 2, -1).sum(axis=(1, 3)),
+                       w.reshape(h // 2, 2, wd // 2, 2).sum(axis=(1, 3))))
+    c, w = levels[-1]
+    filled = c / np.maximum(w, 1e-6)[..., None]
+    for c, w in reversed(levels[:-1]):
+        up = filled.repeat(2, axis=0).repeat(2, axis=1)
+        filled = np.where(w[..., None] > 0, c / np.maximum(w, 1e-6)[..., None], up)
+    return filled.astype(np.float32)
+
+
+def atlas_cover(objs, size, albedo=None, label=''):
+    """The texels a bake wrote (on an island and, given the albedo, not left black: an island the bake missed
+    is not a source for the fill), with the unused share printed - and a warning above ATLAS_UNUSED_WARN."""
+    geo = uv_cover(objs, size)
+    unused = 1.0 - float(geo.mean())
+    print(f"[kit] atlas{label}: {100 * (1 - unused):.0f} % of the texels are on an island")
+    if unused > ATLAS_UNUSED_WARN:
+        print(f"[kit] WARNING atlas{label}: {100 * unused:.0f} % of the atlas is unused (more than "
+              f"{100 * ATLAS_UNUSED_WARN:.0f} %): raise the texel weights of the small parts or pack tighter; the "
+              f"gutters are filled, but the islands get fewer texels than they could")
+    if albedo is not None:
+        geo &= albedo[..., :3].max(axis=2) > 0.5 / 255
+    return geo
+
+
+def fill_gutters(arrays, cover):
+    """Give the unused texels of every map the colour of the islands around them.  With black (or any one
+    colour) between small islands, every mip level below the first mixes it into them: the model turns dark and
+    grey with distance or a reduced texture quality (measured on a shelf pod: the fabric's mean fell by a third
+    three mips down).  arrays {key: (H, W, C) array}: filled in place where the size matches `cover`."""
+    for k, a in arrays.items():
+        if a.shape[:2] == cover.shape and a.shape[0] == a.shape[1] and (a.shape[0] & (a.shape[0] - 1)) == 0:
+            arrays[k] = push_pull(a, cover)
+    return arrays
+
+
 def bake_texture_set(objs, out_dir, prefix, bake_size=4096, save_size=2048,
-                     samples_color=48, samples_ao=256, margin=16, alpha=False):
+                     samples_color=48, samples_ao=256, margin=16, alpha=False, fill=True, atlas=None):
     """Bake the full PBR set for `objs` and write Unity-ready PNGs:
         <prefix>_Albedo.png             sRGB RGB
         <prefix>_MetallicSmoothness.png  linear RGBA  (R = metallic, A = smoothness)
@@ -1105,7 +1358,11 @@ def bake_texture_set(objs, out_dir, prefix, bake_size=4096, save_size=2048,
     it below half the atlas island gap (see bake_kit).
     alpha: also bake the materials' Alpha into the albedo's A channel (RGBA PNG: cut-out
     cards such as hair; Unity's postprocessor then makes the material Cutout).
+    fill (default on): give the unused texels of every map the colour of the islands around them
+    (fill_gutters), so lower mips keep the islands' colour.  atlas: every object with islands in this
+    atlas (default objs; pass the proxies too, so their islands do not count as unused in the warning).
     Returns dict of file paths."""
+    tag_source_materials(objs)
     mats = sorted({s.material for o in objs for s in o.material_slots if s.material},
                   key=lambda m: m.name)
     f = bake_size // save_size
@@ -1130,6 +1387,8 @@ def bake_texture_set(objs, out_dir, prefix, bake_size=4096, save_size=2048,
         if float(arr[k][..., :3].max()) <= 0.0:
             raise RuntimeError(f"[kit] the {k} bake came out all black (Cycles device "
                                f"{bpy.context.scene.cycles.device}); retry with --cpu")
+    if fill:
+        fill_gutters(arr, atlas_cover(list(atlas or objs), save_size, arr['albedo']))
     paths = {}
     p = lambda s: os.path.join(out_dir, f'{prefix}_{s}.png')
 
@@ -1158,7 +1417,42 @@ def bake_texture_set(objs, out_dir, prefix, bake_size=4096, save_size=2048,
     return paths
 
 
-def transfer_to_proxies(jobs, maps, margin=2, extrusion=0.02, samples=4, scale=None):
+def narrow_islands(objs, size, min_texels=1.0):
+    """Triangles whose UV footprint is narrower than `min_texels` texels of a size x size atlas (a bake never
+    writes them: they stay black, or the transfer's fallback colour).  -> {object name: (count, share of its
+    3D area)}; a warning is printed per object."""
+    out = {}
+    for o in objs:
+        me = o.data
+        if not me.uv_layers:
+            continue
+        me.calc_loop_triangles()
+        uv = np.empty(len(me.loops) * 2, np.float32)
+        me.uv_layers.active.data.foreach_get('uv', uv)
+        uv = uv.reshape(-1, 2) * size
+        co = np.empty(len(me.vertices) * 3, np.float32)
+        me.vertices.foreach_get('co', co)
+        co = co.reshape(-1, 3)
+        lt = np.empty(len(me.loop_triangles) * 3, np.int32)
+        me.loop_triangles.foreach_get('loops', lt)
+        vt = np.empty(len(me.loop_triangles) * 3, np.int32)
+        me.loop_triangles.foreach_get('vertices', vt)
+        t = uv[lt.reshape(-1, 3)]
+        e = np.stack([t[:, 1] - t[:, 0], t[:, 2] - t[:, 1], t[:, 0] - t[:, 2]], axis=1)
+        area2 = np.abs(e[:, 0, 0] * e[:, 2, 1] - e[:, 0, 1] * e[:, 2, 0])
+        width = area2 / np.maximum(np.linalg.norm(e, axis=2).max(axis=1), 1e-9)   # the triangle's height
+        p = co[vt.reshape(-1, 3)]
+        a3 = 0.5 * np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1)
+        bad = (width < min_texels) & (a3 > 1e-8)
+        if bad.any():
+            out[o.name] = (int(bad.sum()), float(a3[bad].sum() / max(a3.sum(), 1e-12)))
+            print(f"[kit] WARNING {o.name}: {out[o.name][0]} triangles ({out[o.name][1]:.1%} of its area) are "
+                  f"narrower than {min_texels:g} texel in the {size} px atlas: they will not bake (black or the "
+                  f"fallback colour).  Give that part a higher texel weight (a part of its own: texel_weight).")
+    return out
+
+
+def transfer_to_proxies(jobs, maps, margin=2, extrusion=0.02, samples=4, scale=None, atlas=None):
     """Bake hand-made low-poly LOD meshes ("proxies") from their LOD0 sources through the
     atlas that was ALREADY baked for the sources (selected-to-active).  Used where a far LOD
     must stay far below what decimation can reach (load units: a 12-triangle box for LOD2)
@@ -1174,11 +1468,16 @@ def transfer_to_proxies(jobs, maps, margin=2, extrusion=0.02, samples=4, scale=N
           void, a mesh gap) get `fallback`.
     scale {png path: RGBA multipliers} applied to the proxies' texels of that map afterwards
           (e.g. damp the metal of a wire-mesh proxy, whose texels average wire and gap).
+    atlas every object with islands in this atlas (LOD0 parts and proxies): afterwards the unused texels of
+          every map get the colour of the islands around them, the proxies' included (fill_gutters).  Without
+          it the gutters keep bake_texture_set's fill (made before the proxies had colours): pass it, or call
+          fill_map_files once after the last transfer.
     The PNGs are rewritten in place (only proxy texels change).  The sources' materials
     are replaced by the transfer material: call this after every bake that needs them."""
     scene = bpy.context.scene
     proxies = [j[0] for j in jobs]
     sources = list({s.name: s for j in jobs for s in j[1]}.values())
+    tag_source_materials(sources + proxies)
 
     src = bpy.data.materials.new('_XferSrc')
     nb = NB(src, period={})
@@ -1232,6 +1531,7 @@ def transfer_to_proxies(jobs, maps, margin=2, extrusion=0.02, samples=4, scale=N
         arr = image_array(img).copy()
         size = tuple(img.size)
         if cover_size != size:                       # which texels belong to proxies
+            narrow_islands(proxies, size[0])
             ci = blank(size)
             target.image = ci
             bake(proxies, proxies[0], 'rgb', None)
@@ -1267,6 +1567,26 @@ def transfer_to_proxies(jobs, maps, margin=2, extrusion=0.02, samples=4, scale=N
         print(f"[kit] proxies <- {os.path.basename(path)} ({int(cover.sum())} texels)")
         write_png(path, arr, 4 if kind == 'rgba' else 3)
         bpy.data.images.remove(img)
+    if atlas:
+        fill_map_files([m[0] for m in maps], atlas)
+
+
+def fill_map_files(paths, objs):
+    """fill_gutters on PNG maps already written (8-bit, rewritten in place); the albedo (a path ending in
+    _Albedo.png) decides which island texels the bake missed."""
+    arrays, channels = {}, {}
+    for path in paths:
+        img = bpy.data.images.load(path, check_existing=False)
+        img.colorspace_settings.name = 'Non-Color'
+        img.alpha_mode = 'CHANNEL_PACKED'
+        arrays[path] = image_array(img).copy()
+        channels[path] = 4 if img.depth in (32, 64, 128) else 3          # RGBA PNGs stay RGBA
+        bpy.data.images.remove(img)
+    albedo = next((a for p, a in arrays.items() if p.endswith('_Albedo.png')), None)
+    size = next(iter(arrays.values())).shape[0]
+    fill_gutters(arrays, atlas_cover(objs, size, albedo, ' (with the proxies)'))
+    for path, a in arrays.items():
+        write_png(path, a, channels[path])
 
 
 def make_runtime_material(name, paths, emission_strength=2.0):
@@ -1301,6 +1621,7 @@ def make_runtime_material(name, paths, emission_strength=2.0):
 
 
 def assign_single_material(objs, mat):
+    tag_source_materials(objs)
     for o in objs:
         o.data.materials.clear()
         o.data.materials.append(mat)
@@ -1370,34 +1691,174 @@ def render_text_image(text, path, height_px=256, font_path=None, bold_offset=0.0
     bpy.data.scenes.remove(scene)
 
     img = bpy.data.images.load(path, check_existing=False)
-    import numpy as np
-    px = np.empty(res_x * res_y * 4, dtype=np.float32)
+    _finish_text_image(img, path, bold_offset * res_y / h, ss)
+    return img, aspect
+
+
+def _dilate_alpha(alpha, r):
+    """Round dilation of an alpha mask by r pixels (a soft rim keeps the edge anti-aliased)."""
+    if r < 0.5:
+        return alpha
+    h, w = alpha.shape
+    ri = int(np.ceil(r))
+    pad = np.pad(alpha, ri)
+    out = alpha.copy()
+    for dy in range(-ri, ri + 1):
+        for dx in range(-ri, ri + 1):
+            d = (dx * dx + dy * dy) ** 0.5
+            if d > r + 0.5:
+                continue
+            np.maximum(out, pad[ri + dy:ri + dy + h, ri + dx:ri + dx + w] * min(1.0, r + 0.5 - d), out=out)
+    return out
+
+
+def _finish_text_image(img, path, dilate_px, ss):
+    """White glyphs, the alpha dilated by `dilate_px` (bold), downsampled by the supersampling, saved."""
+    w, h = img.size
+    px = np.empty(w * h * 4, dtype=np.float32)
     img.pixels.foreach_get(px)
-    px = px.reshape(res_y, res_x, 4)
-    alpha = px[:, :, 3].copy()
-    r = bold_offset * res_y / h                       # dilation radius in pixels
-    if r >= 0.5:
-        ri = int(np.ceil(r))
-        pad = np.pad(alpha, ri)
-        out = alpha.copy()
-        for dy in range(-ri, ri + 1):
-            for dx in range(-ri, ri + 1):
-                d = (dx * dx + dy * dy) ** 0.5
-                if d > r + 0.5:
-                    continue
-                cover = min(1.0, r + 0.5 - d)         # soft rim keeps the edge anti-aliased
-                sh = pad[ri + dy:ri + dy + res_y, ri + dx:ri + dx + res_x]
-                np.maximum(out, sh * cover, out=out)
-        alpha = out
+    px = px.reshape(h, w, 4)
+    px[:, :, 3] = _dilate_alpha(px[:, :, 3].copy(), dilate_px)
     px[:, :, :3] = 1.0
-    px[:, :, 3] = alpha
     img.pixels.foreach_set(px.ravel())
     if ss > 1:
-        img.scale(res_x // ss, res_y // ss)
+        img.scale(w // ss, h // ss)
     img.filepath_raw = path
     img.file_format = 'PNG'
     img.save()
-    return img, aspect
+
+
+def _text_scene(name):
+    sc = bpy.data.scenes.new(name)
+    sc.render.engine = 'BLENDER_WORKBENCH'
+    sc.render.film_transparent = True
+    sc.render.resolution_percentage = 100
+    sc.display.shading.light = 'FLAT'
+    sc.display.shading.color_type = 'SINGLE'
+    sc.display.shading.single_color = (1, 1, 1)
+    sc.view_settings.view_transform = 'Standard'
+    sc.render.image_settings.file_format = 'PNG'
+    sc.render.image_settings.color_mode = 'RGBA'
+    return sc
+
+
+def _text_object(sc, body, loc, size, font, made):
+    cu = bpy.data.curves.new('sheet_txt', 'FONT')
+    cu.body, cu.size, cu.align_x, cu.align_y = body, size, 'CENTER', 'CENTER'
+    if font:
+        cu.font = font
+    ob = bpy.data.objects.new('sheet_txt', cu)
+    ob.location = (loc[0], loc[1], 0)
+    sc.collection.objects.link(ob)
+    made.append(ob)
+    return ob
+
+
+def _render_sheet(sc, rect, res, path, made, aa):
+    """Ortho camera over rect (u0, u1, v0, v1), one Workbench render at res (w, h) into path; scene removed."""
+    u0, u1, v0, v1 = rect
+    cd = bpy.data.cameras.new('sheet_cam')
+    cd.type = 'ORTHO'
+    cd.ortho_scale = max(u1 - u0, v1 - v0)
+    cam = bpy.data.objects.new('sheet_cam', cd)
+    cam.location = ((u0 + u1) / 2, (v0 + v1) / 2, 5)
+    sc.collection.objects.link(cam)
+    made.append(cam)
+    sc.camera = cam
+    sc.render.resolution_x, sc.render.resolution_y = res
+    sc.display.render_aa = aa
+    sc.render.filepath = path
+    bpy.ops.render.render(write_still=True, scene=sc.name)
+    for o in made:
+        bpy.data.objects.remove(o)
+    bpy.data.scenes.remove(sc)
+
+
+def render_text_sheet(labels, path, height_px=64, font_path=None, bold_offset=0.0, margin=0.08, supersample=2):
+    """Render MANY labels (white on transparent) into ONE image in a single render, instead of one image per
+    text (a shelf pod needs 88 cell labels).  labels: list of texts (duplicates rendered once).
+    -> (image, {text: (u0, v0, u1, v1)}): each label's rectangle in the image's UV space, to pass as a decal's
+    `rect` (simulean_materials._apply_decal) - its aspect is (u1 - u0) * W / ((v1 - v0) * H)."""
+    font = bpy.data.fonts.load(font_path, check_existing=True) if font_path and os.path.exists(font_path) else None
+    sc = _text_scene('TextSheet')
+    made, sizes = [], {}
+    texts = list(dict.fromkeys(labels))
+    dg = bpy.context.evaluated_depsgraph_get()
+    for t in texts:                                  # measure each text (font units, size 1)
+        ob = _text_object(sc, t, (0, 0), 1.0, font, made)
+        dg.update()
+        ev = ob.evaluated_get(dg)
+        me = ev.to_mesh()
+        xs = [v.co.x for v in me.vertices] or [0.0]
+        ys = [v.co.y for v in me.vertices] or [0.0]
+        ev.to_mesh_clear()
+        sizes[t] = (max(xs) - min(xs), max(ys) - min(ys), (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2)
+    row_h = max(s[1] for s in sizes.values()) + 2 * bold_offset
+    row_h *= 1 + 2 * margin
+    cell = {t: (s[0] + 2 * bold_offset) * (1 + margin) for t, s in sizes.items()}
+    total = sum(cell.values()) * row_h
+    width = max(max(cell.values()), (total ** 0.5) * 1.05)
+    rows, x = [[]], 0.0
+    for t in texts:                                  # shelf packing into rows of `width`
+        if x + cell[t] > width and rows[-1]:
+            rows.append([])
+            x = 0.0
+        rows[-1].append((t, x))
+        x += cell[t]
+    height = len(rows) * row_h
+    place = {}
+    for r, row in enumerate(rows):
+        yc = height - (r + 0.5) * row_h
+        for t, x0 in row:
+            w, h, cx, cy = sizes[t]
+            ob = next(o for o in made if o.data.body == t)
+            ob.location = (x0 + cell[t] / 2 - cx, yc - cy, 0)
+            place[t] = (x0 / width, (yc - row_h / 2) / height, (x0 + cell[t]) / width, (yc + row_h / 2) / height)
+    side = max(width, height)                        # the ortho camera frames a square
+    ss = max(1, int(supersample))
+    px_per_unit = height_px / row_h
+    res = int(round(side * px_per_unit)) * ss
+    _render_sheet(sc, (0.0, side, 0.0, side), (res, res), path, made, '32')
+    img = bpy.data.images.load(path, check_existing=False)
+    _finish_text_image(img, path, bold_offset * px_per_unit * ss, ss)
+    k = (width / side, height / side)
+    rects = {t: (a * k[0], b * k[1], c * k[0], d * k[1]) for t, (a, b, c, d) in place.items()}
+    print(f"[kit] text sheet: {len(texts)} labels in {len(rows)} rows -> {path} ({img.size[0]} px)")
+    return img, rects
+
+
+def render_layout_sheet(texts, rect, ppm, path=None, font_path=None, quads=(), aa='16', pack=True):
+    """Render text laid out at given positions (and optional filled quads, e.g. code blocks) into one image in a
+    single render: a print covering a whole face, sampled by position in a material.
+    texts [(body, (u, v), size)] in metres; rect (u0, u1, v0, v1) the area the image covers; ppm pixels per
+    metre; quads [[(u, v) x4]].  pack: keep the image inside the .blend and delete the file (a temporary path
+    is used when `path` is None).  -> image."""
+    import tempfile
+    font = bpy.data.fonts.load(font_path, check_existing=True) if font_path and os.path.exists(font_path) else None
+    sc = _text_scene('LayoutSheet')
+    made = []
+    for body, (u, v), size in texts:
+        _text_object(sc, body, (u, v), size, font, made)
+    if quads:
+        verts, faces = [], []
+        for q in quads:
+            faces.append(tuple(range(len(verts), len(verts) + len(q))))
+            verts += [(a, b, 0.0) for a, b in q]
+        me = bpy.data.meshes.new('sheet_quads')
+        me.from_pydata(verts, [], faces)
+        ob = bpy.data.objects.new('sheet_quads', me)
+        sc.collection.objects.link(ob)
+        made.append(ob)
+    u0, u1, v0, v1 = rect
+    own = path is None
+    path = path or os.path.join(tempfile.gettempdir(), f'simulean_sheet_{os.getpid()}_{len(bpy.data.images)}.png')
+    _render_sheet(sc, rect, (round((u1 - u0) * ppm), round((v1 - v0) * ppm)), path, made, aa)
+    img = bpy.data.images.load(path, check_existing=False)
+    if pack:
+        img.pack()
+        if own:
+            os.remove(path)
+    return img
 
 
 # =============================================================================
@@ -1431,6 +1892,12 @@ def export_fbx(root, path, turn=0.0):
     M = G @ Matrix.Rotation(math.radians(turn), 4, 'Z')     # the descendants: turned, then converted
     Mi = M.inverted()
     kids = list(root.children_recursive)
+    renamed = []
+    try:
+        claim_names([root] + kids, renamed)
+    except Exception:
+        restore_names(renamed)
+        raise
     saved = {o.name: (o.matrix_basis.copy(), o.matrix_parent_inverse.copy()) for o in [root] + kids}
     meshes = {o.data for o in kids if o.type == 'MESH'}     # each mesh once, even if shared
     for o in kids:
@@ -1458,5 +1925,36 @@ def export_fbx(root, path, turn=0.0):
             me.transform(Mi)
         for o in [root] + kids:
             o.matrix_basis, o.matrix_parent_inverse = saved[o.name]
+        restore_names(renamed)
         bpy.context.view_layer.update()
     print(f"[kit] exported {path}")
+
+
+_DUP_SUFFIX = re.compile(r'(\.(\d{3,}|xport))+$')
+
+
+def claim_names(objs, done):
+    """Give each object its plain name for the export: Blender suffixes a second 'Path_1' or 'Roof' in the file as
+    'Path_1.001', and that suffix would reach Unity, where sockets and nodes are found by name.  The object holding
+    the plain name elsewhere in the file is renamed meanwhile.  Appends (object, its name before) to `done` as it
+    goes, so restore_names can undo a partial claim too."""
+    for o in objs:
+        base = _DUP_SUFFIX.sub('', o.name)
+        if base == o.name:
+            continue
+        holder = bpy.data.objects.get(base)
+        if holder is not None and holder not in objs:
+            done.append((holder, holder.name))
+            holder.name = base + '.xport'
+        done.append((o, o.name))
+        o.name = base
+        if o.name != base:
+            raise RuntimeError(f'export: two nodes named {base!r} in one model')
+
+
+def restore_names(done):
+    """Undo claim_names: every object back to the name it had (in reverse, so swapped names come free first)."""
+    for o, _ in done:
+        o.name = o.name + '.xport'
+    for o, name in reversed(done):
+        o.name = name

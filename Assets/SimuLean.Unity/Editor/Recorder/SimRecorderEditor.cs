@@ -145,11 +145,12 @@ namespace SimuLean.Unity.Editor
                 case SimRecorder.ShotFraming.Fixed: return new[] { "position", "rotation" };
                 case SimRecorder.ShotFraming.Pose: return new[] { "pose" };
                 case SimRecorder.ShotFraming.Element: return new[] { "target", "distance", "elevation", "azimuth", "lookHeight" };
+                case SimRecorder.ShotFraming.Track: return new[] { "follow", "target", "distance", "elevation", "azimuth", "lookHeight" };
                 default: return new[] { "target", "distance", "elevation", "azimuth", "orbitDegrees", "lookHeight" };
             }
         }
 
-        private static readonly string[] Common = { "seconds", "glide", "glideSeconds", "fieldOfView", "title", "subtitle" };
+        private static readonly string[] Common = { "seconds", "glide", "glideSeconds", "fieldOfView", "title", "subtitle", "hud", "kpis", "charts", "focus" };
 
         private static string[] Visible(SerializedProperty p)
         {

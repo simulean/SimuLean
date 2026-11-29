@@ -48,13 +48,98 @@ namespace SimuLean.Unity
             return root;
         }
 
+        /// <summary>A painted area: only a line round it (<paramref name="paint"/>, 10 cm wide, as floor paint) and an optional
+        /// caption on the floor; <c>DontSave</c>.</summary>
+        public static GameObject Painted(Transform parent, string name, Vector2 size, Color paint, string caption, float letterHeight)
+        {
+            if (!EnsureMaterial()) return null;
+            var root = new GameObject(name) { hideFlags = HideFlags.DontSave };
+            root.transform.SetParent(parent, false);
+            root.transform.rotation = Quaternion.Euler(0f, parent.eulerAngles.y, 0f);
+            Vector3 s = parent.lossyScale;
+            float ix = 1f / Mathf.Max(1e-4f, Mathf.Abs(s.x)), iy = 1f / Mathf.Max(1e-4f, Mathf.Abs(s.y)), iz = 1f / Mathf.Max(1e-4f, Mathf.Abs(s.z));
+            float sx = Mathf.Max(0.1f, size.x) * ix, sz = Mathf.Max(0.1f, size.y) * iz, bx = 0.10f * ix, bz = 0.10f * iz;
+            Slab(root.transform, "Edge_N", new Vector3(0, 0, (sz - bz) * 0.5f), new Vector3(sx, 0.006f * iy, bz), paint);
+            Slab(root.transform, "Edge_S", new Vector3(0, 0, -(sz - bz) * 0.5f), new Vector3(sx, 0.006f * iy, bz), paint);
+            Slab(root.transform, "Edge_E", new Vector3((sx - bx) * 0.5f, 0, 0), new Vector3(bx, 0.006f * iy, sz), paint);
+            Slab(root.transform, "Edge_W", new Vector3(-(sx - bx) * 0.5f, 0, 0), new Vector3(bx, 0.006f * iy, sz), paint);
+            if (string.IsNullOrEmpty(caption)) return root;
+            var go = new GameObject("Caption") { hideFlags = HideFlags.DontSave };
+            go.transform.SetParent(root.transform, false);
+            go.transform.localPosition = new Vector3(0, 0.010f * iy, -sz * 0.5f + bz * 3f);
+            go.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+            Text(go, caption, letterHeight * ix, paint, TextAnchor.LowerCenter);
+            return root;
+        }
+
+        /// <summary>A sign hanging over the centre of <paramref name="root"/> (a dark panel with the caption on both faces in
+        /// <paramref name="accent"/>, on two rods up to a little above it); <c>DontSave</c>.</summary>
+        public static void Sign(Transform root, string caption, float height, float letterHeight, Color accent)
+        {
+            if (!EnsureMaterial() || string.IsNullOrEmpty(caption)) return;
+            float letters = Mathf.Max(0.35f, letterHeight * 1.2f);
+            float w = Mathf.Max(2f, caption.Length * letters * 0.62f + letters * 1.5f), h = letters * 2.0f;
+            var sign = new GameObject("Sign") { hideFlags = HideFlags.DontSave };
+            sign.transform.SetParent(root, false);
+            sign.transform.localPosition = new Vector3(0f, height + h * 0.5f, 0f);
+            sign.transform.localRotation = Quaternion.Euler(15f, 0f, 0f);   // leaning back: a view from above reads it
+            var panelColor = new Color(0.13f, 0.15f, 0.18f, 1f);
+            Box(sign.transform, "Panel", Vector3.zero, new Vector3(w, h, 0.06f), panelColor);
+            Box(sign.transform, "Stripe", new Vector3(0f, -h * 0.5f + 0.05f, 0f), new Vector3(w, 0.10f, 0.08f), accent);
+            for (int side = -1; side <= 1; side += 2)
+                Box(sign.transform, "Rod", new Vector3(side * w * 0.38f, h * 0.5f + 1.0f, 0f), new Vector3(0.03f, 2.0f, 0.03f), panelColor);
+            for (int face = 0; face < 2; face++)
+            {
+                var go = new GameObject("Caption") { hideFlags = HideFlags.DontSave };
+                go.transform.SetParent(sign.transform, false);
+                go.transform.localPosition = new Vector3(0f, 0.04f, face == 0 ? -0.035f : 0.035f);
+                go.transform.localRotation = Quaternion.Euler(0f, face == 0 ? 0f : 180f, 0f);
+                Text(go, caption, letters, Color.white, TextAnchor.MiddleCenter);
+                // depth-tested and back-face culled: the other face's text never shows through the panel
+                UnitySign.UseSignText(go.GetComponent<TextMesh>());
+            }
+        }
+
+        private static void Text(GameObject go, string caption, float letterHeight, Color color, TextAnchor anchor)
+        {
+            var tm = go.AddComponent<TextMesh>();
+            var font = UnityEngine.Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            tm.font = font;
+            go.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+            tm.text = caption;
+            tm.fontSize = 64;
+            tm.characterSize = letterHeight / 6.4f;
+            tm.anchor = anchor;
+            tm.fontStyle = FontStyle.Bold;
+            tm.color = color;
+        }
+
+        // a lit box (a sign's panel, a rod): it casts no shadow on the floor marks
+        private static void Box(Transform parent, string name, Vector3 at, Vector3 scale, Color c)
+        {
+            var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.name = name;
+            go.hideFlags = HideFlags.DontSave;
+            var col = go.GetComponent<Collider>();
+            UnityCompat.DestroyObject(col);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = at;
+            go.transform.localScale = scale;
+            var r = go.GetComponent<MeshRenderer>();
+            r.sharedMaterial = material;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            var block = new MaterialPropertyBlock();
+            block.SetColor("_Color", c);
+            r.SetPropertyBlock(block);
+        }
+
         /// <summary>Removes the children called <paramref name="name"/> (by iteration: no re-parenting, allowed while the
         /// owner is being deactivated).</summary>
         public static void Remove(Transform parent, string name)
         {
             var old = new System.Collections.Generic.List<GameObject>();
             foreach (Transform child in parent) if (child.name == name) old.Add(child.gameObject);
-            foreach (var g in old) if (Application.isPlaying) Object.Destroy(g); else Object.DestroyImmediate(g);
+            foreach (var g in old) UnityCompat.DestroyObject(g);
         }
 
         private static bool EnsureMaterial()
@@ -93,7 +178,7 @@ namespace SimuLean.Unity
             go.name = name;
             go.hideFlags = HideFlags.DontSave;
             var col = go.GetComponent<Collider>();
-            if (Application.isPlaying) Object.Destroy(col); else Object.DestroyImmediate(col);
+            UnityCompat.DestroyObject(col);
             go.transform.SetParent(parent, false);
             go.transform.localPosition = at + Vector3.up * scale.y * 0.5f;
             go.transform.localScale = scale;

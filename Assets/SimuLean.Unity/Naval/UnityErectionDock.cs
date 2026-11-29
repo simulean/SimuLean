@@ -79,7 +79,7 @@ namespace SimuLean.Unity.Naval
 
         private void Place(Item block, float lift)
         {
-            if (!(block.vItem is GameObject g) || g == null) return;
+            if (!(block.vItem is GameObject g) || g == null || VisualStage.Drives(block, this)) return;   // a visual reaction draws it
             var labels = (positionLabels ?? "").Split(',');
             Vector3 local = Vector3.zero;
             if (labels.Length == 3)
@@ -92,7 +92,7 @@ namespace SimuLean.Unity.Naval
 
         public override void ClearViews()
         {
-            foreach (var g in views) if (g != null) Destroy(g);
+            foreach (var g in views) if (g != null) UnityCompat.DestroyObject(g);
             views.Clear();
         }
     }

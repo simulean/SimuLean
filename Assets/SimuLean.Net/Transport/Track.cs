@@ -62,6 +62,9 @@ namespace SimuLean.Transport
         /// <summary>Length in meters (already resolved — euclidean or manual).</summary>
         public double Length { get; }
 
+        /// <summary>Traffic: vehicles it holds at once (either direction); 0 = the network's segment capacity.</summary>
+        public int Capacity { get; set; }
+
         public Track(string fromId, string toId, double length,
                      bool bidirectional = true,
                      TrackType type = TrackType.TravelPath,

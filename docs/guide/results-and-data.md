@@ -13,8 +13,8 @@ surprises.
 | `content`, `content_avg`, `content_max` | Items inside now / time-weighted average / maximum |
 | `stay_avg`, `stay_std`, `stay_min`, `stay_max`, `stay_count` | Time from entry to exit, recorded **when the item leaves** (items still inside are not counted); it includes waiting, blocked and stopped time; an item that passes straight through counts 0 |
 | `last_entry`, `last_exit` | Times of the last entry / exit |
-| `stay_p90` | A Queue's only: the 90th percentile of its stays (its wait, zero waits included); a Queue keeps every stay for it (8 bytes per item) |
-| `tis_avg`, `tis_std`, `tis_min`, `tis_max`, `tis_p90` | A Sink's only: time in system of the items it received — each one's age as it entered (now − its creation time), recorded at the entry and restarted at the warm-up; 0 before the first item |
+| `stay_p90`, `stay_p95` | A Queue's only: the 90th and 95th percentiles of its stays (its wait, zero waits included); a Queue keeps every stay for it (8 bytes per item) |
+| `tis_avg`, `tis_std`, `tis_min`, `tis_max`, `tis_p90`, `tis_p95` | A Sink's only: time in system of the items it received — each one's age as it entered (now − its creation time), recorded at the entry and restarted at the warm-up; 0 before the first item |
 
 ⚠ A Sink's `content` is the cumulative count it received; its `stay_avg` is 0 and its utilisation ≈ 1 (always
 receiving): not KPIs — its time in system is `tis_avg` / `tis_p90` (built in: the same as a tally `tis = age` on it; a
@@ -39,17 +39,34 @@ travelling, loading, held and waiting time as busy.
 | Scope | Statistics |
 |---|---|
 | Team (`team:T.…`) | `members`, `utilization` (mean of the members), `served`, `tasks`, `request_wait_avg`, `request_wait_std`, `requests_waiting_avg` |
+| Member (`resource:R.…`) of a team that travels | `distance_loaded`, `distance_empty` (distance driven with / without a load; walks home and to parking are empty), `empty_trips` (moves without a load); with batteries also `charge_avg` / `charge_min` (the time-weighted mean / lowest charge, a fraction of the capacity), `charges` (charges begun), `energy_used`, `state:CHARGING` |
+| Team that travels / with batteries | the members' sums `distance_loaded`, `distance_empty`, `empty_trips`; with batteries `charge_avg` (the members' mean), `charging_avg` (members charging at once on average — compare it with the number of chargers) and `charges`. A team without batteries reads `charges` and `charging_avg` as 0 and `charge_avg` as NaN |
 | List (`list:L.…`) | `pushed`, `pulled`, `content`, `content_avg`, `content_max`, `wait_avg`, `wait_std`, `pending_pulls_avg`, `field:F:push_avg|pull_avg|pull_max` |
 | Downtime | `stops`, `downtime_total` (time actually stopped in the observed period, a stop still running counted up to the end; an `AfterCurrent` stop from the end of the job in hand — the target's time in the stop's state), `downtime_scheduled` (the stop time as scheduled: each stop's planned duration; equal for `Immediate` stops) |
 | Reaction (`reaction:R.…`) | `fired`, `not_met` |
-| Model (`model.…`) | `end_time`, `makespan` (the last entry into an element without outputs, or the last item kept), `deadlocked`, `deadlock_time`, `stalled`, `stall_time`, `empty_time`, `finish_time`, `stopped` |
+| Storage System / Rack (element) | besides the element statistics: `putaways` (loads placed in a lane), `retrievals` (loads retrieved), `relocations` (loads moved aside to reach another), `occupancy` (`content_avg` over the total lane capacity, 0–1) |
+| Picking Station with source containers (element) | `picks` (pieces picked), `pick_lines` (order lines completed), `source_containers` (containers presented), `face_turns` (turns to a line's face), `lines_per_presentation` (order lines per container presented) |
+| Model (`model.…`) | `end_time`, `makespan` (the last entry into an element without outputs, or the last item kept), `deadlocked`, `deadlock_time`, `stalled`, `stall_time`, `empty_time`, `finish_time`, `stopped`; the model's own KPIs `kpi:name` |
+
+**Model KPIs.** The clock's *Model KPIs* (`kpis`, `name = expression` records) compute the model's own indicators from
+the statistics above — `stat('Paint', 'state:BREAKDOWN')`, `stat('Line', 'output')`, `team('Ops', 'utilization')`,
+`now()` — and the KPIs before them by name. An OEE, for instance:
+`availability = 1 - stat('Line', 'state:BREAKDOWN')`, `performance = stat('Line', 'output') * 1.0 / (now() * availability)`
+(an ideal cycle of 1), `quality = 1 - stat('Repaint', 'input') / max(1, stat('Line', 'output'))`,
+`oee = availability * performance * quality`. `param('Line', 'takt.constantValue')` reads an element's parameter as the run was built (a configuration key, as
+`simulean_params` lists it), so a KPI never hard-codes a value a study may vary: `performance = stat('Line',
+'index_count') * param('Line', 'takt.constantValue') / (now() * availability)` stays right when a study changes the
+takt. They are reported as `model.kpi:name` whenever results are captured — the live dashboard, the end of a run,
+every replication of a study — and read like any statistic.
 
 **Per-item records (tallies).** An element's `tallies` (`name = expression`, evaluated as each item **enters** it —
-e.g. `tis = age` at the sink, `late = age > 48`) give `tally:name:mean|std|min|max|p50|p90|count`; with `tallySplit`
+e.g. `tis = age` at the sink, `late = age > 48`) give `tally:name:mean|std|min|max|p50|p90|p95|count`; with `tallySplit`
 (a label) also per value, `tally:name[value]:…` — in a study, `Exit.tally:tis[*]:mean` gives one metric per value.
 
 **In a study** a metric is a path: `model.makespan`, `Element.statistic`, `team:Team.statistic`, `list:List.statistic`,
-`reaction:Name.statistic`, `Element.tally:name:p90` (see [docs/agents/workflow.md](../agents/workflow.md)); its result
+`reaction:Name.statistic`, `Element.tally:name:p90`, a named port's statistic `Owner.Port.statistic` — `Line.Seats.input`
+(the parts that entered a paced line's *Seats* station), `Line.Seats.callOff.output` (its call-off orders): the port
+as the results name it, the same in a KPI display record and in `stat('Line.Seats', 'input')` (see [docs/agents/workflow.md](../agents/workflow.md)); its result
 is `{mean, halfWidth, n}` over the replications, the half-width of the confidence interval (95 % by default). `derived`
 metrics compute values from them per replication.
 
@@ -63,11 +80,23 @@ metrics compute values from them per replication.
 | The last result set | memory (the Results tab, `simulean_results`) | Every run, study and optimisation publishes its set; it is **not stored** unless you save it |
 | Stored result sets | the project database (`rs_*` tables) | *Save* in the Results tab or `simulean_results action=save`; compare and chart them later |
 | Exported results | the results folder (`SimuLeanResults/`, git-ignored) | Excel (readable sheets), CSV (one file per table), JSON, or SQLite tables, by `simulean_results action=export` or the export formats of the Experimenter / Optimizer |
+| What happened when | the CSV files you name, inside the project (e.g. `Temp/runs/`) | `simulean_run_headless` / `simulean_run_start` / `simulean_optimize_start` (the best candidate's re-run) with `timeline=<csv>` (state intervals: `run, scenario, replication, scope, name, state, start, end`) and `file=<csv>` (item stays: `run, scenario, replication, item, element, start, end`); paths relative to the project; the answer gives the files and their row counts, never the rows |
+| A run against a recorded history | `Temp/simulean_trace/<history>_comparison.csv` (per job) and the answer's `comparison` (per scenario) | `simulean_run_headless` / `simulean_run_start` with `compare=<csv>` (columns `item`, `station`, `start`, `end`, optional `crew`, `weight`): start / end errors, same station, crew overlap, order, progress |
 | Pictures and videos | `Recordings/` (git-ignored) | `simulean_capture` → `Recordings/Captures`, charts → `Recordings/Charts`, recorder takes → MP4 |
 
 A result set holds: the scenarios and their parameter values, every replication (seed, metrics, every element's,
 resource's and list's statistics, optionally time series and the state timeline), the metadata (horizon, warm-up,
 replications, seeds, algorithm…).
+
+A model with traffic control also gets a **`segments`** table (the *Segments* sheet of the Excel export): one row per
+track of the network a vehicle entered or waited for, with its two nodes (`from`, `to`), `capacity`, `traversals`,
+`waits`, `wait_total` and `occupancy_avg` (the time-weighted mean of the vehicles on it) — where the congestion is.
+The model's `traffic` statistics are their sums: `traffic.waits`, `traffic.wait_total`, `traffic.deadlocks_resolved`
+and, when the network reserves its nodes, `traffic.idle_passes` and `traffic.uncertified_entries` (entries a team that
+avoids deadlocks could not certify: while it is 0 no deadlock can form among such teams) and `traffic.wait_max` (the
+longest a vehicle waited for a track or a node, a wait under way included: a floor that has stopped shows here). They are metrics and KPI tiles like any statistic:
+`traffic.deadlocks_resolved` in a study, or a KPI display record
+`traffic.deadlocks_resolved: label="Forced deadlock resolutions" target=0 better=lower`.
 
 ## Reproducing a result
 

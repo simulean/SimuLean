@@ -19,10 +19,10 @@ namespace SimuLean.Serialization
             foreach (var n in config.Nodes)
             {
                 if (n == null || string.IsNullOrEmpty(n.Id)) throw new FormatException("Network: a node without an id.");
-                network.AddNode(n.Id, n.X, n.Y, n.Z);
+                network.AddNode(n.Id, n.X, n.Y, n.Z).Capacity = Math.Max(0, n.Capacity);
             }
             foreach (var t in config.Tracks ?? new List<NetworkTrackConfig>())
-                if (t != null) network.AddTrack(t.From, t.To, t.Length, t.Bidirectional, t.Type);
+                if (t != null) network.AddTrack(t.From, t.To, t.Length, t.Bidirectional, t.Type).Capacity = Math.Max(0, t.Capacity);
             return network;
         }
     }
@@ -57,8 +57,18 @@ namespace SimuLean.Serialization
                 });
             }
 
-            system.SetLocationPolicy(BuildPolicy(s, s.LocationPolicy, "locationPolicy"));
-            system.SetRelocationPolicy(BuildPolicy(s, s.RelocationPolicy, "relocationPolicy"));   // null = same as location
+            system.SetLocationPolicy(BuildPolicy(s, s.LocationPolicy, "locationPolicy", config.Name));
+            system.SetRelocationPolicy(BuildPolicy(s, s.RelocationPolicy, "relocationPolicy", config.Name));   // null = same as location
+            if (!string.IsNullOrWhiteSpace(s.RetrievalScore))
+                system.RetrievalScore = new LaneScore(s.RetrievalScore, config.Name, "retrievalScore");
+            if (s.ScorePulls && system.RetrievalScore == null)
+                throw new FormatException($"Storage '{config.Name}': scorePulls needs a retrievalScore (e.g. -lane.distance: the load nearest the puller).");
+            system.ScorePulls = s.ScorePulls;
+
+            foreach (var io in s.IoNodes ?? new List<StorageIoNodeSettings>())
+                if (io != null && !string.IsNullOrWhiteSpace(io.Node)) system.AddIoNode(io.Node, io.Side);
+            system.IoSideLabel = s.IoSideLabel ?? "";
+            system.DeliverToLane = s.DeliverToLane;
 
             system.SetReferencePoint(s.RefX, s.RefY, s.RefZ);
 
@@ -79,13 +89,18 @@ namespace SimuLean.Serialization
         /// <see cref="StorageSystemSettings.DedicatedSkuMappings"/>). Absent / empty → null
         /// (caller-appropriate default).
         /// </summary>
-        public static LocationPolicyBase BuildPolicy(StorageSystemSettings s, string type, string key)
+        public static LocationPolicyBase BuildPolicy(StorageSystemSettings s, string type, string key, string owner = null)
         {
             if (string.IsNullOrEmpty(type))
                 return null;
 
             switch (type)
             {
+                case "Score":
+                    if (string.IsNullOrWhiteSpace(s.PlacementScore))
+                        throw new FormatException($"Storage '{owner}': {key} = Score needs placementScore (an expression over the load " +
+                                                  "and the lane: e.g. -lane.distance places each load nearest its arrival point).");
+                    return new ScorePolicy(new LaneScore(s.PlacementScore, owner, "placementScore"));
                 case "FirstAvailable":
                     return new FirstAvailablePolicy();
                 case "ClosestSpot":

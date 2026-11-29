@@ -7,11 +7,13 @@ description: Build, check, run, study, optimise and present a discrete-event sim
 
 1. Read [`AGENTS.md`](../../../AGENTS.md) (set-up, rules) and the core [`docs/agents/workflow.md`](../../../docs/agents/workflow.md)
    before the first call, then only the topic modules its index names for the task (`docs/agents/topics/`: resources,
-   warehouse, logic, setup-and-data). Look commands up in [`docs/agents/commands.md`](../../../docs/agents/commands.md)
+   warehouse, logic, setup-and-data, history — when the task replays a recorded history or forecasts from now —, present —
+   only when the brief asks for camera views, a picture or a video). Look commands up in [`docs/agents/commands.md`](../../../docs/agents/commands.md)
    and errors in [`docs/agents/errors.md`](../../../docs/agents/errors.md); do not read them whole.
    If the MCP tools load on demand, load the ones the task needs in one call: `simulean_models`, `simulean_types`,
    `simulean_apply`, `simulean_set`, `simulean_validate`, `simulean_run_headless`, `simulean_diagnose`,
-   `simulean_capture`, `simulean_results` and `eval` (for `OpenNeutral`), plus any the brief names.
+   and `simulean_results`, plus any the brief names (the presentation commands only with the present topic); `simulean_models action=neutral` leaves the
+   editor on the neutral scene when you are done.
 2. Orient with `simulean_model` (an existing scene; `section=logic` for what decides each routing, admission, order, dispatch and reaction) or `simulean_types` (an empty one).
 3. Build with `simulean_apply` (a JSON list of edits) and `simulean_repeat` (repeated cells); one `simulean_set` per
    field only for a few changes. Express each decision at the lowest rung of
@@ -21,7 +23,9 @@ description: Build, check, run, study, optimise and present a discrete-event sim
 5. Long runs and searches: `_start`, then `_status wait=50`. Never sleep in `eval`; never write C# to build, run or
    inspect a model.
 6. A stall or deadlock: `simulean_diagnose`. The names the commands take: `simulean_vocabulary` (an index; `section=` one part). A study: one call with `factors` / `scenarios` / `where` / `derived`.
-   An optimisation: `simulean_optimize_start`. Results: `simulean_results`. A picture: `simulean_capture`.
+   An optimisation: `simulean_optimize_start`. Results: `simulean_results`; what happened when (to compare with real
+   records or draw a Gantt): the run commands' `timeline=` / `file=` (workflow.md, *What happened when*). Views, a picture or a video, when asked:
+   [`docs/agents/topics/present.md`](../../../docs/agents/topics/present.md) — checked as text, never by eval.
 7. Read `errors` and `warnings` in every answer; report the effective `settings` (horizon, warm-up, seeds) with the
    results, as `{mean ± halfWidth, n}`.
 8. Save with `simulean_models action=save` (the open model you created or opened through `simulean_models`); never the

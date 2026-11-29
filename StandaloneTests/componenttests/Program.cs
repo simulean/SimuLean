@@ -30,10 +30,17 @@ static class Program
         Run("LengthLimitedQueue: lanes, oversize items, count limit", TestLanesAndLimits);
         Run("LengthLimitedQueue: pass-through, FIFO exit, Unblock drains, Start resets", TestLaneFlow);
         Run("LengthLimitedQueue: a speed conveys (length ÷ speed to the end), accumulates behind a slow station, stops pause it", TestConveyor);
+        Run("LengthLimitedQueue: a conveyor takes an item only once the last one cleared the entry by its length + gap", TestConveyorEntryWaitsForClearance);
+        Run("LengthLimitedQueue: the entry rule on a moving, an accumulated and a mixed-length lane, zero-length items, no speed", TestConveyorEntryCases);
+        Run("LengthLimitedQueue: accumulated items roll up at the speed when the one ahead leaves (MoveUpAtSpeed)", TestAccumulatedItemsRollUpAtTheSpeed);
+        Run("LengthLimitedQueue: a last item rolling up keeps the entry covered until it is its length + gap past it", TestARollingLastItemKeepsTheEntryCovered);
+        Run("LengthLimitedQueue: an item still travelling that caught up with the one ahead rolls on from there when it leaves", TestACaughtUpTravellingItemRollsOnFromItsPlace);
         Run("Statistics: a compound's sub-items counted on entry (opt-in), so they can leave one by one", TestSubItemsOnEntry);
         Run("Gated queue: holds items until released; spare releases are credits", TestGateQueue);
         Run("WeeklyShiftPattern: parse, working time, next change, merged and overnight windows, holidays", TestShiftPattern);
         Run("WeeklyShiftPattern: malformed text fails", TestShiftPatternErrors);
+        Run("WeeklyShiftPattern: dated extra windows add working time on their dates, also on a holiday", TestShiftExtraWindows);
+        Run("worktime(a, b): an element's working time between two instants, from the shifts running on it", TestWorkTime);
         Run("ShiftDowntime: a server works only in its shifts", TestShiftDowntime);
         Run("PeriodicDowntime: stops at first, first + period, ... before until, each of the duration", TestPeriodicTimes);
         Run("PeriodicDowntime: processing pauses and resumes (Immediate), or finishes first (AfterCurrent)", TestPeriodicPausesWork);
@@ -175,6 +182,109 @@ static class Program
         Near(q2.GetStatsStayTimeMean(), 3, "each stayed 3");
     }
 
+    static void TestAccumulatedItemsRollUpAtTheSpeed()
+    {
+        // a 10 m conveyor at 1 m per time unit, items of 1 m with a gap of 0.2, in at 1, 2.2 and 3.4: all three stand in the
+        // accumulation behind a closed gate (fronts 0, 1.2 and 2.4 from the exit); the gate opens at 20
+        (string exits, double between) Run(bool moveUp)
+        {
+            var clock = new SimClock(1);
+            var src = new ScheduleSource("Src", clock, new Dictionary<string, List<string>>
+            {
+                ["Time"] = new List<string> { "1", "2.2", "3.4" }, ["Name"] = new List<string> { "P", "P", "P" }, ["Q"] = new List<string> { "1", "1", "1" },
+            });
+            var lane = new LengthLimitedQueue("Conveyor", clock, 10.0) { Speed = 1, Gap = 0.2, MoveUpAtSpeed = moveUp };
+            var gate = new ItemsQueue(10, "Gate", clock) { Gated = true };
+            var sink = new Sink("Sink", clock);
+            GeneralLink.CreateLink(src, new List<Element> { lane });
+            GeneralLink.CreateLink(lane, new List<Element> { gate });
+            GeneralLink.CreateLink(gate, new List<Element> { sink });
+            var exits = new List<double>();
+            double between = double.NaN;
+            lane.ItemExited += (e, it) => exits.Add(clock.GetSimulationTime());
+            src.Start(); lane.Start(); gate.Start(); sink.Start();
+            gate.SetCapacity(0);
+            clock.ScheduleEvent(new ActionEvent(() => { gate.SetCapacity(10); gate.ReleaseItems(10); lane.Unblock(); }), 20);
+            // half way through the second item's roll-up: drawn 0.6 from the exit, between where it stood and the end
+            clock.ScheduleEvent(new ActionEvent(() => { if (lane.Items.Count > 0) between = lane.DistanceToExit(lane.Items[0]); }), 20.6);
+            clock.AdvanceClock(40);
+            return (string.Join(",", exits.Select(x => x.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture))), between);
+        }
+        var off = Run(false);
+        Check(off.exits == "20,20,20", "off: the items behind are at the exit at once and leave with the first: " + off.exits);
+        var on = Run(true);
+        Check(on.exits == "20,21.2,22.4", "on: each rolls its 1.2 m up at the speed before it leaves: " + on.exits);
+        Near(on.between, 0.6, "and is drawn on its way, not at its new place at once");
+    }
+
+    static void TestARollingLastItemKeepsTheEntryCovered()
+    {
+        // a 10 m conveyor at 1 m per time unit, items of 4 m with a gap of 1 behind a closed gate: the first stands at the
+        // exit (from 10), the second at 5 from it (from 15), its rear 1 from the entry; the third waits (no room). The gate
+        // opens at 20: the second rolls up from where it stands, so its rear is 4 + 1 past the entry only at 24 — the third
+        // comes in then, not at 20 on top of it
+        string Entries(bool moveUp)
+        {
+            var clock = new SimClock(1);
+            var src = new ScheduleSource("Src", clock, new Dictionary<string, List<string>>
+            {
+                ["Time"] = new List<string> { "0", "0", "0" }, ["Name"] = new List<string> { "P", "P", "P" }, ["Q"] = new List<string> { "1", "1", "1" },
+            });
+            var lane = new LengthLimitedQueue("Conveyor", clock, 10.0) { Speed = 1, Gap = 1, DefaultItemLength = 4, MoveUpAtSpeed = moveUp };
+            var gate = new ItemsQueue(10, "Gate", clock) { Gated = true };
+            var sink = new Sink("Sink", clock);
+            GeneralLink.CreateLink(src, new List<Element> { lane });
+            GeneralLink.CreateLink(lane, new List<Element> { gate });
+            GeneralLink.CreateLink(gate, new List<Element> { sink });
+            var entries = new List<double>();
+            lane.ItemEntered += (e, it) => entries.Add(clock.GetSimulationTime());
+            src.Start(); lane.Start(); gate.Start(); sink.Start();
+            gate.SetCapacity(0);
+            clock.ScheduleEvent(new ActionEvent(() => { gate.SetCapacity(10); gate.ReleaseItems(10); lane.Unblock(); }), 20);
+            clock.AdvanceClock(40);
+            return string.Join(",", entries.Select(x => x.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)));
+        }
+        Check(Entries(false) == "0,5,20", "off: the second is at the exit at once, the third comes in as the first leaves: " + Entries(false));
+        Check(Entries(true) == "0,5,24", "on: the third comes in once the rolling second is 4 + 1 past the entry: " + Entries(true));
+    }
+
+    static void TestACaughtUpTravellingItemRollsOnFromItsPlace()
+    {
+        // A 10 m lane at 1 m per time unit, items 4 m long a gap of 1 apart: the first comes in at 0 and stands at the exit
+        // (the gate closed), the second comes in at 5 and stops 5 m before the exit at 6, its travel due to end at 15. The
+        // gate opens at 12 while the second is still travelling: it must roll on from where it stands, not snap to the
+        // exit (where its travel alone would have taken it) and leave at once when its travel ends.
+        (double drawnAfter, double exit) Run(bool moveUp)
+        {
+            var clock = new SimClock(1);
+            var src = new ScheduleSource("Src", clock, new Dictionary<string, List<string>>
+            {
+                ["Time"] = new List<string> { "0", "0" }, ["Name"] = new List<string> { "P", "P" }, ["Q"] = new List<string> { "1", "1" },
+            });
+            var lane = new LengthLimitedQueue("Conveyor", clock, 10.0) { Speed = 1, Gap = 1, DefaultItemLength = 4, MoveUpAtSpeed = moveUp };
+            var gate = new ItemsQueue(10, "Gate", clock) { Gated = true };
+            var sink = new Sink("Sink", clock);
+            GeneralLink.CreateLink(src, new List<Element> { lane });
+            GeneralLink.CreateLink(lane, new List<Element> { gate });
+            GeneralLink.CreateLink(gate, new List<Element> { sink });
+            Item second = null;
+            int n = 0;
+            lane.ItemEntered += (e, it) => { if (++n == 2) second = it; };
+            double exit = double.NaN;
+            lane.ItemExited += (e, it) => { if (it == second) exit = clock.GetSimulationTime(); };
+            src.Start(); lane.Start(); gate.Start(); sink.Start();
+            gate.SetCapacity(0);
+            double drawn = double.NaN;
+            clock.ScheduleEvent(new ActionEvent(() => { gate.SetCapacity(10); gate.ReleaseItems(10); lane.Unblock(); }), 12);
+            clock.ScheduleEvent(new ActionEvent(() => drawn = lane.DistanceToExit(second)), 12.5);
+            clock.AdvanceClock(40);
+            return (drawn, exit);
+        }
+        var (drawn, exit) = Run(true);
+        Check(Math.Abs(drawn - 4.5) < 1e-6, $"on: half a time unit after the first left, the second is 4.5 m from the exit (rolling from 5): {drawn}");
+        Check(Math.Abs(exit - 17) < 1e-6, $"on: it leaves once it has rolled the 5 m to the exit (17): {exit}");
+    }
+
     static void TestConveyor()
     {
         // A 10 m conveyor at 2 m per time unit: 5 to the end. Items at 0, 1, 2 for a free sink leave at 5, 6, 7.
@@ -217,12 +327,101 @@ static class Program
         var slow = Run(3);
         Check(T(slow.exits) == "6,9,12", "behind a station of 3 they accumulate and leave as it frees: " + T(slow.exits));
         var stopped = Run(0, 2, 4);
-        // the first two (in at 1 and 2) pause 2; the third, refused during the stop, enters at 4 and leaves at 9
-        Check(T(stopped.exits) == "8,9,9", "a stop from 2 to 4 pauses the conveying (+2) and refuses items: " + T(stopped.exits));
+        // the first two (in at 1 and 2) pause 2
+        // the third, refused during the stop, waits for the second (in at 2) to clear the entry: 1.2 m at 2 m/u = 0.6 of
+        // conveying, paused by the stop, so it enters at 4.6 and leaves at 9.6
+        Check(T(stopped.exits) == "8,9,9.6", "a stop from 2 to 4 pauses the conveying (+2), refuses items and holds the entry: " + T(stopped.exits));
         Check(free.lane.GetQueueLength() == 0, "the conveyor empties");
         bool threw = false;
         try { new LengthLimitedQueue("Bad", new SimClock(1), 10.0) { Speed = -1 }; } catch (ArgumentOutOfRangeException) { threw = true; }
         Check(threw, "a negative speed fails");
+
+        // Several lanes: the lane fronts leave in the order they reached the end, and at the same moment the one that
+        // entered first. 3 m items on lanes of 6 and 4 m (one per lane), 2 m per time unit, a station of 1 behind.
+        string Order(double[] lanes)
+        {
+            var clock = new SimClock(1);
+            var conv = new LengthLimitedQueue("Belt", clock, lanes) { Speed = 2, DefaultItemLength = 3 };
+            var m = new MultiServer(new[] { (IRandomSampler)new ConstantRandomProcess(1) }, "M", clock);
+            var sink = new Sink("Sink", clock);
+            GeneralLink.CreateLink(conv, new List<Element> { m });
+            GeneralLink.CreateLink(m, new List<Element> { sink });
+            var order = new List<string>();
+            var a = new Item(0); var b = new Item(0);
+            conv.ItemExited += (e, it) => order.Add((it == a ? "A" : "B") + "@" + clock.GetSimulationTime().ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+            foreach (var e in new Element[] { conv, m, sink }) e.Start();
+            conv.Receive(a); conv.Receive(b);
+            Check(conv.LaneOf(a) == 0 && conv.LaneOf(b) == 1 && conv.ItemsOnLane(1).Count == 1, "one item per lane");
+            clock.AdvanceClock(20);
+            return string.Join(" ", order);
+        }
+        Check(Order(new[] { 6.0, 4.0 }) == "B@2 A@3", "the shorter lane's item reaches the end first and leaves first: " + Order(new[] { 6.0, 4.0 }));
+        Check(Order(new[] { 4.0, 4.0 }) == "A@2 B@3", "at the end together: the one that entered first leaves first: " + Order(new[] { 4.0, 4.0 }));
+    }
+
+    // A source offering items at the given times (optional "length" labels) to a lane; the times each item entered.
+    static (string entries, LengthLimitedQueue lane) FeedLane(double[] times, double[] lengths, double laneLength, double speed,
+                                                              double gap, double defaultLength, bool withSink = true, double until = 100)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var clock = new SimClock(1);
+        var rows = new Dictionary<string, List<string>>
+        {
+            ["Time"] = times.Select(t => t.ToString(inv)).ToList(),
+            ["Name"] = times.Select(_ => "P").ToList(),
+            ["Q"] = times.Select(_ => "1").ToList(),
+        };
+        if (lengths != null) rows["length"] = lengths.Select(l => l.ToString(inv)).ToList();
+        var src = new ScheduleSource("Src", clock, rows);
+        var lane = new LengthLimitedQueue("Lane", clock, laneLength) { Speed = speed, Gap = gap, DefaultItemLength = defaultLength };
+        GeneralLink.CreateLink(src, new List<Element> { lane });
+        var sink = new Sink("Sink", clock);
+        if (withSink) GeneralLink.CreateLink(lane, new List<Element> { sink });
+        var entries = new List<double>();
+        lane.ItemEntered += (e, it) => entries.Add(clock.GetSimulationTime());
+        src.Start(); lane.Start(); sink.Start();
+        clock.AdvanceClock(until);
+        return (string.Join(",", entries.Select(x => Math.Round(x, 6).ToString("0.###", inv))), lane);
+    }
+
+    static void TestConveyorEntryWaitsForClearance()
+    {
+        // Totes of 0.65 m, a gap of 0.2 m, 0.5 m/s: the first tote covers the entry until it has moved 0.85 m (1.7 s).
+        // The second, offered 1 s later, waits upstream and enters at 1 + 1.7 = 2.7, not at 2 (overlapping the first).
+        var run = FeedLane(new[] { 1.0, 2.0 }, null, 10.0, 0.5, 0.2, 0.65);
+        Check(run.entries == "1,2.7", "the second tote waits until the first's tail is 0.2 m past the entry: " + run.entries);
+        Check(run.lane.EntryClear(0), "the entry is clear again once the last tote moved its length + gap");
+        var again = FeedLane(new[] { 1.0, 2.0 }, null, 10.0, 0.5, 0.2, 0.65);
+        Check(again.entries == run.entries, "deterministic: the same entries on a second run");
+    }
+
+    static void TestConveyorEntryCases()
+    {
+        // A moving, non-empty lane: an item offered while the entry is clear enters at once (the lane still holds items).
+        var moving = FeedLane(new[] { 1.0, 1.5, 4.0, 7.0 }, null, 10.0, 0.5, 0.2, 0.65);
+        Check(moving.entries == "1,2.7,4.4,7", "each waits for the one before to clear (1.7 s); at 7 the entry is clear: " + moving.entries);
+
+        // An accumulated lane (no exit): the length rule refuses at the entry even when the last item cleared it.
+        var full = FeedLane(new[] { 0.0, 0.0, 0.0 }, null, 2.0, 1.0, 0.2, 0.65, withSink: false, until: 20);
+        Check(full.entries == "0,0.85" && full.lane.EntryClear(0) && !full.lane.Fits(new Item(0)),
+              "0.65 + 0.2 + 0.65 fits 2 m, a third does not: accumulated back to the entry: " + full.entries);
+
+        // Mixed lengths: each waits for the length + gap of the item before it (2 m → 2.2 s, then 0.5 m → 0.7 s at 1 m/s).
+        var mixed = FeedLane(new[] { 0.0, 0.0, 0.0 }, new[] { 2.0, 0.5, 1.0 }, 20.0, 1.0, 0.2, 1.0);
+        Check(mixed.entries == "0,2.2,2.9", "the clearance is the previous item's own length + gap: " + mixed.entries);
+
+        // Zero-length items: the gap alone (0.2 m at 1 m/s); with no gap either, nothing covers the entry.
+        var thin = FeedLane(new[] { 0.0, 0.0 }, null, 10.0, 1.0, 0.2, 0.0);
+        Check(thin.entries == "0,0.2", "zero-length items keep the gap: " + thin.entries);
+        var none = FeedLane(new[] { 0.0, 0.0 }, null, 10.0, 1.0, 0.0, 0.0);
+        Check(none.entries == "0,0", "zero length and no gap: both enter at once: " + none.entries);
+
+        // No speed (an accumulation lane): items take their place at once, only the length rule applies.
+        var still = FeedLane(new[] { 0.0, 0.0, 0.0 }, null, 2.0, 0.0, 0.2, 0.65, withSink: false);
+        Check(still.entries == "0,0", "no speed: no entry wait, two of 0.65 + gap fit 2 m: " + still.entries);
+        bool threw = false;
+        try { new LengthLimitedQueue("Inf", new SimClock(1), 10.0) { Speed = double.PositiveInfinity }; } catch (ArgumentOutOfRangeException) { threw = true; }
+        Check(threw, "an infinite speed fails (0 is the lane with no transit time)");
     }
 
     // ── GateQueue ────────────────────────────────────────────────────────────
@@ -291,6 +490,88 @@ static class Program
             Check(threw, $"'{bad}' fails with a FormatException");
         }
         Check(WeeklyShiftPattern.Parse("  ").Windows.Count == 0, "blank text: no windows");
+    }
+
+    static void TestShiftExtraWindows()
+    {
+        var p = WeeklyShiftPattern.Parse("Mon-Fri 06:00-22:00");
+        var sat = WeeklyShiftPattern.ParseExtraWindow("2026-10-10 06:00-14:00");            // the Saturday after Monday
+        Check(sat.start == Monday.AddDays(5).AddHours(6) && sat.end == Monday.AddDays(5).AddHours(14), "parse a dated window");
+        p.AddWindow(sat.start, sat.end);
+        var over = WeeklyShiftPattern.ParseExtraWindow("2026-10-06 22:00-24:00");           // Tuesday evening overtime
+        p.AddWindow(over.start, over.end);
+        Check(p.IsWorking(Monday.AddDays(5).AddHours(10)) && !p.IsWorking(Monday.AddDays(5).AddHours(15)), "Saturday 06–14 works, 15:00 not");
+        Check(p.IsWorking(Monday.AddDays(1).AddHours(23)) && !p.IsWorking(Monday.AddHours(23)), "Tuesday 23:00 works (overtime), Monday 23:00 not");
+        Check(p.NextChange(Monday.AddDays(1).AddHours(10)) == Monday.AddDays(2), "the overtime merges with the day: Tuesday's window ends at midnight");
+        Check(p.NextChange(Monday.AddDays(4).AddHours(23)) == Monday.AddDays(5).AddHours(6), "Friday night → the extra Saturday at 06:00");
+        var night = WeeklyShiftPattern.ParseExtraWindow("2026-10-07 22:00-02:00");
+        Check(night.end == Monday.AddDays(3).AddHours(2), "an end before the start is the next day");
+
+        p.AddHoliday(Monday.AddDays(5));
+        Check(p.IsWorking(Monday.AddDays(5).AddHours(10)), "an extra window works also on a holiday");
+
+        var empty = new WeeklyShiftPattern();
+        empty.AddWindow(Monday.AddDays(30), Monday.AddDays(30).AddHours(8));
+        Check(empty.NextChange(Monday) == Monday.AddDays(30), "an extra window a month away still opens the shift again");
+
+        foreach (string bad in new[] { "2026-10-10", "noday 06:00-14:00", "2026-10-10 0600-1400", "2026-10-10 06:00" })
+        {
+            bool threw = false;
+            try { WeeklyShiftPattern.ParseExtraWindow(bad); } catch (FormatException) { threw = true; }
+            Check(threw, $"'{bad}' fails with a FormatException");
+        }
+
+        // in a model: the shift's extraWindows key (a Saturday morning on top of Mon–Fri 06:00–14:00: 8 h more of 168)
+        var cfg = SimuLean.Testing.ReferenceModels.ShiftModel();
+        cfg.Downtimes[0].Set("extraWindows", new List<string> { "2026-10-10 06:00-14:00" });
+        var clock = new SimClock(cfg.Seed);
+        var factory = new SimuLean.Headless.HeadlessModelFactory(clock);
+        var built = factory.BuildModel(cfg);
+        factory.StartModel();
+        clock.AdvanceClock(cfg.MaxSimulationTime);
+        Element srv = built.Values.Single(e => e.Name == "srv");
+        Near(srv.GetStateRatio(ElementState.OFF_SHIFT), 120.0 / 168, "off shift 120 h of 168 with the Saturday", 0.01);
+
+        var badCfg = SimuLean.Testing.ReferenceModels.ShiftModel();
+        badCfg.Downtimes[0].Set("extraWindows", new List<string> { "2026-10-10 6-14" });
+        string error = null;
+        try { new SimuLean.Headless.HeadlessModelFactory(new SimClock(1), enableLogging: false).BuildModel(badCfg); }
+        catch (FormatException e) { error = e.Message; }
+        Check(error != null && error.Contains("shift") && error.Contains("6-14"), "a bad window fails the build, naming the downtime: " + error);
+    }
+
+    static void TestWorkTime()
+    {
+        // minutes from Monday 00:00; srv works Mon–Fri 06:00–14:00, plus a Saturday morning
+        var cfg = SimuLean.Testing.ReferenceModels.ShiftModel();
+        cfg.Downtimes[0].Set("extraWindows", new List<string> { "2026-10-10 06:00-14:00" });
+        var clock = new SimClock(cfg.Seed);
+        var factory = new SimuLean.Headless.HeadlessModelFactory(clock, enableLogging: false);
+        var built = factory.BuildModel(cfg);
+        factory.StartModel();
+        Element srv = built.Values.Single(e => e.Name == "srv"), sink = built.Values.Single(e => e.Name == "sink");
+        var ctx = clock.Context;
+        Near(ctx.WorkTime(srv, 0, 24 * 60), 480, "Monday: 8 h of work");
+        Near(ctx.WorkTime(srv, 13 * 60, 30 * 60), 60, "Monday 13:00 → Tuesday 06:00: the last hour of Monday");
+        Near(ctx.WorkTime(srv, 30 * 60, 13 * 60), -60, "backwards: negative");
+        Near(ctx.WorkTime(srv, 0, 7 * 24 * 60), 48 * 60, "a week: 5 days and the Saturday");
+        Near(ctx.WorkTime(sink, 100, 1000), 900, "an element without a shift: the elapsed time");
+
+        // an anchored end in calendar time: the process time that makes a job started Monday 12:00 end Tuesday 08:00
+        var scope = new SimuLean.Expressions.EntityScope().Set(null, srv);
+        clock.AdvanceClock(12 * 60);
+        double d = SimuLean.Expressions.Expression.Parse("worktime(now(), " + (32 * 60) + ")").Evaluate(scope).Number;
+        Near(d, 240, "Monday 12:00 → Tuesday 08:00: 2 h + 2 h of work");
+        bool threw = false;
+        try { SimuLean.Expressions.Expression.Parse("worktime(0, 10)").Evaluate(new MetriclessScope()); }
+        catch (InvalidOperationException e) { threw = e.Message.Contains("worktime"); }
+        Check(threw, "without an element it says why");
+    }
+
+    private sealed class MetriclessScope : SimuLean.Expressions.IExpressionScope
+    {
+        public SimuLean.Expressions.ExprValue Get(string root, string name) => SimuLean.Expressions.ExprValue.None;
+        public double Now => 0;
     }
 
     static void TestShiftDowntime()

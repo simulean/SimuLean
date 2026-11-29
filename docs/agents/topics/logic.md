@@ -9,7 +9,7 @@ its `live` counters) before changing them.
 
 `outputStrategy.strategyType` = `FirstAvailable` (default), `ShortestQueue`, `RoundRobin`, `MostAvailableCapacity`,
 `PriorityBased`, `Parameterized` (`outputStrategy.parameterKey`: the label naming the output index), `Expression`
-(`outputStrategy.routingExpression`: the output number), `Probability` (`outputStrategy.weights`), `BestScore`, `Rule`.
+(`outputStrategy.routingExpression`: the output number), `Probability` (`outputStrategy.weights`: one weight per output in connection order, comma-separated, normalised — `0.9,0.1`), `BestScore`, `Rule`.
 
 - **The best destination by a rule:** `BestScore` with `outputStrategy.scoreExpression` over `out.x` (the candidate:
   `out.content`, `out.name`, `get(out.name, 'orders')`) and `item.x`; highest wins, ties to the first;
@@ -63,6 +63,33 @@ oldest / best first, bounded by `offerScan`).
 List pulls take expressions in their query and order (`prio * 2 > 3 | max(prio, 1) desc`); a list's own order is
 `defaultOrderBy`. A team's request order: [resources.md](resources.md).
 
+## Restoring a planned sequence (resequencing bank)
+
+A **Resequencing Bank** (`UnityResequencingBuffer`) holds items in parallel lanes and releases them in the planned
+order: `lanes`, `laneCapacity`, `sequenceLabel` (the numeric item label of the plan: 1, 2, 3…), `firstSequence`,
+`laneRule` — `SequenceFit` (keeps the order per lane), `SameGroupTail` (joins the lane ending in its group, with
+`groupLabel`, e.g. a colour: keeps colour blocks together) or `Shortest` (a plain bank) — and `maxWait` (how long the
+oldest lane front waits for the expected number before giving up on it; 0 = until the bank is full). For **colour
+sorting** before a paint booth set `releaseRule = GroupRuns` (default `Sequence`) with `laneRule = SameGroupTail` and
+`groupLabel`: the bank releases whenever the output takes an item — the last colour again while its block is shorter
+than `maxRun` (0 = no limit), else the colour with the longest run at the lane fronts; a front past `maxWait` leaves
+first. When the booth is faster than the arrivals the bank stays nearly empty and colours barely group: set `minStock`
+(a new run starts only once the bank holds that many items; the run of the last colour goes on below it; keep a
+`maxWait`) and `spreadEmptyLanes` (an item needing an empty lane takes the one empty the longest, not the first). Pick
+`minStock` with a small study: fewer colour changes against WIP and lead time. `group_run_avg` measures the blocks. Its
+results: `released_in_sequence`, `out_of_sequence`, `sequence_adherence`, `group_runs`, `group_run_avg` and per lane
+`lane_entries:0`, `lane_entries:1`… Its view can stand on a
+store's compartments (`slotsRoot`, [present.md](present.md)).
+
+## Conveyors and length-limited lanes (entry spacing)
+
+A **Length-Limited Lane** (`UnityLengthLimitedQueue`: a roller conveyor, an accumulation lane) holds items by length:
+`laneLengths`, `gap`, `defaultItemLength` / `lengthLabel`, `speed` (0 = no transit time). With a `speed` a lane takes
+the next item only once the last one has moved its own length + `gap` away from the entry (`(length + gap) ÷ speed`;
+a stop of the lane pauses it): an item offered sooner waits upstream, and its sender is blocked meanwhile. So a lane
+accepts at most one item every `(length + gap) ÷ speed` — 0.65 m totes, 0.2 m gap at 0.5 m/s: one every 1.7 s; when
+the sender's `BLOCKED` share grows, the conveyor is the bottleneck (raise `speed` or split the flow).
+
 ## Reactions (something changes when a signal comes)
 
 `simulean_add_element type=Reaction name=Open`, then:
@@ -70,19 +97,20 @@ List pulls take expressions in their query and order (`prio * 2 > 3 | max(prio, 
 | Key | Values |
 |---|---|
 | `sources` | the elements it listens to (names) |
-| `signal` | `ItemEntered`, `ItemExited`, `StateChanged` (`state` filter), `Stopped`, `Resumed`, `ProcessEnded`, `RunStarted`, `Every` (`period`, `firstTime`: -1, the default, = one period after the start; 0 = at the start too), `AtTime` (`atTime`), `WaitTimedOut` |
+| `signal` | `ItemEntered`, `ItemExited`, `StateChanged` (`state` filter), `Stopped`, `Resumed`, `ProcessEnded`, `RunStarted`, `Every` (`period`, `firstTime`: -1, the default, = one period after the start; 0 = at the start too), `AtTime` (`atTime`), `WaitTimedOut`; for visual actions above all: `ProcessStarted` (`signal.stay` = the work's duration), `ItemReady` (a Delay's item reached its time), `ItemBlocked` (an item ready but refused, once per item), `Indexed` (a Paced Line, once per vehicle: `signal.pitch`, `signal.stay` = the takt). An entry into a Delay, a Multi-Server, a single-job station or a Paced Line carries `signal.stay` too |
 | `condition` | an expression; the actions run only when it holds |
 | `timing` | `NextEvent` (default) or `Immediate` |
 | `reactionEnabled` | on / off (a study factor: `reaction:Open.reactionEnabled=true\|false`) |
-| `actions[i].kind` | `SetItemLabel`, `SetElementProperty`, `Stop`, `Resume`, `PushToList`, `Release`, `Retry`, `SetItemLook` |
-| `actions[i].…` | `target` (an element; `onTeam` + `team` + `count` for members), `name` (the label or property written — the inspector's *Property*), `value` (an expression), `list`, `state`, `mode`, `duration`, `group`, `onlyIf` (a condition per action), `color` (`#RRGGBB`, `#RRGGBBAA` or a name: `red`) / `scale` (a factor; `SetItemLook`); `SetItemLabel` writes on the signal's item (the one that entered, left, ended its process or timed out) |
+| `actions[i].kind` | `SetItemLabel`, `SetElementProperty`, `Stop`, `Resume`, `PushToList`, `Release`, `Retry`, `SetItemLook`, `SetItemModel`; visual (view only): `MoveItem`, `TurnItem`, `AnimatePart`, `AttachItem`, `DetachItem`, `ShowPart`, `HidePart`, `Effect` |
+| `actions[i].…` | `target` (an element; `onTeam` + `team` + `count` for members), `name` (the label or property written — the inspector's *Property*), `value` (an expression), `list`, `state`, `mode`, `duration`, `group`, `onlyIf` (a condition per action), `color` (`#RRGGBB`, `#RRGGBBAA` or a name: `red`) / `scale` (a factor; `SetItemLook`); `model` (a library model, as `simulean_place_model` names it) / `modelMode` (`Replace`, `AddInside`) / `keepScale` (Replace) / `scale` (AddInside; 0 = fitted) (`SetItemModel`); `SetItemLabel` writes on the signal's item (the one that entered, left, ended its process or timed out) |
 
 - **A reaction opens a gate:** an admission `Condition` over a property, and *SetElementProperty* of that property — the
-  write offers the refused items again at once (`wakeUps` in the logic report). Any other condition is checked again
-  only when the receiver frees a place (an item leaves it) or ends a stop: enough when what it reads changes with the
-  receiver's own flow (its content, its downstream's content in a loop). When it changes elsewhere — `now()`, a table,
-  another branch's `content(…)` — add a `Retry` action of the receiver on the signal that changes it (`ItemExited` of
-  that element: `actions[0].kind = Retry`, `actions[0].target = <receiver>`). Never Stop + Resume pokes, never `maxWait`
+  write offers the refused items again at once (`wakeUps` in the logic report). A condition reading what an element or
+  a list holds (`element.content`, `content('X')`, `origin.content`, `stat('X', 'output')`, `count('L', …)`,
+  `list('L', 'content')`) is checked again whenever an item enters or leaves that element or the list is pushed or
+  pulled (the logic report's *woken by*). Anything else is checked again only when the receiver frees a place or ends a
+  stop; when it changes with no event — `now()`, a table, a team's state, a time-weighted statistic — add a `Retry`
+  action of the receiver on a signal (`actions[0].kind = Retry`, `actions[0].target = <receiver>`). Never Stop + Resume pokes, never `maxWait`
   as a gate.
 - **The gate's start state is the property's initial value:** set it explicitly (`simulean_set object=Pack
   key=properties.open value=1` for a gate open at the start; 0 for closed). A toggle every period: a reaction with
@@ -95,15 +123,46 @@ List pulls take expressions in their query and order (`prio * 2 > 3 | max(prio, 
 - **Repeat a test:** a counter label and routing back to the input Queue with room for every return, or a zero-time
   Delay that sends it back. Never connect a full station to itself (a deadlock).
 - **`SetItemLook` changes only what it sets:** `scale` alone keeps the item's colour, `color` alone keeps its scale.
-- **Looks only** (`SetItemLook` with `onlyIf`): a reaction whose every action is `SetItemLook` is **view only** —
-  inferred, there is no field to set; `simulean_model section=logic` marks it `viewOnly` and results are unchanged.
+- **A look variant** (`SetItemLook` with `value`): a text expression naming a material of the item's model — `'Primer'`,
+  or `item.colour` to pick it by a label. List the materials in the scene's **Item Materials** tool
+  (`simulean_set object="Item Materials" key=materials value=Assets/…/CarBody_Primer.mat,…`): for a model whose material
+  is `CarBody`, the variant `Primer` shows `CarBody_Primer`; an unknown name shows the model's own.
+- **A model inside an item, or another model** (`SetItemModel`): on `ItemEntered` at the take-away conveyor, add a
+  carton inside the order tote — a reaction with `sources = TakeAway`, `signal = ItemEntered`,
+  `actions[0].kind = SetItemModel`, `actions[0].model = WarehouseLoadUnits/CardboardCarton_400x300x250`,
+  `actions[0].modelMode = AddInside` (the tote is the signal's item). AddInside centres the model on the item, rests it
+  on its inner floor (or on the pieces already inside) and fits it inside with a margin — `scale` sets a factor instead;
+  each firing adds one more piece. `modelMode = Replace` swaps the item's model (`keepScale = true` keeps its size). The
+  model stays with the item: a visual it gets later (a station's output look) shows it too.
+- **A look chosen by a label follows the label:** a reaction's `SetItemLabel` of the label a *Look By Label* reads
+  changes the look at once.
+- **Looks only** (`SetItemLook` / `SetItemModel` with `onlyIf`): a reaction whose every action is one of them is **view
+  only** — inferred, there is no field to set; `simulean_model section=logic` marks it `viewOnly` and results are unchanged.
+- **Visual actions** (view only: the picture, never the logic): `MoveItem` (`place`: a node of the element's model, `Exit`,
+  `MySlot`, `Next.Take`, or an expression — `item.bay`, `item.lane == 1 ? 'Slot_1' : 'Slot_2'`; `via`: `Path_*` or
+  `A|B`, empty = straight; `motion` `Square`: across the element's flow onto the place's line, then along it — a ride-in
+  from a bank lane beside the booth's axis — no via), `TurnItem` (`motion` `Flow`, `ToPlace` + `place`, or `Rotate` + `amount` degrees),
+  `AnimatePart` (`part`, `motion` `Rotate` / `Translate` + `amount` + `axis`, or `ToPlace` + `place`, or `Translate` +
+  `place` + `axis` and no `amount` — along its axis only until the item it carries, else its pivot, is level with the
+  place: a crane's travel / lift / forks to `MySlot`, the item's slot —; `place=Rest` = its rest pose; `returnAfter`),
+  `AttachItem` / `DetachItem` / `ShowPart` / `HidePart` (`part`; instant), `Effect` (`effect`, `part`). Each timed one has
+  `durationMode` — `Seconds` (`duration` in model time), `Fraction` (of `signal.stay`, (0, 1]; only on `ItemEntered` of an
+  element that knows the stay, `ProcessStarted`, `Indexed`), `Speed` (m/s, deg/s), `Rest` — plus `ease` and
+  `withPrevious` (alongside the action before). Change one with `simulean_set object=<reaction>
+  key=actions[2].duration value=0.25`. **A reaction is either view only or a model reaction** — the build refuses a mix
+  (split it in two on the same signal); a view-only reaction schedules no event of its own (it runs after a model
+  reaction built before it on the same signal, so it reads that one's labels), and its visual actions are absent
+  headless (`fired` 0), so the model's results and event counts are identical. Their fields are never study factors. A part or
+  place the element's model lacks is warned when the run starts, listing the model's node names. How a look is built from
+  them, and checked: `topics/present.md`, *A look from visual reactions*.
 - Statistics `reaction:Open.fired`.
 
 ## C# choice rules
 
 A rule (C# in `Assets/SimuLean.UserLogic`) scores the candidates of one site: routing (`IRoutingRule`;
 `outputStrategy.strategyType = Rule`, `outputStrategy.rule`), release (`IReleaseRule`; a Queue's `offerRule`), dispatch
-(`IDispatchRule`; a team's `requestOrderName = rule:X`). `simulean_rule_new kind=routing name=… why=…` writes it from a
+(`IDispatchRule`; a team's `requestOrderName = rule:X`), assignment (`IAssignmentRule`, each request × free member pair of
+a team's batch; `assignment = Batch`, `assignmentRule = X`). `simulean_rule_new kind=routing name=… why=…` writes it from a
 template (refused without a `why` naming the declarative form tried), then `simulean_rule_check name=… object=…` after
 Unity recompiles; `simulean_rule_show` lists who uses it, and with no name the project's rules. Shipped examples:
 `ShortestQueueRule` (routing, `FreeWeight`), `EarliestDueDateRule` (release, `DueLabel`), `HighestPriorityRule`
@@ -133,7 +192,7 @@ The card's `scripts` (`simulean_card`) counts the model's decisions by rung.
 |---|---|---|---|
 | 1. **Field / option** | the element has an option for the rule | no option says it | `outputStrategy.strategyType = ShortestQueue`, `offerOrder = AnyAccepted` |
 | 2. **Expression** | a formula over the item, the element, the candidate or the model | the choice is among list entries or a team's requests, or a study compares named orders | `outputStrategy.scoreExpression = -out.content`; `offerSort = item.prio * 10 + age desc`; `inputStrategy.condition = element.open == 1` |
-| 3. **Query / order** | what a puller takes, a list's order, a team's request order | something must change when an event happens | pull query `family == 'A' \| due`; team `namedOrders` + `requestOrderName` |
+| 3. **Query / order** | what a puller takes, a list's order, a team's request order | something must change when an event happens | pull query `family == 'A' \| due`; team `namedOrders` + `requestOrderName` / `resourceOrderName` |
 | 4. **Reaction** | a write on a signal: a property, a label, a stop, a release, a retry, a look | a choice needs memory across decisions or a look-ahead | on `ItemExited` of `Buffer`: `SetElementProperty open = 1` on `M2` |
 | 5. **Choice rule** (C#) | the last rung: a class scoring each candidate of one site, read-only | — | `simulean_rule_new kind=routing name=NearestFreeCell why="BestScore cannot … because …"` |
 

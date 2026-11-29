@@ -9,9 +9,11 @@ Arguments in full: [commands.md](commands.md); errors: [errors.md](errors.md). C
 | Modelling … | Read |
 |---|---|
 | teams (operators, vehicles, cranes), travel and home nodes, request order and priority, preemption, two-team jobs, wait limits, token pools, downtimes, shifts, repair crews, member breakdowns | [topics/resources.md](topics/resources.md) |
-| a warehouse or line supply: storage racks and lanes, stock lists and pulls, pick faces, replenishment, packing, milk runs and empties, line-side unpacking | [topics/warehouse.md](topics/warehouse.md) |
+| a warehouse or line supply: storage racks and lanes, stock lists and pulls, pick faces, replenishment, packing, goods-to-person picking with shelf-lifting robots, milk runs and empties, line-side unpacking | [topics/warehouse.md](topics/warehouse.md) |
 | decisions: routing by a rule, admission, release order, gates, reactions, item looks, C# choice rules (the escalation ladder) | [topics/logic.md](topics/logic.md) |
 | sequence-dependent setups, data tables, arrivals from a schedule, a database, distributions fitted to data | [topics/setup-and-data.md](topics/setup-and-data.md) |
+| replaying a recorded history through the model (each job's real start, station and crew) and forecasting from now: the backward / forward mode | [topics/history.md](topics/history.md) |
+| presenting the model — only when the brief asks for it: camera views, a picture, a demo video, all checked as text | [topics/present.md](topics/present.md) |
 
 ## The loop
 
@@ -19,6 +21,8 @@ Arguments in full: [commands.md](commands.md); errors: [errors.md](errors.md). C
    `simulean_model section=logic`. An empty project: `simulean_types` (the Core entries, one line per other pack;
    `pack=Warehousing`, `pack=all`). Never edit an example scene: copy it
    (`simulean_models action=copy_example example=…`) or start one (`simulean_models action=new model=… timeUnit=min`).
+   A copy has its own copies of the example's assets: never write it back over the example — the example's maintainer
+   edits it in place (`simulean_models action=open example=… maintain=true`, then `action=save`).
 2. **Build** — `simulean_apply` with the whole list of edits (below), `simulean_repeat` for repeated cells.
 3. **Check** — `simulean_validate factors=… metrics=…`: builds without running, echoes the run `settings`, lists every
    error and warning with "did you mean". Fix them all before the first run.
@@ -26,18 +30,20 @@ Arguments in full: [commands.md](commands.md); errors: [errors.md](errors.md). C
    many runs ended for each reason; `deadlocked` / `stalled` count the runs that did) first.
 5. **Diagnose** — a stall or deadlock: `simulean_diagnose`.
 6. **Study / optimise** — one call per study (`factors`, `scenarios`, `where`, `derived`, `replications`).
-7. **Results / present** — `simulean_results`, `simulean_capture`, `simulean_record_shot`.
+7. **Results / present** — `simulean_results`; views, pictures and videos only when asked: [topics/present.md](topics/present.md).
 8. **Save** — `simulean_models action=save` (the open model; only one these commands created or opened in this editor
    session — never the editor's generic scene save or `eval`, which would also save a user's or an example scene).
 
 | Need | Call |
 |---|---|
-| A type's fields, list-item fields, notes (`help`), catalog keys | `simulean_types type=Queue,MultiServer` (any spelling: `multi server`; `fields=processBy` one group; `detail=full` one type per call; both add the inspector's tooltips under `tips`) |
-| An object's current values | `simulean_params object=Buffer` |
+| A type's fields, list-item fields, notes (`help`), catalog keys | `simulean_types type=Queue,MultiServer` (any spelling: `multi server`; `fields=processBy` one group; `detail=full` one type per call; both add the inspector's tooltips under `tips`; one type's answer over ~40 KB comes a page at a time — follow `page.next`) |
+| An object's current values | `simulean_params object=Buffer` (a list's items are cut short in its one line: `fields=stations[3]` one item whole, `fields=stations[3].vehicleSocket` one field) |
 | The names the commands use; the model card | `simulean_vocabulary` (an index of its sections; `section=paths,statistics`, `section=arguments.study`); `simulean_card` (`field=kpis value=…` writes) |
 
 `simulean_model` is compact: empty texts and the scene's automatic points are left out, a long or generated list (a
-rack's lanes) is one line per field (`lanes[*].capacity`); `detail=full` lists every value.
+rack's lanes) is one line per field (`lanes[*].capacity`); `detail=full` lists every value. A large model's answer (over ~40 KB) comes a
+page at a time: `page.holds` says what this page has, `page.contents` every section's parts, `page.next` the call
+for the rest (`offset=`) — read until a page has no `next`, or ask one object (`object=`).
 
 ## Build
 
@@ -54,7 +60,7 @@ whole list stands, in front of the model (−Z, `teamsPlaced`).
 
 **Moving** — `simulean_move object=… x=… z=…` (or the `move` operation) moves an element, a team or a tool with what it
 holds; the answer gives `from`, `at`, the footprints it now `overlaps` and, when the place enters a run, the warning
-`travel distances changed`: an element a Straight team walks to (no location node), a Straight team without a home node,
+`travel distances changed`: an element a Straight or Grid team walks to (no location node), such a team without a home node,
 a transport node (its tracks' lengths). Undoable.
 
 ```json
@@ -87,7 +93,7 @@ a transport node (its tracks' lengths). Undoable.
   `exitLabels = mix = pick(0.7, 'std', 0.3, 'rush'), due = now() + 480`.
 - **A new Source sets `prio = 0`** (`createLabels`); replace or clear it as needed.
 - **Source arrivals (`mode`):** `InterArrival` — the first item at t = the first draw (not at 0), then one per drawn
-  interval; `Schedule` — a table's rows at their `Time`, `Q` items each (`simulean_load_table`, columns `Time`, `Name`,
+  interval (`itemsPerArrival` = a batch per arrival); `Schedule` — a table's rows at their `Time`, `Q` items each (`simulean_load_table`, columns `Time`, `Name`,
   `Q`, labels); `RateTable` — random arrivals (Poisson) whose rate changes by period: `ratePeriods[i].start` /
   `ratePeriods[i].rate` (per model time unit) / `ratePeriods[i].labels`, or a table with the columns `Start`, `Rate`
   (`Name`, labels) loaded by `simulean_load_table` (a table with `Start` and `Rate` and no `Time` sets the mode). Before
@@ -99,14 +105,20 @@ a transport node (its tracks' lengths). Undoable.
   the Source and the limited one: its stay is that wait); a Schedule source keeps its timetable and its items wait in
   order (`arrivalsOnStop` is for downtimes).
 - **A statistic per item:** `tallies = time_in_system = age` (each item `name = expression`, recorded as each item
-  **enters**; several comma-separated); read as `Exit.tally:time_in_system:mean` (`std`, `min`, `max`, `p50`, `p90`,
+  **enters**; several comma-separated); read as `Exit.tally:time_in_system:mean` (`std`, `min`, `max`, `p50`, `p90`, `p95`,
   `count`); `tallySplit = prio` splits it by a label. `age` = now − `created` (the time since the item was created, not
   since it entered this element): at a Queue's entry it is the time spent before the Queue. **Built in, no tally
-  needed:** a Sink's time in system `Exit.tis_avg` (`tis_std`, `tis_min`, `tis_max`, `tis_p90`: each item's age as it
+  needed:** a Sink's time in system `Exit.tis_avg` (`tis_std`, `tis_min`, `tis_max`, `tis_p90`, `tis_p95`: each item's age as it
   enters the Sink, after the warm-up — a Sink's `stay_avg` is 0) and a Queue's wait percentile `Buf.stay_p90` (zero
   waits included, as its `stay_avg`). Elsewhere the stay per item: the element's `entryLabels = tin = now()` and the
   next element's `tallies = stay = now() - item.tin`; per product: `tallySplit`.
 - **A user property:** `simulean_set object=Beds key=properties.beds value=3` (read as `get('Beds','beds')`).
+- **Kitting / assembly (one main item + parts):** a Combiner, `inputOrder = Totes,Cartons,Bins` (the main input
+  first), `requirements = 2,2` (parts per other input, in that order), `delayStrategy` the packing time; the parts
+  travel inside the main item (`topics/warehouse.md` for line-side and packing variants).
+- **A preset** (`simulean_types pack=Healthcare`, `pack=Manufacturing`…) is its element type with a look and
+  demonstration values: set the times and capacities of your model on it (`delayStrategy`, `capacity`, a source's
+  `interArrivalDistribution`); `simulean_types type=<preset>` lists its fields.
 - **A list item's field:** `actions[0].kind`, `stops[0].emptiesOrigins` (an index past the end adds an item). **Items by
   id:** in place of the index, an item's id (`laneId`, `id`, `name` or `sku`) or a pattern — `lanes[B0_S0_L0].node` one
   lane, `lanes[B0_*].node` every lane of bay 0, `lanes[B0_*|B1_*]`, `lanes[*]` every item (`*` any text, `?` one
@@ -114,7 +126,7 @@ a transport node (its tracks' lengths). Undoable.
 - **A pull query is one text:** `pullQuery = sku == 'A'; qty > 0 | due desc` (conditions `;`, then `|` and the order).
 - **An unlimited Queue:** there is no unlimited value (default 100, minimum 1): give a capacity no run reaches,
   `capacity = 1000000`. A run that fills a Queue left at 100 says so in `warnings` ("Queue 'Depot' reached its capacity
-  100, the default …"). The model's own run-time warnings (a label read that nothing set, an unpacker given an empty
+  100, the default value …"; a capacity of 100 set on purpose needs nothing). The model's own run-time warnings (a label read that nothing set, an unpacker given an empty
   carrier…) are in a run's `warnings` too, each cause once (`simulean_diagnose` lists one run's). A Queue's `stay_avg` counts every item that left, those that passed straight through with a stay
   of 0 included (`stay_min` 0). Stays count only the items that left: under overload read them with `content` at the
   end and `Src.state:BLOCKED` (items still inside are not in `stay_avg`).
@@ -152,6 +164,13 @@ keeps it running (close a rate table with rate 0, or use `stopAt`); a momentaril
   page has none); `detail=full` for every digit and every run; `simulean_results action=export formats=csv` for files.
   `simulean_run_status` takes the same `top` / `offset` / `sort`.
 - Longer than ~1 minute: `simulean_run_start` (same arguments), then `simulean_run_status wait=50`. Never sleep.
+- **What happened when** (to compare a run with a record of the real system, or to draw a Gantt outside SimuLean):
+  `timeline=Temp/runs/timeline.csv` writes every element's and resource's state intervals (`run, scenario,
+  replication, scope, name, state, start, end`), `file=Temp/runs/jobs.csv` every item's stay in each element (`run,
+  scenario, replication, item, element, start, end`). The answer gives the files and their rows per scenario, never the
+  rows; the paths are inside the project. `simulean_optimize_start` takes both for the best candidate's re-run.
+  `compare=Data/history.csv` compares each scenario's run with a recorded history (errors of start and end, station,
+  crew, order, progress) in the answer's `comparison` ([topics/history.md](topics/history.md)).
 - Stall / deadlock (`endReasons`, `waiting`, `model.deadlocked`): `simulean_diagnose` — every element holding items
   (state, items, what it really waits for: a team, room downstream), each team's pending requests and members, the
   lists, the decisions involved; a loop of full elements waiting for each other is named in `notes` ("Circular wait:
@@ -170,6 +189,15 @@ keeps it running (close a rate table with rate 0, or use `stopAt`); a momentaril
 | Compare scenarios on common seeds | `compareTo=base` (a scenario's name, or its position `1`): every other scenario gets `paired`, per metric `{diff, halfWidth, n}` = its runs minus the reference's runs of the same seed — far tighter than two means' half-widths |
 | Spread over the replications | `detail=full`: each metric also `min` / `max` (two runs or more) |
 
+**Size first.** A study runs every combination of its factors' levels: 10 two-level factors are 1,024 scenarios, 32
+are 4,294,967,296. Before you run, multiply the level counts (× replications for the runs) and say the count;
+`simulean_validate` answers `scenarios` and `runs`, counted without enumerating them. A study over 10,000 scenarios or
+100,000 runs is refused with its count, the factors that multiply it most and how to reduce it; raise
+`maxScenarios=` / `maxRuns=` only on purpose. To screen many factors, vary one at a time (explicit `scenarios`
+from a base case) or sample them (`simulean_optimize_start algorithm=random` over ranges). **A new key in a study:**
+check it alone first, one key per `simulean_validate` call (`factors=Owner.key=<its current value>`): a structural key
+(a name, a reference) is refused saying so; `simulean_params` lists those under `structural`.
+
 The answer's `settings` echo what ran (horizon, warm-up, replications and seeds, `replicationsPerScenario` when the
 scenarios' own counts differ); `simulean_validate` takes the same `horizon` / `replications` / `seed` to echo them before
 the run. A study lists each factor's levels (`1|2|3`); a range `lo..hi` is for `simulean_optimize_start` only. The
@@ -179,15 +207,18 @@ shorthand `path=levels` splits at the first `=` outside `[…]`, so a level may 
 half-widths — or, better, compare with `compareTo`: the replications of one seed share their random numbers, so a
 `paired` difference whose `diff ± halfWidth` excludes 0 is real even when the two means' intervals overlap.
 
-**Factor paths:** `Owner.key` (an element's catalog key), `team:T.members`, `team:T.members[skill=weld]`,
+**Factor paths:** `Owner.key` (an element's catalog key), `network:network.nodeCapacity` / `segmentCapacity`, a
+node's `network:<node>.capacity`, a track's `network:<From>-<To>.capacity` (`length`, `bidirectional`, `type`), `team:T.members`, `team:T.members[skill=weld]`,
 `team:T.requestOrder=Urgent|Oldest`, `downtime:Id.key`, `downtime:Id.enabled=true|false` (a downtime on / off), `reaction:Name.reactionEnabled=true|false`,
 `Name.properties.key`, `Src.table`, and a text setting by its texts — a priority expression or a request order written in
 place, in JSON when a text holds `|` or `;`: `{"Station.processBy.priority": ["prio", "table('ODF', item.odf, 'prio')"],
-"team:T.requestOrder": ["", "|priority desc"]}` (each text one level, checked when the run is built; a request order written in place is `condition|order`, so sorting alone starts with `|`). `simulean_params` lists them under `textFactors` with their current text; names and references (`processBy.team`) are never factors. **Metric paths:** `model.makespan` (the last entry into an element without outputs —
+"team:T.requestOrder": ["", "|priority desc"]}` (each text one level, checked when the run is built; a request order written in place is `condition|order`, so sorting alone starts with `|`). `simulean_params` lists them under `textFactors` with their current text; names and references (`processBy.team`) are never factors.
+A distribution becomes a formula with two factors, its type and the formula: `{"Station.setup.time.strategyType": "Expression",
+"Station.setup.time.expression": "max(0, table('T', item.k, 'start') - now())"}` (the type alone is a choice of the numeric distributions). **Metric paths:** `model.kpi:name` (a model KPI: the clock's *Model KPIs* records, `name = expression` over `stat()`, `team()`, `param()` — an element's parameter as the run was built, `param('Line', 'takt.constantValue')`, so a KPI never hard-codes a value a study may vary —, `now()` and the KPIs before it — an OEE is built this way, not by a feature), `model.makespan` (the last entry into any element without outputs, a sink of no-shows or scrap too: for the last patient out, a tally `outAt = now()` on that exit read as `Exit.tally:outAt:max` —
 not a stall test), `model.deadlocked` / `model.stalled` (0/1 per run: the mean is the share of runs); per element
 `input`, `output`, `content`, `content_avg`, `content_max`, `stay_avg`, `stay_max`, `utilization`, `state:PROCESSING`
 (`Exit.input`, `Srv.stay_avg`), a Queue's `stay_p90`, a Sink's time in system `tis_avg` / `tis_p90` (`Exit.tis_avg`); `team:T.utilization`, `team:T.state:HELD`; `list:L.wait_avg`; `reaction:Name.fired`;
-`downtime:Id.stops`; `Element.tally:name:p90`; an element's user property at the end of the run, `Element.property:NAME`
+`downtime:Id.stops`; a named port's statistic `Owner.Port.statistic` (`Line.Seats.input`: a paced line's station input, `Line.Seats.callOff.output` its call-off orders — the port as the results name it, the same in KPI displays and `stat('Line.Seats', 'input')`); `Element.tally:name:p90`; an element's user property at the end of the run, `Element.property:NAME`
 (`Rush Queue.property:late`: a number the build gives it or a reaction sets; validate refuses an unknown one with a
 did-you-mean). The topic modules list their own statistics. **`utilization`** of a station is its `PROCESSING` share
 only (not `SETUP`, `BLOCKED`, `WAITING_FOR_RESOURCE` or stops; several slots: their mean, while the element's `state:X`
@@ -211,19 +242,20 @@ states.
 
 - `simulean_optimize_start factors=Buf.capacity=1..10 metrics=out=Exit.input fitness=out algorithm=genetic replications=3
   horizon=480`, then `simulean_optimize_status wait=50`. The fitness is maximised; `lo..hi` a range, `a|b|c` values.
+  The status gives the best candidate; its `page.next` reads the rest (the best's KPIs, the best `candidates`, the
+  convergence `history`) with `simulean_results action=read`.
 - `simulean_results` lists result sets; `action=read` (the last study as its command answered it, a page at a time:
   `top` / `offset` / `sort`, `detail=full`), `action=export`, `action=chart kind=bar yAxis=out`.
 - **What is written to disk:** the `last` set of a run, study or optimisation through these commands lives only in the
   editor's memory (never stored, gone at the next run or domain reload). Only `action=save` (the project's results
   store), `action=export` (files in the results folder), `action=chart` (an image), `simulean_capture` (a PNG) and
-  `simulean_record_start` (a take's folder) write. `simulean_results action=delete path=<what one of them answered>`
+  `simulean_record_start` (a take's folder) write, and a run's `file=` / `timeline=` / `compareTo=` CSVs (under
+  `Temp/`). `simulean_results action=delete path=<what one of them answered>`
   moves such a file or folder to the OS trash, and `action=delete resultSet=<id>` removes a set that `action=save`
   stored — only what these commands wrote in this editor session (the user's files are refused). Delete what you do not
   need kept; name in your report what you leave.
-- `simulean_capture` (a framed PNG: the model with its nodes and team members, the flow, lists and tracks drawn —
-  `connections=all` adds resources (every use of a team: process, setup, transport, repair crews), locations, downtimes
-  and logic; then Read the file); a video: `simulean_record_shot`,
-  then `simulean_record_start`.
+- Camera views, a picture (`simulean_capture`) or a video (`simulean_record_*`): only when the brief asks for them,
+  through [topics/present.md](topics/present.md) — checked as text there, not by reading pictures.
 
 ## Traps that cost retries
 
@@ -231,7 +263,7 @@ states.
 - An unquoted label text (`type = A`) — validate warns *did you mean the text 'A'*.
 - A type name: any spelling works (`MultiServer`, `Multi-Server`); a wrong one gets a short did-you-mean.
 - A rack's layout (`bays`, `slotsPerBay`, `levels`, `depth`) set by `simulean_set` rebuilds its lanes at once,
-  `simulean_apply` when its list ends: set `lanes[...]` in a second `apply`; `levels` counts the ground level
+  `simulean_apply` when its list ends or before a `lanes[...]` set of that rack; `levels` counts the ground level
   (L0 … L(levels − 1)).
 - A milk run's `emptiesOrigins` are the Queues the empty carriers wait in, never the unpacker
   ([warehouse](topics/warehouse.md)).

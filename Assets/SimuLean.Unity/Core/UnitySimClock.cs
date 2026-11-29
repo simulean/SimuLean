@@ -113,6 +113,24 @@ namespace SimuLean.Unity
 
         /// <summary>End condition: the elements and the count that stop the run (any elements).</summary>
         public System.Collections.Generic.List<SElement> StopAt => stopAt;
+
+        [Header("Model KPIs")]
+        [Tooltip("The model's own KPIs: 'name = expression' over the run's statistics — stat('Line', 'state:BREAKDOWN'), " +
+                 "team('Ops', 'utilization'), now() — and the KPIs above by name (oee = availability * performance * quality). " +
+                 "Reported as model.kpi:name: the dashboard, studies and exports read them as any statistic.")]
+        [SimuLeanExpression("kpi", Records = true)]
+        [SerializeField] private System.Collections.Generic.List<string> kpis = new System.Collections.Generic.List<string>();
+
+        /// <summary>The model's own KPIs (<c>name = expression</c> records).</summary>
+        public System.Collections.Generic.List<string> Kpis => kpis;
+
+        [Tooltip("How KPIs show in the runtime interface and videos: 'name: label=\"Jobs per hour\" unit=/h format=N1 target=55 " +
+                 "warn=50 better=higher trend=sparkline show=both' — name is a model KPI or a metric path (Exit.output, " +
+                 "team:Ops.utilization). Presentation only; checked when the model is built.")]
+        [SerializeField] private System.Collections.Generic.List<string> kpiDisplay = new System.Collections.Generic.List<string>();
+
+        /// <summary>The KPI display records (<see cref="SimuLean.Results.Live.KpiDisplay"/>).</summary>
+        public System.Collections.Generic.List<string> KpiDisplay => kpiDisplay;
         public int StopAtCount { get => stopAtCount; set => stopAtCount = System.Math.Max(0, value); }
         /// <summary>End condition: stop when nothing is left to do (or deadlocked / stalled).</summary>
         public bool StopWhenEmpty { get => stopWhenEmpty; set => stopWhenEmpty = value; }
@@ -156,6 +174,25 @@ namespace SimuLean.Unity
             if (Model == null) return null;
             var results = SimuLean.Results.RunResults.Capture(Model, gameObject.scene.name, timeline || recordTimeline);
             if (recorder != null) foreach (var ts in recorder.Series) results.Series.Add(Copy(ts));
+            return results;
+        }
+
+        /// <summary>
+        /// The run going on for a live view refreshed often (the runtime HUD): its statistics now, no timeline, and only the
+        /// last <paramref name="seriesTail"/> points of each recorded series — a cost that does not grow with the run.
+        /// </summary>
+        public SimuLean.Results.RunResults CaptureSnapshot(int seriesTail)
+        {
+            if (Model == null) return null;
+            var results = SimuLean.Results.RunResults.Capture(Model, gameObject.scene.name, false);
+            if (recorder != null && seriesTail > 0)
+                foreach (var ts in recorder.Series)
+                {
+                    var c = new SimuLean.Results.TimeSeries(ts.Scope, ts.Name, ts.Metric);
+                    int from = System.Math.Max(0, ts.Times.Count - seriesTail);
+                    for (int i = from; i < ts.Times.Count; i++) { c.Times.Add(ts.Times[i]); c.Values.Add(ts.Values[i]); }
+                    results.Series.Add(c);
+                }
             return results;
         }
 
@@ -278,6 +315,47 @@ namespace SimuLean.Unity
         /// <summary>The model of the current run (its engine objects, for metrics), or null before the first run.</summary>
         public SimuLean.Headless.HeadlessModelFactory Model { get; private set; }
 
+        /// <summary>The visual stage of the current run (it draws the visual reactions' cues), or null: no run, or a model
+        /// without visual reactions.</summary>
+        public VisualStage Stage { get; private set; }
+
+        // the run's speed for the stage (a speed's on-screen floor, the carry-out cap): measured in paced mode once known
+        private double StageSpeed => Paced && EffectiveSpeed > 0 ? EffectiveSpeed : timeScale;
+
+        // the run's stage goes with its views (restart, stop): the parts back at rest, the cues no longer drawn
+        private void ClearStage()
+        {
+            Stage?.Clear();
+            Stage = null;
+        }
+
+        // after the clock's Update (the model's step of the frame): the visual reactions drawn at the smooth time (frozen
+        // while paused, never past the clock), at the run's speed and visual detail. The element views yield to the items the
+        // stage draws, so the order among the views' own LateUpdates does not matter.
+        void LateUpdate()
+        {
+            if (Stage == null || !simStarted) return;
+            Stage.TimeScale = StageSpeed;
+            Stage.Fast = !SimVisualDetail.DetailedNow;
+            Stage.Tick(ViewTime);
+        }
+
+        /// <summary>The model time the views draw (the visual stage, the Delay's derived views): the smooth time in double,
+        /// frozen while paused, never past the model's clock.</summary>
+        public double ViewTime => clock != null ? System.Math.Min(SmoothSimTimeExact, clock.GetSimulationTime()) : 0.0;
+
+        // SmoothSimTime in double: a float model time steps by tenths of a second after a few weeks of model seconds
+        private double SmoothSimTimeExact
+        {
+            get
+            {
+                if (timer == null) return 0;
+                if (Paced) return clock.GetSimulationTime();
+                float refTime = simStopped ? _pauseStartTime : Time.time;
+                return (double)(refTime - timer.PastTime) * timeScale;
+            }
+        }
+
         public float SmoothSimTime
         {
             get
@@ -301,6 +379,7 @@ namespace SimuLean.Unity
 
         private void OnDisable()
         {
+            ClearStage();
             simEvents.OnSimStart         -= RestartSim;
             simEvents.OnSimStop          -= PauseSim;
             simEvents.OnSimResume        -= ResumeSim;
@@ -384,7 +463,8 @@ namespace SimuLean.Unity
                     // A model that cannot be built ends the run with its error, once (it was extracted and retried every
                     // frame, logging a new seed each time).
                     SimuLean.Headless.HeadlessModelFactory model;
-                    try { model = SceneModelBuilder.Build(clock, elements, null, ConfigureModel); }
+                    var stage = new VisualStage { TimeScale = StageSpeed };
+                    try { model = SceneModelBuilder.Build(clock, elements, null, ConfigureModel, stage); }
                     catch (System.Exception e)
                     {
                         simOn = false;
@@ -392,6 +472,7 @@ namespace SimuLean.Unity
                         return;
                     }
                     Model = model;
+                    Stage = stage.Active ? stage : null;
                     if (recordTimeline) SimuLean.Results.JobRecorder.Attach(model);   // the job Gantt
                     model.StartModel();
                     recorder = seriesInterval > 0 ? new SimuLean.Results.SeriesRecorder(model, seriesInterval) : null;
@@ -399,6 +480,8 @@ namespace SimuLean.Unity
                         theElem.OnRunStarted();
                     foreach (var team in UnityCompat.FindAll<UnityResourceTeam>())
                         team.OnRunStarted();
+                    foreach (var carrier in UnityCompat.FindAll<ItemCarrier>())
+                        carrier.OnRunStarted();   // views: the carriers the items ride on
                     if (Paced) Reanchor();
                     else AdvanceTo(System.Math.Min((Time.time - timer.PastTime + Time.deltaTime) * timeScale, maxTime));
                     simStarted = true;
@@ -476,6 +559,7 @@ namespace SimuLean.Unity
         {
             if (simStarted)
             {
+                ClearStage();
                 foreach (var team in UnityCompat.FindAll<UnityResourceTeam>()) team.ClearViews();   // before the reset
                 this.ResetSim();
                 foreach (SElement theElem in elements)
@@ -497,6 +581,7 @@ namespace SimuLean.Unity
         /// </summary>
         public void ResetSim()
         {
+            ClearStage();
             simRestarted = true;
             simOn = false;
             NewModelClock();
@@ -545,6 +630,7 @@ namespace SimuLean.Unity
             simStarted  = false;
             simRestarted = false;
             // Destroy all in-scene item GameObjects tracked by simulation elements, and the teams'.
+            ClearStage();
             foreach (var team in UnityCompat.FindAll<UnityResourceTeam>()) team.ClearViews();
             foreach (SElement theElem in elements)
                 theElem.ClearViews();

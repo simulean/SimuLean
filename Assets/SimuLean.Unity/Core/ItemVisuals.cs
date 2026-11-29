@@ -14,6 +14,17 @@ namespace SimuLean.Unity
         /// own rotation.</summary>
         public static readonly Quaternion AlongFlow = Quaternion.Euler(0f, 90f, 0f);
 
+        /// <summary>Marks a view fitted into an item's view (a part a paced line's station fits to a vehicle, or the model
+        /// shown for it), so the view checks tell it from the item's own body — a fitted part should stay within it. A mark
+        /// only: nothing reads it at run time.</summary>
+        public sealed class FittedPart : MonoBehaviour { }
+
+        /// <summary>Marks <paramref name="part"/> as fitted into the item view it is a child of (<see cref="FittedPart"/>).</summary>
+        public static void MarkFitted(GameObject part)
+        {
+            if (part != null && part.GetComponent<FittedPart>() == null) part.AddComponent<FittedPart>();
+        }
+
         /// <summary>
         /// The element's footprint (x = width, y = height, z = depth; in its own axes for a single mesh) and the centre of
         /// its top — the element's own mesh, else its largest horizontal part.
@@ -53,7 +64,9 @@ namespace SimuLean.Unity
         /// <summary>
         /// Height of an item's pivot above the bottom of its visual: placing the pivot this high
         /// over a point puts the item's bottom on it, whatever the model's pivot — half the height for a centred pivot (the
-        /// layouts' assumption), 0 for a model with its pivot at the base.
+        /// layouts' assumption), 0 for a model with its pivot at the base. Measured with the item standing upright (its
+        /// heading kept): an item still pitched by the slope it came along (a dip tank's climb, a ramp) is placed level, and
+        /// its tilted box would put the pivot too high above the place.
         /// </summary>
         public static float PivotHeight(GameObject item)
         {
@@ -61,7 +74,38 @@ namespace SimuLean.Unity
             // them would lift it a little differently every frame
             if (item != null && item.GetComponent<PersonAnimator>() != null) return 0f;
             if (!Bounds(item, out Bounds b)) return 0f;
-            return item.transform.position.y - b.min.y;
+            var root = item.transform;
+            Quaternion untilt = Quaternion.Inverse(Tilt(root.rotation));
+            if (Quaternion.Angle(untilt, Quaternion.identity) < 0.01f) return root.position.y - b.min.y;
+            // the renderers' own boxes, turned upright about the pivot
+            float min = float.PositiveInfinity;
+            foreach (var r in item.GetComponentsInChildren<Renderer>())
+            {
+                var mf = r is MeshRenderer ? r.GetComponent<MeshFilter>() : null;
+                Bounds lb = mf != null && mf.sharedMesh != null ? mf.sharedMesh.bounds : r.localBounds;
+                Matrix4x4 m = r.transform.localToWorldMatrix;
+                for (int i = 0; i < 8; i++)
+                {
+                    var corner = lb.center + Vector3.Scale(lb.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+                    min = Mathf.Min(min, (untilt * (m.MultiplyPoint3x4(corner) - root.position)).y);
+                }
+            }
+            return float.IsInfinity(min) ? root.position.y - b.min.y : -min;
+        }
+
+        // the pitch and roll of a rotation: what is left once its heading (the turn about the vertical) is taken out
+        private static Quaternion Tilt(Quaternion rotation)
+        {
+            Vector3 f = rotation * Vector3.forward;
+            f.y = 0f;
+            if (f.sqrMagnitude < 1e-8f)
+            {
+                // facing straight up or down: the heading from its up
+                f = rotation * (Vector3.up * Mathf.Sign(-(rotation * Vector3.forward).y));
+                f.y = 0f;
+                if (f.sqrMagnitude < 1e-8f) return rotation;
+            }
+            return rotation * Quaternion.Inverse(Quaternion.LookRotation(f.normalized, Vector3.up));
         }
 
         /// <summary>Height of the top of an item's visual above its pivot (where things rest on it).</summary>
@@ -105,7 +149,7 @@ namespace SimuLean.Unity
             if (old != null)
             {
                 if (old.transform.parent != null) look.transform.SetParent(old.transform.parent, true);
-                if (Application.isPlaying) Object.Destroy(old); else Object.DestroyImmediate(old);
+                UnityCompat.DestroyObject(old);
             }
             item.vItem = look;
             return look;

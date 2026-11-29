@@ -74,7 +74,7 @@ namespace SimuLean.Unity
     /// first-ready-first, tie-broken by priority then declaration order.
     /// </summary>
     [SimuLean.Unity.SimuLeanElement(SimuLean.Unity.SimuLeanModules.Assembly, "Assembly Station", Description = "Precedence network of tasks consuming materials by SKU", Prefab = "AssemblyStation.prefab", Order = 10)]
-    public class UnityAssemblyStation : SElement, IVElement, IProcessResourceUser, ISetupUser
+    public class UnityAssemblyStation : SElement, IVElement, IProcessResourceUser, ISetupUser, IStagePlaces
     {
         [Tooltip("Setup (changeover) per job, before its first task: when, how long, by whom (Setup section).")]
         public StationSetupConfig setup = new StationSetupConfig();
@@ -124,10 +124,18 @@ namespace SimuLean.Unity
 
         public override void ClearViews()
         {
-            foreach (var go in itemViews) if (go != null) Destroy(go);
+            foreach (var go in itemViews) if (go != null) UnityCompat.DestroyObject(go);
             itemViews.Clear();
         }
         // ── VElement (minimal visuals) ────────────────────────────────────────
+
+        // the visual stage lets an item go: on the pile, as an item that comes in now
+        void IStagePlaces.PlaceItems(Item item)
+        {
+            if (!(item?.vItem is GameObject go) || go == null || VisualStage.Drives(item, this)) return;
+            int n = station != null ? station.GetQueueLength() : 0;
+            go.transform.position = transform.position + Vector3.up * (0.5f + 0.25f * n);
+        }
 
         void IVElement.ReportState(string msg) { }
 
@@ -139,6 +147,7 @@ namespace SimuLean.Unity
             if (go == null) return;
             if (itemViews.Count > 256) itemViews.RemoveAll(v => v == null);   // views destroyed downstream (sinks)
             itemViews.Add(go);
+            if (VisualStage.Drives(theItem, this)) return;   // a visual reaction draws it (the visual stage): not placed here
             int n = station != null ? station.GetQueueLength() : 0;
             go.transform.position = transform.position + Vector3.up * (0.5f + 0.25f * n);
         }

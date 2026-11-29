@@ -129,7 +129,8 @@ namespace SimuLean.Runner
                     {
                         ["ok"] = true,
                         ["elements"] = model.Elements.Count,
-                        ["scenarios"] = study.Plan().Count,
+                        ["scenarios"] = study.ScenarioCount,   // counted, never enumerated
+                        ["runs"] = study.RunCount,
                         ["metrics"] = study.Metrics.Count,
                         ["errors"] = Merge(new List<string>(), logErrors),
                         ["warnings"] = Merge(warnings, logWarnings),

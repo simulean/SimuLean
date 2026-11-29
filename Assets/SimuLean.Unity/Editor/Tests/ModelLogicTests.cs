@@ -12,8 +12,8 @@ namespace SimuLean.Unity.Editor.Tests
     /// </summary>
     public class ModelLogicTests
     {
-        private const string Workshop = "Assets/Scenes/LibraryExamples/Workshop_Advanced.unity";
-        private const string Reactions = "Assets/Scenes/ReactionsDemo.unity";
+        private const string Workshop = "Assets/Scenes/Tutorials/05_Workshop.unity";
+        private const string Reactions = "Assets/Scenes/Tutorials/03_Reactions.unity";
 
         private static JObject Logic(IsolatedScene iso)
             => (JObject)SimuLeanCommands.Model("", true, iso.Root.name, "logic");
@@ -93,7 +93,7 @@ namespace SimuLean.Unity.Editor.Tests
         [Test]
         public void TheWindowsDefaultViewOfTheChoiceDemoShowsOnlyRealDecisions()
         {
-            using (var iso = new IsolatedScene("Assets/Scenes/ChoiceLogicDemo.unity"))
+            using (var iso = new IsolatedScene("Assets/Scenes/Tutorials/02_ChoiceLogic.unity"))
             {
                 var window = ScriptableObject.CreateInstance<ModelLogicWindow>();
                 try

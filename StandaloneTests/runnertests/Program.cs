@@ -41,8 +41,13 @@ static class Program
         Run("StudySpec: the model's own warnings travel in the results and the answer gives each cause once, capped", TestModelWarnings);
         Run("StudySpec: metrics of a Source / Sink that are no KPIs, an expression as a metric, a constant derived metric, a range as a level are flagged", TestStudyMetricNotes);
         Run("StudySpec: factor levels echoed typed; a factor whose every level gives the same results is noted", TestStudyLevelNotes);
+        Run("StudySpec: a factor on a reaction that only changes the items' look gives identical results, said to be expected", TestViewOnlyReactionLevelNote);
         Run("StudySpec: end reasons counted, the model block when a run stalled, every digit and every run with detail=full", TestCompactAnswer);
         Run("AnswerPages: a large answer is a table that says how to read the rest; walking its pages gives the whole answer", TestAnswerPages);
+        Run("A full study answer gives the teams and lists; its pages still fit and walk to the whole answer", TestTeamsAndListsInFullAnswer);
+        Run("A full study answer gives each element the KPIs of its type: a sink its input and time in system, no utilisation", TestElementKpisByType);
+        Run("An optimisation set's read answer adds its best distinct candidates (orders by row id) and its history", TestOptimizationExtras);
+        Run("AnswerPages: a large model description comes in pages that fit; joined, they are the whole description", TestModelPages);
         Run("Vocabulary: an index of the sections; the sections together are the whole vocabulary", TestVocabularySections);
         Run("StudyInputs: JSON and shorthand factors / metrics; bad input fails naming it", TestStudyInputs);
         Run("Runner: the build's engine fingerprint is the sources' (both algorithms agree); version", TestFingerprint);
@@ -54,6 +59,9 @@ static class Program
         Run("BatchedObjective: an optimisation by batches (as to the runner) makes the same search as the classic one", TestBatchedObjective);
         Run("Runner --stream: each run on its own line as it ends, the set last; reassembled it is the study's", TestStreaming);
         Run("Runner serve: the editor's session — batches by id on the standard input, errors answered, exit", TestServe);
+        Run("Runner: a designed experiment and a search over a text key and a number key give the same values as in process", TestRunnerTextAndNumberKeys);
+        Run("Runner: every reference model's statistics out of process are the in-process ones", TestRunnerStatisticsOfEveryModel);
+        Run("Runner: a study past its size limits is refused, counted, before anything runs", TestRunnerRefusesHugeStudy);
         Console.WriteLine();
         Console.WriteLine($"{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
@@ -454,6 +462,100 @@ static class Program
         return (Int("top"), Int("offset"), sort.Success ? sort.Groups[1].Value : "");
     }
 
+    static void TestElementKpisByType()
+    {
+        var spec = new StudySpec { Horizon = 300, Replications = 2, Detail = "full" };
+        var study = spec.Build(ReferenceModels.OperatorPoolModel(), out var options, out var warnings);
+        var results = study.Run();
+        options.Finish(results);
+        var answer = (Dictionary<string, object>)MiniJson.Parse(MiniJson.Serialize(StudySpec.Answer(results, spec.Full, warnings, StudySpec.Settings(study), study.Model)));
+        var scenario = (Dictionary<string, object>)((List<object>)answer["scenarios"])[0];
+        var stats = ((List<object>)scenario["elements"]).Cast<Dictionary<string, object>>()
+            .ToDictionary(e => (string)e["name"], e => ((Dictionary<string, object>)e["stats"]).Keys.OrderBy(k => k, StringComparer.Ordinal).ToList());
+        string Of(string name) => string.Join(",", stats[name]);
+        Check(Of("sink") == "input,tis_avg", "a sink: its input and time in system only: " + Of("sink"));
+        Check(Of("src") == "output", "a source: its output only: " + Of("src"));
+        Check(!stats["q"].Contains("utilization") && stats["q"].Contains("stay_avg"), "a queue: its stays, no utilisation: " + Of("q"));
+        Check(stats["a"].Contains("utilization") && stats["a"].Contains("stay_avg"), "a server: every KPI: " + Of("a"));
+    }
+
+    static void TestTeamsAndListsInFullAnswer()
+    {
+        foreach (var (model, factors, block) in new[]
+        {
+            (ReferenceModels.OperatorPoolModel(), "team:ops.members=1|2|3;q.capacity=50|100|150|200", "teams"),
+            (ReferenceModels.ListCombiner(), "comb.delayStrategy.constantValue=1|1.25|1.5|1.75|2|2.25", "lists"),
+        })
+        {
+            Dictionary<string, object> AnswerOf(string detail)
+            {
+                var spec = new StudySpec { Horizon = 300, Replications = 2, Detail = detail, Metrics = "out=sink.input", Factors = factors };
+                var study = spec.Build(model, out var options, out var warnings);
+                var results = study.Run();
+                options.Finish(results);
+                return (Dictionary<string, object>)MiniJson.Parse(MiniJson.Serialize(StudySpec.Answer(results, spec.Full, warnings, StudySpec.Settings(study), study.Model)));
+            }
+            var full = AnswerOf("full");
+            var compact = AnswerOf("metrics");
+            var all = ((List<object>)full["scenarios"]).Cast<Dictionary<string, object>>().ToList();
+            Check(all.All(sc => sc.ContainsKey(block) && ((List<object>)sc[block]).Count > 0
+                                && ((List<object>)sc[block]).Cast<Dictionary<string, object>>().All(o => o.ContainsKey("name") && ((Dictionary<string, object>)o["stats"]).Count > 0)),
+                  $"detail=full: every scenario gives its {block} with their statistics");
+            Check(((List<object>)compact["scenarios"]).Cast<Dictionary<string, object>>().All(sc => !sc.ContainsKey("teams") && !sc.ContainsKey("lists")),
+                  "detail=metrics: no teams / lists (the compact answer is unchanged)");
+
+            // the blocks count in the page size: a page fits, and walking the pages gives every scenario whole
+            int limit = AnswerPages.SizeOf(full) / 3;
+            var cut = AnswerPages.Study(full, more: "x", maxChars: limit);
+            Check(AnswerPages.SizeOf(cut) <= limit && cut.ContainsKey("table"), $"{block}: the cut answer fits ({AnswerPages.SizeOf(cut)} <= {limit})");
+            var (top, offset, sort) = NextOf((string)((Dictionary<string, object>)cut["page"])["next"]);
+            var walked = new List<object>();
+            for (int guard = 0; guard < 100; guard++)
+            {
+                var p = AnswerPages.Study(full, top, sort, offset, "x", limit);
+                Check(AnswerPages.SizeOf(p) <= limit || ((List<object>)p["scenarios"]).Count == 1, $"{block}: a page fits ({AnswerPages.SizeOf(p)})");
+                walked.AddRange((List<object>)p["scenarios"]);
+                var pg = (Dictionary<string, object>)p["page"];
+                if (!pg.ContainsKey("next")) break;
+                (top, offset, sort) = NextOf((string)pg["next"]);
+            }
+            string Key(object sc) => (string)((Dictionary<string, object>)sc)["scenario"];
+            var byName = all.ToDictionary(sc => (string)sc["scenario"], sc => MiniJson.Serialize(sc));
+            Check(walked.Count == all.Count && walked.Select(Key).Distinct().Count() == all.Count && walked.All(sc => byName[Key(sc)] == MiniJson.Serialize(sc)),
+                  $"{block}: the pages give every scenario once, whole ({walked.Count} of {all.Count})");
+        }
+    }
+
+    static void TestOptimizationExtras()
+    {
+        var set = new ResultSet { Name = "GA", Source = "optimization" };
+        set.Metadata.Add(new KeyValuePair<string, string>(StudySpec.SequenceRowsKey + "seq_T", "[\"A\",\"B\",\"C\"]"));
+        void Candidate(double fitness, string members, string order, string error = null)
+        {
+            var c = new ResultCandidate { Fitness = fitness, Error = error };
+            c.Parameters.Add(new KeyValuePair<string, string>("W_members", members));
+            c.Parameters.Add(new KeyValuePair<string, string>("seq_T", order));
+            c.Metrics["fin"] = -fitness;
+            set.Candidates.Add(c);
+        }
+        Candidate(-12, "5", "0,1,2"); Candidate(-10, "4", "2,0,1"); Candidate(-10, "4", "2,0,1"); Candidate(-11, "6", "1,0,2");
+        Candidate(double.NegativeInfinity, "9", "0,1,2", "boom"); Candidate(-9.5, "3", "0,2,1", "failed run");
+        var history = new ResultTable("history", "iteration", "evaluations", "best_fitness", "elapsed_s");
+        history.Add(0, 10, -12.0, 0.1); history.Add(1, 10, -12.0, 0.2); history.Add(1, 20, -10.0, 0.3);
+        set.Extra.Add(history);
+
+        var extras = StudySpec.OptimizationExtras(set, 2, true);
+        var cands = ((List<object>)extras["candidates"]).Cast<Dictionary<string, object>>().ToList();
+        Check(cands.Count == 2 && Num(cands[0]["fitness"]) == -10 && Num(cands[1]["fitness"]) == -11,
+              "the best distinct valid candidates by fitness, as many as top: " + MiniJson.Serialize(cands));
+        Check(MiniJson.Serialize(cands[0]["values"]) == "{\"W_members\":\"4\"}" && MiniJson.Serialize(((Dictionary<string, object>)cands[0]["orders"])["seq_T"]) == "[\"C\",\"A\",\"B\"]",
+              "values without the sequences; each order by row id: " + MiniJson.Serialize(cands[0]));
+        Check(((List<object>)StudySpec.OptimizationExtras(set, 0, true)["candidates"]).Count == 3, "top=0: every distinct valid one up to the default");
+        var h = ((List<object>)extras["history"]).Cast<List<object>>().ToList();
+        Check(h.Count == 2 && Num(h[1][1]) == 20 && Num(h[1][2]) == -10, "the history where it changed: " + MiniJson.Serialize(h));
+        Check(StudySpec.OptimizationExtras(new ResultSet { Source = "study" }, 5, true).Count == 0, "another set adds nothing");
+    }
+
     static void TestAnswerPages()
     {
         // 4 x 4 x 2 = 32 scenarios, two metrics; a small limit stands for the tool's
@@ -528,6 +630,58 @@ static class Program
               "the size of an answer as a client indents it");
     }
 
+    static void TestModelPages()
+    {
+        // every reference model, described compact and full, with and without parameters, and its logic: a small limit
+        // stands for the tool's
+        int paged = 0;
+        foreach (var (name, model) in ReferenceModels.All().Select(kv => (kv.Key, kv.Value)))
+            foreach (var answer in new[]
+                     {
+                         ModelDescription.Of(model), ModelDescription.Of(model, full: true), ModelDescription.Of(model, parameters: false),
+                         SimuLean.Logic.ModelLogic.Of(model).ToData(),
+                     })
+            {
+                string whole = MiniJson.Serialize(answer);
+                Check(ReferenceEquals(AnswerPages.Parts(answer, 0, "simulean_model", 10_000_000), answer), $"{name}: an answer within the limit is answered as it is");
+                int limit = Math.Max(600, AnswerPages.SizeOf(answer) / 3);
+                if (AnswerPages.SizeOf(answer) <= limit) continue;
+                paged++;
+                var pages = new List<IDictionary<string, object>>();
+                int offset = 0, parts = -1;
+                for (int guard = 0; guard < 1000; guard++)
+                {
+                    var page = AnswerPages.Parts(answer, offset, "simulean_model detail=full", limit);
+                    var info = (Dictionary<string, object>)page["page"];
+                    Check(AnswerPages.SizeOf(page) <= limit || (int)info["shown"] == 1, $"{name}: a page fits ({AnswerPages.SizeOf(page)} <= {limit}) or holds one part");
+                    Check((int)info["offset"] == offset && (int)info["shown"] > 0 && ((string)info["holds"]).Length > 0, $"{name}: the page says what it holds");
+                    Check(parts < 0 || (int)info["parts"] == parts, "every page counts the same parts");
+                    parts = (int)info["parts"];
+                    Check(((Dictionary<string, object>)info["contents"]).Values.Sum(c => (int)c) == parts, "contents counts every part");
+                    pages.Add(page);
+                    if (!info.TryGetValue("next", out object next)) break;
+                    Check(((string)next).StartsWith("simulean_model detail=full offset=") && ((string)info["note"]).Contains("next"), $"{name}: next and the note: {next}");
+                    int to = int.Parse(System.Text.RegularExpressions.Regex.Match((string)next, @"offset=(\d+)").Groups[1].Value);
+                    Check(to == offset + (int)info["shown"], "next starts after this page");
+                    offset = to;
+                }
+                Check(pages.Count > 1, $"{name}: several pages ({pages.Count})");
+                Check(MiniJson.Serialize(AnswerPages.Join(pages)) == whole, $"{name}: the pages joined are the whole answer");
+                Check(MiniJson.Serialize(answer) == whole, "paging does not change the answer");
+            }
+        Check(paged > 20, "answers paged: " + paged);
+        // a page past the end; a negative offset
+        var basic = ModelDescription.Of(ReferenceModels.BasicLine());
+        var past = (Dictionary<string, object>)AnswerPages.Parts(basic, 10_000, "simulean_model")["page"];
+        Check((int)past["shown"] == 0 && ((string)past["note"]).Contains("past the last"), "a page past the end says so");
+        try { AnswerPages.Parts(basic, -1); Check(false, "a negative offset"); }
+        catch (ArgumentException e) { Check(e.Message.StartsWith("offset:"), e.Message); }
+        // a part larger than a page: a page of its own, saying how to read it smaller
+        var one = AnswerPages.Parts(basic, 0, "simulean_model", 100);
+        var oneInfo = (Dictionary<string, object>)one["page"];
+        Check((int)oneInfo["shown"] == 1 && ((string)oneInfo["note"]).Contains("object=<its name>"), "one part over the limit: " + oneInfo["note"]);
+    }
+
     static void TestVocabularySections()
     {
         var whole = Vocabulary.Describe();
@@ -580,6 +734,27 @@ static class Program
         Check(StudyInputs.MetricsOf("t=Exit.tally:tis[kind=A]:mean")[0] == ("t", "Exit.tally:tis[kind=A]:mean"), "a split value in a metric path");
         try { StudyInputs.FactorsOf("{\"a\": "); Check(false, "bad JSON"); }
         catch (ArgumentException e) { Check(e.Message.Contains("not valid JSON"), e.Message); }
+        // metrics joined by ',' are named as such (read as one path they failed as an unknown statistic 'input,b=…')
+        try { StudyInputs.MetricsOf("out=Exit.input,setups=Press.setups"); Check(false, "metrics joined by ','"); }
+        catch (ArgumentException e) { Check(e.Message.Contains("separate them with ';'"), e.Message); }
+        Check(StudyInputs.MetricsOf("u=team:W.members[skill=weld,shift=a].utilization")[0].Item2 == "team:W.members[skill=weld,shift=a].utilization",
+              "a ',' inside a label filter is not two metrics");
+    }
+
+    static void TestViewOnlyReactionLevelNote()
+    {
+        var model = ReferenceModels.BasicLine();
+        var look = new ReactionConfig("Look", "src");
+        look.Set("signal", "ItemExited");
+        look.AddAction("SetItemLook", color: "red", scale: 1.5);
+        model.Reactions.Add(look);
+        var spec = new StudySpec { Horizon = 200, Replications = 2, Factors = "reaction:Look.reactionEnabled=true|false", Metrics = "out=sink.input" };
+        var study = spec.Build(model, out var options, out var warnings);
+        var results = study.Run();
+        options.Finish(results);
+        var notes = StudySpec.IdenticalLevelNotes(results, study.Model);
+        Check(notes.Count == 1 && notes[0].Contains("as expected") && notes[0].Contains("view only") && !notes[0].Contains("may not bind"),
+              "a view-only reaction's factor: identical results are expected: " + string.Join(" | ", notes));
     }
 
     static string RepoRoot()
@@ -606,6 +781,38 @@ static class Program
         Check(sources.Length == 16 && sources.All(c => "0123456789abcdef".IndexOf(c) >= 0), "16 hex digits");
         var (code, json, _) = Cli("version");
         Check(code == 0 && (string)json["kind"] == "version" && (string)json["engine"] == sources && (long)json["format"] == ConfigJson.FormatVersion, "version");
+        foreach (string line in PrebuiltRunnerWarnings(sources)) Console.WriteLine("  WARNING: " + line);
+    }
+
+    /// <summary>The prebuilt runners under Tools/Runner/dist (publish.ps1's output, git-ignored) whose engine is not the
+    /// sources': a warning here (the editor never uses them: it checks the fingerprint itself; the release builds its own
+    /// and refuses one of another engine).</summary>
+    static List<string> PrebuiltRunnerWarnings(string sources)
+    {
+        var warnings = new List<string>();
+        string dist = System.IO.Path.Combine(RepoRoot(), "Tools", "Runner", "dist");
+        if (!System.IO.Directory.Exists(dist)) return warnings;
+        bool windows = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows);
+        foreach (string dir in System.IO.Directory.GetDirectories(dist))
+        {
+            // only this machine's runners can be asked their engine
+            string exe = System.IO.Path.Combine(dir, windows ? "simulean.exe" : "simulean");
+            string rid = System.IO.Path.GetFileName(dir);
+            if (!System.IO.File.Exists(exe) || windows != rid.StartsWith("win", StringComparison.Ordinal)) continue;
+            string engine = null;
+            try
+            {
+                var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, "version") { RedirectStandardOutput = true, UseShellExecute = false });
+                string output = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(30000);
+                if (MiniJson.Parse(output.Trim()) is Dictionary<string, object> o) engine = o.TryGetValue("engine", out object e) ? e as string : null;
+            }
+            catch (Exception e) { engine = "(does not answer: " + e.Message + ")"; }
+            if (engine != sources)
+                warnings.Add($"the prebuilt runner Tools/Runner/dist/{rid} was built from engine {engine ?? "?"}, the sources are {sources}: " +
+                             "rebuild it with 'powershell -File Tools/Runner/publish.ps1' (or delete it).");
+        }
+        return warnings;
     }
 
     static void TestRunnerRun()
@@ -897,5 +1104,108 @@ static class Program
         Fails("{\"format\":2,\"kind\":\"model\",\"model\":{\"MaxSimulationTime\":\"long\"}}", "MaxSimulationTime", "a wrong value type");
         Fails("{\"format\":2,\"kind\":\"model\",\"model\":{\"Connections\":[{\"Parameters\":{\"port\":1}}]}}", "Parameters", "a connection's old parameter bag");
         Fails("{\"format\":2,\"kind\":\"model\",\"model\":{\"Elements\":[{\"Type\":\"Gadget\",\"Settings\":{}}]}}", "Gadget", "an unknown element type");
+    }
+
+    // a batch through the runner's command line (written as the editor writes it, its answer read back)
+    static ResultSet ViaRunner(StudyBatch batch)
+    {
+        string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "simulean-runnertests-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(dir);
+        try
+        {
+            string file = System.IO.Path.Combine(dir, "batch.json");
+            System.IO.File.WriteAllText(file, StudyBatch.Serialize(batch));
+            var (code, json, err) = Cli("run", file, "--quiet");
+            if (code != 0 || json == null) throw new InvalidOperationException("the runner failed: " + err + (json != null ? MiniJson.Serialize(json) : ""));
+            return ResultSetJson.FromJson((Dictionary<string, object>)json[ResultSetJson.Key]);
+        }
+        finally { try { System.IO.Directory.Delete(dir, true); } catch { } }
+    }
+
+    static string Values(ResultSet set)
+        => string.Join(";", set.Runs.OrderBy(r => r.Scenario).ThenBy(r => r.Replication)
+                               .Select(r => r.Scenario + "#" + r.Replication + ":" + string.Join(",", r.Metrics.OrderBy(kv => kv.Key).Select(kv => kv.Key + "=" + kv.Value.ToString("R")))));
+
+    static void TestRunnerTextAndNumberKeys()
+    {
+        // a designed experiment (explicit scenarios, as the Experimenter builds them): a text key and a number key
+        Study Make() => new Study(ReferenceModels.ResourceRequestPriority()) { Threads = 2 }.WithRunTime(300).WithReplications(2).WithSeed(7)
+            .Factor("high.processBy.priority", "prio", "1").Factor("high.capacity", "1", "2")
+            .Scenario("text", "prio", "1").Scenario("number", "1", "2").Scenario("both", "1", "1")
+            .Metric("out", "sink.input");
+        var inProcess = Make().Run();
+        var runner = ViaRunner(Make().Batch());
+        Check(inProcess.Runs.All(r => r.Error == null) && inProcess.Runs.Count == 6, "the experiment runs in process: " + inProcess.Runs.FirstOrDefault(r => r.Error != null)?.Error);
+        Check(Values(inProcess) == Values(runner), "the runner gives the same values: " + Values(runner));
+        // a search over the same two keys (the optimiser): its generations through the runner, the same search
+        SimulationObjective Objective()
+        {
+            var study = new Study(ReferenceModels.ResourceRequestPriority());
+            return new SimulationObjective(study.Model, new[] { study.OptionsOf("high.processBy.priority", "prio", "1"), study.ParameterOf("high.capacity", "1", "3") },
+                                           new[] { new ModelMetric("out", MetricScope.Element, "sink", "input") }, "out") { Replications = 2, RunTime = 300 };
+        }
+        var classic = OptimizationEngine.Run(Objective().BuildSpace(), Objective(), new GeneticOptimizer { PopulationSize = 3, Generations = 2 },
+                                             new OptimizationSettings { MaxEvaluations = 6, Parallelism = 2, Seed = 3 });
+        var o = Objective();
+        var batched = OptimizationEngine.Run(o.BuildSpace(), new BatchedObjective(o, (b, t) => ViaRunner(b)), new GeneticOptimizer { PopulationSize = 3, Generations = 2 },
+                                             new OptimizationSettings { MaxEvaluations = 6, Parallelism = 2, Seed = 3 });
+        Check(classic.Candidates.Count > 0 && classic.Candidates.Count == batched.Candidates.Count && classic.Candidates.Zip(batched.Candidates, (a, b) =>
+                  a.Values.SequenceEqual(b.Values) && a.Evaluation.Fitness.Equals(b.Evaluation.Fitness)).All(x => x),
+              "the search through the runner is the in-process search");
+    }
+
+    static void TestRunnerStatisticsOfEveryModel()
+    {
+        // every reference model as a scenario of one batch, every statistic recorded
+        var batch = new StudyBatch { Name = "models", BaseSeed = 1, RecordStatistics = true, Threads = 4 };
+        foreach (var kv in ReferenceModels.All())
+            batch.Scenarios.Add(new StudyBatch.Scenario { Name = kv.Key, Replications = 1, Model = kv.Value });
+        var inProcess = batch.Run();
+        var runner = ViaRunner(batch);
+        int compared = 0, differ = 0;
+        foreach (var a in inProcess.Runs)
+        {
+            var b = runner.Runs.FirstOrDefault(r => r.Scenario == a.Scenario);
+            if (b?.Results == null || a.Results == null) { differ++; Console.WriteLine("  missing run: " + a.Scenario + " " + a.Error); continue; }
+            foreach (ResultScope scope in Enum.GetValues(typeof(ResultScope)))
+                foreach (var o in a.Results.Of(scope))
+                    foreach (var m in o.Metrics)
+                    {
+                        compared++;
+                        var other = b.Results.Find(scope, o.Id) ?? b.Results.Find(scope, o.Name);
+                        double v = double.NaN;
+                        if (other == null || !other.TryGet(m.Key, out v) || !v.Equals(m.Value))
+                        { if (differ++ < 5) Console.WriteLine($"  {a.Scenario}: {scope} {o.Name}.{m.Key} in process {m.Value}, runner {v}"); }
+                    }
+        }
+        Check(differ == 0 && compared > 1000, $"{compared} statistics compared, {differ} differ");
+    }
+
+    static void TestRunnerRefusesHugeStudy()
+    {
+        var model = ReferenceModels.MultiServer3();
+        var spec = new StudySpec { Horizon = 50, Factors = string.Join(";", Enumerable.Range(0, 32).Select(i => (i % 2 == 0 ? "q" : "ms") + ".capacity=1|2")) };
+        string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "simulean-runnertests-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(dir);
+        try
+        {
+            string file = System.IO.Path.Combine(dir, "study.json");
+            System.IO.File.WriteAllText(file, StudySpec.Serialize(model, spec));
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            foreach (string command in new[] { "validate", "run" })
+            {
+                var (code, json, _) = Cli(command, file, "--quiet");
+                Check(code == 2 && json != null && (string)json["kind"] == "error" && ((string)json["message"]).Contains("4,294,967,296 scenarios"),
+                      $"{command}: refused, exit code 2: " + (json != null ? json["message"] : code.ToString()));
+            }
+            Check(watch.ElapsedMilliseconds < 5000, $"at once ({watch.ElapsedMilliseconds} ms)");
+            var batch = new StudyBatch { MaxRuns = 3 };
+            batch.Scenarios.Add(new StudyBatch.Scenario { Name = "a", Replications = 4, Model = model });
+            string batchFile = System.IO.Path.Combine(dir, "batch.json");
+            System.IO.File.WriteAllText(batchFile, StudyBatch.Serialize(batch));
+            var (bc, bj, _) = Cli("run", batchFile, "--quiet");
+            Check(bc != 0 && bj != null && ((string)bj["message"]).Contains("over the limit of 3 runs"), "a batch past its run limit: " + (bj != null ? bj["message"] : bc.ToString()));
+        }
+        finally { try { System.IO.Directory.Delete(dir, true); } catch { } }
     }
 }

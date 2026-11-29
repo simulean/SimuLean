@@ -98,6 +98,21 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void ASetItemModelActionTakesALibraryModelByName()
+        {
+            var go = new GameObject("FillTote");
+            go.transform.SetParent(Test.Root.transform);
+            var r = go.AddComponent<UnityReaction>();
+            SimuLeanCommands.Set("FillTote", "actions[0].kind", "SetItemModel");
+            SimuLeanCommands.Set("FillTote", "actions[0].model", "WarehouseLoadUnits/CardboardCarton_400x300x250");
+            SimuLeanCommands.Set("FillTote", "actions[0].modelMode", "AddInside");
+            Assert.AreEqual("CardboardCarton_400x300x250", r.actions[0].model?.name, "the library model, as simulean_place_model names it");
+            var a = r.ToConfig(_ => null).Settings.Actions[0];
+            Assert.AreEqual("CardboardCarton_400x300x250", a.Model);
+            Assert.AreEqual(ItemModelMode.AddInside, a.ModelMode);
+        }
+
+        [Test]
         public void TypesListsTheCorePackAndOneLinePerPack()
         {
             var compact = J(SimuLeanCommands.Types());

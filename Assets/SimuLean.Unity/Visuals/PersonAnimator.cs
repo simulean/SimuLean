@@ -11,7 +11,7 @@ namespace SimuLean.Unity
     /// <list type="bullet">
     /// <item>A resource member (its <see cref="UnityVehicleAnimator"/>): walking → <c>Walk</c> / <c>CarryWalk</c> (scaled to
     /// the speed, 1.4 m a cycle), working at a station (a Process / Hold step, not moving) → <c>Examine</c> at a
-    /// consultation model, <c>WorkDesk</c> elsewhere, carrying → <c>CarryIdle</c>, else <c>Idle</c> / <c>Idle2</c>.</item>
+    /// consultation model, <c>Assemble</c> at a vehicle on a paced line, <c>WorkDesk</c> elsewhere, carrying → <c>CarryIdle</c>, else <c>Idle</c> / <c>Idle2</c>.</item>
     /// <item>An item (a patient): <see cref="pose"/>, set by the layouts — sitting on a seat (<see cref="ItemLayout"/>),
     /// lying at a station's <c>PatientSocket</c> — else standing.</item>
     /// </list>
@@ -26,7 +26,7 @@ namespace SimuLean.Unity
         public enum Pose { Stand, Sit, Lie }
 
         /// <summary>What a member does at a station, from the station's model.</summary>
-        public enum Work { Desk, Examine, Machine, Weld, Paint }
+        public enum Work { Desk, Examine, Machine, Weld, Paint, Assemble }
 
         [Tooltip("The people clips (Art/Models/Operator/People.controller, built by Tools ▸ SimuLean ▸ Developer ▸ Build People Animations).")]
         public RuntimeAnimatorController controller;
@@ -48,7 +48,8 @@ namespace SimuLean.Unity
 
         public const string Idle = "Idle", Idle2 = "Idle2", Walk = "Walk", CarryIdle = "CarryIdle", CarryWalk = "CarryWalk",
                             WorkDesk = "WorkDesk", Examine = "Examine", SitIdle = "SitIdle", LieOnBed = "LieOnBed",
-                            PushWalk = "PushWalk", HandOver = "HandOver", MachineTend = "MachineTend", Weld = "Weld", Paint = "Paint";
+                            PushWalk = "PushWalk", HandOver = "HandOver", MachineTend = "MachineTend", Weld = "Weld", Paint = "Paint",
+                            Assemble = "Assemble";
 
         private Animator animator;
         private Renderer[] renderers = new Renderer[0];
@@ -120,6 +121,7 @@ namespace SimuLean.Unity
                     case Work.Machine: return MachineTend;
                     case Work.Weld: return Weld;
                     case Work.Paint: return Paint;
+                    case Work.Assemble: return Assemble;
                     default: return WorkDesk;
                 }
             if (carrying && !pushing) return CarryIdle;
@@ -196,7 +198,7 @@ namespace SimuLean.Unity
             bool working = ex != null && ex.CurrentLeg == null && step != null && (step.Kind == StepKind.Process || step.Kind == StepKind.Hold);
             bool carrying = ex != null && ex.Carried.Count > 0 && !working;   // a station's item held while serving is not carried
             bool handing = ex != null && ex.CurrentLeg == null && step != null && (step.Kind == StepKind.Load || step.Kind == StepKind.Unload);
-            Work? work = working ? WorkAt(ModelName(ex.CurrentTask?.Requester)) : (Work?)null;
+            Work? work = working ? WorkFor(ex.CurrentTask?.Requester) : (Work?)null;
             string clip = ClipFor(walking ? Pose.Stand : pose, moving, carrying, pushes, work, handing && !pushes, (Hash & 1u) == 1u);
 
             // (re)issue the clip until the Animator is in it: a request in the frame the Animator was added is lost
@@ -208,7 +210,8 @@ namespace SimuLean.Unity
                 State = clip;
             }
             float pace = mover == null && !driven ? walkSpeed : speed;
-            animator.speed = paused ? 0f : moving ? Mathf.Clamp(pace / walkCycleMetres, 0.3f, 3f) : 1f;
+            // standing clips at the person's own pace: people side by side never move in step
+            animator.speed = paused ? 0f : moving ? Mathf.Clamp(pace / walkCycleMetres, 0.3f, 3f) : 0.88f + 0.24f * Random01();
             if (mover != null) mover.ProceduralLimbs = false;
         }
 
@@ -282,6 +285,10 @@ namespace SimuLean.Unity
         private uint? hash;
         private int unboundHierarchy = -1;
         private float Random01() => ((Hash * 2654435761u) % 1000u) / 1000f;
+
+        // a vehicle on a paced line is worked on from beside it; any other station by its model
+        private static Work WorkFor(Element station)
+            => station?.vElement is UnityPacedLine ? Work.Assemble : WorkAt(ModelName(station));
 
         // the name of the model a station shows (its StationModel's choice, else its GameObject)
         private static string ModelName(Element station)

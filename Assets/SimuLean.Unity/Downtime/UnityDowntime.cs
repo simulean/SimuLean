@@ -125,6 +125,9 @@ namespace SimuLean.Unity
         public string shiftPattern = "Mon-Fri 06:00-22:00";
         [Tooltip("Non-working dates (yyyy-MM-dd).")]
         public List<string> holidays = new List<string>();
+        [Tooltip("Dated extra working windows on top of the pattern, e.g. 2026-11-14 06:00-14:00 (a Saturday) or " +
+                 "2026-11-16 22:00-24:00 (overtime); an end at or before the start is the next day. They work also on a holiday.")]
+        public List<string> extraWindows = new List<string>();
 
         [Header("Periodic stop")]
         [Tooltip("Time of the first stop (simulation units).")]
@@ -274,6 +277,8 @@ namespace SimuLean.Unity
                 case DowntimeKind.Shift:
                     cfg.Set(SimuLean.Serialization.DowntimeKeys.ShiftPattern, shiftPattern);
                     cfg.Set(SimuLean.Serialization.DowntimeKeys.Holidays, new List<string>(holidays));
+                    if (extraWindows != null && extraWindows.Count > 0)
+                        cfg.Set(SimuLean.Serialization.DowntimeKeys.ExtraWindows, new List<string>(extraWindows));
                     break;
 
                 case DowntimeKind.Periodic:

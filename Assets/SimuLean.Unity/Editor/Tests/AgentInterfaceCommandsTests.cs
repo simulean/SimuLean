@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -99,6 +100,19 @@ namespace SimuLean.Unity.Editor.Tests
             StringAssert.Contains("capacity=-1", e.Message, "a level the model cannot be built with is named");
             e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.RunHeadless(20, 1, 1, "CSrv.delayStrategy.uniformMin=0.1|0.2", "out=CSink.input", Root));
             StringAssert.Contains("belongs to another distribution", e.Message, "a factor on a key of an unused distribution says why");
+        }
+
+        [Test]
+        public void AMetricWrittenAsACaptionPlaceholderIsAnsweredWithTheFormMeant()
+        {
+            Line("M");
+            var e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.RunHeadless(20, 1, 1, "", "output:MSink", Root));
+            StringAssert.Contains("is not 'name=value'", e.Message);
+            StringAssert.Contains("did you mean 'MSink_output=MSink.output'", e.Message, "the caption grammar is turned into a metric");
+            e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.RunHeadless(20, 1, 1, "", "MSink.input", Root));
+            StringAssert.Contains("did you mean 'MSink_input=MSink.input'", e.Message, "a bare path gets a name");
+            e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.RunHeadless(20, 1, 1, "", "throughput", Root));
+            StringAssert.Contains("e.g. 'out=Sink.input'", e.Message, "otherwise an example of the form");
         }
 
         [Test]
@@ -203,6 +217,52 @@ namespace SimuLean.Unity.Editor.Tests
             var bad = J(SimuLeanCommands.Validate("", "out=MSnk.input", Root));
             Assert.IsFalse((bool)bad["ok"]);
             Assert.IsTrue(Strings(bad["errors"]).Any(x => x.Contains("Did you mean 'MSink'")), "errors: " + bad["errors"]);
+        }
+
+        [Test]
+        public void ALargeModelComesInPagesThatJoinedAreTheWholeModel()
+        {
+            Line("P");
+            SimuLeanCommands.AddTeam("PCrew", 2, "", 0, 0, 3, Root);
+            SimuLeanCommands.Set("PSrv", "processBy.team", "PCrew");
+            Dictionary<string, object> Plain(JObject answer)
+            {
+                var d = (Dictionary<string, object>)SimuLean.Data.MiniJson.Parse(answer.ToString());
+                d.Remove("errors");
+                d.Remove("warnings");
+                return d;
+            }
+            foreach (string detail in new[] { "compact", "full" })
+                foreach (string section in new[] { "model", "logic" })
+                {
+                    var whole = Plain(J(SimuLeanCommands.Model("", true, Root, section, detail)));
+                    Assert.IsFalse(whole.ContainsKey("page"), "a small model answers as it is");
+                    int saved = SimuLeanCommands.MaxAnswer;
+                    var pages = new List<IDictionary<string, object>>();
+                    try
+                    {
+                        SimuLeanCommands.MaxAnswer = Math.Max(400, SimuLean.Optimization.AnswerPages.SizeOf(whole) / 3);
+                        int offset = 0;
+                        for (int guard = 0; guard < 200; guard++)
+                        {
+                            var answer = J(SimuLeanCommands.Model("", true, Root, section, detail, offset));
+                            var page = answer["page"];
+                            Assert.IsNotNull(page, $"{section} {detail}: over the limit, a page");
+                            Assert.IsTrue(SimuLeanCommands.AnswerSize(answer) <= SimuLeanCommands.MaxAnswer + 200 || (int)page["shown"] == 1,
+                                          $"a page fits: {SimuLeanCommands.AnswerSize(answer)}");
+                            pages.Add(Plain(answer));
+                            string next = (string)page["next"];
+                            if (next == null) break;
+                            StringAssert.StartsWith("simulean_model" + (section == "logic" ? " section=logic" : "") + (detail == "full" ? " detail=full" : "") +
+                                                    $" root={Root} offset=", next, "next: the same arguments and the offset");
+                            offset = int.Parse(next.Substring(next.LastIndexOf('=') + 1));
+                        }
+                    }
+                    finally { SimuLeanCommands.MaxAnswer = saved; }
+                    Assert.Greater(pages.Count, 1, $"{section} {detail}: several pages");
+                    Assert.AreEqual(SimuLean.Data.MiniJson.Serialize(whole), SimuLean.Data.MiniJson.Serialize(SimuLean.Optimization.AnswerPages.Join(pages)),
+                                    $"{section} {detail}: the pages joined are the whole answer");
+                }
         }
 
         [Test]
@@ -457,7 +517,27 @@ namespace SimuLean.Unity.Editor.Tests
             var ok = J(SimuLeanCommands.Validate("PSrv.properties.beds=1|2", "out=PSink.input", Root));
             Assert.IsTrue((bool)ok["ok"], "a study varies the property: " + ok["errors"]);
         }
-    
+
+        [Test]
+        public void ACompletedOptimisationStatusPagesToItsResultSetWhileItIsTheLastOne()
+        {
+            var set = new ResultSet { Name = "GA_Report", Source = "optimization" };
+            set.Scenarios.Add(new ResultScenario { Name = "best" });
+            var other = new ResultSet { Name = "Study", Source = "experiment" };
+
+            var page = SimuLeanCommands.OptimizePageOf(set, set);
+            Assert.IsTrue((bool)page["truncated"]);
+            Assert.AreEqual(1, page["scenarios"]);
+            StringAssert.StartsWith("simulean_results action=read resultSet=last", (string)page["next"]);
+            StringAssert.Contains("candidates", (string)page["note"]);
+            StringAssert.Contains("GA_Report", (string)page["note"]);
+
+            var replaced = SimuLeanCommands.OptimizePageOf(set, other);
+            Assert.IsNull(replaced["next"], "no next when another set is the last one");
+            StringAssert.Contains("action=list", (string)replaced["note"]);
+            Assert.IsFalse((bool)SimuLeanCommands.OptimizePageOf(null, other)["truncated"], "no published set: nothing to read");
+        }
+
         [Test]
         public void EveryCommandArgumentHasOneConceptOfTheVocabulary()
         {

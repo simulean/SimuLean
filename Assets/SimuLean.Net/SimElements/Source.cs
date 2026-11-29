@@ -440,8 +440,14 @@ namespace SimuLean
     /// </summary>
     public class InterArrivalSource : SourceBase
     {
-        Item lastItem;
+        // the items of the last arrival not sent yet (a blocked source holds them, first to leave first)
+        readonly List<Item> pending = new List<Item>();
+        bool sending;
         int numberItems;
+
+        /// <summary>Items that come together at each arrival (a batch; default 1): they are created at once and leave one
+        /// after another as the next element takes them; the next arrival is drawn once the last has left.</summary>
+        public int ItemsPerArrival { get; set; } = 1;
 
         private double pausedRemaining = -1;    // Pause: the time left to it when the stop began (-1 = none)
         
@@ -468,7 +474,7 @@ namespace SimuLean
         public override void Start()
         {
             numberItems = 0;
-            lastItem = null;          // a restart on the same clock sent the previous run's held item
+            pending.Clear();          // a restart on the same clock sent the previous run's held items
             ResetArrivals();
             pausedRemaining = -1;
             base.Start();
@@ -481,22 +487,32 @@ namespace SimuLean
 
         public override bool Unblock()
         {
-            if (lastItem == null)
-                return false; // No pending item to send
+            if (pending.Count == 0 || sending)
+                return false; // No pending item to send (or the batch is being sent)
+            int before = pending.Count;
+            SendPending();
+            return pending.Count < before;
+        }
 
-            if (SendOut(lastItem))
+        // sends the held items in order; all gone = idle and the next arrival drawn, else blocked with the rest
+        private void SendPending()
+        {
+            sending = true;
+            try
             {
-                SetState(ElementState.IDLE);
-                lastItem = null;
-                double nextDelay = GetNextInterArrivalTime();
-                nextArrival = simClock.ScheduleEvent(this, nextDelay);
-                return true;
+                while (pending.Count > 0)
+                {
+                    if (!SendOut(pending[0]))
+                    {
+                        SetState(ElementState.BLOCKED); // items pending
+                        return;
+                    }
+                    pending.RemoveAt(0);
+                }
             }
-            else
-            {
-                SetState(ElementState.BLOCKED);
-                return false;
-            }
+            finally { sending = false; }
+            SetState(ElementState.IDLE);
+            nextArrival = simClock.ScheduleEvent(this, GetNextInterArrivalTime());
         }
 
         public int GetNumberItems()
@@ -506,33 +522,23 @@ namespace SimuLean
 
         protected override void OnArrival()
         {
+            int batch = Math.Max(1, ItemsPerArrival);
             if (LosesArrival)
             {
-                // an arrival at a stopped source is lost; the arrivals go on
-                Lose(1);
+                // an arrival at a stopped source is lost (the whole batch); the arrivals go on
+                Lose(batch);
                 nextArrival = simClock.ScheduleEvent(this, GetNextInterArrivalTime());
                 return;
             }
             SetState(ElementState.PROCESSING);
-            
-            // Create one item per event
-            lastItem = CreateItem();
-            numberItems++;
-            
-            if (!SendOut(lastItem))
+
+            // the arrival's items, created at once
+            for (int i = 0; i < batch; i++)
             {
-                SetState(ElementState.BLOCKED); // item pending
-                return;
+                pending.Add(CreateItem());
+                numberItems++;
             }
-            else
-            {
-                SetState(ElementState.IDLE);
-                lastItem = null;
-            }
-            
-            // Schedule next arrival
-            double nextDelay = GetNextInterArrivalTime();
-            nextArrival = simClock.ScheduleEvent(this, nextDelay);
+            SendPending();
         }
 
         // the first stop freezes the arrivals

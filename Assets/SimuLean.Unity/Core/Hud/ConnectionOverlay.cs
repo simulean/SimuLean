@@ -6,7 +6,7 @@ namespace SimuLean.Unity
     /// Immediate-mode drawing of the model's connections and of the markers of objects without a mesh (nodes, lists,
     /// downtimes…) over a rendered picture: camera-facing bands with an arrow head and flat discs, drawn with
     /// <see cref="GL"/> after the scene (no depth test, so they stay visible over the models). Shared by the HUD's
-    /// connection view (<see cref="SimRuntimeHud"/>) and the editor's <c>simulean_capture</c>. Read-only: draws, changes
+    /// connection view (<see cref="SimHud"/>) and the editor's <c>simulean_capture</c>. Read-only: draws, changes
     /// nothing.
     /// </summary>
     public static class ConnectionOverlay

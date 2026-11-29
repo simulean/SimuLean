@@ -3,8 +3,7 @@ using SimuLean.Serialization;
 
 namespace SimuLean.Testing
 {
-    // The user example of the warehouse / line-supply library: a warehouse that supplies an assembly line. Its
-    // scene is Assets/Scenes/LibraryExamples/Warehouse_ToLine.unity (built by WarehouseToLineExample in the editor).
+    // The user example of the warehouse / line-supply library: a warehouse that supplies an assembly line.
     public static partial class ReferenceModels
     {
         /// <summary>

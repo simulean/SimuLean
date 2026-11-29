@@ -5,6 +5,19 @@ using SimuLean.Collections;
 namespace SimuLean
 {
     /// <summary>
+    /// The parameter values of a model's elements, as the model was built — the catalog keys a study varies and
+    /// <c>simulean_params</c> lists (<c>takt.constantValue</c>, <c>capacity</c>, <c>properties.rate</c>). Read by the
+    /// expression function <c>param('Element', 'key')</c>; constant during a run.
+    /// </summary>
+    public interface IElementParameters
+    {
+        /// <summary>The value of <paramref name="key"/> of the element named <paramref name="element"/>: a number, or a
+        /// text in <paramref name="text"/> (a choice, a text setting). Returns why there is none (no such element, no such
+        /// key — with the closest names —, several values), or null.</summary>
+        string Get(string element, string key, out double number, out string text);
+    }
+
+    /// <summary>
     /// Per-model simulation context owned by a <see cref="SimClock"/>.
     /// Replaces the former process-wide static element registry so that many models
     /// (e.g. parallel headless GA evaluations) can coexist without sharing state,
@@ -114,6 +127,60 @@ namespace SimuLean
         /// <summary>Forgets the teams (a model built again on this context).</summary>
         public void ClearTeams() { lock (sync) teams.Clear(); }
 
+        private readonly Dictionary<Element, List<SimuLean.Downtime.ShiftDowntime>> shifts = new Dictionary<Element, List<SimuLean.Downtime.ShiftDowntime>>();
+
+        /// <summary>Notes a shift that runs on its target (a shift calls it when it starts): <see cref="WorkTime"/> reads it.</summary>
+        public void RegisterShift(SimuLean.Downtime.ShiftDowntime shift)
+        {
+            if (shift?.Target == null) return;
+            lock (sync)
+            {
+                if (!shifts.TryGetValue(shift.Target, out var list)) shifts[shift.Target] = list = new List<SimuLean.Downtime.ShiftDowntime>(1);
+                if (!list.Contains(shift)) list.Add(shift);
+            }
+        }
+
+        /// <summary>The working time of <paramref name="element"/> from model time <paramref name="from"/> to
+        /// <paramref name="to"/>: the time inside the working windows of every shift running on it (the element works when
+        /// all of them do); <c>to - from</c> without a shift; negative when <paramref name="to"/> is before
+        /// <paramref name="from"/>. A replay holds a job or anchors its end in calendar time with it while the shift
+        /// pauses the work (<c>worktime(now(), t)</c>).</summary>
+        public double WorkTime(Element element, double from, double to)
+        {
+            if (to < from) return -WorkTime(element, to, from);
+            List<SimuLean.Downtime.ShiftDowntime> list;
+            lock (sync) list = element != null && shifts.TryGetValue(element, out var l) ? new List<SimuLean.Downtime.ShiftDowntime>(l) : null;
+            if (list == null || list.Count == 0 || to == from) return to - from;
+            System.DateTime a = Calendar.ToDateTime(from), b = Calendar.ToDateTime(to);
+            List<(System.DateTime start, System.DateTime end)> working = null;
+            foreach (var shift in list)
+            {
+                var windows = shift.Pattern.MergedWindows(a, b);
+                working = working == null ? windows : Intersect(working, windows);
+            }
+            double seconds = 0;
+            foreach (var (s, e) in working)
+            {
+                System.DateTime s1 = s < a ? a : s, e1 = e > b ? b : e;
+                if (e1 > s1) seconds += (e1 - s1).TotalSeconds;
+            }
+            return Calendar.FromSeconds(seconds);
+        }
+
+        private static List<(System.DateTime, System.DateTime)> Intersect(List<(System.DateTime start, System.DateTime end)> x, List<(System.DateTime start, System.DateTime end)> y)
+        {
+            var r = new List<(System.DateTime, System.DateTime)>();
+            int i = 0, j = 0;
+            while (i < x.Count && j < y.Count)
+            {
+                System.DateTime s = x[i].start > y[j].start ? x[i].start : y[j].start;
+                System.DateTime e = x[i].end < y[j].end ? x[i].end : y[j].end;
+                if (e > s) r.Add((s, e));
+                if (x[i].end < y[j].end) i++; else j++;
+            }
+            return r;
+        }
+
         private readonly List<string> modelWarnings = new List<string>();
 
         /// <summary>What the model warned about while it ran (a routing index that names no output, an
@@ -144,7 +211,8 @@ namespace SimuLean
         private Dictionary<string, Element> byName;
 
         /// <summary>The model's element called <paramref name="name"/> — the first one created of that name (a station
-        /// before its own parts) — or null (expressions that read other elements).</summary>
+        /// before its own parts) — or null (expressions that read other elements). A named port is also found by its path
+        /// name <c>Owner.Port</c> (<c>stat('line.seats', 'input')</c>).</summary>
         public Element FindElement(string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
@@ -158,10 +226,20 @@ namespace SimuLean
                         string n = e.Name;
                         if (n != null && !byName.ContainsKey(n)) byName[n] = e;
                     }
+                    // a named port also by its path name Owner.Port (line.seats, face.empties), as the results and the
+                    // metric paths name it, whatever the port element calls itself
+                    foreach (var e in elements)
+                        if (e is IPortedElement ported && e.Name != null)
+                            foreach (var p in ported.Ports)
+                                if (p.Value != null && !byName.ContainsKey(e.Name + "." + p.Key)) byName[e.Name + "." + p.Key] = p.Value;
                 }
                 return byName.TryGetValue(name, out var found) ? found : null;
             }
         }
+
+        /// <summary>The parameter values of the model's elements as built (<c>param('X', 'key')</c> reads them); set by the
+        /// model build (<see cref="Headless.HeadlessModelFactory.BuildModel"/>), null for a model built in code.</summary>
+        public IElementParameters Parameters { get; set; }
 
         /// <summary>Snapshot of all elements created for this model.</summary>
         public IReadOnlyList<Element> Elements
@@ -304,11 +382,15 @@ namespace SimuLean
         /// of them (any element's: a reaction's Set Element Property, code) wakes the elements whose condition reads it
         /// (<see cref="Element.WakeInput"/>), so the items it refused are offered again at once. Known at build, so writes of
         /// other properties cost one dictionary miss; a condition that reads a computed property name wakes on every write.
+        /// It also watches the item flow of the elements whose content they read (<see cref="WatchAdmissionFlow"/>) and the
+        /// lists they read (<see cref="WatchAdmissionLists"/>).
         /// Called by the model build once every element exists.</summary>
         public void WatchAdmissions(IEnumerable<Element> elements)
         {
             admissionWatch = null; admissionWatchAll = null;
             var all = new List<Element>(elements);
+            WatchAdmissionFlow(all);
+            WatchAdmissionLists(all);
             foreach (var e in all)
             {
                 if (!(e.GetInputStrategy() is ConditionStrategy cs)) continue;
@@ -323,6 +405,104 @@ namespace SimuLean
             }
             bool any = admissionWatch != null || admissionWatchAll != null;
             foreach (var e in all) e.Properties.Changed = any ? PropertyWritten : (System.Action<string>)null;
+        }
+
+        // the elements whose item flow wakes admissions, with the handler attached to each (detached on a new build)
+        private List<(Element element, System.Action<Element, Item> handler)> flowWatch;
+
+        /// <summary>The other half of the wake-up: an item entering or leaving an element whose content an admission
+        /// condition reads (<see cref="SimuLean.Expressions.Expression.ElementFlowRead"/>: its own <c>element.content</c>, <c>content('X')</c>…)
+        /// wakes that admission. Elements with a capacity notify upstream when a place frees, but an element without one
+        /// (a Delay, a Sink) never does, and an exit of another element is no freed place of the one that reads it: the
+        /// refused items waited for ever. Driven by the link layer's entry / exit (<see cref="Element.ItemEntered"/> /
+        /// <see cref="Element.ItemExited"/>), so every element type and every link kind is covered.</summary>
+        private void WatchAdmissionFlow(List<Element> all)
+        {
+            if (flowWatch != null)
+                foreach (var (el, h) in flowWatch) { el.ItemEntered -= h; el.ItemExited -= h; }
+            flowWatch = null;
+            Dictionary<Element, List<Element>> readers = null;   // element whose flow is read → the admissions reading it
+            List<Element> readAll = null;                       // admissions naming an element by a computed text
+            void Add(Element watched, Element reader)
+            {
+                if (watched == null) return;
+                if (readers == null) readers = new Dictionary<Element, List<Element>>();
+                if (!readers.TryGetValue(watched, out var l)) readers[watched] = l = new List<Element>();
+                if (!l.Contains(reader)) l.Add(reader);
+            }
+            Dictionary<string, Element> byName = null;
+            foreach (var e in all)
+            {
+                if (!(e.GetInputStrategy() is ConditionStrategy cs)) continue;
+                var names = cs.Condition.ElementFlowRead(out bool own, out bool any);
+                if (any) { (readAll ?? (readAll = new List<Element>())).Add(e); continue; }
+                if (own) Add(e, e);
+                if (names.Count == 0) continue;
+                if (byName == null)
+                {
+                    byName = new Dictionary<string, Element>(System.StringComparer.Ordinal);
+                    foreach (var x in all) if (x.Name != null && !byName.ContainsKey(x.Name)) byName[x.Name] = x;
+                }
+                foreach (string n in names) if (byName.TryGetValue(n, out var w)) Add(w, e);
+            }
+            if (readers == null && readAll == null) return;
+            flowWatch = new List<(Element, System.Action<Element, Item>)>();
+            foreach (var w in all)
+            {
+                var wake = new List<Element>();
+                if (readers != null && readers.TryGetValue(w, out var l)) wake.AddRange(l);
+                if (readAll != null) foreach (var r in readAll) if (!wake.Contains(r)) wake.Add(r);
+                if (wake.Count == 0) continue;
+                var targets = wake.ToArray();
+                System.Action<Element, Item> h = (el, item) => { foreach (var r in targets) r.WakeInput(); };
+                w.ItemEntered += h; w.ItemExited += h;
+                flowWatch.Add((w, h));
+            }
+        }
+
+        // the lists whose changes wake admissions, with the handler attached to each (detached on a new build)
+        private List<(SimList list, System.Action<SimList> handler)> listWatch;
+
+        /// <summary>The lists half of the wake-up: a push, a pull, a withdrawal or a pull starting / stopping to wait on a
+        /// list an admission condition reads (<see cref="SimuLean.Expressions.Expression.ListsRead"/>: <c>list('L', …)</c>,
+        /// <c>count('L', …)</c>; a computed list name = every list) wakes that admission (<see cref="SimList.Changed"/>,
+        /// raised where the list's statistics are updated).</summary>
+        private void WatchAdmissionLists(List<Element> all)
+        {
+            if (listWatch != null)
+                foreach (var (l, h) in listWatch) l.Changed -= h;
+            listWatch = null;
+            var lists = Lists;
+            if (lists.Count == 0) return;
+            Dictionary<SimList, List<Element>> readers = null;
+            List<Element> readAll = null;
+            foreach (var e in all)
+            {
+                if (!(e.GetInputStrategy() is ConditionStrategy cs)) continue;
+                var names = cs.Condition.ListsRead(out bool any);
+                if (any) { (readAll ?? (readAll = new List<Element>())).Add(e); continue; }
+                foreach (string n in names)
+                {
+                    var l = GetList(n);
+                    if (l == null) continue;   // count('X', …) of an element: its item flow
+                    if (readers == null) readers = new Dictionary<SimList, List<Element>>();
+                    if (!readers.TryGetValue(l, out var r)) readers[l] = r = new List<Element>();
+                    if (!r.Contains(e)) r.Add(e);
+                }
+            }
+            if (readers == null && readAll == null) return;
+            listWatch = new List<(SimList, System.Action<SimList>)>();
+            foreach (var l in lists)
+            {
+                var wake = new List<Element>();
+                if (readers != null && readers.TryGetValue(l, out var r)) wake.AddRange(r);
+                if (readAll != null) foreach (var e in readAll) if (!wake.Contains(e)) wake.Add(e);
+                if (wake.Count == 0) continue;
+                var targets = wake.ToArray();
+                System.Action<SimList> h = _ => { foreach (var e in targets) e.WakeInput(); };
+                l.Changed += h;
+                listWatch.Add((l, h));
+            }
         }
 
         private void PropertyWritten(string name)

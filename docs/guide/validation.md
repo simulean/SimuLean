@@ -1,6 +1,6 @@
 # Validation: M/M/1
 
-`Assets/Scenes/Validation/MM1.unity` is the textbook single-server queue, set up so that its results can be checked
+`Assets/Scenes/Tutorials/01_MM1.unity` is the textbook single-server queue, set up so that its results can be checked
 against queueing theory: Poisson arrivals (Source, exponential gaps, λ = 0.8 per minute) → an unlimited Queue → one
 server (Multi-Server, capacity 1, exponential service, μ = 1 per minute) → Exit (a tally `time_in_system = age`). The
 clock is in minutes, with a horizon of 20 000 min, a warm-up of 2 000 min and a fixed seed.

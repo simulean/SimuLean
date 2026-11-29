@@ -8,7 +8,7 @@ namespace SimuLean.Statistics
     /// Values recorded for every item that enters an element: records
     /// <c>name = expression</c> over the item and the element — <c>time_in_system = age</c>,
     /// <c>to_decision = t_decision - created</c>, <c>within_target = age &lt;= 30</c> (its mean is the share) — optionally
-    /// split by a label (<c>priority</c>: one set per value). Each gives mean, std, min, max, P50, P90 and count
+    /// split by a label (<c>priority</c>: one set per value). Each gives mean, std, min, max, P50, P90, P95 and count
     /// (<see cref="SimuLean.Results.ResultMetrics.Tally"/>). Driven by the link layer: <see cref="ElementStatsCollector.OnEntry"/>
     /// records them, so they follow the item flow like the other element statistics; reset with them (warm-up included).
     /// </summary>

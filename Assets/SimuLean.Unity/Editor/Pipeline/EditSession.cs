@@ -19,6 +19,10 @@ namespace SimuLean.Unity.Editor
         /// <summary>The rack's lanes are rebuilt once, after the last edit (when the list is kept).</summary>
         public void RebuildLater(UnityStorageRack rack) => racks.Add(rack);
 
+        /// <summary>True when the rack waits for a rebuild, which no longer waits: a <c>lanes[...]</c> set further on in the
+        /// list needs the lanes of the layout set before it, so the caller rebuilds them at once.</summary>
+        public bool TakeRebuild(UnityStorageRack rack) => rack != null && racks.Remove(rack);
+
         /// <summary>The component's rule parameter lists are checked once, after the last edit.</summary>
         public void CheckRulesLater(Component component) => ruleChecks.Add(component);
 

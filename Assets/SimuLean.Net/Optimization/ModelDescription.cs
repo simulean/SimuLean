@@ -127,6 +127,7 @@ namespace SimuLean.Optimization
                     ["members"] = t.Members.Select((m, i) =>
                     {
                         string member = ResourceBuild.MemberName(ResourceBuild.TeamName(t), m, i + 1);
+                        if (!string.IsNullOrWhiteSpace(m.HomeNode)) member += " (home " + m.HomeNode.Trim() + ")";
                         return m.Properties != null && m.Properties.Count > 0 ? $"{member} [{string.Join(", ", m.Properties)}]" : member;
                     }).ToList(),
                     ["metrics"] = TeamMetricPaths(t),
@@ -137,6 +138,8 @@ namespace SimuLean.Optimization
                     // the team's text settings a reader needs: how it travels, where it starts, how it orders its requests
                     p["travel"] = t.Travel.ToString();
                     if (t.Travel != TravelKind.Abstract) p["homeNode"] = string.IsNullOrEmpty(t.HomeNode) ? "(none: the network's first node)" : t.HomeNode;
+                    if (t.Travel != TravelKind.Abstract && t.ParkingNodes != null && t.ParkingNodes.Count > 0)
+                        p["parkingNodes"] = string.Join(", ", t.ParkingNodes);
                     p["requestOrder"] = string.IsNullOrWhiteSpace(t.RequestOrder) ? "(first come, first served)" : t.RequestOrder.Trim();
                     if (!string.IsNullOrWhiteSpace(t.ResourceOrder)) p["resourceOrder"] = t.ResourceOrder.Trim();
                     if (t.NamedOrders != null && t.NamedOrders.Count > 0)
@@ -201,7 +204,7 @@ namespace SimuLean.Optimization
             // that travel on it; with only = "network" or one of its nodes, the network alone
             bool networkWanted = only == null || string.Equals(only, NetworkKey, StringComparison.OrdinalIgnoreCase)
                                  || (model.Network?.Nodes.Any(n => n != null && n.Id == only) ?? false);
-            var network = networkWanted ? NetworkOf(model, Named, full) : null;
+            var network = networkWanted ? NetworkOf(model, Named, full, parameters) : null;
             if (network != null) d[NetworkKey] = network;
             if (only != null && ((IList)d["elements"]).Count == 0 && teams.Count == 0 && lists.Count == 0 && downtimes.Count == 0
                 && reactions.Count == 0 && tables.Count == 0 && network == null)
@@ -253,7 +256,7 @@ namespace SimuLean.Optimization
         /// positions). Compact: the scene's automatic points (an element's own position, a team's start) are left out and each
         /// list stops after <see cref="NetworkShown"/> items. Null when the model has no node.
         /// </summary>
-        private static Dictionary<string, object> NetworkOf(SimulationConfig model, Func<string, string> named, bool full)
+        private static Dictionary<string, object> NetworkOf(SimulationConfig model, Func<string, string> named, bool full, bool parameters = true)
         {
             var net = model.Network;
             if (net == null || net.Nodes.Count == 0) return null;
@@ -285,7 +288,7 @@ namespace SimuLean.Optimization
                                                                      || t.CalibrationBase == TravelKind.Network))
                 .Select(t => $"{t.Name ?? t.Id} ({t.Travel}" + (t.Travel == TravelKind.Straight ? ": straight lines between the node positions, not the tracks" : "") +
                              (string.IsNullOrEmpty(t.HomeNode) ? "" : ", home " + named(t.HomeNode)) +
-                             $", speed {Num(t.Speed)} {(t.Units == ResourceUnits.Physical ? "m/s" : "per time unit")}" + (t.Traffic ? ", traffic control" : "") + ")")
+                             $", speed {Num(t.Speed)} {(t.Units == ResourceUnits.Physical ? "m/s" : "per time unit")}" + (t.Traffic ? ", traffic control" + (t.TrafficDeadlocks == SimuLean.Resources.TrafficDeadlocks.Avoid ? " avoiding deadlocks" : "") : "") + ")")
                 .ToList();
             if (!full && nodes.Count == 0 && tracks.Count == 0) return null;   // only the automatic points of Straight travel
             var d = new Dictionary<string, object>();
@@ -298,7 +301,20 @@ namespace SimuLean.Optimization
             d["tracks"] = tracks.Count > 0 ? Capped(tracks, "tracks")
                         : onTracks ? "none (Network travel needs tracks: simulean_connect between two nodes)" : (object)"none";
             d["teams"] = teams;
-            if (model.ResourceTeams.Any(t => t != null && t.Traffic)) d["segmentCapacity"] = net.SegmentCapacity;
+            if (model.ResourceTeams.Any(t => t != null && t.Traffic))
+            {
+                d["segmentCapacity"] = net.SegmentCapacity;
+                if (net.NodeCapacity > 0) d["nodeCapacity"] = net.NodeCapacity;   // nodes reserved
+            }
+            // what a study varies (the network scope): its own keys, and how a node's and a track's are named
+            if (parameters)
+            {
+                var p = Catalog(ModelParameterCatalog.ForNetwork(model));
+                p["<node>.capacity"] = "network:<node id>.capacity (0 = nodeCapacity)";
+                p["<From>-<To>.capacity"] = "network:<From>-<To>.capacity / length / bidirectional / type (0 capacity = segmentCapacity)";
+                d["parameters"] = p.ToDictionary(kv => kv.Key.StartsWith("<", StringComparison.Ordinal) ? kv.Key : "network:" + ModelParameterCatalog.NetworkOwner + "." + kv.Key,
+                                                 kv => (object)kv.Value);
+            }
             return d;
         }
 
@@ -313,6 +329,8 @@ namespace SimuLean.Optimization
             ["path"] = $"team:{ResourceBuild.TeamName(t)}.<statistic>",
             ["statistics"] = string.Join(", ", MetricCatalog.TeamMetricStatistics) + ", " + State,
             ["eachMember"] = string.Join(", ", ResultMetrics.Resource) + ", " + State +
+                             (t.Travel != TravelKind.Abstract ? ", " + string.Join(", ", ResultMetrics.Fleet) : "") +
+                             (t.Energy != null ? ", " + string.Join(", ", ResultMetrics.Energy) : "") +
                              " — per member name in a run's resources block (simulean_run_headless detail=full); not a study metric",
         };
 

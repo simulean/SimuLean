@@ -47,12 +47,20 @@ namespace SimuLean.Optimization
         public int Threads;
         public List<ModelMetric> Metrics = new List<ModelMetric>();
         public List<Scenario> Scenarios = new List<Scenario>();
+        /// <summary>Runs the batch may make (≤ 0 = <see cref="StudyLimits.DefaultMaxRuns"/>): a batch past it is refused before
+        /// its runs are listed (<see cref="Run"/>). The study that made it passes its own limit.</summary>
+        public long MaxRuns;
 
         /// <summary>Runs every scenario × replication headless (in parallel) and returns the result set.
         /// <paramref name="progress"/> gets (runs done, runs in all); <paramref name="runDone"/> each run as soon as it ends
-        /// (its index in the set's run order, the run), from the worker thread that ran it.</summary>
+        /// (its index in the set's run order, the run), from the worker thread that ran it. A batch with more runs than
+        /// <see cref="MaxRuns"/> is refused (<see cref="StudyTooLargeException"/>) before anything is allocated.</summary>
         public ResultSet Run(CancellationToken token = default, Action<int, int> progress = null, Action<int, ResultRun> runDone = null)
         {
+            long total = RunTotal, limit = StudyLimits.Effective(MaxRuns, StudyLimits.DefaultMaxRuns);
+            if (total > limit)
+                throw new StudyTooLargeException(StudyLimits.TooManyRuns(Scenarios.Count, total, limit, Math.Max(1, Replications),
+                                                                         Scenarios.Exists(s => s.Replications != Replications)));
             var objectives = new SimulationObjective[Scenarios.Count];
             var candidates = new Candidate[Scenarios.Count];
             var runs = new List<(int s, int rep)>();
@@ -126,8 +134,19 @@ namespace SimuLean.Optimization
             return set;
         }
 
-        /// <summary>The runs in all (the progress total).</summary>
-        public int RunCount => Scenarios.Sum(s => Math.Max(1, s.Replications));
+        /// <summary>The runs in all (the progress total; a batch that runs holds at most <see cref="MaxRuns"/>).</summary>
+        public int RunCount => (int)Math.Min(int.MaxValue, RunTotal);
+
+        /// <summary>The runs in all, counted with saturating arithmetic (<see cref="StudyLimits.Add"/>).</summary>
+        public long RunTotal
+        {
+            get
+            {
+                long n = 0;
+                foreach (var s in Scenarios) n = StudyLimits.Add(n, Math.Max(1, s.Replications));
+                return n;
+            }
+        }
 
         // ── as a file ────────────────────────────────────────────────────────
 

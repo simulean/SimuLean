@@ -27,6 +27,10 @@ namespace SimuLean.Storage
         public double RefX { get; set; }
         public double RefY { get; set; }
         public double RefZ { get; set; }
+
+        /// <summary>The node the move starts from (a put-away: the load's I/O node; a relocation: the lane being dug); null =
+        /// none. Distance scores measure from it (<see cref="StorageSystem.LaneDistance"/>).</summary>
+        public string From { get; set; }
     }
 
     /// <summary>
@@ -119,6 +123,39 @@ namespace SimuLean.Storage
             if (engine == null)
                 engine = ctx.RandomStream();
             return candidates[engine.NextInt(0, candidates.Count)];
+        }
+    }
+
+    /// <summary>The score of a lane for a load (higher = better): the expression of a storage's <c>placementScore</c> /
+    /// <c>retrievalScore</c> (<c>SimuLean.LaneScore</c>), or code.</summary>
+    public interface ILaneScore
+    {
+        /// <summary>The score of <paramref name="lane"/> for <paramref name="item"/>, distances measured from
+        /// <paramref name="point"/> (a node; null = the storage's reference point).</summary>
+        double Score(StorageSystem storage, StorageLane lane, Item item, string point);
+    }
+
+    /// <summary>
+    /// Picks the lane with the highest <see cref="ILaneScore"/> (an expression over the load and the lane: <c>-lane.distance</c>
+    /// = nearest the arrival point; ties go to the first lane in declaration order). Deterministic.
+    /// </summary>
+    public class ScorePolicy : LocationPolicyBase
+    {
+        public ScorePolicy(ILaneScore score) { Score = score ?? throw new ArgumentNullException(nameof(score)); }
+
+        /// <summary>The score of a candidate lane.</summary>
+        public ILaneScore Score { get; }
+
+        protected override StorageLane SelectLaneCore(IReadOnlyList<StorageLane> candidates, Item item, LocationContext ctx)
+        {
+            StorageLane best = null;
+            double bestScore = 0;
+            foreach (StorageLane lane in candidates)
+            {
+                double v = Score.Score(ctx.System, lane, item, ctx.From);
+                if (best == null || v > bestScore) { best = lane; bestScore = v; }
+            }
+            return best;
         }
     }
 

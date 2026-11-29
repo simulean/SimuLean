@@ -39,9 +39,10 @@ value: a number a numeric label, a text a text label), `MultiLabel` (any of seve
 Capacity is checked apart. ⚠ A Combiner uses its pull mode instead ([elements.md](elements.md#combiner)).
 - A refused item is offered again when the receiver frees a place, ends a stop or is released, **and when an element
   property the condition reads is written** (`element.open == 1`, `get('Gate', 'open') == 1`; a reaction's *Set Element
-  Property*): at the same time, after the reaction's actions. ⚠ A condition over anything else — `content('Buffer') < 5`,
-  `now()`, a table — is not evaluated again by itself: a reaction's **Retry** action offers the receiver again (on
-  *Item Exited* of the buffer, on a clock signal).
+  Property*), **and when an element or list it reads changes** (`element.content`, `content('Buffer') < 5`,
+  `origin.content`, `count('L', …)`, `list('L', 'content')`: an item entering or leaving, a push or a pull). ⚠ A
+  condition over something that changes with no event — `now()`, a table, a team's state, a time-weighted statistic — is
+  not evaluated again by itself: a reaction's **Retry** action offers the receiver again (on a clock signal).
 
 ## Labels
 
@@ -132,6 +133,11 @@ A **team** (`UnityResourceTeam`) has **members** (task executors: operators, rob
 - **Transport resources** (`transportBy` on the sending element): every item gets its own carrier — travel empty to the
   origin, load, travel, unload, deliver. The destination is chosen among those with room, counting items on their way.
   A requirement of several carriers (count > 1) makes them gather at the origin, then move the load together.
+  `transportBy.release = WhenItemLeaves`: the carrier stays under its load (HELD) while the item is in a next element that
+  carries it on with the same team — queue cells, a station working on it — and carries it on itself, with no new request;
+  it is released at an element that does not carry it on (a shelf-lifting robot through a pick station's approach queue).
+  On a Storage System the same key keeps the carrier of a retrieval pulled from its published stock under the load in the
+  pulling queue cell, so a pod's whole visit — cell, queue cells, station, back to its cell — is one request.
 - **Requests** are all-or-nothing (every requirement at once) and served in `RequestOrder` (default first come; e.g.
   `|priority desc`); members are chosen by `ResourceOrder` (default longest idle; `|distance` = nearest). A
   requirement can filter by a member's properties (skills): `count#query#label`.
@@ -141,6 +147,48 @@ A **team** (`UnityResourceTeam`) has **members** (task executors: operators, rob
   physics (Unity, calibrated for headless runs). Every team is seen in Play; an abstract one stands still.
 - An idle member stays where its last task ended, unless the team's **Return Home** (`ReturnHome`) is on: then after
   each task it walks back to the home node and is free only there (a waiting point; the walk is busy time).
+- A member can have a **home of its own** (`members[i].homeNode`), and a network team **parking nodes** shared one
+  member each (`parkingNodes`): members without a home start on them in order, and with Return Home each goes to the
+  nearest free one after a task — a fleet spread over the floor instead of stacked on one node (with traffic control,
+  vehicles stacked on one node queue to leave it; `simulean_validate` warns).
+- **Who chooses** (a team's *Assignment*, `assignment`): *TaskFirst* (the default) — each request, in request order,
+  takes the best free member by the member order; *ResourceFirst* — each free member, in member order, takes the best
+  request by the request order read for that member (the request field `distance` is from that member to the request's
+  location, so `requestOrder = |distance` is "nearest task first"); *Batch* — the free members and the waiting
+  single-member requests are matched at once at the least total distance (or an assignment rule's score), every
+  *Batch Period* (`batchPeriod`; 0 = at each dispatch, which rarely differs from task first: the period gives the batch
+  a choice). A batch decides who goes where, never which requests wait, so no request starves; requests for several
+  members are served task first in every mode. Compare the modes with the fleet's `distance_empty` and `empty_trips`
+  (Results ▸ resources).
+- **Batteries** (a team's *Use Energy* ▸ *Energy*, any member: a robot, a forklift, an electric crane): a capacity and an
+  initial charge, use per distance (empty / loaded) and per hour (idle / busy), a charge rate per hour, the chargers
+  (nodes of the network, one member each) and four thresholds, fractions of the capacity. A member under *Charge Below*
+  (`chargeBelow`) when it finishes a task goes to the nearest free charger — or waits in line for one — and charges to
+  *Charge To* (`chargeTo`) in the state **CHARGING** (not busy, not available; a stop pauses the charge). **Opportunity
+  charging**: a member freed with nothing to do under *Opportunity Below* (`opportunityBelow`) drives to a free charger
+  and charges while **staying available** — a request takes it at once, the charge stops where it is; one started under
+  *Release Above* (`releaseAbove`) is not available until it reaches that level. **Park When Idle** (`parkWhenIdle`,
+  needs parking nodes) sends a member freed with nothing to do to the nearest free parking node, available on the way.
+  The thresholds are checked when a task, a walk home, a charge or a stop ends and when a charger frees, not while a
+  member stands idle; a member that runs flat works on (one warning). Read `charge_avg`, `charging_avg` and `charges`.
+- **Traffic control** (a network team's *Traffic*): a track holds one vehicle (the network's *Segment Capacity*, or the
+  track's own *Capacity*), either direction; a vehicle waits at a node (`TRAFFIC_WAIT`) for the next track. With the
+  network's **Node Capacity** at 1 or more a vehicle also holds the node it stands on — while idle, parked, loading
+  or waiting too — and takes the next track and the node at its end together, so two vehicles never share a node.
+  Idle vehicles on a route are driven past and counted (`idle_passes`): park the fleet off the routes.
+- **Deadlocks** (vehicles each waiting for what the next one holds): by default (*Deadlocks = Resolve*) the vehicle
+  that closes one is let through and it is counted (`deadlocks_resolved`). *Avoid* lets a vehicle enter a node only
+  when that closes no cycle and the traffic can still be scheduled to rest along the routes it knows; otherwise the
+  vehicle waits where it is. It needs the network's *Node Capacity* (1), one-way aisles (two-way tracks only into dead
+  ends such as cells, parking places and chargers), every team on the network on *Avoid*, and somewhere for every
+  vehicle to wait: stations as loops off the aisle (a lane in, the bay, a lane out) with as many approach places as
+  vehicles may queue, parking places off the routes. Then no deadlock forms unless an entry could not be certified —
+  counted in `uncertified_entries` (a saturated floor, vehicles meeting head-on) — and whatever still forms is
+  resolved and counted: read both for your layout; 0 and 0 is the aim. A vehicle waiting where its task ended for a
+  charger is driven past like an idle one; `wait_max` is the longest any vehicle waited — the figure that tells a
+  floor that has stopped from a busy one.
+- A team can be slower when loaded (*Speed When Loaded*, `speedLoaded`; 0 = the same) and take time to turn on the
+  spot at a node (*Turn Time per 90°*, `turnTime`, traffic control only).
 - ⚠ A member's utilisation counts held and waiting time as busy; an operator held by a stopped station stays busy.
 - ⚠ A station takes its part first, then waits for its operator: with a scarce shared operator the wait shows as the
   station's **WAITING_FOR_RESOURCE** share (`state:WAITING_FOR_RESOURCE`, with the part inside), not as a queue in the
@@ -161,11 +209,16 @@ and serves **pulls** by query (`field op value;…|order[ desc]`).
 
 ## Signals and reactions
 
-A **reaction** listens to a **signal** — of elements (`ItemEntered`, `ItemExited`, `ProcessEnded`, `StateChanged`,
-`Stopped`, `Resumed`) or of the clock (`RunStarted`, `Every`, `AtTime`) — and, if its condition holds, runs its
+A **reaction** listens to a **signal** — of elements (`ItemEntered`, `ItemExited`, `ProcessStarted`, `ProcessEnded`,
+`ItemReady`, `ItemBlocked`, `Indexed`, `StateChanged`, `Stopped`, `Resumed`) or of the clock (`RunStarted`, `Every`,
+`AtTime`) — and, if its condition holds, runs its
 **actions**: `SetItemLabel`, `SetElementProperty`, `Stop` (for a time, or until a `Resume`; also members of a team),
 `Resume` (only its group's stops), `PushToList`, `Release` (a Queue released on command), `Retry`, `SetItemLook` (the item's
-colour / scale in the 3D view only — results unchanged). Each action can have its own *only if*.
+colour / scale / look variant — a material of its model, by name or by a label — in the 3D view only; results
+unchanged), `SetItemModel` (the item's 3D model swapped, or a library model shown inside it — a carton in a tote —;
+view only too), and the timed **visual actions** `MoveItem`, `TurnItem`, `AnimatePart`, `AttachItem`, `DetachItem`,
+`ShowPart`, `HidePart`, `Effect` (the picture only: a reaction is either view only or a model reaction, and a view-only
+one schedules nothing). Each action can have its own *only if*.
 
 - Delivery `NextEvent` (default: right after the step that raised the signal; the condition is evaluated then) or
   `Immediate` (inside it). Reactions on one signal run in build (Hierarchy) order.

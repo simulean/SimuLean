@@ -686,6 +686,7 @@ namespace SimuLean.Downtime
         {
             current = null;
             due = null;
+            Clock?.Context?.RegisterShift(this);   // worktime() reads the running shifts of an element
             OnTick();
         }
 

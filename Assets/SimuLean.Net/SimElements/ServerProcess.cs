@@ -29,6 +29,9 @@ namespace SimuLean
         /// <summary>Sampled duration of the current / last job.</summary>
         public double lastDelay = 0.0;
 
+        /// <summary>The current job's process work (its remaining time is the item's known stay); null before it starts.</summary>
+        public WorkHandle Work { get; internal set; }
+
         // ── setup (StationSetup) ─────────────────────────────────
         /// <summary>True while the slot sets up (or waits for its setup crew) before its job's process.</summary>
         public bool InSetup => setup != null;

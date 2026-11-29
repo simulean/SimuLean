@@ -47,6 +47,7 @@ static class Program
         Run("Orders: several keys with their own directions (urgent desc, distance); the spec round-trips", TestMultiKeyOrder);
         Run("ListLink: ReservedFor names the puller of a matched item; Withdraw takes an advertised item off the list", TestReservedAndWithdraw);
         Run("Carried pulls: carriers waiting at a stopped assembler all deliver once when it resumes", TestCarriersWaitingAtStoppedPuller);
+        Run("Carried pulls: a puller allowed two pulls in transit keeps two carriers on their way and gets twice the items", TestPullsInTransit);
 
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
@@ -541,8 +542,46 @@ static class Program
         Check(ops.All(o => o.IsAvailable), "every carrier free again");
     }
 
-    static void TestReleaseSourceOrigin()
+    // QP holds 20 parts carried (travel 10, load / unload of the members 0) by two movers to Q (capacity 4), which feeds a
+    // station of 1 per part. One pull in transit: a part every 10 → 10 by 100; two: two at once → 20 by 100.
+    static (int got, int maxUnderWay) PullsInTransitRun(int inTransit)
     {
+        var clock = new SimClock(1);
+        var d = new SimuLean.Resources.ResourceDispatcher("Movers", clock);
+        var ops = Enumerable.Range(1, 2).Select(i => new SimuLean.Resources.TaskExecutor("Op" + i, clock)).ToList();
+        foreach (var o in ops) d.Add(o);
+        var list = new SimList("parts", clock);
+        var qp = new ItemsQueue(100, "QP", clock);
+        var q = new ItemsQueue(4, "Q", clock);
+        var st = new MultiServer(new[] { Const(1) }, "S", clock);
+        var sink = new Collector(clock);
+        var link = new ListLink(list);
+        link.AddOrigin(qp);
+        link.AddPuller(q);
+        link.SetTransport(qp, new SimuLean.Resources.StationResources(d)).TravelTime = (item, dest) => 10;
+        link.SetPullsInTransit(q, inTransit);
+        GeneralLink.CreateLink(q, L(st));
+        GeneralLink.CreateLink(st, L(sink));
+        foreach (var e in new Element[] { qp, q, st, sink }.Concat(ops)) e.Start();
+        d.Start();
+        link.Start();
+        for (int i = 0; i < 20; i++) qp.Receive(new Item(0));
+        int max = 0;
+        for (double t = 0.5; t < 100; t += 0.5) Schedule(clock, t, () => max = Math.Max(max, link.PullsUnderWay(q)));
+        clock.AdvanceClock(100.5);
+        return (sink.Got.Count, max);
+    }
+
+    static void TestPullsInTransit()
+    {
+        var one = PullsInTransitRun(1);
+        var two = PullsInTransitRun(2);
+        Check(one.maxUnderWay == 1, $"default: one pull under way at a time ({one.maxUnderWay})");
+        Check(two.maxUnderWay == 2, $"two allowed: two under way at once ({two.maxUnderWay})");
+        Check(two.got >= 2 * one.got - 2 && two.got > one.got, $"the station gets about twice the parts ({two.got} against {one.got})");
+    }
+
+    static void TestReleaseSourceOrigin()    {
         var clock = new SimClock(1);
         var list = new SimList("orders", clock);
         var rs = new ReleaseSource("RS", clock);

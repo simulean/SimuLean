@@ -95,6 +95,67 @@ namespace SimuLean.Resources
         }
 
         /// <summary>
+        /// Makes the point (<paramref name="x"/>, <paramref name="z"/>) reachable: when its cell is blocked, opens a lane of
+        /// cells, one wide and joined side to side (A* takes no diagonal step between two blocked cells), from it to the
+        /// nearest free cell. A dead end: it joins one free area and crosses none — a lane that would touch two separate
+        /// free areas (a point inside a thin wall) is not opened, since it would be a doorway through the wall. True when
+        /// it opened a cell; false when the point is outside the grid, already free, the grid has no free cell, or the lane
+        /// would join two areas.
+        /// </summary>
+        public bool OpenTo(double x, double z)
+        {
+            int px = Cell(x, OriginX), pz = Cell(z, OriginZ);
+            if (!Inside(px, pz) || IsWalkable(px, pz) || !NearestWalkable(px, pz, out int fx, out int fz)) return false;
+            int nx = Math.Abs(fx - px), nz = Math.Abs(fz - pz), sx = Math.Sign(fx - px), sz = Math.Sign(fz - pz);
+            int cx = px, cz = pz, doneX = 0, doneZ = 0;
+            var lane = new List<int>();
+            if (!IsWalkable(cx, cz)) lane.Add(cz * Width + cx);
+            while (doneX < nx || doneZ < nz)
+            {
+                // step along the axis that is behind on the straight line from the point to the free cell
+                bool alongX = doneZ >= nz || (doneX < nx && (doneX + 0.5) * nz < (doneZ + 0.5) * nx);
+                if (alongX) { cx += sx; doneX++; } else { cz += sz; doneZ++; }
+                if (!IsWalkable(cx, cz)) lane.Add(cz * Width + cx);
+            }
+            if (JoinsTwoAreas(lane)) return false;
+            foreach (int c in lane) walkable[c] = true;
+            return true;
+        }
+
+        // True when the free cells beside the lane (side to side: A* takes no diagonal step between blocked cells) do not all
+        // belong to one free area.
+        private bool JoinsTwoAreas(List<int> lane)
+        {
+            var inLane = new HashSet<int>(lane);
+            var beside = new List<int>();
+            foreach (int c in lane)
+            {
+                int ix = c % Width, iz = c / Width;
+                foreach (var (dx, dz) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
+                {
+                    int x = ix + dx, z = iz + dz;
+                    if (IsWalkable(x, z) && !inLane.Contains(z * Width + x)) beside.Add(z * Width + x);
+                }
+            }
+            if (beside.Count <= 1) return false;
+            var seen = new HashSet<int> { beside[0] };
+            var queue = new Queue<int>();
+            queue.Enqueue(beside[0]);
+            while (queue.Count > 0)
+            {
+                int c = queue.Dequeue();
+                int ix = c % Width, iz = c / Width;
+                foreach (var (dx, dz) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
+                {
+                    int x = ix + dx, z = iz + dz, k = z * Width + x;
+                    if (IsWalkable(x, z) && seen.Add(k)) queue.Enqueue(k);
+                }
+            }
+            foreach (int c in beside) if (!seen.Contains(c)) return true;
+            return false;
+        }
+
+        /// <summary>
         /// Shortest path between two free cells: A* on 8 neighbours (straight 1, diagonal √2; a diagonal step needs
         /// both orthogonal neighbours free — no corner cutting), then smoothed by line of sight. Cells from start to
         /// goal; null if unreachable.
@@ -220,10 +281,211 @@ namespace SimuLean.Resources
     }
 
     /// <summary>
+    /// One solid object seen from above, laid on a <see cref="WalkGrid"/>: the parts of its triangles between two heights
+    /// (above the floor, below the walkers' heads) mark every cell they overlap, each cell grown by a clearance on all
+    /// sides; <see cref="Apply"/> then blocks those cells and the pockets they close in — a machine drawn by its skin
+    /// blocks its whole footprint — except a pocket that holds a cell someone must stand in (a room, a booth with its
+    /// operator inside). What lies wholly below or above the band (floor markings, roofs, crane runways) blocks nothing,
+    /// and a wall's door gap stays open. Pure geometry: the scene bake feeds it the models' meshes, a layout tool can feed
+    /// it footprints.
+    /// </summary>
+    public sealed class WalkGridSolid
+    {
+        private readonly WalkGrid grid;
+        private readonly double yLow, yHigh, half;
+        private readonly HashSet<int> marked = new HashSet<int>();
+        private int x0 = int.MaxValue, x1 = int.MinValue, z0 = int.MaxValue, z1 = int.MinValue;
+
+        /// <param name="yLow">The band's bottom (world height; what lies wholly below it is floor).</param>
+        /// <param name="yHigh">The band's top (what lies wholly above it is overhead).</param>
+        /// <param name="clearance">Margin around the solid (m): a cell is marked when it, grown by this on every side,
+        /// overlaps the solid.</param>
+        public WalkGridSolid(WalkGrid grid, double yLow, double yHigh, double clearance)
+        {
+            this.grid = grid ?? throw new ArgumentNullException(nameof(grid));
+            if (!(yHigh > yLow)) throw new ArgumentException("the band needs yHigh > yLow.");
+            this.yLow = yLow; this.yHigh = yHigh;
+            half = grid.CellSize * 0.5 + Math.Max(0, clearance);
+        }
+
+        /// <summary>Cells marked by the triangles so far (pockets not counted).</summary>
+        public int MarkedCells => marked.Count;
+
+        /// <summary>Adds one triangle (world coordinates; y = height).</summary>
+        public void AddTriangle(double ax, double ay, double az, double bx, double by, double bz, double cx, double cy, double cz)
+        {
+            var poly = new List<(double x, double y, double z)> { (ax, ay, az), (bx, by, bz), (cx, cy, cz) };
+            poly = ClipY(poly, yLow, true);
+            if (poly.Count > 0) poly = ClipY(poly, yHigh, false);
+            if (poly.Count == 0) return;
+
+            double minX = double.MaxValue, maxX = double.MinValue, minZ = double.MaxValue, maxZ = double.MinValue;
+            foreach (var p in poly)
+            {
+                minX = Math.Min(minX, p.x); maxX = Math.Max(maxX, p.x);
+                minZ = Math.Min(minZ, p.z); maxZ = Math.Max(maxZ, p.z);
+            }
+            // the cells whose grown square can reach the polygon's box: centre within half of it
+            double cs = grid.CellSize;
+            int ix0 = Math.Max(0, (int)Math.Ceiling((minX - half - grid.OriginX) / cs - 0.5));
+            int ix1 = Math.Min(grid.Width - 1, (int)Math.Floor((maxX + half - grid.OriginX) / cs - 0.5));
+            int iz0 = Math.Max(0, (int)Math.Ceiling((minZ - half - grid.OriginZ) / cs - 0.5));
+            int iz1 = Math.Min(grid.Depth - 1, (int)Math.Floor((maxZ + half - grid.OriginZ) / cs - 0.5));
+            for (int iz = iz0; iz <= iz1; iz++)
+                for (int ix = ix0; ix <= ix1; ix++)
+                {
+                    int key = iz * grid.Width + ix;
+                    if (marked.Contains(key) || !Overlaps(poly, grid.CenterX(ix), grid.CenterZ(iz), half)) continue;
+                    marked.Add(key);
+                    x0 = Math.Min(x0, ix); x1 = Math.Max(x1, ix); z0 = Math.Min(z0, iz); z1 = Math.Max(z1, iz);
+                }
+        }
+
+        /// <summary>Adds a box turned in space: its centre, its three half axes (each a vector) — e.g. a model whose mesh
+        /// cannot be read.</summary>
+        public void AddBox(double cx, double cy, double cz, double[] axisX, double[] axisY, double[] axisZ)
+        {
+            var c = new (double x, double y, double z)[8];
+            for (int i = 0; i < 8; i++)
+            {
+                double u = (i & 1) == 0 ? -1 : 1, v = (i & 2) == 0 ? -1 : 1, w = (i & 4) == 0 ? -1 : 1;
+                c[i] = (cx + u * axisX[0] + v * axisY[0] + w * axisZ[0],
+                        cy + u * axisX[1] + v * axisY[1] + w * axisZ[1],
+                        cz + u * axisX[2] + v * axisY[2] + w * axisZ[2]);
+            }
+            // the six faces, two triangles each (corner index bits: 1 = +x, 2 = +y, 4 = +z)
+            int[] q = { 0, 1, 3, 2, 4, 5, 7, 6, 0, 1, 5, 4, 2, 3, 7, 6, 0, 2, 6, 4, 1, 3, 7, 5 };
+            for (int f = 0; f < 24; f += 4)
+            {
+                Tri(c[q[f]], c[q[f + 1]], c[q[f + 2]]);
+                Tri(c[q[f]], c[q[f + 2]], c[q[f + 3]]);
+            }
+        }
+
+        private void Tri((double x, double y, double z) a, (double x, double y, double z) b, (double x, double y, double z) c)
+            => AddTriangle(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+
+        /// <summary>
+        /// Blocks the marked cells and the pockets they close in (cells the solid surrounds, side to side), except a
+        /// pocket holding one of <paramref name="keepOpen"/> (cell indices iz · Width + ix). Returns the cells it blocked
+        /// that were free.
+        /// </summary>
+        public int Apply(ICollection<int> keepOpen = null)
+        {
+            if (marked.Count == 0) return 0;
+            var solid = new HashSet<int>(marked);
+            // the box around the marked cells and one more cell: what its border reaches is outside
+            int bx0 = Math.Max(0, x0 - 1), bx1 = Math.Min(grid.Width - 1, x1 + 1);
+            int bz0 = Math.Max(0, z0 - 1), bz1 = Math.Min(grid.Depth - 1, z1 + 1);
+            var outside = new HashSet<int>();
+            var queue = new Queue<int>();
+            for (int iz = bz0; iz <= bz1; iz++)
+                for (int ix = bx0; ix <= bx1; ix++)
+                    // a side cut by the grid's edge seeds nothing: the edge closes the area, so a body standing across
+                    // it is still solid inside
+                    if ((ix == bx0 && x0 > 0) || (ix == bx1 && x1 < grid.Width - 1)
+                        || (iz == bz0 && z0 > 0) || (iz == bz1 && z1 < grid.Depth - 1))
+                        Seed(ix, iz, outside, queue);
+            Flood(queue, outside, bx0, bx1, bz0, bz1);
+            for (int iz = bz0; iz <= bz1; iz++)
+                for (int ix = bx0; ix <= bx1; ix++)
+                {
+                    int key = iz * grid.Width + ix;
+                    if (solid.Contains(key) || outside.Contains(key)) continue;
+                    // a pocket: gathered, then solid unless someone must stand in it
+                    var pocket = new HashSet<int>();
+                    var q = new Queue<int>();
+                    Seed(ix, iz, pocket, q);
+                    Flood(q, pocket, bx0, bx1, bz0, bz1);
+                    bool room = false;
+                    if (keepOpen != null) foreach (int c in pocket) if (keepOpen.Contains(c)) { room = true; break; }
+                    foreach (int c in pocket) { outside.Add(c); if (!room) solid.Add(c); }
+                }
+            int blocked = 0;
+            foreach (int key in solid)
+            {
+                int ix = key % grid.Width, iz = key / grid.Width;
+                if (grid.IsWalkable(ix, iz)) blocked++;
+                grid.SetWalkable(ix, iz, false);
+            }
+            return blocked;
+
+            void Seed(int ix, int iz, HashSet<int> seen, Queue<int> into)
+            {
+                int key = iz * grid.Width + ix;
+                if (!marked.Contains(key) && seen.Add(key)) into.Enqueue(key);
+            }
+
+            void Flood(Queue<int> into, HashSet<int> seen, int ax0, int ax1, int az0, int az1)
+            {
+                while (into.Count > 0)
+                {
+                    int key = into.Dequeue();
+                    int ix = key % grid.Width, iz = key / grid.Width;
+                    if (ix > ax0) Seed(ix - 1, iz, seen, into);
+                    if (ix < ax1) Seed(ix + 1, iz, seen, into);
+                    if (iz > az0) Seed(ix, iz - 1, seen, into);
+                    if (iz < az1) Seed(ix, iz + 1, seen, into);
+                }
+            }
+        }
+
+        // Sutherland–Hodgman against one horizontal plane: keeps y >= level (keepAbove) or y <= level.
+        private static List<(double x, double y, double z)> ClipY(List<(double x, double y, double z)> poly, double level, bool keepAbove)
+        {
+            var result = new List<(double x, double y, double z)>(poly.Count + 2);
+            for (int i = 0; i < poly.Count; i++)
+            {
+                var a = poly[i]; var b = poly[(i + 1) % poly.Count];
+                bool ina = keepAbove ? a.y >= level : a.y <= level, inb = keepAbove ? b.y >= level : b.y <= level;
+                if (ina) result.Add(a);
+                if (ina != inb)
+                {
+                    double t = (level - a.y) / (b.y - a.y);
+                    result.Add((a.x + (b.x - a.x) * t, level, a.z + (b.z - a.z) * t));
+                }
+            }
+            return result;
+        }
+
+        // Separating axes between the polygon seen from above (convex) and the square of half side h at (cx, cz). Touching
+        // counts as overlapping: a wall on a cell border closes both cells, so nothing slips through it.
+        private static bool Overlaps(List<(double x, double y, double z)> poly, double cx, double cz, double h)
+        {
+            if (!Separates(poly, 1, 0, cx, cz, h) && !Separates(poly, 0, 1, cx, cz, h))
+            {
+                for (int i = 0; i < poly.Count; i++)
+                {
+                    var a = poly[i]; var b = poly[(i + 1) % poly.Count];
+                    double nx = -(b.z - a.z), nz = b.x - a.x;
+                    if (nx * nx + nz * nz < 1e-18) continue;
+                    if (Separates(poly, nx, nz, cx, cz, h)) return false;
+                }
+                return true;
+            }
+            return false;
+        }
+
+        private static bool Separates(List<(double x, double y, double z)> poly, double nx, double nz, double cx, double cz, double h)
+        {
+            double min = double.MaxValue, max = double.MinValue;
+            foreach (var p in poly)
+            {
+                double d = p.x * nx + p.z * nz;
+                min = Math.Min(min, d); max = Math.Max(max, d);
+            }
+            double c = cx * nx + cz * nz, r = h * (Math.Abs(nx) + Math.Abs(nz));
+            double eps = 1e-9 * (Math.Abs(nx) + Math.Abs(nz));
+            return max < c - r - eps || min > c + r + eps;
+        }
+    }
+
+    /// <summary>
     /// Travel over a <see cref="WalkGrid"/> (operators, forklifts moving freely around obstacles): the locations'
     /// coordinates (points of a <see cref="TransportNetwork"/>) are placed on the nearest free cell, the path is found
-    /// by the grid's A*, its length ÷ speed is the time, and the leg carries the path's points for views. Paths are
-    /// cached per pair of locations for the run.
+    /// by the grid's A*, its length ÷ speed is the time, and the leg carries the path's points for views — all on the grid's
+    /// floor (<see cref="WalkGrid.Y"/>), a location's height ignored: a member never drives up to a rack level's point.
+    /// Paths are cached per pair of locations for the run.
     /// </summary>
     public sealed class GridTravel : ITravelModel
     {
@@ -240,6 +502,8 @@ namespace SimuLean.Resources
         public WalkGrid Grid { get; }
         public TransportNetwork Points { get; }
         public double Speed { get; }
+        /// <summary>The speed while it carries something (0 = <see cref="Speed"/>).</summary>
+        public double SpeedLoaded { get; set; }
 
         public double Distance(string from, string to) => from == to ? 0 : Path(from, to).length;
 
@@ -248,7 +512,7 @@ namespace SimuLean.Resources
             var p = Path(from, to);
             if (double.IsPositiveInfinity(p.length))
                 throw new InvalidOperationException($"'{executor?.Name}' cannot walk from '{from}' to '{to}': no free path on the walk grid.");
-            return new TravelPlan { Route = new[] { from, to }, Distance = p.length, Duration = p.length / Speed, Path = p.path };
+            return new TravelPlan { Route = new[] { from, to }, Distance = p.length, Duration = p.length / TravelSpeed.Of(executor, Speed, SpeedLoaded), Path = p.path };
         }
 
         private (double length, WayPoint[] path) Path(string from, string to)
@@ -264,10 +528,12 @@ namespace SimuLean.Resources
                 var cells = Grid.FindPath(ax, az, bx, bz);
                 if (cells != null)
                 {
-                    var pts = new List<WayPoint> { new WayPoint(a.X, a.Y, a.Z) };
+                    // on the grid's floor end to end: a location above it (a rack level's point) is reached by the
+                    // member's lift, not by driving up to it
+                    var pts = new List<WayPoint> { new WayPoint(a.X, Grid.Y, a.Z) };
                     for (int i = 1; i < cells.Count - 1; i++)
                         pts.Add(new WayPoint(Grid.CenterX(cells[i].x), Grid.Y, Grid.CenterZ(cells[i].z)));
-                    pts.Add(new WayPoint(b.X, b.Y, b.Z));
+                    pts.Add(new WayPoint(b.X, Grid.Y, b.Z));
                     double len = 0;
                     for (int i = 1; i < pts.Count; i++)
                     {

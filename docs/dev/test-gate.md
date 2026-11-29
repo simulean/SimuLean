@@ -10,6 +10,17 @@ are described in [`StandaloneTests/README.md`](../../StandaloneTests/README.md).
 sources changed, and a compile check of the Unity code **without the editor** (`StandaloneTests/unity-compile-check.ps1`,
 ~10 s) if any C# under `Assets` changed. When it reports a failure, fix it before continuing (don't pile more edits on a
 broken tree). The compile check works while someone else has the editor open.
+- In a linked git worktree (`.git` is a file) the compile check reads the generated `Assembly-CSharp*.csproj` and the
+  `Library/PackageCache` DLLs of the main checkout, read-only — a worktree never has them — and compiles the
+  worktree's sources; it fails as before only when the main checkout has no generated project files either.
+- The hook runs on `${CLAUDE_PROJECT_DIR}`: a subagent working in a worktree of a session opened on the main checkout
+  gets the main checkout's verdict there, so it runs `powershell -File .claude/hooks/test-gate.ps1 post` (or
+  `StandaloneTests/run-all.ps1` / `unity-compile-check.ps1`) from its worktree itself.
+- `run-all.ps1` includes the conformance suite (`conformancetests`): the checks of a new element, parameter or
+  statistic (kind, factor, tooltip, vocabulary, metric and KPI paths, full answer, export, runner); its known offenders are in
+  `StandaloneTests/conformancetests/known-exceptions.txt` (`dotnet …/conformancetests.dll --list` prints them), and an
+  entry that no longer fails fails the suite. `runnertests` prints a warning when a prebuilt runner under
+  `Tools/Runner/dist` was built from another engine (rebuild: `powershell -File Tools/Runner/publish.ps1`).
 - It costs ~0.5 s when nothing changed (one directory walk before the lock); `run-all.ps1` builds the engine once and
   runs the suites in parallel (~9 s).
 - A failure is reported once per fingerprint; the following calls stay quiet until the sources change, and a change
@@ -64,6 +75,10 @@ and Claude commits.
      changes or untracked scripts the pass is not cached (the tests saw code that is not committed).
    - In a linked git worktree the EditMode tests are skipped (no imported Library): run them in the main checkout after
      merging.
+
+Then git's `commit-msg` hook (`.githooks/commit-msg`, same `hooksPath`) refuses a **class C** commit — random streams,
+the link layer, the clock, statistics, results or the baselines — whose message has no `Risk-Approved: <who>` trailer
+(`Tools/risk-class.ps1 -Staged -MessageFile`), merges included. Add the trailer only after the user approved the diff.
 
 Never use `--no-verify` or `SIMULEAN_SKIP_UNITY_TESTS=1` unless the user explicitly asks.
 

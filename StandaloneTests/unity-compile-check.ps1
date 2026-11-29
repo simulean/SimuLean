@@ -12,18 +12,41 @@
 #
 # Exit 0 = everything compiles; 1 = compiler errors (listed once each). Needs the .NET SDK and the generated
 # csproj files (open the project once in Unity with an IDE package, e.g. Visual Studio / VS Code).
+# In a linked git worktree, which has neither the generated csproj files nor a Library, the templates and the package
+# DLLs are read (never written) from the main checkout; the sources compiled are still the worktree's.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $work = Join-Path $env:TEMP ('SimuLeanCompileCheck_' + (($root.ToLowerInvariant() -replace '[^a-z0-9]', '_')))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
-$runtimeProj = Join-Path $root 'Assembly-CSharp.csproj'
-$editorProj = Join-Path $root 'Assembly-CSharp-Editor.csproj'
+# The checkout that holds the generated csproj files (and the Library their relative HintPaths point into): this one,
+# else - in a linked worktree, whose ".git" is a file - the main checkout.
+$projRoot = $root
+if (-not (Test-Path (Join-Path $root 'Assembly-CSharp.csproj')) -and (Test-Path (Join-Path $root '.git') -PathType Leaf)) {
+    $common = & git -C $root rev-parse --path-format=absolute --git-common-dir 2>$null
+    if ($LASTEXITCODE -eq 0 -and $common) {
+        $main = Split-Path -Parent ([IO.Path]::GetFullPath("$common".Trim()))
+        if (Test-Path (Join-Path $main 'Assembly-CSharp.csproj')) {
+            $projRoot = $main
+            Write-Host "Linked worktree: using the generated csproj files and Library of the main checkout ($main), read-only."
+        }
+    }
+}
+$runtimeProj = Join-Path $projRoot 'Assembly-CSharp.csproj'
+$editorProj = Join-Path $projRoot 'Assembly-CSharp-Editor.csproj'
 if (-not (Test-Path $runtimeProj) -or -not (Test-Path $editorProj)) {
     Write-Host 'Generated Assembly-CSharp*.csproj not found: open the project in Unity once (IDE package installed).' -ForegroundColor Red
     exit 1
 }
 $assets = Join-Path $root 'Assets'
+
+# A relative path of the templates: this checkout's file when it has it (Assets/Plugins), else the one of the checkout
+# that holds the csproj files (Library/PackageCache, in a worktree).
+function Resolve-Relative([string]$rel) {
+    $own = Join-Path $root $rel
+    if ($projRoot -eq $root -or (Test-Path $own)) { return $own }
+    return (Join-Path $projRoot $rel)
+}
 
 function Convert-Project([string]$source, [string]$name, [string[]]$include, [string[]]$exclude, [string[]]$projectRefs,
                          [bool]$engineFree = $false, [string[]]$extraDlls = @()) {
@@ -33,8 +56,8 @@ function Convert-Project([string]$source, [string]$name, [string[]]$include, [st
     $text = [regex]::Replace($text, '(?m)^\s*<ProjectReference Include="[^"]*"\s*/>\s*\r?\n', '')
     $text = [regex]::Replace($text, '(?s)\s*<ProjectReference Include="[^"]*">.*?</ProjectReference>', '')
     # Relative paths are relative to the project root.
-    $text = [regex]::Replace($text, '<HintPath>(?![A-Za-z]:\\)([^<]+)</HintPath>', { param($m) "<HintPath>$root\$($m.Groups[1].Value)</HintPath>" })
-    $text = [regex]::Replace($text, '<Analyzer Include="(?![A-Za-z]:\\)([^"]+)"', { param($m) "<Analyzer Include=`"$root\$($m.Groups[1].Value)`"" })
+    $text = [regex]::Replace($text, '<HintPath>(?![A-Za-z]:\\)([^<]+)</HintPath>', { param($m) "<HintPath>$(Resolve-Relative $m.Groups[1].Value)</HintPath>" })
+    $text = [regex]::Replace($text, '<Analyzer Include="(?![A-Za-z]:\\)([^"]+)"', { param($m) "<Analyzer Include=`"$(Resolve-Relative $m.Groups[1].Value)`"" })
     if ($engineFree) {
         # noEngineReferences / overrideReferences: only the .NET reference assemblies stay (then the listed DLLs).
         $text = [regex]::Replace($text, '(?s)\s*<Reference Include="[^"]*">\s*<HintPath>(?<p>[^<]*)</HintPath>.*?</Reference>', {

@@ -17,7 +17,7 @@ namespace SimuLean.Collections
     {
         /// <summary>A team's request: the fields of <see cref="SimuLean.Resources.ResourceRequest"/>; <c>origin.x</c> = the
         /// requesting element.</summary>
-        public static readonly IReadOnlyList<string> Request = new[] { "priority", "requestTime", "count", "oldestItemTime", "location", "taskType", "skill" };
+        public static readonly IReadOnlyList<string> Request = new[] { "priority", "requestTime", "count", "oldestItemTime", "distance", "location", "taskType", "skill" };
         /// <summary>A team's member (<see cref="SimuLean.Resources.Resource"/>): these, and its properties by name.</summary>
         public static readonly IReadOnlyList<string> Member = new[] { "idleTime", "utilization", "tasks", "capacity", "distance", "name", "location" };
         /// <summary>A milk run's request (<see cref="SimuLean.Resources.MilkRunRequest"/>): these, its calculated request

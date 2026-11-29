@@ -25,8 +25,9 @@ statistic means in [results-and-data.md](results-and-data.md). ⚠ marks behavio
 
 Two modes (`mode`): **InterArrival** and **Schedule** (the scene default).
 
-**InterArrival** — one item per arrival; gaps from `interArrival*` (the scene default is Exponential, mean 5), divided
-by `demandFactor`.
+**InterArrival** — `itemsPerArrival` items per arrival (default 1: a batch, such as a truck of 4 pallets, comes at
+once and its items leave one after another); gaps from `interArrival*` (the scene default is Exponential, mean 5),
+divided by `demandFactor`.
 - The first arrival is at the **first sampled gap, not at 0**.
 - ⚠ **When the next element refuses**, the source keeps that one item, shows BLOCKED and **stops its arrival clock**.
   Arrivals that would have happened meanwhile are not created (no backlog); the next gap is counted from the moment
@@ -48,7 +49,7 @@ label (`prio = 5`, `sku = 'A-07'` — text in quotes, `mix = pick(0.7, 'std', 0.
 `serial = id`); a Schedule table's column of the same name overrides them. **Item size**: with `sizeFromModel` (default on) the items get the size
 of the `itemPrefab` (labels `width`, `height`, `length`, metres) where their labels or table columns set none — a
 label always wins; headless the size travels as `modelWidth` / `modelHeight` / `modelLength`. **A stopped source** (a downtime on it,
-`arrivalsOnStop`): **Hold** (the default) — it cannot hand items over, so InterArrival keeps the one item that came
+`arrivalsOnStop`): **Hold** (the default) — it cannot hand items over, so InterArrival keeps the items that came
 and stops its clock, and Schedule keeps its timetable and fills its backlog (the rows leave together when the stop ends);
 **Pause** — no arrivals during the stop, the time to the next one (and a Schedule's whole remaining timetable) is shifted
 by the stop: nothing piles up (a supplier that does not work); **Lose** — the arrivals come and are dropped, counted in
@@ -133,8 +134,10 @@ pallets of several lengths), its outline painted on the floor.
 
 ## Delay
 
-Unlimited capacity: every item that enters waits its own time (`delay*`, drawn on entry), all at once, with no queue —
-a treatment at home, drying, transit. Not able to use resources.
+Every item that enters waits its own time (`delay*`, drawn on entry), all at once, with no queue — a treatment at home,
+drying, transit. No limit by default; `capacity` (0 = no limit) bounds the items it holds, in their delay or finished and
+waiting to leave — a tank with so many hangers, an oven of so many places; a freed place takes the next item. Not able
+to use resources.
 - An Immediate stop pauses every item's delay; an AfterCurrent stop lets them run.
 - Finished items that cannot leave wait in finishing order.
 
@@ -169,8 +172,7 @@ drawn time → the main item leaves (`capacity` = assemblies in parallel).
   `animateAssembly` (default), travel onto it one after another during the process. `componentLayout` *OnLoad*: each
   component goes straight to its place in that load as it arrives, so the load grows at the station (a palletizer, a
   tote packer; the library's Palletizer and Tote Packer use it); before the main item arrives they wait behind it.
-  Example scene:
-  `Assets/Scenes/LibraryExamples/Assembly_Kitting.unity`.
+  The AMR warehouse showcase (`Assets/Scenes/Showcases/AMR_Warehouse.unity`) packs its orders with one.
 
 ## Assembly Station
 
@@ -189,7 +191,32 @@ into it (no partial picks) for the drawn time, and it leaves with them as sub-it
 a static list — the first non-empty one. The SKU is the item's type.
 - ⚠ An empty pick list: the container passes unpicked, still taking the process time.
 - ⚠ When each container leaves, the remaining stock goes to the returns output, or is **discarded** if there is none —
-  stock does not persist between orders.
+  stock does not persist between orders (unless *Return Leftovers* is off).
+- **Source containers** (*Source Containers*, off by default — goods-to-person): what reaches the stock input is a
+  container holding several SKUs (a shelf pod), its stock on its labels `stock_<SKU>`. Each line takes its pieces from a
+  container present that holds the SKU — partial picks across containers are fine — after turning it when the line asks
+  for a face (`face_<SKU>` on the order, else on the container) other than the one it presents (label `face`):
+  *Face Turn Base Time* + *Face Turn Time* per step between adjacent faces (*Faces*, 4 = quarter turns), then *Line Time*.
+  The pieces become new items of the SKU inside the order container; the container's labels keep its remaining stock.
+  A container goes back by the returns output once no line of the current order — or of the next one, already waiting
+  in a queue in front — needs it, so one presentation can serve several lines (pile-on).
+- **Calling its containers** (*Call Ahead* `callAhead` > 0, source containers; 0 = take what comes): the station asks
+  for the containers its lines need instead of waiting for them. Wire *Call From* (the stock list the storage publishes),
+  *Call To* (the first approach place, which pulls from that list and then takes only what is called) and *Waiting
+  Orders* (the order queue in front; the build refuses a call without the three). For the first line of the current
+  order — then of the next *Call Orders Ahead* waiting orders (`callOrdersAhead`, default 1) — that no container present
+  or called holds, it calls the listed container with that SKU the storage scores best from *Call To* (its
+  `retrievalScore`; ties: the one serving more uncovered lines), while fewer than `callAhead` are called and not yet
+  presented. A call needs no free place at *Call To*: `callAhead` alone is the station's pipeline, the carriers wait
+  under their loads before a full approach. ⚠ Calls are not sequenced: a container called for a later order can reach the
+  bay first and go back unused, so keep `callOrdersAhead` small.
+- **A put wall** (*Open Orders* `openOrders`, default 1; source containers only): the station holds up to that many
+  orders open at once, each in its own container on a put-wall cell (the model's bins), and picks every line of any
+  open order the presented container serves — *Open Order Rule* `OldestOrder` (default) or `NearestCompletion` (the
+  order with the fewest lines left) chooses which. An order whose last line is picked goes through the station's own
+  process and leaves; orders leave in completion order. Its `stay_avg` is the order cycle time at the station, and
+  `lines_per_presentation` shows how much each container presented served (eight open orders: about four lines a pod
+  in the AMR warehouse example).
 
 ## Stacker
 
@@ -255,7 +282,33 @@ fit one part to the vehicle at their position at each index.
 - A part fitted to the wrong vehicle (match label) or of the wrong reference counts as a mismatch.
 - Results: `index_count`, `empty_pitches`, `starved_time`, `line_stops` / `line_stop_time` (per station port too),
   `fitted`, `mismatches`.
+- A station can also **work** on each vehicle (`workTime`, an expression reads the vehicle) with **operators** of a team
+  (`operators`, `crew`): the line indexes only once every station's work is done — `work_stops`, `work_stop_time`; the
+  operators' utilisation is the team's; walking operators go to the station's own place beside its pitch. Switch off
+  **Fits Parts** for a station that only works.
 - ⚠ Stops of the line pause the takt; a blocked exit (the next element full) holds the line.
+
+## Resequencing Bank (Manufacturing)
+
+Parallel lanes (`lanes` × `laneCapacity`) that restore a planned sequence — the selectivity bank between paint and final
+assembly. Items carry their planned number (`sequenceLabel`, default `seq`) and, optionally, a group (`groupLabel`: a
+colour).
+- **Entry** (`laneRule`): *Sequence Fit* keeps the order per lane; *Same Group Tail* joins the lane ending in the same
+  colour; *Shortest* is a plain bank.
+- **Release:** the expected number leaves as soon as it is at a lane front; a body already behind it (back from repaint)
+  leaves at once. When the expected number is missing the bank waits — until it is full, or the oldest front has waited
+  `maxWait` — then releases the same colour as the last body, else the lowest number, and goes on from there.
+- **Colour sorting** (*Release Rule* = *Group Runs*, `releaseRule`; with *Same Group Tail*): the bank forms colour blocks
+  instead — whenever the next element takes a body it sends the colour of the last body again, up to *Max Run* bodies
+  (`maxRun`, 0 = no limit), else the colour with the longest run waiting at the lane fronts; a body that has waited
+  `maxWait` at its lane front goes first (the wait includes time the next element was busy: set it above the usual
+  wait, or the blocks break up). Its adherence to the plan is low by design; `group_run_avg` measures the blocks.
+- Results: `released_in_sequence`, `out_of_sequence`, `sequence_adherence` (share in sequence), `group_runs`,
+  `group_run_avg` (bodies per colour block).
+- **Drawn as conveyor lanes** (*Lane View* = Conveyor, `laneView`; view only, results unchanged; the Automotive *Colour
+  Bank* preset): bodies roll up their lane at *Lane Speed* (`laneSpeed`, metres per time unit) and come in square to the
+  lanes, across a transfer half a pitch behind their tails. Give the next element's ride-in `motion` *Square* so the body
+  leaves its lane front square to it too.
 
 ## Sequencing Station (Manufacturing)
 
@@ -287,13 +340,24 @@ presets (conventional, drive-in, push-back, floor) set them. The location policy
   when something pulls or retrieves it, so a storage connected straight to a sink fills up and sends nothing. On, it is
   a pass-through rack: each load is released to the output connection once it has stayed *Minimum Dwell
   Time* (fetched by the transport team if there is one), one at a time, and waits at the storage's location until the
-  receiver takes it.
+  receiver takes it. When carriers take them (a milk run, a transport team on the connection), every due load is
+  offered at once and keeps its place in the rack until its carrier loads it, so a train can load a full tour.
 - **Stock as a list**: connect the storage to a model list (push) and let elements pull from it with a query (e.g.
   `sku == A`). A pull retrieves the matching unit — the units in front are re-homed first — and the storage's transport
   team carries it **to the puller's location**. A pull that cannot start yet (its lane being dug, no room for a unit in
   front) waits and starts when a retrieval ends.
-- Retrieval from code (`RequestRetrieval`) works the same way and delivers at the storage's own location; it skips
-  units a puller has reserved.
+- Retrieval from code (`RequestRetrieval`) works the same way and delivers at the storage's own location (or a point
+  it names); it skips units a puller has reserved. With a *Retrieval Score* it takes, among the matching units, the one
+  whose lane scores highest (e.g. `-lane.distance`: nearest the point it is delivered to).
+- **Score policy** (*Location Policy* = Score, *Placement Score*): an expression per candidate lane, the highest wins —
+  `-lane.distance` (nearest the load's arrival point, along the network), `-lane['to:Pick1']` (nearest a named node),
+  `top.sku == item.sku ? 100 : 0` (onto its own SKU). An ABC slotting is such a score:
+  `item.class == 'A' ? -lane.distance : lane.distance`. The full list of what it reads: the expressions page.
+- **I/O points** (*Io Nodes*: a node and a side each): loads come in and go out at the point whose side is their `side`
+  label, else at the first one; none = the storage's location.
+- **Delivered to the lane** (*Deliver To Lane*, off by default): carriers bringing loads drive straight to the lane chosen
+  when they set off (its place reserved), and a retrieved load carried out by the transport team is collected in its
+  lane — one lane of capacity 1 on its own node per cell models shelf pods on an AMR floor.
 - Moves are timed by the storage's transport team when lanes have nodes (its *override load times* set the load /
   unload of each move); with a team travelling straight (the default) every lane without a node gets one at its own
   position. ⚠ One move at a time per retrieval.

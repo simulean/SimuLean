@@ -36,6 +36,10 @@ namespace SimuLean.Unity.Editor
             public string status = "none", scene = "", recorder = "", folder = "", video = "", error = "", started = "";
             public int frames, totalFrames;
             public float seconds;
+            /// <summary>The finished take's cost: wall milliseconds per frame, frames per second of wall time and the split
+            /// per frame (<see cref="SimRecorder.TakeTiming"/>).</summary>
+            public float msPerFrame, framesPerSecond;
+            public string timing = "";
         }
 
         static RecorderSession()
@@ -120,10 +124,54 @@ namespace SimuLean.Unity.Editor
             return status;
         }
 
-        /// <summary>The take now: 'starting', 'approaching' (driving the clock to the start date), 'recording' (frames / in
-        /// all), then 'completed' with the video's path, 'failed' or 'stopped'; 'none' before any take. cancel ends Play
-        /// (the video so far is kept).</summary>
-        public static TakeStatus Status(bool cancel = false)
+        /// <summary>The take now, compact (<see cref="Compact"/>): 'starting', 'approaching' (driving the clock to the start
+        /// date), 'recording' (frames / in all, percent), then 'completed' with the video's path, its length and what a frame
+        /// cost, 'failed' or 'stopped'; 'none' before any take. cancel ends Play (the video so far is kept).</summary>
+        public static object Status(bool cancel = false) => Compact(Current(cancel));
+
+        /// <summary>The fields of <paramref name="s"/> that its state needs: while the take is going its progress; once
+        /// completed the video (or folder), seconds, frames and ms per frame; failed or stopped the reason, folder and
+        /// frames.</summary>
+        public static System.Collections.Generic.Dictionary<string, object> Compact(TakeStatus s)
+        {
+            var o = new System.Collections.Generic.Dictionary<string, object> { ["status"] = s.status };
+            switch (s.status)
+            {
+                case "none":
+                    break;
+                case "starting":
+                case "approaching":
+                case "recording":
+                    if (!string.IsNullOrEmpty(s.recorder)) o["recorder"] = s.recorder;
+                    o["frames"] = s.frames;
+                    o["totalFrames"] = s.totalFrames;
+                    o["percent"] = s.totalFrames > 0 ? (int)Math.Floor(100.0 * s.frames / s.totalFrames) : 0;
+                    break;
+                case "completed":
+                    if (!string.IsNullOrEmpty(s.video)) o["video"] = s.video;
+                    else o["folder"] = s.folder;
+                    o["seconds"] = Math.Round(s.seconds, 2);
+                    o["frames"] = s.frames;
+                    if (s.msPerFrame > 0)
+                    {
+                        o["msPerFrame"] = Math.Round(s.msPerFrame, 1);
+                        o["framesPerSecond"] = Math.Round(s.framesPerSecond, 1);
+                    }
+                    if (!string.IsNullOrEmpty(s.timing)) o["timing"] = s.timing;
+                    if (!string.IsNullOrEmpty(s.error)) o["note"] = s.error;
+                    break;
+                default:
+                    if (!string.IsNullOrEmpty(s.error)) o["error"] = s.error;
+                    if (!string.IsNullOrEmpty(s.folder)) o["folder"] = s.folder;
+                    o["frames"] = s.frames;
+                    o["totalFrames"] = s.totalFrames;
+                    break;
+            }
+            return o;
+        }
+
+        /// <summary>The take's full status now (all its fields; <see cref="Status"/> answers the ones its state needs).</summary>
+        public static TakeStatus Current(bool cancel = false)
         {
             var s = Load();
             if (EditorApplication.isPlaying)
@@ -208,9 +256,20 @@ namespace SimuLean.Unity.Editor
             s.totalFrames = r.TotalFrames;
             s.seconds = r.FramesWritten / (float)Math.Max(1, r.fps);
             s.error = r.Error ?? "";
+            var cost = r.Timing;
+            s.msPerFrame = cost != null ? (float)cost.MsPerFrame : 0f;
+            s.framesPerSecond = cost != null ? (float)cost.FramesPerSecond : 0f;
+            s.timing = cost != null && cost.frames > 0
+                ? string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "render {0:0.0}, read-back {1:0.0} ({2}), captions {3:0.0}, encode {4:0.0} ms/frame; MSAA ×{5}",
+                    cost.PerFrame(cost.renderMs), cost.PerFrame(cost.readbackMs), cost.asyncReadback ? "async" : "sync",
+                    cost.PerFrame(cost.captionsMs), cost.PerFrame(cost.encodeMs), cost.antiAliasing)
+                : "";
             s.status = r.Error == null ? "completed" : r.Error == "stopped before the end" ? "stopped" : "failed";
             if (s.status == "completed" && string.IsNullOrEmpty(s.video))
-                s.error = r.output == SimRecorder.VideoOutput.Frames ? "frames only" : "ffmpeg encodes the frames in the background";
+                s.error = r.output == SimRecorder.VideoOutput.Frames
+                    ? $"no MP4: the Recorder's output is Frames, so the take is JPG frames in its folder (simulean_set object={r.name} key=output value=Mp4 for a video)"
+                    : "ffmpeg encodes the frames in the background";
             Save(s);
             string json = SessionState.GetString(RequestKey, "");
             if (string.IsNullOrEmpty(json)) return;

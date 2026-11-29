@@ -149,6 +149,9 @@ namespace SimuLean.Optimization.Evaluator
                 {
                     MaxEvaluations = maxEvaluations, MaxSeconds = maxSeconds, Seed = seed,
                     Parallelism = threads > 0 ? threads : Study.DefaultThreads,
+                    // the project's limits: a search past them is refused before it starts (StudyLimits)
+                    MaxScenarios = SimuLeanProjectSettings.Load().maxStudyScenarios,
+                    MaxRuns = SimuLeanProjectSettings.Load().maxStudyRuns,
                 },
                 Executor = ExternalRunner.Prepare(),
             };

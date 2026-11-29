@@ -151,6 +151,30 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void ANetworkTeamsMembersAreDrawnOnTheirOwnHomeAndParkingNodes()
+        {
+            SimuLeanCommands.Apply(@"[
+                {""op"": ""add"", ""type"": ""Transport Network"", ""name"": ""PNet"", ""parent"": """ + Root + @"""},
+                {""op"": ""add"", ""type"": ""Transport Node"", ""name"": ""PDock"", ""x"": -6, ""z"": -8, ""parent"": ""PNet""},
+                {""op"": ""add"", ""type"": ""Transport Node"", ""name"": ""PPark1"", ""x"": 10, ""z"": 0, ""parent"": ""PNet""},
+                {""op"": ""add"", ""type"": ""Transport Node"", ""name"": ""PPark2"", ""x"": 12, ""z"": 0, ""parent"": ""PNet""},
+                {""op"": ""add"", ""type"": ""Transport Node"", ""name"": ""POwn"", ""x"": 20, ""z"": 5, ""parent"": ""PNet""},
+                {""op"": ""add_team"", ""name"": ""PRobots"", ""members"": 4, ""kind"": ""agv"", ""travel"": ""Network"", ""parent"": """ + Root + @"""},
+                {""op"": ""set"", ""object"": ""PRobots"", ""key"": ""homeNode"", ""value"": ""PDock""}]");
+            var team = C<UnityResourceTeam>("PRobots");
+            team.parkingNodes = new System.Collections.Generic.List<UnityTransportNode> { C<UnityTransportNode>("PPark1"), C<UnityTransportNode>("PPark2") };
+            team.members[1].homeNode = C<UnityTransportNode>("POwn");
+            TeamMemberPreviews.EnsureAll();
+            var preview = team.transform.Find(TeamMemberPreviews.Child);
+            Assert.IsNotNull(preview);
+            Vector3 At(int i) => preview.Cast<Transform>().Single(t => t.name.StartsWith($"{team.TeamName}_{i + 1} ")).position;
+            Assert.Less(Vector3.Distance(At(0), new Vector3(10, 0, 0)), 0.01f, "the first member without a home: the first parking node");
+            Assert.Less(Vector3.Distance(At(1), new Vector3(20, 0, 5)), 0.01f, "a member with a home node of its own: there");
+            Assert.Less(Vector3.Distance(At(2), new Vector3(12, 0, 0)), 0.01f, "the next one: the second parking node");
+            Assert.Less(Vector2.Distance(new Vector2(At(3).x, At(3).z), new Vector2(-6, -8)), 0.01f, "no parking node left: the team's home node");
+        }
+
+        [Test]
         public void AnEmptyObjectSlotReadsNone()
         {
             Line("C");

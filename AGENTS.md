@@ -30,7 +30,7 @@ This file is for an agent that **builds and studies models**. An agent that chan
 | | |
 |---|---|
 | [`docs/agents/workflow.md`](docs/agents/workflow.md) | **Read first** (~10 KB): the loop (build → validate → run → diagnose → study), the argument vocabulary, the build format, the run settings and time unit, the metrics grammar, the traps that cost retries — and the index of the topic modules |
-| [`docs/agents/topics/`](docs/agents/topics/resources.md) | **Read only the ones the task needs**: [resources](docs/agents/topics/resources.md) (teams, priorities, preemption, downtimes, repair crews), [warehouse](docs/agents/topics/warehouse.md) (racks, stock lists, pick faces, replenishment, milk runs, line side), [logic](docs/agents/topics/logic.md) (routing, admission, release order, reactions, C# rules, the escalation ladder), [setup-and-data](docs/agents/topics/setup-and-data.md) (setup matrices, schedules, data) — each gives the exact keys in recipe form |
+| [`docs/agents/topics/`](docs/agents/topics/resources.md) | **Read only the ones the task needs**: [resources](docs/agents/topics/resources.md) (teams, priorities, preemption, downtimes, repair crews), [warehouse](docs/agents/topics/warehouse.md) (racks, stock lists, pick faces, replenishment, goods to person with mobile robots, milk runs, line side), [logic](docs/agents/topics/logic.md) (routing, admission, release order, reactions, C# rules, the escalation ladder), [setup-and-data](docs/agents/topics/setup-and-data.md) (setup matrices, schedules, data), [history](docs/agents/topics/history.md) (replaying a recorded history and forecasting from now), [present](docs/agents/topics/present.md) (camera views, pictures and videos, visual reactions and derived views — a Delay as a conveyor, a bank's `laneView` / *Colour Bank* —, only when asked) — each gives the exact keys in recipe form |
 | [`docs/agents/commands.md`](docs/agents/commands.md) | Every command with its arguments (generated from the code): look one up, do not read it whole |
 | [`docs/agents/errors.md`](docs/agents/errors.md) | What the errors and warnings in the answers mean and how to fix them |
 | [`docs/guide/`](docs/guide/README.md) | What each element does exactly, how a model runs, what the statistics mean, recipes — read [elements.md](docs/guide/elements.md) before modelling a system with another tool's habits |
@@ -44,9 +44,12 @@ This file is for an agent that **builds and studies models**. An agent that chan
 2. **Read before you guess.** `simulean_types type=…` gives a type's fields and catalog keys, `simulean_params` an
    object's, `simulean_model` the whole model (with its card, `info`: what it represents, its KPIs, the parameters worth
    varying, the assumptions; `simulean_card` reads and writes it). Work in a model of your own (`simulean_models`): an
-   example scene is copied, never edited. Every answer carries `errors` and `warnings`: read them.
+   example scene is copied, never edited (only its maintainer, asked to change the example itself, opens it with
+   `simulean_models action=open example=… maintain=true`). Every answer carries `errors` and `warnings`: read them.
 3. **Check before you run.** `simulean_validate` builds the model (with the study's factors and metrics) without running
-   it; the run commands check the study too and refuse one that cannot run.
+   it; the run commands check the study too and refuse one that cannot run. State a study's size before you run it
+   (the product of the level counts; `simulean_validate` answers `scenarios` / `runs`): over 10,000 scenarios or
+   100,000 runs it is refused — reduce it, do not raise the limit unasked. Check a new key alone, one per validate call.
 4. **Never sleep to wait.** Start long jobs with `_start` and call `_status wait=50`: it answers as soon as the job ends.
 5. **One call per study.** Factors (`factors`), explicit `scenarios`, a `where` filter, `derived` metrics and replications
    go in one `simulean_run_headless` / `simulean_run_start`; do not loop over scenarios. An answer too large for the

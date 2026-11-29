@@ -9,7 +9,7 @@ namespace SimuLean.Unity
     /// (<see cref="Bucket"/> simulation units long) per element with the time-weighted average content
     /// (Δ∫content·dt / Δt from <see cref="StatTimeWeightedVariable.GetIntegral"/>), the highest content seen at
     /// a sample and the cumulative input / output counts. Sampled from the Link-layer
-    /// <see cref="ElementStatsCollector"/> once per rendered frame by <see cref="ElementInspectorPanel"/>:
+    /// <see cref="ElementStatsCollector"/> once per rendered frame by <see cref="ElementInspector"/>:
     /// <b>nothing is scheduled on the simulation clock</b>, so runs are unchanged. When one frame covers several
     /// buckets (high speed) that frame's average is spread over them; the maximum is a frame-sampled maximum.
     /// Per-period state splits come from the exact state logs (<see cref="StateSplit"/>).

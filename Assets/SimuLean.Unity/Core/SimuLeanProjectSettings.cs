@@ -51,6 +51,15 @@ namespace SimuLean.Unity
                  "SDK builds it, or the work runs in the editor.")]
         public bool downloadRunner = true;
 
+        // the size a study, an experiment or a search may reach (SimuLean.Optimization.StudyLimits): refused above it before
+        // anything is enumerated; raised on purpose
+        [Tooltip("Scenarios a study or experiment may have (a full factorial multiplies its factors' levels): a larger one is " +
+                 "refused before anything is enumerated. Default 10,000; raise it on purpose.")]
+        public long maxStudyScenarios = SimuLean.Optimization.StudyLimits.DefaultMaxScenarios;
+        [Tooltip("Runs (scenarios x replications; a search: candidates x replications) a study, experiment or search may make. " +
+                 "Default 100,000; raise it on purpose.")]
+        public long maxStudyRuns = SimuLean.Optimization.StudyLimits.DefaultMaxRuns;
+
         /// <summary>The library packs shown in the SimuLean window (<see cref="SimuLeanPacks.Optional"/>; core is always shown).</summary>
         public List<string> shownPacks = new List<string>(SimuLeanPacks.DefaultShown);
 
@@ -85,6 +94,8 @@ namespace SimuLean.Unity
             if (string.IsNullOrWhiteSpace(s.databasePath)) s.databasePath = DefaultDatabase;   // also an older file
             if (!(s.confidence > 0 && s.confidence < 1)) s.confidence = 0.95;   // also an older file without the field (0)
             if (s.shownPacks == null) s.shownPacks = new List<string>(SimuLeanPacks.DefaultShown);   // an older file
+            if (s.maxStudyScenarios <= 0) s.maxStudyScenarios = SimuLean.Optimization.StudyLimits.DefaultMaxScenarios;   // an older file
+            if (s.maxStudyRuns <= 0) s.maxStudyRuns = SimuLean.Optimization.StudyLimits.DefaultMaxRuns;
             return s;
         }
     }

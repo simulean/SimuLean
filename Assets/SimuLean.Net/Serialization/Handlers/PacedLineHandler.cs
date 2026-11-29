@@ -11,5 +11,10 @@ namespace SimuLean.Serialization
 
         public override Element Build(ElementConfig config, SimClock clock, IVElement vElement)
             => FlowBuilders.BuildPacedLine(config, clock, vElement);
+
+        // its stations' operators (stations[i].processBy)
+        internal override void ConfigureProcessUse(Element element, ElementConfig config,
+            System.Collections.Generic.IReadOnlyDictionary<string, SimuLean.Resources.ResourceDispatcher> teams, SimuLean.Resources.StationResources use)
+            => ResourceBuild.LineStationUses(config, teams, (PacedLine)element);
     }
 }
