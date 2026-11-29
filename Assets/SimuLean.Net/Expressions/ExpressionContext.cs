@@ -51,12 +51,19 @@ namespace SimuLean.Expressions
         public static readonly ExpressionContext Time = Full("time", "a time", "the element whose time it is");
         /// <summary>A request priority (Resources ▸ Process / Transport, an assembly task).</summary>
         public static readonly ExpressionContext Priority = Full("priority", "a request priority", "the requesting element");
+        /// <summary>A job's crew (Resources ▸ Process <i>Crew</i>): the names of the members who do the job, separated by ';'.</summary>
+        public static readonly ExpressionContext Crew = Full("crew", "a job's crew", "the requesting station");
         /// <summary>A routing expression (the output index).</summary>
         public static readonly ExpressionContext Routing = Full("routing", "a routing expression", "the routing element");
         /// <summary>A best-score routing's score: evaluated once per output, <c>out.x</c> the output scored.
         /// No random functions: a score compares the outputs, and it is evaluated again each time the item is offered.</summary>
         public static readonly ExpressionContext Score = new ExpressionContext("score", "a routing score", "item", false, true, true, true,
             ("item", "the item"), ("element", "the routing element"), ("out", "the output scored"));
+        /// <summary>A storage's lane score (<c>placementScore</c>, <c>retrievalScore</c>): evaluated once per candidate lane,
+        /// the highest wins. <c>lane.x</c> is the lane scored (<c>free</c>, <c>count</c>, <c>distance</c>, <c>['to:NODE']</c>…),
+        /// <c>top.x</c> the load at its face. No random functions: a score compares the lanes.</summary>
+        public static readonly ExpressionContext StorageScore = new ExpressionContext("storageScore", "a storage's lane score", "item", false, true, true, true,
+            ("item", "the load placed or retrieved"), ("element", "the storage"), ("lane", "the lane scored"), ("top", "the load at the lane's face"));
         /// <summary>A key of a Queue's offer order (<c>offerSort</c>): read for every held item at every offer,
         /// so no random functions.</summary>
         public static readonly ExpressionContext OfferSort = new ExpressionContext("offerSort", "a queue's offer order", "item", false, true, true, true,
@@ -100,16 +107,20 @@ namespace SimuLean.Expressions
         public static readonly ExpressionContext Fitness = new ExpressionContext("fitness", "a fitness", "metric", false, false, false, false);
         /// <summary>A study's <c>where</c> (the factors by name) and <c>derived</c> metrics (the metrics by name).</summary>
         public static readonly ExpressionContext Study = new ExpressionContext("study", "a study formula", "metric", false, false, false, false);
+        /// <summary>A model KPI (<see cref="SimuLean.Results.ModelKpis"/>): the run's statistics through the model functions
+        /// and data tables; a bare name is a KPI defined before it. No item, element or random draw.</summary>
+        public static readonly ExpressionContext Kpi = new ExpressionContext("kpi", "a model KPI", "kpi", false, true, true, false);
         /// <summary>Code that evaluates an expression over its own scope (tests, custom elements): every root and family.</summary>
         public static readonly ExpressionContext Any = new ExpressionContext("any", "an expression", "item", true, true, true, true,
             ("item", "the item"), ("element", "the element"), ("origin", "where the item comes from"), ("destination", "where it goes"),
-            ("entry", "a list entry"), ("signal", "what a signal carries"), ("out", "an output scored"));
+            ("entry", "a list entry"), ("signal", "what a signal carries"), ("out", "an output scored"),
+            ("lane", "a storage lane scored"), ("top", "the load at a lane's face"));
 
         /// <summary>Every context, in the order of the docs' table.</summary>
         public static readonly IReadOnlyList<ExpressionContext> All = new[]
         {
-            Time, Priority, Routing, Score, OfferSort, Admission, Label, Tally, MaxWait, Agenda, CallOff, Sequencing, MilkRunFilter, MemberProperty,
-            ListField, RequestField, ReactionItem, ReactionElement, ReactionTime, Fitness, Study,
+            Time, Priority, Crew, Routing, Score, StorageScore, OfferSort, Admission, Label, Tally, MaxWait, Agenda, CallOff, Sequencing, MilkRunFilter, MemberProperty,
+            ListField, RequestField, ReactionItem, ReactionElement, ReactionTime, Fitness, Study, Kpi,
         };
 
         /// <summary>The context of <paramref name="key"/> (<see cref="Key"/>), or null.</summary>

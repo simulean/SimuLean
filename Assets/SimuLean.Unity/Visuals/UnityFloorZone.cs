@@ -23,6 +23,17 @@ namespace SimuLean.Unity
         [Tooltip("Height of the letters (m).")]
         [Min(0.05f)] public float letterHeight = 0.45f;
 
+        public enum ZoneStyle { Fill, Painted }
+        public enum CaptionPlace { Floor, Sign }
+
+        [Tooltip("Fill: a translucent slab with a border (read from above). Painted: only a painted line round the area, in " +
+                 "the colour (opaque), as on a plant floor.")]
+        public ZoneStyle style = ZoneStyle.Fill;
+        [Tooltip("Where the name is: written on the floor at the front edge, or on a sign hanging over the zone's centre.")]
+        public CaptionPlace caption = CaptionPlace.Floor;
+        [Tooltip("Sign: the height of its bottom edge above the floor (m).")]
+        [Min(1f)] public float signHeight = 6f;
+
         public const string VisualChild = "FloorZoneVisual";
 
         /// <summary>The built visual (the <c>FloorZoneVisual</c> child), or null.</summary>
@@ -43,7 +54,12 @@ namespace SimuLean.Unity
         public void Rebuild()
         {
             FloorMarker.Remove(transform, VisualChild);
-            FloorMarker.Build(transform, VisualChild, size, color, label, letterHeight, FontStyle.Bold);
+            string floorCaption = caption == CaptionPlace.Floor ? label : null;
+            var root = style == ZoneStyle.Painted
+                ? FloorMarker.Painted(transform, VisualChild, size, new Color(color.r, color.g, color.b, 1f), floorCaption, letterHeight)
+                : FloorMarker.Build(transform, VisualChild, size, color, floorCaption, letterHeight, FontStyle.Bold);
+            if (root != null && caption == CaptionPlace.Sign && !string.IsNullOrEmpty(label))
+                FloorMarker.Sign(root.transform, label, signHeight, letterHeight, new Color(color.r, color.g, color.b, 1f));
         }
     }
 }

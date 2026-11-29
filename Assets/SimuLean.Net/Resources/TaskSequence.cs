@@ -53,6 +53,10 @@ namespace SimuLean.Resources
         // Its owner, when the task may be interrupted and put back (a station's job, a carrier's move).
         internal ITaskInterruption Interruption;
 
+        /// <summary>True while it gives way to any request: its executor counts as free (an opportunity charge, a drive to
+        /// parking — the executor's own work between tasks, <see cref="IYieldingTask"/>).</summary>
+        internal bool YieldsNow => Interruption is IYieldingTask y && y.YieldsNow(this);
+
         public IReadOnlyList<TaskStep> Steps => steps;
 
         /// <summary>The executor running it (null before it starts).</summary>
@@ -83,6 +87,10 @@ namespace SimuLean.Resources
         /// <summary>Assigned but waiting (state WAITING) for <paramref name="duration"/>.</summary>
         public TaskSequence Delay(Func<double> duration) => Add(new TaskStep(StepKind.Delay, duration));
         public TaskSequence Delay(double duration) => Delay(() => duration);
+
+        // A timed step shown in its own state (charging): a Delay whose state is not WAITING.
+        internal TaskSequence Work(Func<double> duration, ElementState state)
+            => Add(new TaskStep(StepKind.Delay, duration) { HoldState = state });
 
         /// <summary>Goes to location <paramref name="node"/> (instant for abstract executors; spatial ones travel
         /// with their <see cref="TaskExecutor.TravelModel"/>).</summary>

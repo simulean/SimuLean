@@ -16,8 +16,10 @@ namespace SimuLean.Unity
         /// the element components of the run. Start it with <see cref="HeadlessModelFactory.StartModel"/>.</summary>
         /// <param name="root">Model root (null = the whole scene).</param>
         /// <param name="configure">Changes the extracted config before the build (e.g. an experiment's scenario).</param>
+        /// <param name="stage">The visual stage that draws the cues of the model's visual reactions: bound last, once the
+        /// components are (null = none; a model without visual reactions leaves it unbound).</param>
         public static HeadlessModelFactory Build(SimClock clock, List<SElement> bound, UnityEngine.GameObject root = null,
-                                                 System.Action<SimulationConfig> configure = null)
+                                                 System.Action<SimulationConfig> configure = null, VisualStage stage = null)
         {
             SceneExtraction x = SceneExtractor.Extract(root, sceneRun: true);
             configure?.Invoke(x.Config);
@@ -42,6 +44,7 @@ namespace SimuLean.Unity
                 kv.Key.Bind(factory.ReactionsById.TryGetValue(kv.Value, out var reaction) ? reaction : null);
             foreach (var net in root != null ? root.GetComponentsInChildren<UnityTransportNetwork>() : UnityCompat.FindAll<UnityTransportNetwork>())
                 net.Traffic = factory.Space?.Traffic;
+            stage?.Bind(clock);
             return factory;
         }
     }

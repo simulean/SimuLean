@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json.Linq;
@@ -78,7 +79,7 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
-        public void ALongTypeListingIsCutSayingHowToReadTheRestAndEveryTypeAnswerFits()
+        public void ALongTypeListingIsCutSayingHowToReadTheRestAndEveryTypeAnswerComesInPagesThatFit()
         {
             var whole = J(SimuLeanCommands.Types("", pack: "all"));
             int entries = ((JArray)whole["types"]).Count;
@@ -98,15 +99,77 @@ namespace SimuLean.Unity.Editor.Tests
             }
             finally { SimuLeanCommands.MaxAnswer = saved; }
 
-            // what an agent's tool reads whole: the default list, pack=all and each type alone with detail=full
+            // what an agent's tool reads whole: the default list, pack=all and every page of each type alone with detail=full
             Assert.LessOrEqual(SimuLeanCommands.AnswerSize(J(SimuLeanCommands.Types())), SimuLeanCommands.MaxAnswer, "the default list");
             Assert.LessOrEqual(SimuLeanCommands.AnswerSize(whole), SimuLeanCommands.MaxAnswer, "pack=all");
-            var sizes = whole["types"].Select(t => (string)t["name"]).Distinct()
-                                      .Select(n => (name: n, size: SimuLeanCommands.AnswerSize(J(SimuLeanCommands.Types(n, "full"))))).ToList();
-            var large = sizes.Where(x => x.size > SimuLeanCommands.MaxAnswer).ToList();
-            Assert.IsEmpty(large, "a type answer over the limit: " + string.Join(", ", large.Select(x => $"{x.name} {x.size}")));
-            TestContext.WriteLine($"types: list {SimuLeanCommands.AnswerSize(J(SimuLeanCommands.Types()))}, pack=all {SimuLeanCommands.AnswerSize(whole)}, the largest type with detail=full " +
-                                  string.Join(", ", sizes.OrderByDescending(x => x.size).Take(3).Select(x => $"{x.name} {x.size}")));
+            var paged = new List<string>();
+            foreach (string n in whole["types"].Select(t => (string)t["name"]).Distinct())
+            {
+                var pages = TypePages(n, "full");
+                if (pages.Count > 1) paged.Add($"{n} {pages.Count}");
+            }
+            TestContext.WriteLine($"types: list {SimuLeanCommands.AnswerSize(J(SimuLeanCommands.Types()))}, pack=all {SimuLeanCommands.AnswerSize(whole)}, " +
+                                  $"in pages with detail=full: {(paged.Count == 0 ? "none" : string.Join(", ", paged))}");
+
+            // a type answer over the limit: pages that each fit, say how to read the next and joined give every key
+            saved = SimuLeanCommands.MaxAnswer;
+            try
+            {
+                SimuLeanCommands.MaxAnswer = 6000;
+                var pages = TypePages("Queue", "full");
+                Assert.Greater(pages.Count, 1, "a type answer over the limit comes in pages");
+            }
+            finally { SimuLeanCommands.MaxAnswer = saved; }
+        }
+
+        // every page of a type's answer (offset 0 to the last next): each fits the limit (or is one part alone), names the
+        // next page's exact arguments, and the pages joined are the whole answer, key for key
+        private static List<IDictionary<string, object>> TypePages(string type, string detail)
+        {
+            Dictionary<string, object> Plain(JObject answer)
+            {
+                var d = (Dictionary<string, object>)SimuLean.Data.MiniJson.Parse(answer.ToString());
+                d.Remove("errors");
+                d.Remove("warnings");
+                return d;
+            }
+            int saved = SimuLeanCommands.MaxAnswer;
+            Dictionary<string, object> wholeAnswer;
+            try
+            {
+                SimuLeanCommands.MaxAnswer = int.MaxValue;
+                wholeAnswer = Plain(J(SimuLeanCommands.Types(type, detail)));
+            }
+            finally { SimuLeanCommands.MaxAnswer = saved; }
+            var pages = new List<IDictionary<string, object>>();
+            int offset = 0;
+            for (int guard = 0; guard < 500; guard++)
+            {
+                var answer = J(SimuLeanCommands.Types(type, detail, offset: offset));
+                Assert.IsNull(answer["error"], $"{type} offset={offset}: {answer["error"]}");
+                var page = answer["page"];
+                if (page == null)
+                {
+                    Assert.AreEqual(0, offset, $"{type}: a page after the first");
+                    Assert.LessOrEqual(SimuLeanCommands.AnswerSize(answer), SimuLeanCommands.MaxAnswer, $"{type}: a whole answer fits");
+                    pages.Add(Plain(answer));
+                    break;
+                }
+                Assert.IsTrue(SimuLeanCommands.AnswerSize(answer) <= SimuLeanCommands.MaxAnswer || (int)page["shown"] == 1,
+                              $"{type} offset={offset}: a page fits ({SimuLeanCommands.AnswerSize(answer)})");
+                var plain = Plain(answer);
+                pages.Add(plain);
+                string next = (string)page["next"];
+                if (next == null) break;
+                StringAssert.StartsWith("simulean_types type=", next, "next: the same command");
+                StringAssert.Contains($" offset=", next);
+                int nextOffset = int.Parse(next.Substring(next.LastIndexOf('=') + 1));
+                Assert.Greater(nextOffset, offset, "next moves on");
+                offset = nextOffset;
+            }
+            var joined = pages.Count == 1 && !pages[0].ContainsKey("page") ? (Dictionary<string, object>)pages[0] : SimuLean.Optimization.AnswerPages.Join(pages);
+            Assert.AreEqual(SimuLean.Data.MiniJson.Serialize(wholeAnswer), SimuLean.Data.MiniJson.Serialize(joined), $"{type}: the pages joined are the whole answer");
+            return pages;
         }
 
         [Test]
@@ -165,6 +228,17 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual("the test bin", (string)del["to"], del.ToString());
             Assert.IsTrue(File.Exists(Path.Combine(bin, Path.GetFileName(file))), "moved by the replaced trash");
             Directory.Delete(bin, true);
+            // a run's timeline file (Temp/, written by a study's timeline=, its answer built off the main thread): deleted too
+            string timeline = $"Temp/simulean_trace_test_{Guid.NewGuid():N}_timeline.csv";
+            File.WriteAllText(timeline, "run,scenario\n");
+            SimuLeanCommands.NoteWritten(new SimuLeanCommands.WrittenFiles { Timeline = new SimuLeanCommands.TraceInfo { File = timeline } });
+            try
+            {
+                SimuLeanCommands.MoveToTrash = f => { File.Delete(f); return "the test bin"; };
+                del = J(SimuLeanCommands.Results(action: "delete", path: timeline));
+            }
+            finally { SimuLeanCommands.MoveToTrash = trash; }
+            Assert.IsFalse(File.Exists(timeline), "the timeline it wrote is deleted: " + del);
             // a file the commands did not write, under the same folder, and a file elsewhere: refused, kept
             string mine = Path.Combine(ResultsOutput.Folder(ResultsOutput.ProjectRoot), $"user_{Guid.NewGuid():N}.txt");
             File.WriteAllText(mine, "the user's");
@@ -174,7 +248,7 @@ namespace SimuLean.Unity.Editor.Tests
                 StringAssert.Contains("not written by these commands", e.Message);
                 Assert.IsTrue(File.Exists(mine), "kept");
                 e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Results(action: "delete", path: "Assets/SimuLean.Unity/Elements/UnityPickFace.cs"));
-                StringAssert.Contains("not inside the results folder or Recordings", e.Message);
+                StringAssert.Contains("not inside the results folder, Recordings/ or Temp/", e.Message);
             }
             finally { File.Delete(mine); }
             // a set the command stored: removed from the store; one stored otherwise: refused

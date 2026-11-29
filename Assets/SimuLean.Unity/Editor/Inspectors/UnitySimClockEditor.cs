@@ -80,6 +80,13 @@ namespace SimuLean.Unity.Editor
                 "a stall beside a periodic signal or a reaction, which keep the run from ever being idle. Longer than the longest " +
                 "process, stop or break; an element off shift until its next window is never taken for it. 0 = off."));
 
+            // ── Model KPIs ──
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("kpis"), new GUIContent("Model KPIs",
+                "name = expression over the run's statistics (stat, team, list, now) and the KPIs above; reported as model.kpi:name."), true);
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("kpiDisplay"), new GUIContent("KPI Display",
+                "How KPIs show in the runtime interface and videos: name: label=\"…\" unit=… format=N1|P1 target=… warn=… " +
+                "better=higher|lower trend=sparkline show=both. name = a KPI or a metric path (Exit.output, team:Ops.utilization)."), true);
+
             // ── Results (the fields were serialized but never drawn: Record Timeline could not be switched on) ──
             // (the "Results" heading is the field's [Header], so the field is not drawn with its own)
             EditorGUILayout.PropertyField(serializedObject.FindProperty("exportOnFinish"), new GUIContent("Export On Finish",

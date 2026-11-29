@@ -7,9 +7,13 @@ namespace SimuLean.Optimization
     /// Uniform random sampling of the space, in batches: the baseline any algorithm must beat, and a reasonable choice
     /// for small spaces. Stops after <see cref="Samples"/> evaluations (or the run's budget).
     /// </summary>
-    public sealed class RandomSearch : IOptimizationAlgorithm
+    public sealed class RandomSearch : IOptimizationAlgorithm, IPlannedSearch
     {
         public string Name => "Random search";
+
+        /// <summary>A batch is built and evaluated at once.</summary>
+        public long LargestIteration => Math.Max(1, Math.Min(BatchSize, Samples));
+        public long PlannedEvaluations => Math.Max(0, Samples);
 
         /// <summary>Candidates to evaluate.</summary>
         public int Samples { get; set; } = 100;
@@ -19,8 +23,9 @@ namespace SimuLean.Optimization
 
         public void Run(OptimizationRun run)
         {
-            int done = 0, attempts = 0;
-            while (done < Samples && !run.ShouldStop && attempts < Samples * 20)
+            int done = 0;
+            long attempts = 0;
+            while (done < Samples && !run.ShouldStop && attempts < StudyLimits.Multiply(Samples, 20))
             {
                 int n = Math.Min(Math.Max(1, BatchSize), Samples - done);
                 var batch = new List<Candidate>(n);
@@ -41,9 +46,13 @@ namespace SimuLean.Optimization
     /// different option for choices, order crossover (OX) and swap mutation for permutations, uniform crossover and bit
     /// flips for binary vectors. One iteration = one generation.
     /// </summary>
-    public sealed class GeneticOptimizer : IOptimizationAlgorithm
+    public sealed class GeneticOptimizer : IOptimizationAlgorithm, IPlannedSearch
     {
         public string Name => "Genetic algorithm";
+
+        /// <summary>A generation is built and evaluated at once.</summary>
+        public long LargestIteration => Math.Max(2, PopulationSize);
+        public long PlannedEvaluations => StudyLimits.Multiply(LargestIteration, Math.Max(1, Generations));
 
         public int PopulationSize { get; set; } = 30;
         public int Generations { get; set; } = 50;

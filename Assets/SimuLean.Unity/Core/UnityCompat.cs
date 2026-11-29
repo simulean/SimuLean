@@ -86,6 +86,21 @@ namespace SimuLean.Unity
         /// </summary>
         public static string ObjectId(Object obj) => obj == null ? "null" : obj.GetEntityId().ToString();
 
+        /// <summary>
+        /// Destroys a runtime object (an item view, a generated mesh / material / collider) wherever the view code runs:
+        /// <c>Object.Destroy</c> in Play, <c>DestroyImmediate</c> outside it, where Unity refuses <c>Destroy</c> (EditMode
+        /// tests, scene runs and rebuilds in the editor). Null-safe. With <paramref name="hideNow"/> a GameObject is also
+        /// deactivated at once in Play, because <c>Destroy</c> only takes effect at the end of the frame and a rebuild in the
+        /// same frame must not see or draw it. Not for assets: editor tools destroy those deliberately.
+        /// </summary>
+        public static void DestroyObject(Object o, bool hideNow = false)
+        {
+            if (o == null) return;
+            if (!Application.isPlaying) { Object.DestroyImmediate(o); return; }
+            if (hideNow && o is GameObject go) go.SetActive(false);
+            Object.Destroy(o);
+        }
+
         /// <summary>The object's engine identity (for editor APIs that take it, e.g. <c>AssetPreview</c>).</summary>
         public static EntityId Entity(Object obj) => obj.GetEntityId();
 

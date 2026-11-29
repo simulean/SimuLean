@@ -1,0 +1,26 @@
+{
+  "name": "TractorUnit",
+  "description": "Generic European cab-over 4x2 tractor unit with a sleeper cab, roof deflector and side fairings (TruckTrailer kit, one atlas with the SemiTrailer). Vehicle frame: front = travel = Unity +Z (authored +Y, exported turned 180), pivot on the floor at the footprint centre. A SemiTrailer's KingPin goes on FifthWheel; the scenes rely on FifthWheel staying at (0, 1.15, -1.60) and on the footprint (5.91 x 2.95 x 3.90 before the remodel) staying within 5 %.",
+  "turn": 180,
+  "size": [2.96, 3.90, 5.95],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "FifthWheel": [0.0, 1.15, -1.60],
+    "Steer_FL": [-1.02, 0.506, 1.55],
+    "Steer_FR": [1.02, 0.506, 1.55]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [25000, 7500, 2000], "renderers": [12, 12, 4]},
+  "values": {
+    "overall_length": [5.95, 0.06],
+    "width_over_mirrors": [2.96, 0.03],
+    "width_over_cab": [2.49, 0.02],
+    "highest_point": [3.90, 0.02],
+    "wheelbase": [3.70, 0.0],
+    "fifth_wheel_height": [1.15, 0.0],
+    "fifth_wheel_lead": [0.55, 0.0],
+    "front_overhang": [1.43, 0.02],
+    "wheel_radius": [0.506, 0.0]
+  }
+}

@@ -33,6 +33,7 @@ static class Program
         Run("Catalog: enabled and the actions' numbers are parameters; a study varies them", TestCatalog);
         Run("No reactions: nothing subscribed", TestNoSubscribers);
         Run("Process ended: once per item a station finished, with the item", TestProcessEnded);
+        Run("Process ended, immediate: the item is still inside the station (a look set then shows on it there)", TestProcessEndedImmediateSeesItemInside);
         Run("Time signals: run started, every period (from its first time), at a time", TestTimeSignals);
         Run("Team members: stopped at the start, one called back later; errors", TestTeamMembers);
         Run("Results: a reaction's firings in RunResults, studies' metrics, the warm-up", TestResults);
@@ -41,6 +42,11 @@ static class Program
         Run("Release: a reaction releases a queue released on command (orders every period; one per item that leaves, kanban); errors", TestReleaseGate);
         Run("Admission reading a property a reaction sets: the write offers the refused parts again at once; a Retry action; the old recipes still work", TestAdmissionWakeUp);
         Run("Set Item Look: the item gets its colour / scale outside its labels; results identical to the model without the action; errors", TestSetItemLook);
+        Run("Set Item Model: the item records the model it becomes and the models shown inside it, outside its labels; results identical to the model without the action; errors", TestSetItemModel);
+        Run("New signals: process started (with its duration), item ready, item blocked once per item, indexed per vehicle; signal.stay and signal.pitch", TestNewSignals);
+        Run("Visual actions: identical results and event counts with or without them (headless and with a view); the cues the view gets", TestVisualActionsIdentical);
+        Run("Visual actions: build errors (mixed reactions refused, what each kind needs, durations against the signal)", TestVisualBuildErrors);
+        Run("Visual actions: their fields are structural, their duration never a factor; the config round-trips; the logic report marks them view only", TestVisualCatalogAndConfig);
 
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
@@ -485,6 +491,24 @@ static class Program
         Check(values.Count > 0 && values.All(v => v > 0), $"the item carried the time its process ended ({string.Join(", ", values.Take(3))}…)");
     }
 
+    static void TestProcessEndedImmediateSeesItemInside()
+    {
+        var c = Model();
+        c.Elements.Add(Source("src", 2)); c.Elements.Add(Server("srv", 1)); c.Elements.Add(El("sink", "Sink"));
+        Connect(c, "src", "srv"); Connect(c, "srv", "sink");
+        c.Lists.Add(new ListConfig { Id = "inside", Name = "inside" });
+        var r = new ReactionConfig("painted", "srv");
+        r.Set("signal", "ProcessEnded");
+        r.Set("timing", "Immediate");
+        r.AddAction("SetItemLabel", name: "inside", value: "element.content");
+        var log = new ReactionConfig("log", "sink");
+        log.AddAction("PushToList", name: "inside", value: "item.inside");
+        c.Reactions.Add(r); c.Reactions.Add(log);
+        var (_, clock) = RunModel(c, 41);
+        var values = clock.Context.GetList("inside").Entries.Select(e => Convert.ToDouble(e.Value)).ToList();
+        Check(values.Count >= 10 && values.All(v => v == 1), $"the station still held the item when its process ended ({string.Join(", ", values.Take(5))}…)");
+    }
+
     static void TestTimeSignals()
     {
         int Fired(string signal, Action<ReactionConfig> set, double horizon, out double last)
@@ -814,7 +838,422 @@ static class Program
         Check(Build(r => r.AddAction("SetItemLook", color: "reddish"))?.Contains("'reddish' is not a colour") == true, "an unknown colour fails");
         Check(Build(r => r.AddAction("SetItemLook", color: "#12345"))?.Contains("not a colour") == true, "a malformed hex fails");
         Check(Build(r => r.AddAction("SetItemLook", scale: -1))?.Contains("the scale -1 must be > 0") == true, "a scale ≤ 0 fails");
-        Check(Build(r => r.AddAction("SetItemLook"))?.Contains("give the colour or the scale") == true, "a look that sets nothing fails");
+        Check(Build(r => r.AddAction("SetItemLook"))?.Contains("give the colour, the scale or the look variant") == true, "a look that sets nothing fails");
+
+        // a look variant: a text, or computed from the item (here its id's parity); it keeps the colour set before it
+        Item last = null;
+        var vc = LookModel(SignalDelivery.Immediate, r =>
+        {
+            r.AddAction("SetItemLook", color: "red");
+            r.AddAction("SetItemLook", value: "id % 2 == 0 ? 'Even' : 'Odd'");
+        });
+        var vclock = new SimClock(vc.Seed);
+        var vmodel = new HeadlessModelFactory(vclock, enableLogging: false);
+        vmodel.BuildModel(vc);
+        vmodel.GetElement("sink").ItemEntered += (e, it) => last = it;
+        vmodel.StartModel();
+        vclock.AdvanceClock(50);
+        Check(last?.Look?.Variant == (last.GetId() % 2 == 0 ? "Even" : "Odd") && last.Look.Color.Value.Equals(LookColor.Names["red"]),
+              $"the variant is computed from the item and the colour kept ({last?.Look})");
+        var vi = new Item(0);
+        vi.SetLook(new ItemLook(null, double.NaN, "Primer"));
+        vi.SetLook(new ItemLook(null, 2));
+        Check(vi.Look.Variant == "Primer" && vi.Look.Scale == 2, $"a scale keeps the variant ({vi.Look})");
+        string variantResults = Results(LookModel(SignalDelivery.Immediate, r => r.AddAction("SetItemLook", value: "'Primer'")));
+        Check(variantResults == none, "a look variant changes no result");
         Check(Build(r => r.AddAction("SetItemLook", color: "red")) == null, "a good look builds");
+    }
+
+    // ── signals for the views and visual actions ────────────────────────────
+
+    static ElementConfig DelayEl(string id, double mean, int capacity)
+    {
+        var e = El(id, "Delay");
+        e.Set("capacity", capacity);
+        e.Set("delayStrategy.strategyType", "Exponential");
+        e.Set("delayStrategy.exponentialRate", 1 / mean);
+        return e;
+    }
+
+    /// <summary>src (exponential) → d (Delay, 3 places) → srv (1 slot) → q2 (1 place) → srv2 → sink: the Delay and srv
+    /// block now and then. <paramref name="reactions"/> adds reactions (null = none).</summary>
+    static SimulationConfig VisualModel(Action<SimulationConfig> reactions)
+    {
+        var c = Model(23, 400);
+        var src = Source("src", 1);
+        src.Set("interArrivalDistribution.strategyType", "Exponential");
+        src.Set("interArrivalDistribution.exponentialRate", 1.0);
+        c.Elements.Add(src);
+        c.Elements.Add(DelayEl("d", 2.5, 3));
+        var srv = Server("srv", 0.9);
+        srv.Set("delayStrategy.strategyType", "Exponential");
+        srv.Set("delayStrategy.exponentialRate", 1 / 0.9);
+        c.Elements.Add(srv);
+        c.Elements.Add(Queue("q2", 1));
+        var srv2 = Server("srv2", 0.95);
+        srv2.Set("delayStrategy.strategyType", "Exponential");
+        srv2.Set("delayStrategy.exponentialRate", 1 / 0.95);
+        c.Elements.Add(srv2);
+        c.Elements.Add(El("sink", "Sink"));
+        Connect(c, "src", "d"); Connect(c, "d", "srv"); Connect(c, "srv", "q2"); Connect(c, "q2", "srv2"); Connect(c, "srv2", "sink");
+        reactions?.Invoke(c);
+        return c;
+    }
+
+    /// <summary>The view-only reactions of every visual kind on every new signal (and a look).</summary>
+    static void VisualReactions(SimulationConfig c)
+    {
+        var enter = new ReactionConfig("enter", "d");
+        enter.Set("signal", "ItemEntered");
+        enter.AddAction("MoveItem", place: "Path_end", via: "Path_*", durationMode: "Fraction", duration: 0.5);
+        enter.AddAction("TurnItem", motion: "Flow", duration: 1, withPrevious: true);
+        enter.AddAction("MoveItem", place: "id % 2 == 0 ? 'Slot_A' : 'Slot_B'", durationMode: "Rest");
+        c.Reactions.Add(enter);
+        var ready = new ReactionConfig("ready", "d");
+        ready.Set("signal", "ItemReady");
+        ready.AddAction("AnimatePart", part: "Table", amount: 90, duration: 2, returnAfter: true);
+        c.Reactions.Add(ready);
+        var blocked = new ReactionConfig("blocked", "d", "srv");
+        blocked.Set("signal", "ItemBlocked");
+        blocked.AddAction("ShowPart", part: "Lamp");
+        blocked.AddAction("Effect", effect: "Blink", durationMode: "Rest");
+        c.Reactions.Add(blocked);
+        var started = new ReactionConfig("started", "srv");
+        started.Set("signal", "ProcessStarted");
+        started.Set("timing", "NextEvent");   // a view-only reaction is delivered in the step whatever its timing
+        started.AddAction("AttachItem", part: "Robot");
+        started.AddAction("AnimatePart", part: "Robot", motion: "Translate", amount: 0.5, axis: "X", durationMode: "Speed", duration: 1, ease: "Linear");
+        started.AddAction("DetachItem");
+        started.AddAction("HidePart", part: "Door", condition: "item.id % 2 == 0");
+        c.Reactions.Add(started);
+        var look = new ReactionConfig("look", "srv");
+        look.Set("signal", "ProcessStarted");
+        look.AddAction("SetItemLook", color: "red");
+        c.Reactions.Add(look);
+    }
+
+    sealed class CueRecorder : IVisualCueSink
+    {
+        public readonly List<VisualCue> Cues = new List<VisualCue>();
+        public void OnCue(VisualCue cue) => Cues.Add(cue);
+    }
+
+    static (string results, long events, HeadlessModelFactory model) RunVisual(SimulationConfig c, double time, IVisualCueSink view = null, bool attachFirst = false)
+    {
+        var clock = new SimClock(c.Seed);
+        if (view != null && attachFirst) clock.Context.Signals.AttachViews(view);
+        var model = new HeadlessModelFactory(clock, enableLogging: false);
+        model.BuildModel(c);
+        if (view != null && !attachFirst) clock.Context.Signals.AttachViews(view);
+        model.StartModel();
+        clock.AdvanceClock(time);
+        return (ElementResults(model), clock.EventsExecuted, model);
+    }
+
+    static void TestNewSignals()
+    {
+        // model reactions on the new signals: counts, the stay at entry, the process duration
+        var c = VisualModel(m =>
+        {
+            var enter = new ReactionConfig("stay", "d"); enter.Set("signal", "ItemEntered");
+            enter.AddAction("SetItemLabel", name: "stayAtEntry", value: "signal.stay"); m.Reactions.Add(enter);
+            var ready = new ReactionConfig("ready", "d"); ready.Set("signal", "ItemReady"); ready.Set("timing", "Immediate");
+            ready.AddAction("SetItemLabel", name: "readyAt", value: "now()"); m.Reactions.Add(ready);
+            var started = new ReactionConfig("started", "srv"); started.Set("signal", "ProcessStarted"); started.Set("timing", "Immediate");
+            started.AddAction("SetItemLabel", name: "work", value: "signal.stay"); m.Reactions.Add(started);
+            var blocked = new ReactionConfig("blocked", "d", "srv"); blocked.Set("signal", "ItemBlocked");
+            blocked.AddAction("SetItemLabel", name: "blockedAt", value: "now()"); m.Reactions.Add(blocked);
+        });
+        var clock = new SimClock(c.Seed);
+        var model = new HeadlessModelFactory(clock, enableLogging: false);
+        model.BuildModel(c);
+        var seen = new List<Item>();
+        var enteredAt = new Dictionary<Item, double>();
+        model.GetElement("d").ItemEntered += (e, it) => enteredAt[it] = clock.GetSimulationTime();
+        model.GetElement("sink").ItemEntered += (e, it) => seen.Add(it);
+        int startedRaised = 0, blockedRaised = 0;
+        var blockedItems = new HashSet<Item>();
+        model.GetElement("srv").ItemProcessStarted += (e, it, d) => startedRaised++;
+        model.GetElement("d").ItemBlocked += (e, it) => { blockedRaised++; blockedItems.Add(it); };
+        model.StartModel();
+        clock.AdvanceClock(400);
+        Check(seen.Count > 200, $"items went through ({seen.Count})");
+        bool staysOk = seen.All(it => it.HasLabel("stayAtEntry") && it.GetLabelOrDefault("stayAtEntry") > 0
+                                      && Math.Abs(it.GetLabelOrDefault("readyAt") - enteredAt[it] - it.GetLabelOrDefault("stayAtEntry")) < 1e-9);
+        Check(staysOk, "signal.stay at a Delay's entry is the item's delay: it is ready entry + stay later");
+        Check(seen.All(it => it.GetLabelOrDefault("work") > 0), "signal.stay at a process start is the work's duration");
+        Check(model.ReactionsById["started"].Fired == startedRaised && startedRaised >= seen.Count, $"process started once per job ({startedRaised})");
+        Check(model.ReactionsById["ready"].Fired >= seen.Count, "item ready once per item of the Delay");
+        Check(blockedRaised > 0 && blockedRaised == blockedItems.Count, $"item blocked once per refused item ({blockedRaised} for {blockedItems.Count} items)");
+        Check(model.ReactionsById["blocked"].Fired >= blockedRaised, "the reaction hears both elements' blocked items");
+
+        // a paced line: one Indexed per vehicle on the line, with its position and the takt as its stay
+        var lc = Model(5, 30);
+        lc.Elements.Add(Source("src", 1));
+        var line = new ElementConfig("line", "PacedLine", "line") { Settings = new PacedLineSettings { Positions = 3, Takt = SamplerSettings.Constant(2) } };
+        lc.Elements.Add(line);
+        lc.Elements.Add(El("sink", "Sink"));
+        Connect(lc, "src", "line"); Connect(lc, "line", "sink");
+        var idx = new ReactionConfig("idx", "line"); idx.Set("signal", "Indexed"); idx.Set("timing", "Immediate");
+        idx.AddAction("SetItemLabel", name: "pitch", value: "signal.pitch");
+        idx.AddAction("SetItemLabel", name: "takt", value: "signal.stay");
+        lc.Reactions.Add(idx);
+        var lineView = new CueRecorder();
+        var idxCue = new ReactionConfig("idxCue", "line"); idxCue.Set("signal", "Indexed");
+        idxCue.AddAction("AnimatePart", part: "Hanger", amount: 30, durationMode: "Fraction", duration: 0.5, returnAfter: true, condition: "signal.pitch == 1");
+        lc.Reactions.Add(idxCue);
+        var (_, _, lm) = RunVisual(lc, 30, lineView);
+        var r = lm.ReactionsById["idx"];
+        Check(r.Fired > 20, $"indexed once per vehicle on the line at each index ({r.Fired})");
+        var pl = (PacedLine)lm.GetElement("line");
+        Check(pl.IndexCount > 5 && r.Fired <= pl.IndexCount * 3, $"at most 3 per index ({r.Fired} for {pl.IndexCount} indexes)");
+        Check(lineView.Cues.Count > 0 && lineView.Cues.All(q => q.Pitch == 1 && q.Stay == 2 && q.Steps[0].Duration == 1),
+              "a cue at pitch 1 only (its 'only if'), with the takt as its stay: half of it is 1 s");
+    }
+
+    static void TestVisualActionsIdentical()
+    {
+        // headless: identical element results and event counts with and without the view-only reactions
+        var (none, eventsNone, _) = RunVisual(VisualModel(null), 400);
+        var (with, eventsWith, mw) = RunVisual(VisualModel(VisualReactions), 400);
+        Check(none.Length > 0 && with == none, "headless: the same element results with the visual reactions");
+        Check(eventsWith == eventsNone, $"headless: the same number of events ({eventsWith} vs {eventsNone})");
+        Check(mw.ReactionsById["enter"].Fired == 0 && mw.ReactionsById["started"].Fired == 0, "headless: the visual-only reactions are not even hooked");
+        Check(mw.ReactionsById["look"].Fired > 0, "a look reaction still records the look headless (a later visual shows it)");
+        Check(mw.ReactionsById["look"].ViewOnly && mw.ReactionsById["enter"].NeedsView && !mw.ReactionsById["look"].NeedsView, "view only / needs a view");
+
+        // with a view attached (before or after the build): still identical, and the cues arrive
+        foreach (bool first in new[] { false, true })
+        {
+            var view = new CueRecorder();
+            var (viewed, eventsViewed, mv) = RunVisual(VisualModel(VisualReactions), 400, view, first);
+            string when = first ? "attached before the build" : "attached after the build";
+            Check(viewed == none && eventsViewed == eventsNone, $"a view {when}: the same results and events ({eventsViewed} vs {eventsNone})");
+            var enter = view.Cues.Where(q => q.Reaction.Name == "enter").ToList();
+            double entered = mv.GetElement("d").GetStatsInputCount();
+            Check(enter.Count == entered && enter.Count > 200, $"{when}: one cue per entry ({enter.Count} for {entered})");
+            Check(enter.All(q => q.Steps.Count == 3 && q.Stay > 0 && Math.Abs(q.Steps[0].Duration - 0.5 * q.Stay) < 1e-12
+                                 && q.Steps[1].Action.WithPrevious && q.Steps[1].Duration == 1 && q.Steps[1].Action.Motion == VisualMotion.Flow
+                                 && q.Steps[2].Place == (q.Item.GetId() % 2 == 0 ? "Slot_A" : "Slot_B") && double.IsNaN(q.Steps[2].Duration)
+                                 && q.Steps[0].Place == "Path_end" && q.Steps[0].Action.Via == "Path_*"),
+                  $"{when}: a fraction of the stay in seconds, alongside the previous one, a place computed per item, the rest left to the view");
+            var started = view.Cues.Where(q => q.Reaction.Name == "started").ToList();
+            Check(started.Count > 200 && started.All(q => q.Signal == SignalKind.ProcessStarted && q.Stay > 0
+                                                          && q.Steps.Count == (q.Item.GetId() % 2 == 0 ? 4 : 3)
+                                                          && q.Steps[0].Kind == ReactionActionKind.AttachItem && q.Steps[0].Duration == 0
+                                                          && double.IsNaN(q.Steps[1].Duration) && q.Steps[1].Action.Axis == VisualAxis.X),
+                  $"{when}: process started: attach (instant), a translation at a speed (the view times it), an 'only if' per action");
+            Check(view.Cues.Count(q => q.Reaction.Name == "blocked") > 0 && view.Cues.Any(q => q.Reaction.Name == "blocked" && q.Source.Name == "srv"),
+                  $"{when}: blocked items of both elements");
+            Check(view.Cues.Count(q => q.Reaction.Name == "ready") == mv.ReactionsById["ready"].Fired && mv.ReactionsById["ready"].Fired > 200,
+                  $"{when}: one cue per firing");
+            Check(!view.Cues.Any(q => q.Reaction.Name == "look"), $"{when}: a look sends no cue");
+        }
+
+        // a reaction disabled sends nothing; the same model run twice gives the same cues
+        var v1 = new CueRecorder(); var v2 = new CueRecorder();
+        RunVisual(VisualModel(VisualReactions), 100, v1); RunVisual(VisualModel(VisualReactions), 100, v2);
+        Check(v1.Cues.Count == v2.Cues.Count && v1.Cues.Zip(v2.Cues, (a, b) => a.Time == b.Time && a.Reaction.Name == b.Reaction.Name).All(x => x),
+              "the same seed, the same cues");
+        var off = new CueRecorder();
+        RunVisual(VisualModel(m => { VisualReactions(m); m.Reactions.Find(x => x.Id == "enter").Set("reactionEnabled", false); }), 100, off);
+        Check(off.Cues.Count > 0 && !off.Cues.Any(q => q.Reaction.Name == "enter"), "a disabled reaction sends no cue");
+
+        // a view-only reaction after a next-event model reaction on the same signal sees the label it wrote (build order),
+        // with no event of its own
+        Item painted = null;
+        SimulationConfig Paint(bool look) => VisualModel(m =>
+        {
+            var label = new ReactionConfig("colour", "srv"); label.Set("signal", "ProcessStarted");
+            label.AddAction("SetItemLabel", name: "colour", value: "'Blue'"); m.Reactions.Add(label);
+            if (!look) return;
+            var paint = new ReactionConfig("paint", "srv"); paint.Set("signal", "ProcessStarted");
+            paint.AddAction("SetItemLook", value: "item.colour"); m.Reactions.Add(paint);
+            var cue = new ReactionConfig("cue", "srv"); cue.Set("signal", "ProcessStarted");
+            cue.AddAction("MoveItem", place: "item.colour", duration: 1); m.Reactions.Add(cue);
+        });
+        var pv = new CueRecorder();
+        var pclock = new SimClock(23);
+        pclock.Context.Signals.AttachViews(pv);
+        var pm = new HeadlessModelFactory(pclock, enableLogging: false);
+        pm.BuildModel(Paint(true));
+        pm.GetElement("sink").ItemEntered += (e, it) => painted = it;
+        pm.StartModel();
+        pclock.AdvanceClock(100);
+        Check(painted?.Look?.Variant == "Blue", $"the look read the label the model reaction before it wrote ({painted?.Look})");
+        Check(pv.Cues.Count > 0 && pv.Cues.All(q => q.Steps[0].Place == "Blue"), "the cue's place read it too");
+        var (_, eventsLabel, _) = RunVisual(Paint(false), 100);
+        Check(pclock.EventsExecuted == eventsLabel, $"no event of their own ({pclock.EventsExecuted} vs {eventsLabel})");
+
+        // the view detached: no cue, nothing hooked
+        var gone = new CueRecorder();
+        var gclock = new SimClock(23);
+        var gm = new HeadlessModelFactory(gclock, enableLogging: false);
+        gm.BuildModel(VisualModel(VisualReactions));
+        gclock.Context.Signals.AttachViews(gone);
+        int hooked = gclock.Context.Signals.Count;
+        gclock.Context.Signals.DetachViews();
+        gm.StartModel();
+        gclock.AdvanceClock(50);
+        Check(gone.Cues.Count == 0 && gclock.Context.Signals.Count < hooked, $"detached: no cue ({gone.Cues.Count}), fewer subscriptions ({gclock.Context.Signals.Count} < {hooked})");
+        Check(!VisualAction.IsPlaceExpression("WorkSocket (1)") && VisualAction.IsPlaceExpression("pick(1, 'A')") && VisualAction.IsPlaceExpression("item.bay")
+              && !VisualAction.IsPlaceExpression("Next.Take"), "a copied node's name stays a name; a call, a label read are expressions");
+    }
+
+    static void TestVisualBuildErrors()
+    {
+        string Build(Action<ReactionConfig> edit, string signal = "ItemEntered", string source = "d")
+            => Fails(() => new HeadlessModelFactory(new SimClock(1)).BuildModel(VisualModel(m =>
+            {
+                var r = signal == "Every" ? new ReactionConfig("r") : new ReactionConfig("r", source);
+                r.Set("signal", signal);
+                if (signal == "Every") r.Set("period", 10);
+                edit(r);
+                m.Reactions.Add(r);
+            })));
+        string mixed = Build(r => { r.AddAction("SetItemLabel", name: "x", value: 1); r.AddAction("MoveItem", place: "Exit", duration: 1); });
+        Check(mixed?.Contains("either view only or a model reaction") == true && mixed.Contains("Split it"), "a model action with a visual one is refused: " + mixed);
+        string mixedLook = Build(r => { r.AddAction("SetItemLook", color: "red"); r.AddAction("Stop", target: "src", duration: 1); });
+        Check(mixedLook?.Contains("either view only") == true, "a look with a stop is refused: " + mixedLook);
+        Check(Build(r => { r.AddAction("SetItemLook", color: "red"); r.AddAction("MoveItem", place: "Exit", duration: 1); }) == null, "a look with a move is view only: it builds");
+        Check(Build(r => r.AddAction("MoveItem", duration: 1))?.Contains("give the place") == true, "a move needs its place");
+        Check(Build(r => r.AddAction("MoveItem", place: "Exit"))?.Contains("give the duration") == true, "seconds need a number");
+        Check(Build(r => r.AddAction("MoveItem", place: "Exit", duration: -1))?.Contains("must be ≥ 0") == true, "a negative duration");
+        Check(Build(r => r.AddAction("MoveItem", place: "Exit", durationMode: "Fraction", duration: 1.5))?.Contains("(0, 1]") == true, "a fraction above 1");
+        Check(Build(r => r.AddAction("MoveItem", place: "Exit", durationMode: "Fraction", duration: 0.5), "ItemExited")?.Contains("needs a signal that knows it") == true,
+              "a fraction of the stay on a signal without one");
+        Check(Build(r => r.AddAction("MoveItem", place: "Exit", durationMode: "Fraction", duration: 0.5), "ItemEntered", "q2")?.Contains("does not know") == true,
+              "a fraction of the stay at the entry of a Queue (it does not know its items' stay)");
+        Check(Build(r => r.AddAction("MoveItem", place: "Exit", durationMode: "Speed", duration: 0))?.Contains("must be > 0") == true, "a speed of 0");
+        Check(Build(r => r.AddAction("AnimatePart", part: "Lamp", duration: 1), "Every")?.Contains("clock signal") == true, "a visual action on a clock signal");
+        Check(Build(r => r.AddAction("MoveItem", place: "Exit", duration: 1), "StateChanged")?.Contains("needs an item signal") == true, "a move on a state change");
+        Check(Build(r => r.AddAction("AnimatePart", part: "Lamp", amount: 45, duration: 1), "StateChanged") == null, "a part animated on a state change builds");
+        Check(Build(r => r.AddAction("AnimatePart", duration: 1))?.Contains("give the part") == true, "an animation needs its part");
+        Check(Build(r => r.AddAction("AnimatePart", part: "Table", motion: "Translate", duration: 1))?.Contains("give the amount (metres)") == true, "a translation needs its amount");
+        Check(Build(r => r.AddAction("AnimatePart", part: "Lift", motion: "Translate", place: "MySlot", duration: 1)) == null,
+              "a translation to a place (along its axis) needs no amount");
+        Check(Build(r => r.AddAction("AnimatePart", part: "Lift", motion: "Rotate", place: "Rest", duration: 1)) == null,
+              "back to the rest pose needs no amount");
+        Check(Build(r => r.AddAction("AnimatePart", part: "Lift", motion: "Rotate", duration: 1))?.Contains("give the amount (degrees)") == true,
+              "a rotation needs its angle");
+        Check(Build(r => r.AddAction("AnimatePart", part: "Lift", motion: "Rotate", place: "Rest", amount: 90, duration: 1))?.Contains("takes no amount") == true,
+              "the rest pose takes no amount");
+        Check(Build(r => r.AddAction("AnimatePart", part: "Table", motion: "Flow", duration: 1))?.Contains("Flow turns an item") == true, "a part does not turn to the flow");
+        Check(Build(r => r.AddAction("MoveItem", place: "Exit", motion: "Square", duration: 1)) == null, "an item moves square to the element's axes");
+        Check(Build(r => r.AddAction("MoveItem", place: "Exit", motion: "Square", via: "Path_*", duration: 1))?.Contains("no via") == true,
+              "a square move makes its own corner: no via");
+        Check(Build(r => r.AddAction("MoveItem", place: "Exit", motion: "Rotate", duration: 1))?.Contains("moves straight") == true,
+              "an item moves, it does not rotate");
+        Check(Build(r => r.AddAction("AnimatePart", part: "Table", motion: "Square", duration: 1))?.Contains("Square moves an item") == true,
+              "a part does not move square");
+        Check(Build(r => r.AddAction("TurnItem", motion: "Rotate", duration: 1))?.Contains("give the angle") == true, "a turn by an angle needs it");
+        Check(Build(r => r.AddAction("TurnItem", motion: "Translate", duration: 1))?.Contains("Move Item") == true, "an item does not translate by a turn");
+        Check(Build(r => r.AddAction("AttachItem"))?.Contains("give the part") == true, "attach needs its part");
+        Check(Build(r => r.AddAction("Effect", duration: 1))?.Contains("give the effect") == true, "an effect needs its name");
+        Check(Build(r => r.AddAction("Effect", effect: "Spark", durationMode: "Speed", duration: 1))?.Contains("not a speed") == true, "an effect has no speed");
+        Check(Build(r => r.AddAction("MoveItem", place: "Exit", duration: 1, withPrevious: true))?.Contains("no action before it") == true, "with previous on the first action");
+        Check(Build(r => r.AddAction("MoveItem", place: "item.bay ==", duration: 1))?.Contains("(place)") == true, "a place expression that does not parse");
+        Check(Build(r => { r.AddAction("MoveItem", place: "Exit", durationMode: "Rest"); r.AddAction("DetachItem", withPrevious: true); }) == null, "a good chain builds");
+        Check(Fails(() => VisualModel(m => { var r = new ReactionConfig("r", "d"); r.AddAction("MoveItem", place: "Exit", durationMode: "Sometimes"); })) != null,
+              "an unknown duration mode fails when written");
+    }
+
+    static void TestVisualCatalogAndConfig()
+    {
+        // every key of the reaction settings is decided; a visual action's numbers are not factors, a stop's duration still is
+        Check(ParameterSchema.Undecided(typeof(ReactionSettings)).Count == 0, "every reaction setting decided: " + string.Join(", ", ParameterSchema.Undecided(typeof(ReactionSettings))));
+        var c = VisualModel(m =>
+        {
+            VisualReactions(m);
+            var stop = new ReactionConfig("hold", "srv"); stop.Set("signal", "ItemBlocked");
+            stop.AddAction("Stop", target: "src", duration: 5); m.Reactions.Add(stop);
+        });
+        var keys = c.Reactions.SelectMany(r => ModelParameterCatalog.ForReaction(r).Select(p => r.Id + "." + p.Key)).ToList();
+        Check(!keys.Any(k => k.StartsWith("enter.actions") || k.StartsWith("ready.actions") || k.StartsWith("started.actions") || k.StartsWith("blocked.actions")),
+              "no visual action's field is a parameter: " + string.Join(", ", keys));
+        Check(keys.Contains("hold.actions[0].duration") && keys.Contains("enter.reactionEnabled"), "a stop's duration and enabled stay parameters: " + string.Join(", ", keys));
+        Check(ModelParameterCatalog.Undecided(c).Count == 0, "no undecided key: " + string.Join(", ", ModelParameterCatalog.Undecided(c)));
+        string problem;
+        try { problem = new Study(c).Factor("reaction:ready.actions[0].duration", "1", "3").Validate(); }
+        catch (Exception e) { problem = e.Message; }
+        Check(problem != null, "a visual action's duration refused as a factor: " + problem);
+
+        // the config round-trips (JSON) with every visual field
+        string json = ConfigJson.Serialize(c);
+        var back = ConfigJson.Deserialize(json);
+        Check(ConfigJson.Serialize(back) == json, "the config round-trips");
+        var a = back.Reactions.Find(r => r.Id == "started").Settings.Actions[1];
+        Check(a.Kind == ReactionActionKind.AnimatePart && a.Part == "Robot" && a.Motion == VisualMotion.Translate && a.Amount == 0.5 && a.Axis == VisualAxis.X
+              && a.DurationMode == VisualDuration.Speed && a.Duration == 1 && a.Ease == VisualEase.Linear, "the fields read back");
+        var paths = c.Reactions.Find(r => r.Id == "enter").Values().Select(v => v.path).ToList();
+        Check(paths.Contains("actions[0].place") && paths.Contains("actions[0].via") && paths.Contains("actions[0].durationMode") && paths.Contains("actions[1].withPrevious"),
+              "settings paths: " + string.Join(", ", paths));
+        var edit = c.Reactions.Find(r => r.Id == "enter");
+        edit.Set("actions[2].duration", 0.8); edit.Set("actions[2].durationMode", "Fraction");
+        Check(edit.Get<double?>("actions[2].duration") == 0.8 && edit.Settings.Actions[2].DurationMode == VisualDuration.Fraction, "actions[2].duration / durationMode written by path");
+
+        // the logic report: the visual reactions view only, in words
+        var report = SimuLean.Logic.ModelLogic.Of(c);
+        var enter = report.Owners.Find(o => o.Kind == "reaction" && o.Name == "enter");
+        var sites = enter.Sites.Where(x => x.Key.StartsWith("actions[")).ToList();
+        Check(sites.Count == 3 && sites.All(x => x.ViewOnly && x.Writes.Count == 0), "every visual action view only, writing nothing");
+        Check(sites[0].Value == "move item to Path_end via Path_* (0.5 of the stay)" && sites[1].Value.Contains("with previous"),
+              "in words: " + string.Join(" | ", sites.Select(x => x.Value)));
+        var started = report.Owners.Find(o => o.Kind == "reaction" && o.Name == "started").Sites.Where(x => x.Key.StartsWith("actions[")).Select(x => x.Value).ToList();
+        Check(started[1] == "animate part Robot Translate 0.5 about X (at 1 m/s)", "an animation in words: " + started[1]);
+    }
+
+    static void TestSetItemModel()
+    {
+        // Replace records the model's name on the item (outside its labels); Add Inside appends a content model per firing
+        Item seen = null;
+        var c = LookModel(SignalDelivery.Immediate, r =>
+        {
+            r.AddAction("SetItemLook", color: "red");
+            r.AddAction("SetItemModel", model: "ToteFull", keepScale: true);
+            r.AddAction("SetItemModel", model: "CardboardCarton", modelMode: "AddInside");
+            r.AddAction("SetItemModel", model: "CardboardCarton", modelMode: "AddInside", scale: 0.5);
+        });
+        var clock = new SimClock(c.Seed);
+        var model = new HeadlessModelFactory(clock, enableLogging: false);
+        model.BuildModel(c);
+        model.GetElement("sink").ItemEntered += (e, it) => seen = it;
+        model.StartModel();
+        clock.AdvanceClock(50);
+        var look = seen?.Look;
+        Check(look != null && look.Model == "ToteFull" && look.KeepScale && look.Color.Value.Equals(LookColor.Names["red"]),
+              $"the item carries the model and keeps its colour ({look})");
+        Check(look != null && look.Contents.Count == 2 && look.Contents[0].Model == "CardboardCarton" && look.Contents[0].Fitted
+              && look.Contents[1].Scale == 0.5, $"each Add Inside adds a content model, fitted or scaled ({look})");
+        Check(seen != null && !seen.HasLabel("model") && !seen.HasLabel("CardboardCarton"), "no label written");
+
+        // a later change keeps the model and adds to the contents
+        var item = new Item(0);
+        item.SetLook(new ItemLook(null, model: "A"));
+        item.SetLook(new ItemLook(null, contents: new[] { new ItemContentModel("Box") }));
+        item.SetLook(new ItemLook(null, 2, contents: new[] { new ItemContentModel("Box", 0.3) }));
+        Check(item.Look.Model == "A" && item.Look.Scale == 2 && item.Look.Contents.Count == 2, $"looks add up ({item.Look})");
+
+        // results identical to the same model without the actions (view only)
+        string Results(SimulationConfig cfg) { var (m, _) = RunModel(cfg, 500); return ElementResults(m); }
+        string none = Results(LookModel(SignalDelivery.Immediate, null));
+        string withModel = Results(LookModel(SignalDelivery.Immediate, r =>
+        {
+            r.AddAction("SetItemModel", model: "ToteFull");
+            r.AddAction("SetItemModel", model: "CardboardCarton", modelMode: "AddInside");
+        }));
+        Check(none.Length > 0 && withModel == none, "Set Item Model changes no result");
+        string emptyNext = Results(LookModel(SignalDelivery.NextEvent, r => { }));
+        string modelNext = Results(LookModel(SignalDelivery.NextEvent, r => r.AddAction("SetItemModel", model: "CardboardCarton", modelMode: "AddInside")));
+        Check(modelNext == emptyNext && emptyNext.Length > 0, "Next Event: the same results with and without the action");
+
+        // errors: no item signal, no model, a bad scale, an unknown mode
+        string Build(Action<ReactionConfig> edit, string signal = "ProcessEnded")
+            => Fails(() => new HeadlessModelFactory(new SimClock(1)).BuildModel(LookModel(SignalDelivery.NextEvent, r => { r.Set("signal", signal); edit(r); })));
+        Check(Build(r => r.AddAction("SetItemModel", model: "X"), "StateChanged")?.Contains("an item model needs an item signal") == true, "an item signal is needed");
+        Check(Build(r => r.AddAction("SetItemModel"))?.Contains("give the model") == true, "a model is needed");
+        Check(Build(r => r.AddAction("SetItemModel", model: "X", modelMode: "AddInside", scale: -1))?.Contains("must be > 0") == true, "a scale ≤ 0 fails");
+        Check(Fails(() => LookModel(SignalDelivery.NextEvent, r => r.AddAction("SetItemModel", model: "X", modelMode: "Inside"))) != null, "an unknown mode fails");
+        Check(Build(r => r.AddAction("SetItemModel", model: "X", modelMode: "AddInside")) == null, "a good action builds");
     }
 }

@@ -169,7 +169,7 @@ namespace SimuLean.Optimization
 
         public ModelMetric ToModelMetric()
         {
-            string target = scope == MetricScope.Model ? "model"
+            string target = scope == MetricScope.Model ? "model" : scope == MetricScope.Traffic ? "traffic"
                           : scope == MetricScope.Element ? element?.name : scope == MetricScope.Team ? team?.TeamName
                           : scope == MetricScope.Reaction ? (reaction != null ? reaction.ConfigId : null)
                           : scope == MetricScope.Downtime ? downtime?.ConfigId : list?.ListName;
@@ -182,7 +182,8 @@ namespace SimuLean.Optimization
              : scope == MetricScope.Team ? MetricCatalog.TeamStatistics
              : scope == MetricScope.Model ? MetricCatalog.ModelStatistics
              : scope == MetricScope.Reaction ? MetricCatalog.ReactionStatistics
-             : scope == MetricScope.Downtime ? MetricCatalog.DowntimeStatistics : MetricCatalog.ListStatistics;
+             : scope == MetricScope.Downtime ? MetricCatalog.DowntimeStatistics
+             : scope == MetricScope.Traffic ? MetricCatalog.TrafficStatistics : MetricCatalog.ListStatistics;
     }
 
     /// <summary>

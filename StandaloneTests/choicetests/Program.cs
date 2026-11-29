@@ -27,6 +27,7 @@ static class Program
         Run("1b a Queue's offer order: best first by order keys (labels or expressions), ties by arrival", TestOfferSort);
         Run("1b list queries and order keys written as expressions", TestListExpressions);
         Run("1d a team's named request orders: requestOrder names one, a study chooses among them", TestNamedRequestOrders);
+        Run("1e a team's named member orders: resourceOrder names one, a study chooses between nearest and longest idle", TestNamedMemberOrders);
         Run("1c ln, exp, clamp; triangular and lognormal with the samplers' parameters, from the use's stream", TestFunctions);
         Run("5 routing rule: = the BestScore expression it mirrors (Skip and Wait), ties by order, reads the context", TestRuleRouting);
         Run("5 release rule: = the offerSort it mirrors (FIFO and AnyAccepted); not with offerSort", TestRuleRelease);
@@ -319,6 +320,45 @@ static class Program
         var json = ConfigJson.Serialize(named);
         var back = ConfigJson.Deserialize(json).ResourceTeams[0];
         Check(back.NamedOrders.Count == 2 && back.NamedOrders[1].Query == "|priority desc" && back.RequestOrder == "Urgent", "the named orders round-trip");
+    }
+
+    // A member order named among the team's named orders: the run of the same order written in place, a choice for a
+    // study, and an unknown name fails the build naming them.
+    static void TestNamedMemberOrders()
+    {
+        SimulationConfig Model(string order, bool named)
+        {
+            var c = SimuLean.Testing.ReferenceModels.ResourceWalkMatrix();
+            var t = c.ResourceTeams[0];
+            t.Members.Add(new ResourceMemberConfig { Name = "Op2", LoadTime = 0.5, UnloadTime = 0.5 });
+            if (named) t.Set("namedOrders", new List<NamedOrderSettings> { NamedOrderSettings.Of("Nearest", "|distance"), NamedOrderSettings.Of("LongestIdle", "") });
+            t.Set("resourceOrder", order);
+            return c;
+        }
+        string Run(SimulationConfig c)
+        {
+            var model = new HeadlessModelFactory(new SimClock(1));
+            model.BuildModel(c);
+            model.StartModel();
+            model.Clock.AdvanceClock(c.MaxSimulationTime);
+            var r = SimuLean.Results.RunResults.Capture(model);
+            return string.Join(";", r.Objects.Where(o => o.Scope == SimuLean.Results.ResultScope.Resource)
+                                              .Select(o => o.Name + "=" + o[SimuLean.Results.ResultMetrics.Tasks]));
+        }
+        string nearestInPlace = Run(Model("|distance", false)), idleInPlace = Run(Model("", false));
+        Check(nearestInPlace != idleInPlace, $"the two orders give different runs here: {nearestInPlace} / {idleInPlace}");
+        Check(Run(Model("Nearest", true)) == nearestInPlace, "a named member order gives the run of the order written in place: " + nearestInPlace);
+        Check(Run(Model("LongestIdle", true)) == idleInPlace, "the other named member order: the longest-idle run " + idleInPlace);
+
+        var team = Model("Nearest", true).ResourceTeams[0];
+        var ro = SimuLean.Optimization.ModelParameterCatalog.ForTeam(team).FirstOrDefault(i => i.Key == "resourceOrder");
+        Check(ro != null && ro.Kind == SimuLean.Optimization.VariableKind.Choice && string.Join(",", ro.Options) == "Nearest,LongestIdle" && ro.CurrentText == "Nearest",
+              "resourceOrder is a choice of the named orders: " + (ro == null ? "absent" : string.Join(",", ro.Options ?? new string[0])));
+        Check(SimuLean.Optimization.ModelParameterCatalog.Undecided(Model("Nearest", true)).Count == 0, "every key decided");
+
+        string err = null;
+        try { new HeadlessModelFactory(new SimClock(1)).BuildModel(Model("Neerest", true)); } catch (Exception x) { err = x.Message; }
+        Check(err != null && err.Contains("resource order") && err.Contains("Neerest") && err.Contains("Nearest"), "an unknown named member order fails the build: " + err);
     }
 
     // ── choice rules (the examples of Assets/SimuLean.UserLogic and the test rules at the end) ──

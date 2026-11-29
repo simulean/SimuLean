@@ -11,6 +11,16 @@ namespace SimuLean.Unity
     /// </summary>
     public static class ItemLayout
     {
+        /// <summary>Where an element lays its items out, as an area for the view checks: the item position (or the
+        /// element) and a radius — a grid's half diagonal (<paramref name="gridArea"/>), a line's length — or nothing when the
+        /// items stay on the element's own footprint.</summary>
+        public static void DescribeArea(ViewState view, Transform element, QueueLayoutMode mode, Vector2 gridArea, Transform itemPosition, float lineLength)
+        {
+            var at = itemPosition != null ? itemPosition.position : element.position;
+            if (mode == QueueLayoutMode.Grid && gridArea != Vector2.zero) view.Place(at, gridArea.magnitude * 0.5f);
+            else if (mode == QueueLayoutMode.Line && lineLength > 0f) view.Place(at, lineLength);
+        }
+
         /// <summary>Seats layout: how far in front of its seat (along the element's −Z, its front) an item stands (m).</summary>
         public const float SeatStandOff = 0.45f;
         /// <summary>Seats layout: where a sitting person's feet stand, in front of its seat's centre (m; the SitIdle clip
@@ -39,7 +49,9 @@ namespace SimuLean.Unity
             int i = 0, standing = 0;
             foreach (Item it in items)
             {
-                if (it.vItem is GameObject gItem && gItem != null)
+                // an item a member carries or holds is drawn on that member, and one a visual reaction drives by the stage,
+                // never by the place that lists it
+                if (it.vItem is GameObject gItem && gItem != null && !UnityVehicleAnimator.DrawsOnCarrier(it) && !VisualStage.Drives(it, owner))
                 {
                     // a person's origin is at its feet (whatever its pose's bounds): no lift, so it never jumps
                     bool person = gItem.GetComponent<PersonAnimator>() != null;
@@ -61,14 +73,16 @@ namespace SimuLean.Unity
                         // it (−Z, the front)
                         Vector2 o = LineOffset(i, grid.Step, lineLength, out bool reversed);
                         gItem.transform.position = grid.Origin - t.forward * o.x + t.right * o.y + t.up * lift;
-                        gItem.transform.rotation = t.rotation * ItemVisuals.AlongFlow * (reversed ? Quaternion.Euler(0f, 180f, 0f) : Quaternion.identity);
+                        gItem.transform.rotation = ItemHeading.InPlace(gItem,
+                            t.rotation * ItemVisuals.AlongFlow * (reversed ? Quaternion.Euler(0f, 180f, 0f) : Quaternion.identity));
                     }
                     else
                     {
                         PersonAnimator.SetPose(gItem, PersonAnimator.Pose.Stand);
                         Vector3 at = grid.Position(seats != null ? standing++ : i);
                         gItem.transform.position = at + t.up * (lift - pivotHeight);
-                        gItem.transform.rotation = t.rotation * ItemVisuals.AlongFlow;   // facing the flow, +X
+                        // facing the flow, +X — a container with a heading of its own (ItemHeading) keeps it
+                        gItem.transform.rotation = ItemHeading.InPlace(gItem, t.rotation * ItemVisuals.AlongFlow);
                     }
                 }
                 i++;

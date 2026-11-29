@@ -35,8 +35,9 @@ namespace SimuLean.Unity.Editor
             var signal = serializedObject.FindProperty("signal");
             var kind = (SignalKind)signal.enumValueIndex;
             if (!SignalKinds.IsTime(kind)) DrawSources(serializedObject.FindProperty("sources"));
-            EditorGUILayout.PropertyField(signal, new GUIContent("Signal", "Of the elements: an item enters / leaves, a process ends, the " +
-                                                                           "state changes, a stop starts / ends. Of the clock: the run starts, every period, at a time."));
+            EditorGUILayout.PropertyField(signal, new GUIContent("Signal", "Of the elements: an item enters / leaves, a process starts / ends, " +
+                                                                           "an item is ready / blocked, a line indexes, the state changes, a stop starts / ends. " +
+                                                                           "Of the clock: the run starts, every period, at a time."));
             kind = (SignalKind)signal.enumValueIndex;
             if (SignalKinds.HasState(kind))
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("state"),
@@ -166,6 +167,48 @@ namespace SimuLean.Unity.Editor
                         case ReactionActionKind.SetItemLook:
                             ColorField(a);
                             Field(a, "scale", "Scale", "A factor of the visual's own size; 0 = keep it. View only: the item's size labels do not change.");
+                            Field(a, "value", "Variant", "A material of the item's model by name, a text: 'Primer', or item.colour to pick it " +
+                                  "by a label (the Item Materials tool lists them: for a model of material M, V is M_V). Empty = no change.");
+                            break;
+                        case ReactionActionKind.SetItemModel:
+                            Field(a, "model", "Model");
+                            Field(a, "modelMode", "Mode");
+                            if (a.FindPropertyRelative("modelMode").enumValueIndex == (int)ItemModelMode.AddInside)
+                                Field(a, "scale", "Scale", "A factor of the model's own size; 0 = fitted to the item's inside.");
+                            else Field(a, "keepScale", "Keep scale");
+                            break;
+                        case ReactionActionKind.MoveItem:
+                            Field(a, "place", "To place");
+                            Field(a, "via", "Via");
+                            Timing(a);
+                            break;
+                        case ReactionActionKind.TurnItem:
+                            Field(a, "motion", "Turn");
+                            Field(a, "place", "To place", "To Place: the place whose heading (+X) the item takes.");
+                            Field(a, "amount", "Angle (°)", "Rotate: degrees (+/-).");
+                            Field(a, "axis", "Axis");
+                            Timing(a);
+                            break;
+                        case ReactionActionKind.AnimatePart:
+                            Field(a, "part", "Part");
+                            Field(a, "motion", "Motion");
+                            Field(a, "place", "To place", "To Place: where the part goes.");
+                            Field(a, "amount", "Amount", "Degrees (rotate) or metres (translate).");
+                            Field(a, "axis", "Axis");
+                            Field(a, "returnAfter", "Return after");
+                            Timing(a);
+                            break;
+                        case ReactionActionKind.AttachItem:
+                        case ReactionActionKind.DetachItem:
+                        case ReactionActionKind.ShowPart:
+                        case ReactionActionKind.HidePart:
+                            Field(a, "part", "Part", kind == ReactionActionKind.DetachItem ? "Empty = the part it rides." : null);
+                            Field(a, "withPrevious", "With previous");
+                            break;
+                        case ReactionActionKind.Effect:
+                            Field(a, "effect", "Effect");
+                            Field(a, "part", "At part");
+                            Timing(a);
                             break;
                     }
                     Field(a, "onlyIf", "Only if");
@@ -178,6 +221,21 @@ namespace SimuLean.Unity.Editor
                 if (actions.arraySize == 1)
                     actions.GetArrayElementAtIndex(0).FindPropertyRelative("kind").enumValueIndex = (int)ReactionActionKind.SetElementProperty;
             }
+        }
+
+        // a visual action's timing: the duration (unless Rest), the easing, alongside the previous action
+        private static void Timing(SerializedProperty action)
+        {
+            var mode = action.FindPropertyRelative("durationMode");
+            Field(action, "durationMode", "Duration mode");
+            switch ((VisualDuration)mode.enumValueIndex)
+            {
+                case VisualDuration.Seconds: Field(action, "duration", $"Duration ({SimuLeanGUI.TimeUnit})"); break;
+                case VisualDuration.Fraction: Field(action, "duration", "Fraction of the stay", "(0..1] of the stay known at the signal."); break;
+                case VisualDuration.Speed: Field(action, "duration", "Speed", "m/s, or degrees/s for a turn or a rotation."); break;
+            }
+            Field(action, "ease", "Ease");
+            Field(action, "withPrevious", "With previous");
         }
 
         // Stop / Resume: an element, or members of a team
@@ -251,6 +309,10 @@ namespace SimuLean.Unity.Editor
                 case SignalKind.StateChanged: return st ? $"the state becomes {state.Trim()}" : "the state changes";
                 case SignalKind.Stopped: return st ? $"a {state.Trim()} stop starts" : "a stop starts";
                 case SignalKind.WaitTimedOut: return "a wait reaches its max wait";
+                case SignalKind.ProcessStarted: return "a process starts";
+                case SignalKind.ItemReady: return "an item is ready";
+                case SignalKind.ItemBlocked: return "an item is blocked";
+                case SignalKind.Indexed: return "the line indexes";
                 default: return st ? $"a {state.Trim()} stop ends" : "a stop ends";
             }
         }
@@ -278,7 +340,18 @@ namespace SimuLean.Unity.Editor
                 case ReactionActionKind.Retry: return $"retry {target}";
                 case ReactionActionKind.SetItemLook:
                     return "item look" + (a.SetsColor ? " " + UnityReaction.ColorText(a.color) : "")
-                         + (a.scale > 0 ? " ×" + a.scale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "");
+                         + (a.scale > 0 ? " ×" + a.scale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "")
+                         + (string.IsNullOrWhiteSpace(a.value) ? "" : " variant " + value);
+                case ReactionActionKind.SetItemModel:
+                    return (a.modelMode == ItemModelMode.AddInside ? "add inside the item " : "item model ") + (a.model != null ? a.model.name : "?");
+                case ReactionActionKind.MoveItem: return "move item to " + Or(a.place) + (string.IsNullOrWhiteSpace(a.via) ? "" : " via " + a.via.Trim());
+                case ReactionActionKind.TurnItem: return "turn item" + (string.IsNullOrWhiteSpace(a.place) ? "" : " to " + a.place.Trim());
+                case ReactionActionKind.AnimatePart: return "animate " + Or(a.part) + (a.returnAfter ? " and back" : "");
+                case ReactionActionKind.AttachItem: return "attach item to " + Or(a.part);
+                case ReactionActionKind.DetachItem: return "detach item";
+                case ReactionActionKind.ShowPart: return "show " + Or(a.part);
+                case ReactionActionKind.HidePart: return "hide " + Or(a.part);
+                case ReactionActionKind.Effect: return "effect " + Or(a.effect);
                 default: return $"push {value} to {(a.list != null ? a.list.ListName : "?")}";
             }
         }
@@ -296,6 +369,11 @@ namespace SimuLean.Unity.Editor
                 issues.Add(new InspectorIssue(MessageType.Info, "It does nothing yet: add an action (Do ▸ + Action)."));
             Check(issues, r.condition, "The condition");
             bool itemSignal = SignalKinds.HasItem(r.signal);
+            bool anyView = r.actions.Any(a => a != null && ReactionActionKinds.IsViewOnly(a.kind));
+            bool anyModel = r.actions.Any(a => a != null && !ReactionActionKinds.IsViewOnly(a.kind));
+            if (anyView && anyModel)
+                issues.Add(new InspectorIssue(MessageType.Error, "It mixes view-only actions (looks, models, visual actions) with model actions: " +
+                                                                 "a reaction is either view only or a model reaction. Split it into two reactions."));
             for (int i = 0; i < r.actions.Count; i++)
             {
                 var a = r.actions[i];
@@ -309,8 +387,29 @@ namespace SimuLean.Unity.Editor
                 {
                     if (!itemSignal)
                         issues.Add(new InspectorIssue(MessageType.Error, $"{at}: an item look needs an item signal (an item enters / leaves, a process ends)."));
-                    if (!a.SetsColor && !(a.scale > 0))
-                        issues.Add(new InspectorIssue(MessageType.Error, $"{at}: change the colour or give the scale."));
+                    if (!a.SetsColor && !(a.scale > 0) && string.IsNullOrWhiteSpace(a.value))
+                        issues.Add(new InspectorIssue(MessageType.Error, $"{at}: change the colour, give the scale or the variant."));
+                }
+                if (a.kind == ReactionActionKind.SetItemModel)
+                {
+                    if (!itemSignal)
+                        issues.Add(new InspectorIssue(MessageType.Error, $"{at}: an item model needs an item signal (an item enters / leaves, a process ends)."));
+                    if (a.model == null)
+                        issues.Add(new InspectorIssue(MessageType.Error, $"{at}: choose the model."));
+                }
+                if (ReactionActionKinds.IsVisual(a.kind))
+                {
+                    if (r.IsTimeSignal)
+                        issues.Add(new InspectorIssue(MessageType.Error, $"{at}: a visual action listens to an element's signal, not the clock's."));
+                    else if (ReactionActionKinds.NeedsItem(a.kind) && !itemSignal)
+                        issues.Add(new InspectorIssue(MessageType.Error, $"{at}: it acts on the signal's item: choose an item signal."));
+                    if (a.kind == ReactionActionKind.MoveItem && string.IsNullOrWhiteSpace(a.place))
+                        issues.Add(new InspectorIssue(MessageType.Error, $"{at}: give the place."));
+                    if ((a.kind == ReactionActionKind.AnimatePart || a.kind == ReactionActionKind.AttachItem || a.kind == ReactionActionKind.ShowPart
+                         || a.kind == ReactionActionKind.HidePart) && string.IsNullOrWhiteSpace(a.part))
+                        issues.Add(new InspectorIssue(MessageType.Error, $"{at}: give the part (a named node of the element's model)."));
+                    if (a.durationMode == VisualDuration.Fraction && !SignalKinds.HasStay(r.signal))
+                        issues.Add(new InspectorIssue(MessageType.Error, $"{at}: a fraction of the stay needs Item Entered, Process Started or Indexed."));
                 }
                 bool stopResume = a.kind == ReactionActionKind.Stop || a.kind == ReactionActionKind.Resume;
                 if (stopResume && a.onTeam && a.team == null)

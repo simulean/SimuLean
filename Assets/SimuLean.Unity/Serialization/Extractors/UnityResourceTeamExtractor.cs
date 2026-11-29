@@ -21,20 +21,28 @@ namespace SimuLean.Unity
             {
                 Id = id, Name = team.TeamName,
                 RequestOrder = !string.IsNullOrWhiteSpace(team.requestOrderName) ? team.requestOrderName.Trim() : OrderSpec(team.requestOrder),
-                ResourceOrder = OrderSpec(team.resourceOrder),
+                ResourceOrder = !string.IsNullOrWhiteSpace(team.resourceOrderName) ? team.resourceOrderName.Trim() : OrderSpec(team.resourceOrder),
                 NamedOrders = NamedOrders(team.namedOrders),
                 Rule = RuleParameterValue.Merge(null, team.ruleParameters),
-                Travel = ExtractionRules.EngineTravel(travel), Speed = team.speed,
+                Travel = ExtractionRules.EngineTravel(travel), Speed = team.speed, SpeedLoaded = team.speedLoaded,
                 HomeNode = ExtractionRules.HomeNode(travel, team.homeNode != null ? team.homeNode.NodeId : null, id),
                 ReturnHome = travel != TeamTravel.Abstract && team.returnHome,
                 Matrix = ExtractionRules.UsesMatrix(travel, team.physicsEstimate) ? matrixId : null,
                 WalkGrid = ExtractionRules.UsesWalkGrid(travel, team.physicsEstimate) ? gridId : null,
                 Traffic = travel == TeamTravel.Network && team.traffic,
+                TrafficDeadlocks = team.trafficDeadlocks, TurnTime = team.turnTime,
                 AxisSpeed = new double[] { team.axisSpeed.x, team.axisSpeed.y, team.axisSpeed.z },
                 AxisAccel = new double[] { team.axisAccel.x, team.axisAccel.y, team.axisAccel.z },
                 AxesSequential = team.axesSequential,
                 Units = team.units,
                 JobOnMemberStop = team.jobOnMemberStop,
+                Assignment = team.assignment,
+                BatchPeriod = team.assignment == SimuLean.Resources.AssignmentMode.Batch ? team.batchPeriod : 0,
+                AssignmentRule = team.assignment == SimuLean.Resources.AssignmentMode.Batch && !string.IsNullOrWhiteSpace(team.assignmentRule)
+                    ? team.assignmentRule.Trim() : "",
+                ParkingNodes = OnNodes(travel) ? ParkingNodes(team.parkingNodes) : null,
+                ParkWhenIdle = OnNodes(travel) && team.parkWhenIdle,
+                Energy = team.useEnergy ? Energy(team.energy, OnNodes(travel)) : null,
             };
             if (travel == TeamTravel.UnityPhysics && sceneRun)
             {
@@ -57,6 +65,7 @@ namespace SimuLean.Unity
                 {
                     Name = ExtractionRules.MemberName(m?.name, team.TeamName, i),
                     LoadTime = m?.loadTime ?? 0, UnloadTime = m?.unloadTime ?? 0,
+                    HomeNode = OnNodes(travel) && m?.homeNode != null ? m.homeNode.NodeId : null,
                 };
                 if (m?.properties != null)   // name = expression records (LabelAssignments)
                     foreach (var l in m.properties)
@@ -64,6 +73,31 @@ namespace SimuLean.Unity
                 tc.Members.Add(mc);
             }
             return tc;
+        }
+
+        // the travels whose members go between transport nodes (their homes and parking places are nodes)
+        private static bool OnNodes(TeamTravel travel) => travel == TeamTravel.Network || travel == TeamTravel.Straight;
+
+        private static List<string> ParkingNodes(List<UnityTransportNode> nodes)
+        {
+            if (nodes == null || nodes.Count == 0) return null;
+            var ids = new List<string>();
+            foreach (var n in nodes) if (n != null) ids.Add(n.NodeId);
+            return ids.Count > 0 ? ids : null;
+        }
+
+        // The energy group as the engine reads it (chargers: node ids, only for a team on nodes).
+        private static EnergySettings Energy(TeamEnergySpec e, bool onNodes)
+        {
+            e = e ?? new TeamEnergySpec();
+            return new EnergySettings
+            {
+                Capacity = e.capacity, Initial = e.initial,
+                UsePerDistanceEmpty = e.usePerDistanceEmpty, UsePerDistanceLoaded = e.usePerDistanceLoaded,
+                UsePerHourIdle = e.usePerHourIdle, UsePerHourBusy = e.usePerHourBusy, ChargeRate = e.chargeRate,
+                ChargeBelow = e.chargeBelow, ChargeTo = e.chargeTo, OpportunityBelow = e.opportunityBelow, ReleaseAbove = e.releaseAbove,
+                Chargers = onNodes ? ParkingNodes(e.chargers) : null,
+            };
         }
 
         private static List<NamedOrderSettings> NamedOrders(List<NamedOrder> namedOrders)

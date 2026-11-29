@@ -34,6 +34,17 @@ namespace SimuLean.Serialization
             s.ReleaseAfterDwell = uss.releaseAfterDwell;
             s.MinimumDwellTime = Mathf.Max(0f, uss.minimumDwellTime);
 
+            s.IoNodes = new List<StorageIoNodeSettings>();
+            if (uss.ioNodes != null)
+                foreach (var io in uss.ioNodes)
+                    if (io != null && io.node != null)
+                        s.IoNodes.Add(StorageIoNodeSettings.Of(io.node.NodeId, string.IsNullOrWhiteSpace(io.side) ? null : io.side.Trim()));
+            s.IoSideLabel = uss.ioSideLabel ?? "";
+            s.DeliverToLane = uss.deliverToLane;
+            s.PlacementScore = string.IsNullOrWhiteSpace(uss.placementScore) ? null : uss.placementScore.Trim();
+            s.RetrievalScore = string.IsNullOrWhiteSpace(uss.retrievalScore) ? null : uss.retrievalScore.Trim();
+            s.ScorePulls = uss.scorePulls;
+
             s.LocationPolicy = uss.locationPolicy.ToString();
             if (uss.locationPolicy == StoragePolicyKind.DedicatedBySku)
                 s.DedicatedSkuMappings = uss.GetDedicatedSkuPairs();

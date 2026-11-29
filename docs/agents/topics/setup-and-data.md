@@ -11,6 +11,12 @@ distribution, default `Constant~1` in a scene: the time of every setup no matrix
 row); `setup.setupFirst`; `setup.keepForProcess`. A setup crew:
 `setup.setupBy.team` (resources: [resources.md](resources.md)).
 
+A setup without a crew can hold a job until a date: `setup.when = EachItem` and `setup.time = Expression~max(0, <date of
+the item> - now())` (e.g. `table('Orders', item.order, 'release')`). The station waits in SETUP without asking for its
+process crew, which is requested when the setup ends. A study sets it with factors (`Station.setup.when`,
+`Station.setup.time.strategyType = Expression`, `Station.setup.time.expression`). A stop of the station (a shift)
+pauses a setup, so the wait then counts working time.
+
 A setup matrix is a data table `from` / `to` / `time`, loaded with `simulean_load_table object=Station file=matrix.csv`:
 
 ```csv

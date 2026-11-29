@@ -109,6 +109,19 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void ACardFieldWrittenWithAppendKeepsItsText()
+        {
+            // a write replaced the whole field: a note added later lost what was there
+            var m = SimuLeanModels.Create("Gamma", open: false);
+            SimuLeanCommands.Card("assumptions", "One shift.", "Gamma");
+            var added = (Newtonsoft.Json.Linq.JObject)SimuLeanCommands.Card("assumptions", "No breakdowns.", "Gamma", append: true);
+            Assert.AreEqual("One shift.\nNo breakdowns.", m.Card.assumptions, added.ToString());
+            Assert.AreEqual("One shift.", (string)added["previous"]);
+            SimuLeanCommands.Card("assumptions", "Two shifts.", "Gamma");
+            Assert.AreEqual("Two shifts.", m.Card.assumptions, "without append the text is replaced");
+        }
+
+        [Test]
         public void ANewModelUsesAFolderThatHoldsOnlyItsData()
         {
             // a folder made on disk with a data file, not yet imported by Unity (as a script would prepare it)
@@ -155,8 +168,8 @@ namespace SimuLean.Unity.Editor.Tests
                     }
                     var clock = One<UnitySimClock>();
                     var cam = One<SimCameraController>();
-                    var hud = One<SimRuntimeHud>();
-                    var panel = One<ElementInspectorPanel>();
+                    var hud = One<SimHud>();
+                    var panel = One<ElementInspector>();
                     One<SimVisualDetail>();
                     Assert.AreSame(clock, hud.simClock, "the HUD's clock");
                     Assert.AreSame(cam, hud.cameraController, "the HUD's camera");
@@ -204,6 +217,28 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void ACardFollowsItsSceneWhenTheSceneMoves()
+        {
+            var a = SimuLeanModels.Create("Gamma", open: false);
+            // a model's folder moved by hand: its card is found at the new path and names it
+            string moved = Models + "/Gamma/Delta.unity";
+            Assert.IsEmpty(AssetDatabase.MoveAsset(a.ScenePath, moved));
+            SimuLeanModels.SceneMoved(a.ScenePath, moved);
+            Assert.AreEqual(moved, SimuLeanModels.CardOf(moved)?.scenePath, "the model's card names the moved scene");
+            Assert.IsFalse(SimuLeanModels.FollowScene(SimuLeanModels.CardOf(moved), moved), "nothing to change the second time");
+
+            // an example's card beside its scene (<folder>/<scene>/ModelCard.asset): saved with another path, it follows
+            string scene = Temp + "/Example.unity";
+            Assert.IsTrue(AssetDatabase.CopyAsset(moved, scene));
+            var card = ScriptableObject.CreateInstance<SimuLeanModelCard>();
+            card.scenePath = "Assets/Elsewhere/Example.unity";
+            SimuLeanModels.EnsureFolder(Temp + "/Example");
+            AssetDatabase.CreateAsset(card, SimuLeanModels.ExampleCardPath(scene));
+            Assert.IsTrue(SimuLeanModels.FollowScene(SimuLeanModels.CardOf(scene), scene));
+            Assert.AreEqual(scene, SimuLeanModels.CardOf(scene).scenePath);
+        }
+
+        [Test]
         public void AnExampleIsCopiedWithItsOwnAssetsAndThenNumbered()
         {
             // an example with an asset of its own folder (Ex_Data/Mat.mat) used by its scene
@@ -239,8 +274,31 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsTrue(File.Exists(exPath), "the example is left as it was");
 
             var examples = SimuLeanModels.Examples();
-            Assert.IsTrue(examples.Any(e => e.ScenePath == "Assets/Scenes/Validation/MM1.unity"), "the repository's examples are listed");
+            Assert.IsTrue(examples.Any(e => e.ScenePath == "Assets/Scenes/Tutorials/01_MM1.unity"), "the repository's examples are listed");
             Assert.IsFalse(examples.Any(e => e.ScenePath == SimuLeanTestRunner.NeutralScene), "the neutral scene is not an example");
+        }
+
+        [Test]
+        public void ACopyNamesTheExampleAssetsItsSceneUsesAsCopies()
+        {
+            // an example whose scene uses an asset of its own folder, and an asset there it does not use
+            string exFolder = Temp + "/Examples";
+            SimuLeanModels.EnsureFolder(exFolder + "/Own_Data");
+            var shader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Hidden/InternalErrorShader");
+            var used = new Material(shader);
+            AssetDatabase.CreateAsset(used, exFolder + "/Own_Data/Used.mat");
+            AssetDatabase.CreateAsset(new Material(shader), exFolder + "/Own_Data/Unused.mat");
+            string exPath = exFolder + "/Own.unity";
+            var ex = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            SceneManager.MoveGameObjectToScene(cube, ex);
+            cube.GetComponent<MeshRenderer>().sharedMaterial = used;
+            Assert.IsTrue(EditorSceneManager.SaveScene(ex, exPath));
+            EditorSceneManager.CloseScene(ex, true);
+
+            SimuLeanModels.CopyExample(exPath, null, false, out var own);
+            CollectionAssert.AreEqual(new[] { exFolder + "/Own_Data/Used.mat" }, own,
+                                      "the copied scene uses the copy of Used.mat (a new GUID): said, so it is never written back over the example");
         }
 
         [Test]
@@ -272,8 +330,8 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual("An example", exCard.displayName, "the example's card is left as it was");
 
             // the repository's example has its card, shown in the Models tab
-            var workshop = SimuLeanModels.Examples().FirstOrDefault(e => e.ScenePath == "Assets/Scenes/LibraryExamples/Workshop_Resources.unity");
-            Assert.IsNotNull(workshop?.Card, "Workshop_Resources has its card");
+            var workshop = SimuLeanModels.Examples().FirstOrDefault(e => e.ScenePath == "Assets/Scenes/Tutorials/05_Workshop.unity");
+            Assert.IsNotNull(workshop?.Card, "the tutorial workshop has its card");
             Assert.IsFalse(string.IsNullOrWhiteSpace(workshop.Description));
             Assert.AreNotEqual(workshop.Name, workshop.DisplayName);
         }
@@ -346,6 +404,59 @@ namespace SimuLean.Unity.Editor.Tests
                 if (host.IsValid()) SceneManager.SetActiveScene(host);
                 SessionStateForget(m.ScenePath);
             }
+        }
+
+        /// <summary>An example is protected by default (never opened, never saved), and saved in place only when its maintainer
+        /// opened it with <c>maintain=true</c> in this editor session.</summary>
+        [Test]
+        public void AnExampleIsSavedInPlaceOnlyWhenOpenedToMaintainIt()
+        {
+            const string exFolder = SimuLeanModels.ExamplesFolder + "/__SimuLeanMaintainTest__";
+            string exPath = exFolder + "/MaintainEx.unity";
+            var host = SceneManager.GetActiveScene();
+            AssetDatabase.DeleteAsset(exFolder);
+            SimuLeanModels.EnsureFolder(exFolder);
+            var ex = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(ex, exPath));
+                Assert.IsTrue(SimuLeanModels.Examples().Any(e => e.ScenePath == exPath), "a scene under the examples folder is an example");
+
+                var closed = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Models("open", example: "MaintainEx"));
+                StringAssert.Contains("copy_example", closed.Message, "the default protection says how to work on a copy");
+                StringAssert.Contains("maintain=true", closed.Message);
+                Assert.Throws<ArgumentException>(() => SimuLeanCommands.Models("copy_example", example: "MaintainEx", open: false, maintain: true),
+                                                 "maintain opens an example; it never goes with another action");
+
+                SceneManager.SetActiveScene(ex);
+                var go = new GameObject("MaintainEdit");
+                SceneManager.MoveGameObjectToScene(go, ex);
+                EditorSceneManager.MarkSceneDirty(ex);
+                ForgetMaintained(exPath);
+                var refused = Assert.Throws<InvalidOperationException>(() => SimuLeanCommands.Models("save"));
+                StringAssert.Contains("repository example", refused.Message);
+                Assert.IsTrue(ex.isDirty, "not saved");
+
+                SimuLeanCommands.RecordMaintainedExample(exPath);   // what action=open example= maintain=true records
+                var saved = Newtonsoft.Json.Linq.JObject.FromObject(SimuLeanCommands.Models("save"));
+                Assert.IsTrue((bool)saved["saved"], saved.ToString());
+                Assert.IsFalse(ex.isDirty);
+                StringAssert.Contains("MaintainEdit", File.ReadAllText(exPath));
+            }
+            finally
+            {
+                ForgetMaintained(exPath);
+                if (host.IsValid()) SceneManager.SetActiveScene(host);
+                if (ex.IsValid()) EditorSceneManager.CloseScene(ex, true);
+                AssetDatabase.DeleteAsset(exFolder);
+            }
+        }
+
+        private static void ForgetMaintained(string scenePath)
+        {
+            var kept = SimuLeanCommands.MaintainedExamples;
+            kept.Remove(scenePath);
+            SessionState.SetString("SimuLean.MaintainedExamples", string.Join("|", kept));
         }
 
         private static void SessionStateForget(string scenePath)

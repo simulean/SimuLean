@@ -19,6 +19,10 @@ namespace SimuLean
         Queue<ServerProcess> completed;
         // Loaded slots not processing yet: waiting for their resources or setting up (GetItems() left their items out).
         private readonly List<ServerProcess> awaitingResource = new List<ServerProcess>();
+
+        /// <summary>The loaded slots not processing yet — waiting for their resources or setting up (read-only: a view
+        /// draws their items at their slots).</summary>
+        public IReadOnlyList<ServerProcess> AwaitingResource => awaitingResource;
         private readonly List<ServerProcess> slots = new List<ServerProcess>();
         // Loaded slots whose job waits for room downstream (ReserveExit), oldest first.
         private readonly List<ServerProcess> awaitingExit = new List<ServerProcess>();
@@ -414,6 +418,7 @@ namespace SimuLean
                 // Output blocked: the operator stays held until Unblock() sends the item.
                 completed.Enqueue(theProcess);
                 SetSlot(theProcess, ElementState.BLOCKED);
+                RaiseItemBlocked(theItem);
             }
         }
 
@@ -484,8 +489,24 @@ namespace SimuLean
             AddWork(theProcess);
             vElement.UnloadItem(theProcess.theItem);   // processing starts (views: e.g. the output look)
             var work = ScheduleWork(theProcess, delay);
+            theProcess.Work = work;
             Resources?.ProcessStarted(theProcess, work);   // its resources may be taken while it works
             SetSlot(theProcess, ElementState.PROCESSING);
+            RaiseProcessStarted(theProcess.theItem, delay);
+        }
+
+        /// <summary>An item's process time is known once it starts: an entry that starts at once carries it.</summary>
+        public override bool KnowsStay => true;
+
+        /// <summary>What is left of the item's process (NaN while it waits for its setup or resources, or is not here; 0
+        /// once finished and waiting to leave).</summary>
+        public override double KnownStay(Item item)
+        {
+            if (item == null) return double.NaN;
+            foreach (var p in workInProgress)
+                if (p.theItem == item) return p.Work != null ? p.Work.GetRemaining(simClock.GetSimulationTime()) : double.NaN;
+            foreach (var p in completed) if (p.theItem == item) return 0;
+            return double.NaN;
         }
 
         /// <summary>A job lost a resource: its slot waits for it, its process (or setup) paused; then it processes —

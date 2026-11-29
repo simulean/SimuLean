@@ -65,6 +65,7 @@ namespace SimuLean.Serialization
             }
             else // InterArrival mode
             {
+                config.Set("itemsPerArrival", source.itemsPerArrival);   // the batch of each arrival (a catalog parameter)
                 if (source.interArrivalDistribution != null)
                     ExtractorHelpers.ExtractRandomProcessConfig(
                         source.interArrivalDistribution, config, "interArrivalDistribution");

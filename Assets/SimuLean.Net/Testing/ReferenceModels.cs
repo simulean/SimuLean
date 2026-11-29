@@ -83,6 +83,18 @@ namespace SimuLean.Testing
                 Pair("erection_precedence", ErectionPrecedence()),
                 Pair("naval_block_process", NavalBlockProcess()),
                 Pair("walking_patients", WalkingPatients()),
+                Pair("automotive_plant", AutomotivePlant()),
+                Pair("amr_warehouse", AmrWarehouse(AmrWarehouseGateHorizon)),
+            };
+        }
+
+        /// <summary>Full-size variants outside the regression net (no baseline; too long for every suite that runs
+        /// <see cref="All"/>), run on demand: <c>StandaloneTests/referencemodels</c> <c>-- --on-demand</c>.</summary>
+        public static IReadOnlyList<KeyValuePair<string, SimulationConfig>> OnDemand()
+        {
+            return new List<KeyValuePair<string, SimulationConfig>>
+            {
+                Pair("amr_warehouse_8h", AmrWarehouse()),   // the scene's shift
             };
         }
 

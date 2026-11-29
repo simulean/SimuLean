@@ -459,10 +459,7 @@ namespace SimuLean.Unity
             {
                 if (marker == null || marker.gameObject == gameObject)
                     continue;
-                if (Application.isPlaying)
-                    Destroy(marker.gameObject);
-                else
-                    DestroyImmediate(marker.gameObject);
+                UnityCompat.DestroyObject(marker.gameObject);
             }
         }
 
@@ -698,6 +695,7 @@ namespace SimuLean.Unity
             t.rotation = rackRot * yaw;                              // measured upright, then tilted with a flow shelf
             float lift = restItemsOnSurface ? PivotHeight(view) : itemVerticalOffset;
             if (IsCarton) t.rotation = rackRot * LocalItemRotation * yaw;
+            t.rotation = ItemHeading.InPlace(view, t.rotation);       // a container with a heading of its own keeps it
             Vector3 support = block.HasValue
                 ? anchorPos + rackRot * block.Value
                 : anchorPos + rackRot * LocalSurfaceOffset(depthIndex) + rackRot * Vector3.up * (stackPitch * heightIndex);

@@ -113,8 +113,7 @@ namespace SimuLean.Unity
 
         private static void Remove(GameObject go)
         {
-            if (Application.isPlaying) { go.SetActive(false); Destroy(go); }
-            else DestroyImmediate(go);
+            UnityCompat.DestroyObject(go, hideNow: true);
         }
     }
 }

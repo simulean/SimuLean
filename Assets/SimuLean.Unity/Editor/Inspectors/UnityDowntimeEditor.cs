@@ -61,6 +61,7 @@ namespace SimuLean.Unity.Editor
                         EditorGUILayout.HelpBox("Shifts need a Start Date/Time on the Simulation Clock (the calendar of the run).", MessageType.Warning);
                     Field("shiftPattern");
                     Field("holidays", true);
+                    Field("extraWindows", true);
                     break;
 
                 case UnityDowntime.DowntimeKind.Periodic:

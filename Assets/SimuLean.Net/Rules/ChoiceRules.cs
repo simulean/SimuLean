@@ -91,6 +91,7 @@ namespace SimuLean.Rules
             if (typeof(IRoutingRule).IsAssignableFrom(t)) s.Add(RuleSite.Routing);
             if (typeof(IReleaseRule).IsAssignableFrom(t)) s.Add(RuleSite.Release);
             if (typeof(IDispatchRule).IsAssignableFrom(t)) s.Add(RuleSite.Dispatch);
+            if (typeof(IAssignmentRule).IsAssignableFrom(t)) s.Add(RuleSite.Assignment);
             return s;
         }
 
@@ -99,9 +100,18 @@ namespace SimuLean.Rules
             => logic == LogicSite.Routing ? RuleSite.Routing : logic == LogicSite.Order ? RuleSite.Release
              : logic == LogicSite.Dispatch ? RuleSite.Dispatch : throw new ArgumentException($"No choice rule decides a {logic} site.");
 
+        /// <summary>The site whose settings key is <paramref name="key"/> (<c>routing</c>, <c>release</c>, <c>dispatch</c>,
+        /// <c>assignment</c>; <see cref="RuleSiteBase.SettingsKey"/>).</summary>
+        public static RuleSite SiteOfKey(string key)
+        {
+            foreach (RuleSite s in Enum.GetValues(typeof(RuleSite))) if (RuleSiteBase.SettingsKey(s) == key) return s;
+            throw new ArgumentException($"'{key}' is not a rule site (routing, release, dispatch, assignment).");
+        }
+
         /// <summary>The interface of a site.</summary>
         public static Type InterfaceOf(RuleSite site)
-            => site == RuleSite.Routing ? typeof(IRoutingRule) : site == RuleSite.Release ? typeof(IReleaseRule) : typeof(IDispatchRule);
+            => site == RuleSite.Routing ? typeof(IRoutingRule) : site == RuleSite.Release ? typeof(IReleaseRule)
+             : site == RuleSite.Assignment ? typeof(IAssignmentRule) : typeof(IDispatchRule);
 
         /// <summary>The names of the rules of a site (their type names), sorted.</summary>
         public static string[] Names(RuleSite site)
@@ -182,7 +192,7 @@ namespace SimuLean.Rules
         {
             var problems = new List<string>();
             if (t == null) return problems;
-            if (SitesOf(t).Count == 0) problems.Add($"{t.Name} implements no site's interface (IRoutingRule, IReleaseRule, IDispatchRule)");
+            if (SitesOf(t).Count == 0) problems.Add($"{t.Name} implements no site's interface (IRoutingRule, IReleaseRule, IDispatchRule, IAssignmentRule)");
             if (SitesOf(t).Count > 1) problems.Add($"{t.Name} implements several sites' interfaces: one rule, one decision");
             if (t.GetConstructor(Type.EmptyTypes) == null) problems.Add($"{t.Name} has no public constructor without arguments");
             for (Type x = t; x != null && x != typeof(object); x = x.BaseType)
@@ -324,6 +334,10 @@ namespace SimuLean.Rules
             catch (ArgumentException) { return null; }
             return OrderRule(text);
         }
+
+        /// <summary>The assignment rule a team's batch uses (<c>assignment = Batch</c> and <c>assignmentRule</c>), or null.</summary>
+        public static string AssignmentRuleOf(ResourceTeamConfig t)
+            => t == null || t.Assignment != SimuLean.Resources.AssignmentMode.Batch || string.IsNullOrWhiteSpace(t.AssignmentRule) ? null : t.AssignmentRule.Trim();
 
         /// <summary>The rule an order text names (<c>rule:X</c> → X), else null.</summary>
         public static string OrderRule(string text)

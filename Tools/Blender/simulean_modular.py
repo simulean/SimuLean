@@ -338,7 +338,7 @@ def scale_figure(coll, loc, rot=0.0):
     p.box((0, 0, 1.54), (0.10, 0.10, 0.08), 'Clay')
     p.box((0, 0, 1.675), (0.19, 0.21, 0.21), 'Clay')
     ob = p.build({'Clay': mat}, coll=coll)
-    K.finish(ob, 0.02, 3, 40)
+    K.finish(ob, 0.02, 3, 40, check=False)          # overlapping boxes: the shader-bevel check does not apply
     ob.location = loc
     ob.rotation_euler = (0, 0, rot)
     return ob

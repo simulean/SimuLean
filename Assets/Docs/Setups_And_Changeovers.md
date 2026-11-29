@@ -1,7 +1,7 @@
 # Setups and changeovers
 
 Guide to a station's setup before its process. Design and internals: `docs/architecture.md` §3.2
-*Setups*; example scene `Assets/Scenes/LibraryExamples/Setup_Changeover.unity` (with its model card).
+*Setups*; example scene `Assets/Scenes/Tutorials/05_Workshop.unity` (with its model card).
 
 ## 1. Where
 
@@ -51,7 +51,6 @@ set up for: **Group by setup** (`groupBySetup`). Items of one type then follow e
 waits for ever. *Items looked at* (`offerScan`, 0 = all) bounds the search. Grouping works behind an ordinary
 connection; a station pulling from a list orders by its pull query instead (e.g. the label first).
 
-In the example scene (40 h, seeds 1..3) grouping gives 1186 items out with 399 changeovers and 6 min waiting, against
-883 out, 625 changeovers and 207 min without it. `Assets/Scenes/LibraryExamples/Workshop_Advanced.unity` puts a grouping
-buffer and a lathe with a setup matrix and its setter into a larger workshop (40 h, seeds 1..5: 969 out with 295
+`Assets/Scenes/Tutorials/05_Workshop.unity` puts a grouping
+buffer and a lathe with a setup matrix and its setter into a workshop (40 h, seeds 1..5: 969 out with 295
 changeovers against 636 out with 457 without grouping).

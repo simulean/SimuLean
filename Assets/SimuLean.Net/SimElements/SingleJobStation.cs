@@ -95,6 +95,19 @@ namespace SimuLean
             return true;
         }
 
+        /// <summary>Puts an item the station already holds (it entered by <see cref="Receive"/> of a subclass that keeps
+        /// several) into the free job slot, RECEIVING, so <see cref="StartJob"/> processes it and sends it out by the one
+        /// output. False when the slot is busy.</summary>
+        protected bool LoadJob(Item item)
+        {
+            if (!IsState(ElementState.IDLE)) return false;
+            process.SetState(ElementState.RECEIVING);
+            process.SetItem(item);
+            process.job = null;
+            SetState(ElementState.RECEIVING);
+            return true;
+        }
+
         /// <summary>The job arrived (state RECEIVING): start gathering; call <see cref="StartJob"/> when complete.</summary>
         protected abstract void OnJobArrived(Item job);
 
@@ -153,7 +166,22 @@ namespace SimuLean
             vElement.UnloadItem(p.GetItem());
             OnProcessingStarted(p.GetItem());
             var work = ScheduleWork(p, time);
+            p.Work = work;
             Resources?.ProcessStarted(p, work);   // its resources may be taken while it works
+            RaiseProcessStarted(p.GetItem(), time);
+        }
+
+        /// <summary>The job's process time is known once it starts: an entry that starts at once carries it.</summary>
+        public override bool KnowsStay => true;
+
+        /// <summary>What is left of the job's process (NaN before it starts or when it is not the job here; 0 once finished
+        /// and waiting to leave).</summary>
+        public override double KnownStay(Item item)
+        {
+            if (item == null || process.GetItem() != item) return double.NaN;
+            if (IsState(ElementState.BLOCKED) && !waitingExit) return 0;
+            var w = process.Work;
+            return w != null && !w.IsDone && !w.IsCancelled ? w.GetRemaining(simClock.GetSimulationTime()) : double.NaN;
         }
 
         /// <summary>The job lost a resource: the station waits for it, its process (or setup) paused; then it goes on.</summary>
@@ -187,6 +215,7 @@ namespace SimuLean
                 // Output blocked: the resources stay held until Unblock() sends the job.
                 p.SetState(ElementState.BLOCKED);
                 SetState(ElementState.BLOCKED);
+                RaiseItemBlocked(p.GetItem());
             }
         }
 

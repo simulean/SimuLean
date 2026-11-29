@@ -23,6 +23,8 @@ namespace SimuLean.Serialization
             var storage = (SimuLean.Storage.StorageSystem)element;
             storage.Transport = ResourceBuild.TransportUse(config, teams, element);
             if (storage.Transport != null) ResourceBuild.ApplyStorageMoveTimes(storage, config, clock);
+            // a pull of its published stock keeps its carrier in the puller as a direct transport link would
+            storage.Release = config.Settings?.TransportBy?.Release ?? SimuLean.Resources.TransportRelease.AtDelivery;
             // a lane without a node uses the storage's location: its moves take the travel to the rack and the
             // load / unload times — none at all without a location, or with no load / unload time either
             if (storage.Transport != null) StorageMoveWarning(storage);
@@ -31,6 +33,21 @@ namespace SimuLean.Serialization
 
         // its own retrieval carries an item pushed to a list to the puller
         internal override bool ListPushesByTransport => false;
+
+        // its I/O nodes are locations of the model; lane distances (scores) follow the network's routes and nodes
+        internal override void Place(Element element, ElementConfig config, ModelSpace space)
+        {
+            var storage = (SimuLean.Storage.StorageSystem)element;
+            foreach (var io in storage.IoNodes)
+                if (!space.IsLocation(io.Node))
+                    throw new System.FormatException($"Storage '{config.Name}': I/O node '{io.Node}' is neither a network node nor in a travel matrix.");
+            var net = space.Network;
+            if (net == null) return;
+            var travel = new[] { SimuLean.Transport.TrackType.TravelPath };
+            storage.NodeDistance = (a, b) => net.GetNode(a) == null || net.GetNode(b) == null ? double.PositiveInfinity : net.GetDistance(a, b, travel);
+            storage.NodePoint = id => net.GetNode(id) is SimuLean.Transport.TransportNode n
+                ? new SimuLean.Storage.Coordinate(n.X, n.Y, n.Z) : (SimuLean.Storage.Coordinate?)null;
+        }
 
         // a storage whose moves by its team would take no time: lanes without a node and no location;
         // or lanes at the storage's location (their own node, or none) with no load / unload time — a move then takes only

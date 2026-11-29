@@ -11,7 +11,7 @@ namespace SimuLean.Unity.Editor
     {
         /// <summary>Serialized fields drawn by <see cref="DrawConnections"/> (exclude them from default drawing).</summary>
         public static readonly string[] ConnectionFields =
-            { "m_Script", "nextElements", "sendTo", "receiveFrom", "pushToList", "pullFromList", "pullQuery", "pullMaxWait", "processBy", "transportBy", "location",
+            { "m_Script", "nextElements", "sendTo", "receiveFrom", "pushToList", "pullFromList", "pullQuery", "pullMaxWait", "pullsInTransit", "processBy", "transportBy", "location",
               "outputStrategy", "inputStrategy", "entryLabels", "exitLabels", "tallies", "tallySplit", "setup" };
 
         /// <summary>The Setup section (stations with a setup, <see cref="ISetupUser"/>): when, the label and first item (on a
@@ -135,6 +135,8 @@ namespace SimuLean.Unity.Editor
                         EditorGUILayout.PropertyField(so.FindProperty("pullQuery"), new GUIContent("Pull Query"), true);
                         var pullWait = so.FindProperty("pullMaxWait");
                         EditorGUILayout.PropertyField(pullWait, new GUIContent("Max Wait", pullWait.tooltip));
+                        var inTransit = so.FindProperty("pullsInTransit");
+                        EditorGUILayout.PropertyField(inTransit, new GUIContent("Pulls In Transit", inTransit.tooltip));
                     }
                     EditorGUI.indentLevel--;
                 }

@@ -1,0 +1,84 @@
+# Known offenders of the conformance suite (StandaloneTests/conformancetests): the backlog. One per line,
+# '<check> | <offender> | <reason>'. An offender listed here is reported, not failed; an entry that no longer fails
+# fails the suite (remove it). Never add an entry to make a new element, key or statistic pass: fix it.
+
+factor-scope | list.DefaultDescending | lists have no parameter scope yet: give lists a scope (list:Name.key) or declare the setting structural
+tooltip | UnitySimClock.maxTime | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityDataTable.data | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityBaseStockReplenisher.leadTime | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityBaseStockReplenisher.pieceType | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityBaseStockReplenisher.loadSize | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityBaseStockReplenisher.dockStep | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityCombiner.serverAnimator | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityLineSideUnpacker.pieceTime | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityLineSideUnpacker.changeTime | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.depotName | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.stops | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.flows | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.tourTypes | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.patternMode | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.departure | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.readyRule | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.policy | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.emptiesDestination | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.overrideEmptiesTimes | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.emptiesLoadTime | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.emptiesUnloadTime | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.symmetricLegs | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMilkRun.name | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityMultiServer.serverAnimator | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityPacedLine.stations | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityPickFace.pieceType | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityQueue.capacity | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityResourceTeam.carriedItemOffset | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySeparator.processTime | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySequencingStation.prepareTime | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySequencingStation.pickTime | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySequencingStation.placeTime | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySequencingStation.carrierOffset | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySequencingStation.pickOffset | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySequencingStation.orderOffset | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySequencingStation.orderStep | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySource.itemPrefab | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySource.separation | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySource.itemPosition | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySource.values | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySource.columnNames | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySource.columnData | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityStorageRack.style | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | SimHud.simClock | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | SimHud.cameraController | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | SimHud.profile | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | ElementInspector.simClock | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityErectionDock.blockLabel | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityErectionDock.sequenceLabel | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityErectionDock.predecessorsLabel | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityErectionDock.shipName | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityReaction.actions | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | RuntimeNavMesh.size | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityTravelMatrix.entries | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityWalkGrid.showGrid | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | FloorPlanUnderlay.lineColor | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | FloorPlanUnderlay.visibleAtStart | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | SimRecorder.output | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnityPathwayArrows.color | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySign.text | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySign.importance | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySign.boardColor | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | UnitySign.textColor | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | SimCameraController.anchorMask | inspector field without a tooltip: write what it does, its unit and its default
+tooltip | SimCameraController.presets | inspector field without a tooltip: write what it does, its unit and its default
+exercised | no_progress_time | no reference model produces it (it is tested in its own suite): add a reference model that exercises it
+exercised | timeouts:list_pull | no reference model produces it (it is tested in its own suite): add a reference model that exercises it
+exercised | traversals | no reference model produces it (it is tested in its own suite): add a reference model that exercises it
+exercised | occupancy_avg | no reference model produces it (it is tested in its own suite): add a reference model that exercises it
+exercised | lost_arrivals | no reference model produces it (it is tested in its own suite): add a reference model that exercises it
+exercised | slots_offered | no reference model produces it (it is tested in its own suite): add a reference model that exercises it
+exercised | slots_booked | no reference model produces it (it is tested in its own suite): add a reference model that exercises it
+exercised | slots_reserved_unused | no reference model produces it (it is tested in its own suite): add a reference model that exercises it
+exercised | no_shows | no reference model produces it (it is tested in its own suite): add a reference model that exercises it
+exercised | lead_time_p90 | no reference model produces it (it is tested in its own suite): add a reference model that exercises it
+exercised | lead_time_priority_avg | no reference model produces it (it is tested in its own suite): add a reference model that exercises it
+exercised | booking_horizon | no reference model produces it (it is tested in its own suite): add a reference model that exercises it
+exercised | cancellations | no reference model produces it (it is tested in its own suite): add a reference model that exercises it
+exercised | overbooked | no reference model produces it (it is tested in its own suite): add a reference model that exercises it

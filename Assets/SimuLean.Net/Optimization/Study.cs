@@ -81,6 +81,12 @@ namespace SimuLean.Optimization
         /// on a 10-core / 16-thread machine: the gain levels off from 6–8 threads). The user can set it.</summary>
         public static int DefaultThreads => Math.Max(1, Math.Min(Environment.ProcessorCount / 2, 16));
         public double Confidence { get; set; } = 0.95;
+
+        /// <summary>Scenarios the study may have (≤ 0 = <see cref="StudyLimits.DefaultMaxScenarios"/>): above it the study is
+        /// refused before any scenario is enumerated (<see cref="EnsureSize"/>). Raised on purpose only.</summary>
+        public long MaxScenarios { get; set; } = StudyLimits.DefaultMaxScenarios;
+        /// <summary>Runs (scenarios × replications) the study may have (≤ 0 = <see cref="StudyLimits.DefaultMaxRuns"/>).</summary>
+        public long MaxRuns { get; set; } = StudyLimits.DefaultMaxRuns;
         /// <summary>Reads a table file for <see cref="SourceTableParameter"/> (default: <see cref="TableReader.Read"/>, CSV /
         /// .data; Unity passes its reader for Excel too).</summary>
         public Func<string, Dictionary<string, List<string>>> TableLoader { get; set; } = TableReader.Read;
@@ -202,48 +208,192 @@ namespace SimuLean.Optimization
         public Study WithSeed(int seed) { BaseSeed = seed; return this; }
         public Study WithRunTime(double t) { RunTime = t; return this; }
 
-        /// <summary>The scenarios run: the explicit ones, else every combination of the levels (first factor slowest).</summary>
+        // ── size: counted before anything is enumerated ──────────────────────
+
+        /// <summary>The scenarios the study runs, counted without enumerating them: the explicit ones, else the product of the
+        /// factors' level counts (saturating at <see cref="long.MaxValue"/>; 1 without factors).</summary>
+        public long ScenarioCount
+        {
+            get
+            {
+                if (Scenarios.Count > 0) return Scenarios.Count;
+                long n = 1;
+                foreach (var (_, levels) in factors) n = StudyLimits.Multiply(n, levels.Count);
+                return n;
+            }
+        }
+
+        /// <summary>The runs the study makes (each scenario × its replications), counted without enumerating the scenarios
+        /// (saturating).</summary>
+        public long RunCount
+        {
+            get
+            {
+                if (Scenarios.Count == 0) return StudyLimits.Multiply(ScenarioCount, Math.Max(1, Replications));
+                long n = 0;
+                foreach (var s in Scenarios) n = StudyLimits.Add(n, Math.Max(1, s.Replications > 0 ? s.Replications : Replications));
+                return n;
+            }
+        }
+
+        /// <summary>The factors' labels and level counts, in factor order (a refusal names those that multiply most).</summary>
+        public IReadOnlyList<(string label, int levels)> FactorSizes
+            => Enumerable.Range(0, factors.Count).Select(i => (FactorLabel(i), factors[i].levels.Count)).ToList();
+
+        /// <summary>Why the study is too large to run (<see cref="MaxScenarios"/>, <see cref="MaxRuns"/>), or null — counted, not
+        /// enumerated: a study of 32 two-level factors (4 294 967 296 scenarios) is refused at once.</summary>
+        public string SizeProblem()
+        {
+            long maxScenarios = StudyLimits.Effective(MaxScenarios, StudyLimits.DefaultMaxScenarios);
+            long maxRuns = StudyLimits.Effective(MaxRuns, StudyLimits.DefaultMaxRuns);
+            long scenarios = ScenarioCount;
+            if (scenarios > maxScenarios) return StudyLimits.TooManyScenarios(scenarios, maxScenarios, FactorSizes, Scenarios.Count > 0);
+            long runs = RunCount;
+            if (runs > maxRuns)
+                return StudyLimits.TooManyRuns(scenarios, runs, maxRuns, Math.Max(1, Replications),
+                                               Scenarios.Exists(s => s.Replications > 0 && s.Replications != Replications));
+            return null;
+        }
+
+        /// <summary>Throws <see cref="StudyTooLargeException"/> when the study is past its limits (<see cref="SizeProblem"/>).
+        /// Every path that enumerates the scenarios calls it first.</summary>
+        public void EnsureSize()
+        {
+            string problem = SizeProblem();
+            if (problem != null) throw new StudyTooLargeException(problem);
+        }
+
+        /// <summary>The scenarios run: the explicit ones, else every combination of the levels (first factor slowest). The
+        /// study's size is checked first (<see cref="EnsureSize"/>); <see cref="Enumerate"/> walks them without a list.</summary>
         public List<StudyScenario> Plan()
+        {
+            EnsureSize();
+            if (Scenarios.Count > 0)
+            {
+                CheckExplicitScenarios();
+                return Scenarios;
+            }
+            return Enumerate().ToList();
+        }
+
+        /// <summary>The scenarios one at a time, as <see cref="Plan"/> orders them, never held together (the size is not
+        /// checked: a caller that walks them all checks it, or stops early — a <c>where</c> filter).</summary>
+        public IEnumerable<StudyScenario> Enumerate()
         {
             if (Scenarios.Count > 0)
             {
-                var names = new HashSet<string>();
-                foreach (var s in Scenarios)
-                {
-                    if (s.Values.Count != factors.Count)
-                        throw new InvalidOperationException($"Scenario '{s.Name}': {s.Values.Count} values for {factors.Count} factors.");
-                    // scenarios are found and their runs grouped by name: two with one name would merge
-                    if (!names.Add(s.Name ?? ""))
-                        throw new InvalidOperationException($"Two scenarios are named '{s.Name}': scenario names must be unique.");
-                }
+                CheckExplicitScenarios();
                 return Scenarios;
             }
-            var plan = new List<StudyScenario> { new StudyScenario { Name = factors.Count == 0 ? "Baseline" : "" } };
-            foreach (var (_, levels) in factors)
+            return Combinations();
+        }
+
+        private void CheckExplicitScenarios()
+        {
+            var names = new HashSet<string>();
+            foreach (var s in Scenarios)
             {
-                var next = new List<StudyScenario>();
-                foreach (var s in plan)
-                    foreach (string level in levels)
-                    {
-                        var c = new StudyScenario();
-                        c.Values.AddRange(s.Values);
-                        c.Values.Add(level);
-                        next.Add(c);
-                    }
-                plan = next;
+                if (s.Values.Count != factors.Count)
+                    throw new InvalidOperationException($"Scenario '{s.Name}': {s.Values.Count} values for {factors.Count} factors.");
+                // scenarios are found and their runs grouped by name: two with one name would merge
+                if (!names.Add(s.Name ?? ""))
+                    throw new InvalidOperationException($"Two scenarios are named '{s.Name}': scenario names must be unique.");
             }
-            if (factors.Count > 0)
-                foreach (var s in plan)
-                    s.Name = string.Join(" · ", s.Values.Select((v, i) => $"{FactorLabel(i)}={ShortValue(v)}"));
-            return plan;
+        }
+
+        // every combination of the levels, the last factor fastest (an odometer: one scenario at a time)
+        private IEnumerable<StudyScenario> Combinations()
+        {
+            if (factors.Count == 0) { yield return new StudyScenario { Name = "Baseline" }; yield break; }
+            if (factors.Exists(f => f.levels.Count == 0)) yield break;
+            var at = new int[factors.Count];
+            while (true)
+            {
+                var values = new string[factors.Count];
+                for (int i = 0; i < values.Length; i++) values[i] = factors[i].levels[at[i]];
+                yield return ScenarioOf(values);
+                int k = factors.Count - 1;
+                while (k >= 0 && ++at[k] == factors[k].levels.Count) { at[k] = 0; k--; }
+                if (k < 0) yield break;
+            }
+        }
+
+        // a combination of levels as the factorial names it
+        private StudyScenario ScenarioOf(IList<string> values)
+        {
+            var s = new StudyScenario();
+            s.Values.AddRange(values);
+            s.Name = string.Join(" · ", s.Values.Select((v, i) => $"{FactorLabel(i)}={ShortValue(v)}"));
+            return s;
+        }
+
+        /// <summary>Scenarios up to which <see cref="Check"/> builds every one; a larger study builds a covering subset.</summary>
+        public const int CheckEveryScenarioUpTo = 100;
+
+        /// <summary>
+        /// The scenarios <see cref="Check"/> builds the model of: every one up to <see cref="CheckEveryScenarioUpTo"/>; else a
+        /// subset in which every level of every factor appears — the first combination and, per factor, each other level
+        /// with the rest at their first (a full factorial: Σ levels − factors + 1), or the explicit scenarios that bring a
+        /// level not seen yet.
+        /// </summary>
+        private List<StudyScenario> ScenariosToBuild(out bool all)
+        {
+            long count = ScenarioCount;
+            all = count <= CheckEveryScenarioUpTo;
+            if (all) return Enumerate().ToList();
+            var chosen = new List<StudyScenario>();
+            if (Scenarios.Count > 0)
+            {
+                var seen = new HashSet<(int, string)>();
+                foreach (var s in Scenarios)
+                {
+                    bool adds = false;
+                    for (int i = 0; i < s.Values.Count; i++) adds |= seen.Add((i, s.Values[i]));
+                    if (adds || chosen.Count == 0) chosen.Add(s);
+                }
+                return chosen;
+            }
+            var first = factors.Select(f => f.levels[0]).ToArray();
+            chosen.Add(ScenarioOf(first));
+            for (int i = 0; i < factors.Count; i++)
+                for (int j = 1; j < factors[i].levels.Count; j++)
+                {
+                    var values = (string[])first.Clone();
+                    values[i] = factors[i].levels[j];
+                    chosen.Add(ScenarioOf(values));
+                }
+            return chosen;
+        }
+
+        /// <summary>Each scenario's levels read by the factors' parameters (a level that is not a number, not one of the
+        /// options): every explicit scenario, or every level of every factor once (a full factorial: what any combination
+        /// would read).</summary>
+        private void CheckLevels(SimulationObjective objective)
+        {
+            if (Scenarios.Count > 0 || factors.Count == 0)
+            {
+                foreach (var s in Enumerate()) CandidateOf(objective, s);
+                return;
+            }
+            if (factors.Exists(f => f.levels.Count == 0)) return;
+            var first = factors.Select(f => f.levels[0]).ToArray();
+            CandidateOf(objective, ScenarioOf(first));
+            for (int i = 0; i < factors.Count; i++)
+                for (int j = 1; j < factors[i].levels.Count; j++)
+                {
+                    var values = (string[])first.Clone();
+                    values[i] = factors[i].levels[j];
+                    CandidateOf(objective, ScenarioOf(values));
+                }
         }
 
         /// <summary>Applies scenario <paramref name="scenario"/>'s values to <paramref name="config"/> (a run in the scene:
         /// the Experimenter's in-scene mode builds the scene's model with them).</summary>
         public void Apply(SimulationConfig config, string scenario)
         {
-            var objective = Objective(out var plan);
-            var s = plan.Find(x => x.Name == scenario) ?? throw new ArgumentException($"Study: no scenario '{scenario}'.");
+            EnsureSize();
+            var objective = Objective();
+            var s = Enumerate().FirstOrDefault(x => x.Name == scenario) ?? throw new ArgumentException($"Study: no scenario '{scenario}'.");
             var c = CandidateOf(objective, s);
             for (int i = 0; i < objective.Parameters.Count; i++) objective.Parameters[i].Apply(config, c, i);
         }
@@ -255,10 +405,11 @@ namespace SimuLean.Optimization
         /// </summary>
         public Dictionary<string, object> Diagnose(double time, int seed = 1, bool all = false)
         {
-            var objective = Objective(out var plan);
-            if (plan.Count != 1)
-                throw new ArgumentException($"Diagnosis: one scenario at a time (the factors give {plan.Count}): give one level per factor.");
-            var config = objective.ConfigFor(CandidateOf(objective, plan[0]));
+            long count = ScenarioCount;
+            if (count != 1)
+                throw new ArgumentException($"Diagnosis: one scenario at a time (the factors give {StudyLimits.Count(count)}): give one level per factor.");
+            var objective = Objective();
+            var config = objective.ConfigFor(CandidateOf(objective, Enumerate().First()));
             if (time <= 0) config.StopWhenEmpty = true;
             var clock = new SimClock(seed);
             var factory = new HeadlessModelFactory(clock);
@@ -272,13 +423,16 @@ namespace SimuLean.Optimization
             return d;
         }
 
-        /// <summary>Builds the problem without running it (null = valid, else the problem).</summary>
+        /// <summary>Builds the problem without running it (null = valid, else the problem): its size first
+        /// (<see cref="SizeProblem"/>), then every level read by its factor.</summary>
         public string Validate()
         {
             try
             {
-                var objective = Objective(out var plan);
-                foreach (var s in plan) CandidateOf(objective, s);
+                string size = SizeProblem();
+                if (size != null) return size;
+                if (Scenarios.Count > 0) CheckExplicitScenarios();
+                CheckLevels(Objective());
                 return null;
             }
             catch (Exception e) { return e.Message; }
@@ -294,8 +448,14 @@ namespace SimuLean.Optimization
         public StudyCheck Check()
         {
             var check = new StudyCheck();
+            // its size before anything else: counted, never enumerated (a study past its limits is refused at once)
+            string size = SizeProblem();
+            if (size != null) { check.Errors.Add(size); return check; }
             // a factor on a flat sampler key of a distribution the element does not use: a scene exports only the chosen
-            // distribution's keys (the factor cannot apply), a config may carry them all (it applies, and changes nothing)
+            // distribution's keys (the factor cannot apply), a config may carry them all (it applies, and changes nothing).
+            // Not when the study varies that distribution's type too (Constant → Expression with its formula): the run's
+            // config then has both
+            var paths = new HashSet<string>(factors.Where(x => x.path != null).Select(x => x.path), StringComparer.Ordinal);
             foreach (var (path, _) in factors)
             {
                 if (path == null) continue;
@@ -303,6 +463,8 @@ namespace SimuLean.Optimization
                 try { f = Split(path, model); } catch (ArgumentException) { continue; }
                 string used = f.scope == "element" ? ModelParameterCatalog.InactiveSamplerKey(model, f.owner, f.key) : null;
                 if (used == null) continue;
+                int dot = f.key.LastIndexOf('.');
+                if (dot > 0 && paths.Contains(f.owner + "." + ElementBuildHelpers.SamplerKey(f.key.Substring(0, dot), "strategyType"))) continue;
                 bool present = model.Elements.Exists(e => e.Name == f.owner && e.Has(f.key));
                 check.Add(!present, $"Factor '{path}': '{f.key}' belongs to another distribution — '{f.owner}' uses {used}" +
                                     (present ? ", so this factor changes nothing" : "") + ". Vary that distribution's keys, or its type key too.");
@@ -310,12 +472,17 @@ namespace SimuLean.Optimization
             if (!check.Ok) return check;
             SimulationObjective objective;
             List<StudyScenario> plan;
+            bool everyScenario;
             try
             {
-                objective = Objective(out plan);
-                foreach (var s in plan) CandidateOf(objective, s);
+                objective = Objective();
+                CheckLevels(objective);
+                plan = ScenariosToBuild(out everyScenario);
             }
             catch (Exception e) { check.Errors.Add(e.Message); return check; }
+            if (!everyScenario)
+                check.Info.Add($"{plan.Count} of the {StudyLimits.Count(ScenarioCount)} scenarios were built and checked (every level of " +
+                               "every factor at least once); every scenario's levels were read without building it.");
             foreach (var s in plan)
             {
                 HeadlessModelFactory built;
@@ -337,15 +504,56 @@ namespace SimuLean.Optimization
                     string problem = MetricCatalog.Problem(m, results, built);
                     check.Add(true, problem == null ? null : problem + ExpressionHint(m.Target + "." + m.Statistic));
                 }
-                // a spatial team without a home node starts at the network's first node
                 foreach (var tc in model.ResourceTeams)
                 {
-                    if (tc == null || !string.IsNullOrEmpty(tc.HomeNode) || tc.Travel == TravelKind.Abstract) continue;
+                    if (tc == null || tc.Travel == TravelKind.Abstract) continue;
                     if (!built.Teams.TryGetValue(tc.Name ?? tc.Id ?? "", out var team) && !built.Teams.TryGetValue(tc.Id ?? "", out team)) continue;
-                    string home = team.Members.Count > 0 ? team.Members[0].HomeNode : null;
-                    string text = $"Team '{tc.Name ?? tc.Id}' has no homeNode: its members start at node '{home}', the network's first. " +
-                                  "Set homeNode to a Transport Node to choose.";
-                    if (home != null && !check.Info.Contains(text)) check.Info.Add(text);
+                    // a spatial team without a home node starts at the network's first node: the members with no home of their
+                    // own and no parking node left (the build gives the parking nodes in order to the members without a home)
+                    int parking = team.Members.Count > 0 && team.Members[0].Parking != null ? team.Members[0].Parking.Nodes.Count : 0;
+                    int defaulted = -1, withoutHome = 0;
+                    for (int k = 0; k < tc.Members.Count && k < team.Members.Count; k++)
+                        if (string.IsNullOrWhiteSpace(tc.Members[k]?.HomeNode) && withoutHome++ >= parking) { defaulted = k; break; }
+                    if (string.IsNullOrEmpty(tc.HomeNode) && defaulted >= 0)
+                    {
+                        string home = team.Members[defaulted].HomeNode;
+                        string text = $"Team '{tc.Name ?? tc.Id}' has no homeNode: members without a home of their own start at node '{home}', " +
+                                      "the network's first. Set homeNode to a Transport Node to choose.";
+                        if (home != null && !check.Info.Contains(text)) check.Info.Add(text);
+                    }
+                    var traffic = built.Space?.Traffic;
+                    if (tc.Traffic && tc.Travel == TravelKind.Network && tc.TrafficDeadlocks == SimuLean.Resources.TrafficDeadlocks.Avoid
+                        && traffic != null && !traffic.ReservesNodes)
+                        check.Add(false, $"Team '{tc.Name ?? tc.Id}' avoids deadlocks (trafficDeadlocks = Avoid), but the network does not " +
+                                         "reserve its nodes: Avoid then does nothing. Set the network's node capacity (1).");
+                    if (tc.Traffic && tc.Travel == TravelKind.Network && tc.TrafficDeadlocks == SimuLean.Resources.TrafficDeadlocks.Avoid
+                        && traffic != null && traffic.ReservesNodes)
+                    {
+                        var outside = traffic.NodesOutsideAvoidance();
+                        string text = outside.Count == 0 ? null
+                            : $"Avoiding deadlocks is not guaranteed on this network: {outside.Count} node(s) with several ways out have a two-way track " +
+                              $"to another junction ({string.Join(", ", outside.GetRange(0, Math.Min(5, outside.Count)))}{(outside.Count > 5 ? ", …" : "")}), where " +
+                              "two vehicles can meet head-on. Make the aisles one-way (two-way only into dead ends) and watch " +
+                              "traffic.uncertified_entries and traffic.deadlocks_resolved.";
+                        if (text != null && !check.Warnings.Contains(text)) check.Add(false, text);
+                    }
+                    if (tc.TurnTime > 0 && !(tc.Traffic && tc.Travel == TravelKind.Network))
+                        check.Add(false, $"Team '{tc.Name ?? tc.Id}' has a turn time ({tc.TurnTime.ToString(System.Globalization.CultureInfo.InvariantCulture)}), " +
+                                         "which counts only for network travel under traffic control (traffic = true): it is ignored.");
+                    if (tc.Traffic && tc.Travel == TravelKind.Network && traffic != null && traffic.ReservesNodes
+                        // a free member drives to a parking node after each task (returnHome) or while idle (parkWhenIdle)
+                        && !((tc.ReturnHome || tc.ParkWhenIdle) && tc.ParkingNodes != null && tc.ParkingNodes.Count > 0))
+                    {
+                        string text = $"Team '{tc.Name ?? tc.Id}' holds the nodes it stands on and has no parking: an idle member stays " +
+                                      "where its task ended and the others drive past it (traffic idle_passes). Give it parkingNodes " +
+                                      "off the routes and returnHome or parkWhenIdle.";
+                        if (!check.Info.Contains(text)) check.Info.Add(text);
+                    }
+                    // vehicles in traffic stacked on one node: they leave it one by one and block each other at the start
+                    if (tc.Traffic)
+                        foreach (var g in team.Members.GroupBy(r => r.HomeNode).Where(g => g.Key != null && g.Count() > 1))
+                            check.Add(false, $"Team '{tc.Name ?? tc.Id}' travels with traffic control and {g.Count()} members start on node " +
+                                             $"'{g.Key}': they queue to leave it. Give the members homeNode of their own or the team parkingNodes.");
                 }
             }
             foreach (var m in Metrics) check.Add(false, FlowOnlyMetricNote(m, model));
@@ -521,14 +729,16 @@ namespace SimuLean.Optimization
         /// sent to the out-of-editor runner. A scenario whose levels cannot be applied keeps the error for its runs.</summary>
         public StudyBatch Batch()
         {
-            var objective = Objective(out var plan);
+            EnsureSize();
+            var objective = Objective();
             var batch = new StudyBatch
             {
                 Name = Name, Replications = Replications, BaseSeed = BaseSeed, RunTime = objective.RunTime,
                 SeriesInterval = SeriesInterval, RecordTimeline = RecordTimeline, RecordStatistics = RecordStatistics,
                 Confidence = Confidence, Threads = Threads, Metrics = new List<ModelMetric>(Metrics),
+                MaxRuns = StudyLimits.Effective(MaxRuns, StudyLimits.DefaultMaxRuns),
             };
-            foreach (var s in plan)
+            foreach (var s in Enumerate())
             {
                 var sc = new StudyBatch.Scenario { Name = s.Name, Replications = Math.Max(1, s.Replications > 0 ? s.Replications : Replications) };
                 for (int i = 0; i < s.Values.Count; i++) sc.Parameters.Add(new KeyValuePair<string, string>(FactorLabel(i), s.Values[i]));
@@ -541,15 +751,19 @@ namespace SimuLean.Optimization
 
         // ── building ─────────────────────────────────────────────────────────
 
-        private SimulationObjective Objective(out List<StudyScenario> plan)
+        // the problem of the study's factors: each parameter's range covers the values it takes (a factor's levels, or the
+        // explicit scenarios' values) — read from the factors, never from an enumerated plan
+        private SimulationObjective Objective()
         {
-            plan = Plan();
+            if (Scenarios.Count > 0) CheckExplicitScenarios();
             var parameters = new List<ModelParameter>();
             int extra = 0;
             for (int i = 0; i < factors.Count; i++)
             {
                 var (path, levels) = factors[i];
-                parameters.Add(path == null ? extraParameters[extra++] : ParseParameter(path, levels, plan.Select(s => s.Values[i])));
+                int k = i;
+                IEnumerable<string> values = Scenarios.Count > 0 ? Scenarios.Select(s => s.Values[k]) : levels;
+                parameters.Add(path == null ? extraParameters[extra++] : ParseParameter(path, levels, values));
             }
             return new SimulationObjective(model, parameters, Metrics, "0")
             {
@@ -638,6 +852,10 @@ namespace SimuLean.Optimization
         private static ModelParameter Ranged(SimulationConfig model, ParameterScope scope, string owner, string key, string path, IEnumerable<string> values)
         {
             ConfigParameter p;
+            // a distribution's type given the level Expression (its formula is another factor): set as a text, since the
+            // catalog's choice offers only the numeric distributions
+            if (values.Any(v => (v ?? "").Trim() == "Expression") && ModelParameterCatalog.IsDistributionType(model, scope, owner, key))
+                return new TextSettingParameter(scope, owner, key, values, path);
             bool text = ModelParameterCatalog.IsTextSetting(model, scope, owner, key);
             // a declared text setting the catalog does not offer (an expression that reads the item, a request order written
             // in place, a reference): varied by its texts; any other key keeps the catalog's error and its did-you-mean
@@ -683,17 +901,22 @@ namespace SimuLean.Optimization
             path = path.Trim();
             if (path.StartsWith("model.", StringComparison.OrdinalIgnoreCase))
                 return new ModelMetric(name, MetricScope.Model, "model", path.Substring(6));
+            // the network's traffic, one object for the model: traffic.deadlocks_resolved
+            if (path.StartsWith(SimuLean.Results.Live.MetricPath.TrafficPrefix, StringComparison.Ordinal)
+                && !(model?.Elements?.Exists(e => e != null && path.StartsWith(e.Name + ".", StringComparison.Ordinal)) ?? false))
+                return new ModelMetric(name, MetricScope.Traffic, "traffic", path.Substring(SimuLean.Results.Live.MetricPath.TrafficPrefix.Length));
             (string scopeText, string owner, string key) parts;
             try { parts = Split(path, model); }
             catch (ArgumentException e) when (ExpressionHint(path).Length > 0) { throw new ArgumentException($"Metric '{name}': {e.Message}" + ExpressionHint(path), e); }
             var (scopeText, owner, key) = parts;
-            if (TryScope(scopeText, out MetricScope scope) && scope != MetricScope.Model)
+            if (TryScope(scopeText, out MetricScope scope) && scope != MetricScope.Model && scope != MetricScope.Traffic)
                 return new ModelMetric(name, scope, owner, key);
             throw new ArgumentException($"Metric '{name}': unknown scope '{scopeText}' ({ScopeNames<MetricScope>()})." +
                                         (scopeText == "resource" || scopeText == "member"
                                              ? " A team member's statistics are read through its team: 'team:Team." + ResultMetrics.Utilization + "'."
                                              : "") +
-                                        (scope == MetricScope.Model ? " A model statistic is 'model.<statistic>'." : "") + ExpressionHint(path));
+                                        (scope == MetricScope.Model ? " A model statistic is 'model.<statistic>'." : "") +
+                                        (scope == MetricScope.Traffic ? " A traffic statistic is 'traffic.<statistic>'." : "") + ExpressionHint(path));
         }
 
         /// <summary>
@@ -734,6 +957,7 @@ namespace SimuLean.Optimization
                 case "reaction": foreach (var r in model.Reactions) yield return r.Id; break;
                 case "data": foreach (var t in model.Tables) yield return t.Name; break;
                 case "list": foreach (var l in model.Lists) yield return l.Name; break;
+                case "network": foreach (string n in ModelParameterCatalog.NetworkOwners(model)) yield return n; break;
             }
         }
     }

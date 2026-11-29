@@ -62,6 +62,18 @@ namespace SimuLean.Storage
         public override string ToString() => $"({X}, {Y}, {Z})";
     }
 
+    /// <summary>An I/O point of a storage: a network node and its side tag (a load's side label picks it).</summary>
+    public sealed class StorageIoNode
+    {
+        public StorageIoNode(string node, string side) { Node = node; Side = side; }
+
+        /// <summary>The node.</summary>
+        public string Node { get; }
+
+        /// <summary>Its side tag (null = none).</summary>
+        public string Side { get; }
+    }
+
     /// <summary>
     /// The single parametric lane model: every industry storage
     /// type is this class with different parameters — see
@@ -139,6 +151,12 @@ namespace SimuLean.Storage
         {
             if (Reserved == 0 && slots.Count == 0 && SkuConstraint == SkuConstraint.SingleSku) ReservedSku = item.Name;
             Reserved++;
+        }
+
+        // A reserved place given back without a load placed in it (a retrieved load that waited in its lane left).
+        internal void Unreserve()
+        {
+            if (Reserved > 0 && --Reserved == 0) ReservedSku = null;
         }
 
         // A reserved place is taken by the item it was kept for.

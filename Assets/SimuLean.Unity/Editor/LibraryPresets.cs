@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using UnityEditor;
 using UnityEngine;
 
@@ -8,12 +8,21 @@ namespace SimuLean.Unity
     /// The SimuLean Library's ready-made objects (GameObject → SimuLean → …, the window's Presets): each is an element
     /// with its default behaviour and a 3D model, as an object of a simulation library — a CNC machine is a MultiServer, a
     /// palletizer a Combiner, a team of operators a Resource Team whose members look like operators (the healthcare
-    /// presets are in <c>Editor/Healthcare/HealthcarePresets</c>, the naval ones in <c>Editor/Naval/NavalPresets</c>). Stations get a <see cref="StationModel"/> (the model shown, selectable) and a
+    /// presets are in <c>Editor/Healthcare/HealthcarePresets</c>, the naval ones in <c>Editor/Naval/NavalPresets</c>, the
+    /// car-plant ones in <c>Editor/Automotive/AutomotivePresets</c>). Stations get a <see cref="StationModel"/> (the model shown, selectable) and a
     /// <see cref="MachineStateView"/> (stack light / status panel, moving parts); they are visible in the scene as
     /// soon as they are placed. Teams get their member prefab (<c>Prefabs/ResourceMembers</c>); the window adds the
     /// first member. Every menu method selects the object it creates, as its last step (the window's <c>Place</c> takes
-    /// the selection as the created object).
+    /// the selection as the created object). The Core and Manufacturing decoration rules (what dressing a scene puts
+    /// beside an element by its role) are written on it.
     /// </summary>
+    // a manual station's line-side supply: a pallet of small load carriers behind it (+Z, the operator works in front) — for
+    // the stations of a manufacturing scene only
+    [SimuLeanDecor(SimuLeanPacks.Manufacturing, "manual-station", "WarehouseLoadUnits/PalletLoad_SmallLoadCarriers", Name = "supply",
+                   Side = "back", Gap = 0.5f)]
+    // a rack's aisle (the Storage Rack is Core): the floor rail of its aisle in front of its access face, along the whole row
+    // (the rail tiles along Z)
+    [SimuLeanDecor(SimuLeanPacks.Core, "rack", "ASRS/Aisle_Rail", Name = "aisle rail", Side = "front", Gap = 0.7f, Fill = true, RotY = 90f)]
     public static class LibraryPresets
     {
         public const string Models = "Assets/SimuLean.Unity/Art/Models/";
@@ -93,6 +102,31 @@ namespace SimuLean.Unity
             return new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = seconds / unit };
         }
 
+        // a line-side rack: each bin the tugger brings is split into its kits for the line station it feeds (its feeder)
+        [SimuLeanPresetIcon(Models + "UnpackingStation/UnpackingStation.fbx")]
+        [SimuLeanVariantOf(typeof(UnitySeparator))]
+        [SimuLeanPresetDescription("A line-side rack: a Separator that splits each bin it receives into 4 kits (2 bins at line " +
+                                   "side); make it a feeder of a Paced Line station.")]
+        [MenuItem(Manufacturing + "Line-Side Rack", false, 30)]
+        private static void LineSideRackMenu(MenuCommand cmd) => LineSideRack(cmd, "Line-Side Rack");
+
+        /// <summary>A line-side rack: a Separator in Split mode holding 2 bins, each split into 4 kits (copies of it) for the
+        /// station it feeds; the bins wait in slots 1.5 m apart along +X, the kits on its worktop.</summary>
+        public static GameObject LineSideRack(MenuCommand cmd, string name)
+        {
+            var go = NewObject(cmd, name);
+            var s = AddElement<UnitySeparator>(go);
+            s.mode = SeparatorMode.Split;
+            s.capacity = 2;
+            s.splitQuantity = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 4 };
+            s.slotStep = new Vector3(1.5f, 0f, 0f);
+            s.piecesArea = new Vector2(1.3f, 0.7f);
+            s.animateSeparation = true;
+            AddModel(go, ("Unpacking station", "UnpackingStation/UnpackingStation.fbx"));
+            Select(go);
+            return go;
+        }
+
         [SimuLeanPresetIcon(Models + "SafetyFence/Fence_Panel.fbx")]
         [SimuLeanVisual]
         [MenuItem(Manufacturing + "Safety Fence", false, 40)]
@@ -108,12 +142,39 @@ namespace SimuLean.Unity
             Select(go);
         }
 
+        // ------------------------------------------------------------------ transfer conveyor
+
+        // items carried between two elements that stand apart: a Delay with a transfer time and a capacity
+        [SimuLeanPresetIcon(Models + "BufferPosition/BufferPosition.fbx")]
+        [SimuLeanVariantOf(typeof(UnityDelay))]
+        [SimuLeanPresetDescription("A transfer conveyor between two elements: a Delay (60 s, 2 items) laid out as a queue's on " +
+                                   "its own model, the buffer position.")]
+        [MenuItem("GameObject/SimuLean/Queues/Transfer Conveyor", false, 22)]
+        private static void TransferConveyorMenu(MenuCommand cmd) => TransferConveyor(cmd, "Transfer Conveyor");
+
+        /// <summary>A transfer conveyor: a Delay of 60 s holding 2 items (finished ones wait to leave), laid out as a
+        /// queue's on its own model, the buffer position. <paramref name="variant"/> sets a variant's own values.</summary>
+        public static GameObject TransferConveyor(MenuCommand cmd, string name, Action<UnityDelay> variant = null)
+        {
+            var go = NewObject(cmd, name);
+            var d = AddElement<UnityDelay>(go);
+            d.delayStrategy = Constant(60);
+            d.capacity = 2;
+            d.separation = 0f;
+            variant?.Invoke(d);   // a variant's own settings, before it is complete
+            AddModel(go, ("Buffer position", "BufferPosition/BufferPosition.fbx"));
+            Select(go);
+            return go;
+        }
+
         // ------------------------------------------------------------------ warehousing
 
         // a milk run drawn as a tugger train: the tow tractor (for an abstract team; a spatial team shows its member
         // prefab) with the carriers on board coupled behind it as trailers
         [SimuLeanPresetIcon(Models + "TuggerTrain/TowTractor.fbx")]
         [SimuLeanVariantOf(typeof(UnityMilkRun))]
+        [SimuLeanPresetDescription("A milk run drawn as a tugger train (tow tractor, carriers coupled behind as trailers, 4 per " +
+                                   "train); add its team and set Transport By ▸ Team.")]
         [MenuItem(Warehousing + "Tugger Train", false, 20)]
         private static void TuggerTrain(MenuCommand cmd)
         {
@@ -289,7 +350,8 @@ namespace SimuLean.Unity
             K("bed porter", "BedPorter.prefab", Push, "porter"),
             K("stretcher porter", "StretcherPorter.prefab", Push),
             K("wheelchair porter", "WheelchairPorter.prefab", Push),
-            K("agv", "AGV.prefab", 1.0f, "agv fleet", "amr", "vehicle", "automated guided vehicle"),
+            K("agv", "AGV.prefab", 1.0f, "agv fleet", "amr", "vehicle", "automated guided vehicle", "mobile robot",
+              "mobile robot fleet", "shelf lifting robot"),
             K("forklift", "Forklift.prefab", 2.5f, "fork lift", "lift truck"),
             K("pallet truck", "PalletTruckOperator.prefab", Push, "pallet jack"),
             K("tugger", "TuggerTrain/TowTractor.fbx", 2.0f, "tugger train", "tow tractor", "tractor"),

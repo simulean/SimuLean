@@ -12,8 +12,8 @@ scenes do not use these components, and the `UnitySimClock` defaults keep the le
 | Auto start, Esc behaviour | `UnitySimClock` | *Auto Start On Play*; *Escape Quits* (default on) |
 | Reproducible runs (seed) | `UnitySimClock` | inspector *Random Numbers*: *Seed Mode* = *Fixed*, or **Keep** the last run's seed (also on the HUD) |
 | Orbit camera + picking | `Core/Camera/SimCameraController` | add to the Camera |
-| Runtime HUD | `Core/Hud/SimRuntimeHud` | add to any GameObject |
-| Element inspector | `Inspector/ElementInspectorPanel` | *Add Component → SimuLean → Runtime → Element Inspector Panel* |
+| Runtime HUD | `Hud/SimHud` | added with the clock (*Set Up Scene*); *Customize* in Play |
+| Element inspector | `Inspector/ElementInspector` (drawn by the HUD's drawer) | *Add Component → SimuLean → Runtime → Element Inspector Panel* |
 | Floor-plan underlay | `Visuals/FloorPlanUnderlay` | *Add Component → SimuLean → Visuals → Floor Plan Underlay* + a texture from `Tools/FloorPlan` |
 | Walls, columns, crane | `Visuals/Building/*` | *GameObject → SimuLean → Building* menu |
 | 3D models | `Art/Models/{Forklift, RailShuttle, OverheadCrane, IndustrialBuilding}` | drag the FBX / use them from your `IVElement` |
@@ -57,15 +57,63 @@ headless run of the same model with the same seed draws the same numbers per ele
   selection, 1–9 preset views (`presets`), R reset (`resetKey`, `presetKeys` to disable the
   number keys). Light smoothing (`smoothTime`) in unscaled time. `SelectionChanged` event.
   Check: menu *SimuLean › Checks › Camera controller check*.
-- `SimRuntimeHud`: date / sim time, Run / Pause (Space), ×0.5 / ×2 (+/−) and speed presets, the
-  seed row (see *Seed* above) with Restart, a views list, the selected element's state / content / in / out, and a key legend (H hides it).
-  Other IMGUI panels call `SimRuntimeHud.RegisterScreenRect` so the camera ignores the mouse over
-  them.
+- `SimHud` (the runtime HUD): a top bar with the SimuLean logo, the model, the run state, date / sim time, Restart,
+  Run / Pause (Space), speed presets (+/− ×2 / ×0.5), the seed menu (see *Seed* above), camera views, *Customize* and
+  help (H); a strip of KPI tiles (the clock's *KPI Display* records give label, unit, format, target and trend: a tile
+  is coloured and labelled on / near / off target and shows its recent history; without records the model's KPIs, and
+  without KPIs output, output per hour, WIP, time in system and the likely bottleneck); **Flow · bottlenecks** — the
+  stations ranked by the share of time they were working (busy, setting up, down), each with its time per state, the
+  likely bottleneck marked and explained (click a row to select and frame it); **Queues · WIP** — buffers and lists,
+  fullest first, against their capacity; **Teams** — click a team for its statistics (busy, free, requests waiting,
+  utilisation, each member's state), its ▸ to list its members (click one for its own); the legend of the states in
+  use; names over the model (N) and the connections (C). The lists show a few rows and hold up to 30: the **mouse
+  wheel** over a list scrolls it and a thin scrollbar says there is more. **Choose the strip's KPIs**: the tile at the
+  end of the KPI strip (*+N more*, or ⋯) — or *Customize ▸ Its KPIs ▸ Choose…* — lists every KPI with its value,
+  target and status; switch one On or Off, drag ⋮⋮ to reorder (or drag a tile along the strip). Once you choose, the
+  strip shows exactly your KPIs in your order; *Automatic* goes back to the default choice, *Keep in the scene* keeps
+  it (save the scene). *Customize* switches the preset, dark / light, density and
+  each panel (it scrolls when taller than the screen); the same settings are on the component (*Profile*). The presets:
+  - **Standard** (the default) — top bar, KPI strip (6 tiles), flow · bottlenecks (8 stations shown), queues (5), teams
+    and downtime when the model has them, legend and charts;
+  - **Minimal** — top bar, KPI strip and legend only;
+  - **Analyst** — every panel with more rows: 12 stations and 8 queues shown, 8 KPI tiles.
+  A preset sets all of these, so going back to Standard restores it exactly; theme, density, the model kind, names,
+  state dots, connections and pins stay as you set them. Built with UI Toolkit, so it scales with the screen and a
+  player build shows it. The clock is a framed chip on one line: the time, the run state as a small badge, the progress
+  bar (the warm-up's end marked) and how far the run is. On a narrow or tall window the top bar drops the model's subtitle first,
+  then the model's name (its tooltip keeps both), then the state and progress texts (their dot and bar stay) — never
+  overlapping. The element panel starts below the KPI strip.
+- **Names are shortcuts**: with *Names* on, click an element's name over the model to open its statistics in the
+  inspector (the camera does not move).
+- **Traffic heat map**: in a model with a transport network under traffic control and a *Congestion Heat Map* in the
+  scene, *Customize ▸ Over the model ▸ Traffic heat map* switches it (also key T) and chooses what colours the tracks
+  (mean occupancy, occupancy now, waits, time waited); its legend joins the HUD's legend bar (by key as by the menu).
+  Without the component
+  (*Visualization ▸ Congestion Heat Map*, add it in the scene) or without traffic the switch is not shown.
+- Over the model the HUD shows a **dot in each station's state colour** (*Customize ▸ State dots*: none, stations, all);
+  the element of the row under the mouse, the selection and the likely bottleneck are ringed. An **Element Label** can
+  show live values: `{util}`, `{state}`, `{content}`, `{output}`, `{kpi:oee}`, `{metric:Exit.output}`, `{wip}`.
+- The **Data** tab of the HUD lists the tables the model reads (origin, size, and the elements, teams, downtimes or KPIs
+  that read each one), previews a table as the run read it and exports it, opens its file's folder, and exports the
+  run's results (CSV, JSON, Excel) to the project's results folder.
+- A **Dashboard** (*Analysis ▸ Dashboard*) shows its charts in the HUD's charts strip along the bottom (‹ › page through
+  them, – hides them). *Customize ▸ Keep in the scene* keeps what you changed in Play (save the scene afterwards).
+- Click the clock in the HUD's top bar for **Run settings**: a speed slider, the run length (an end date with a calendar,
+  else a length in s, min, h or d) and the warm-up (from the next run once a run has started); and **Run headless**,
+  which runs the model to the end without the 3D view — much faster —, shows its results in the panels, exports them
+  to Excel and goes *Back to live* (the paused run resumes).
 
 ## Element inspector
 
 Click an element (via `SimCameraController`, or a raycast from the main camera when there is none)
-to open the panel:
+to open the panel. A **Storage System** opens from any of its cells — also cells on a transport network's nodes, with
+no rack of their own — and from a load stored in it: its occupancy (positions used, lanes full / empty), put-aways,
+retrievals and relocations. Click a stored load **again** (or Shift-click it) to see the **load itself**; a load out of
+its lane (a pod on a robot, a part on a conveyor) opens at once: where it is (its storage lane, the element it is in),
+who carries it, its age, its **stock** per SKU (the labels a picking station reads, e.g. `stock_A`; a SKU the load does
+not hold — a negative stock in its data — is not listed, one held but run out shows 0) and its other labels (a pod's
+face). Rows for items come from contributors that
+also implement `IItemInspectorContributor`. The element panel shows:
 
 - **KPIs** — state, active stops, content, free capacity (or occupied length for a
   `LengthLimitedQueue`), input / output and rates, time-weighted content average and max, stay
@@ -96,7 +144,7 @@ public class MyLineRows : ElementInspectorContributor
 ```
 
 Put it on the element's GameObject (picked up automatically), list it in the panel's
-`contributors`, or call `ElementInspectorPanel.RegisterContributor(...)` from code. Contributors
+`contributors`, or call `ElementInspector.RegisterContributor(...)` from code. Contributors
 must not change the model.
 
 Only the elements in the panel's **Inspectable Elements** list open it when clicked. The list fills
@@ -153,7 +201,14 @@ It is a view: the run is the same with or without it.
   caption *Title* / *Subtitle*. In the inspector: **Add shot from view** (where the Scene view looks now), **Frame
   selection** (the selected element at the Scene view's angle and distance), *View* / *Set* per shot and a *Preview*
   slider along the fly-path (drawn in the Scene view while the Recorder is selected).
-  **Captions** burnt into the video: the shot's title, the model date and time (top right; *Clock Format*, *Culture*
+  **The runtime HUD in the video** (*Show Hud*, on by default; *Hud Preset*, Presentation): the KPI tiles, the state
+  legend, the shot's title band, the clock and the SimuLean icon, drawn over each frame. Per shot: *Hud* (a preset, or
+  `none` for a clean picture), *Kpis* (shown first), *Charts* (trend charts bottom right: KPI names or metric paths;
+  the clock's *Series Interval* must be set) and *Focus* (the elements the shot is about: ringed and named, the rest
+  dimmed). **Views per shot** (*Views*, `simulean_record_shot views=`): optional views switched for that shot only and
+  put back after it — `Congestion Heat Map` shown, `-Element Label` (or `Name=off`) hidden, separated by `;`, a view by its
+  Library name or component type (e.g. the heat map in the second shot only). *End Card Seconds* (0 = none) closes the video on the wordmark, *End Card Title* and the headline KPIs.
+  Without the HUD, **captions** are burnt into the video instead: the shot's title, the model date and time (top right; *Clock Format*, *Culture*
   e.g. `es-ES`) and *Live Values*, lines such as `{content:Waiting Room} patients waiting` (`{content:X}`, `{input:X}`,
   `{output:X}` of an element by name, `{time}`, `{shot}`).
   **Output**: *Mp4* — Unity's own encoder, nothing to install — or *Ffmpeg* (JPG frames encoded by ffmpeg on the PATH
@@ -161,8 +216,9 @@ It is a view: the run is the same with or without it.
   ≈ 8 Mbps at 1280×720 and 30 fps) or *Maximum* (≈ 17 Mbps); *Bitrate Mbps* sets the MP4's bitrate directly. The
   inspector shows the bitrate and the expected file size. Each take goes to `Recordings/<scene>_<time>` in the project (`video.mp4`,
   `frames.csv`). Through the Unity MCP: `simulean_record_shot`, `simulean_record_start`, `simulean_record_status`
-  (a take in three calls). Disable the Recorder component to play the scene by hand without recording; a take started
-  from the MCP still records.
+  (a take in three calls). A Recorder is placed with its component switched off, so playing the scene by hand neither
+  drives the clock to *Start At* nor records; a take started from the MCP switches it on for that take. Tick the
+  component to record by hand.
 
 Both are views: the results are the same with or without them.
 
@@ -173,3 +229,44 @@ area on the floor with its name — a waiting area, a unit, a corridor — read 
 *Label*. The other *Decor* presets place library models with no element (Hospital Bed, Stretcher, Wheelchair, Side
 Table); through the Unity MCP, `simulean_place_model` places any library model (`HospitalBed`,
 `WaitingChairs/Seat_Table`, an asset path) under a *Decor* group. Decoration never changes the results.
+
+## Showcase view (demos and videos)
+
+View-only pieces for a scene that is shown rather than studied; none of them changes the results.
+
+- **Showcase Look** (*Visualization ▸ Showcase Look*): post-processing (tonemapping, bloom, contrast, vignette),
+  anti-aliasing and ambient occlusion on every camera while it is on — captures and recordings too —, a soft ambient
+  light, a reflection probe over the floor and an outside ground. Everything it builds is rebuilt on enable and never
+  saved; switch *Ambient Occlusion* off for a lighter render.
+- **Concrete floor**: the floor's *Surface* = *Concrete* (saw-cut joints every *Grid Cell* m) and *Concrete Tint*.
+- **Painted floor zones with a sign**: a Floor Zone's *Style* = *Painted* (only a line round the area) and *Caption* =
+  *Sign* (the name on a panel hung at *Sign Height*).
+- **Item carriers**: an element's *Item Carrier* (a skid, a skillet, a hanger, a pallet) rides under — or holds from
+  above — every item that enters it, and stays with the item until another element mounts another or takes it off.
+- **Station model parts**: a station model's *Hidden Parts* switches named parts of it off (a tunnel's glazing).
+
+## Transport network on the floor (markings, congestion heat map, loads on robots)
+
+View-only pieces for vehicles on a transport network; none of them changes the results.
+
+- **Network Floor Markings** (*Visualization ▸ Network Floor Markings*): the network painted on the floor, in a run as
+  in the editor — a small code sticker on every node (*Node Size*, default 0.10 m), a chevron on every one-way track
+  pointing the way it is driven (*Chevron Size*, *Chevron Spacing*: 0 = one per track; *Two Way Chevrons* for a pair
+  on two-way tracks) and, with *Lane Tint* = *By Track Type* or *By Capacity*, a tinted strip under each track. *Node
+  Filter* / *Track Filter* choose the nodes and tracks by id (`*` any text, `?` one character, `|` alternatives; a
+  track is drawn when both its nodes match), *Track Types* the kinds of track. Hundreds of nodes stay three renderers;
+  nothing is saved in the scene (rebuilt on load) and nothing runs per frame. After moving nodes, *Rebuild*.
+- **Congestion Heat Map** (*Visualization ▸ Congestion Heat Map*): in a run with a team under traffic control, each
+  track coloured from green (free) to red (congested) by the *Statistic* — mean occupancy over the track's capacity,
+  waits, time waited, or the vehicles on it now — with a legend bottom left. Off at the start unless *Visible At
+  Start*; key **T** shows / hides it; recoloured every *Interval* s (default 1). *Scale Max* fixes the value painted
+  red (0 = the busiest tracks of the moment: for the occupancies the 95th percentile of the occupied tracks, at least
+  5 %, so a robot grid whose tracks are each busy a few % of the time still shows its hot spots; the largest value
+  otherwise); the legend's red end shows the value (e.g. 18 %). The same numbers are the run's `segments` table.
+- **A load that keeps its heading**: on a resource team (*Visualization*), *Load Keeps Heading* makes a carried load
+  keep its heading while the vehicle turns under it — a robot under a shelf pod on a round turntable — and turn only
+  when the item's *Load Face Label* (default `face`, 0–3 quarter turns) asks, in *Load Turn Seconds* per 90°. Off by
+  default (the load turns with the vehicle). With the team's *Turn Time* (traffic control) the vehicles rotate on the
+  spot over that time instead of snapping.
+- **A load's carry socket**: a load model with a child named `CarrySocket` (e.g. a shelf pod's frame, above its feet)
+  rests that point on the vehicle's `LoadSocket`; other loads rest their bottom there, as before.

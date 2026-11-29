@@ -131,6 +131,9 @@ static partial class Program
         Run("#91 Combiner pull mode SingleLabel matches text keys as text and numbers as numbers; a main item without the key warns", TestPullModeTextLabels);
         Run("#92 ShortestQueue routing breaks ties in turn (after the output chosen last), deterministically", TestShortestQueueTiesInTurn);
         Run("#93 an expression routing with rand() keeps an item's draw while it waits for a busy output (no redraw on each offer: the split stays 50 / 50)", TestExpressionRoutingDrawKept);
+        Run("#94 an admission reading an element's content is checked again when that content changes: a Delay's exit, an exit of the element it names", TestContentAdmissionWokenByExits);
+        Run("#96 an admission reading a list is checked again when the list changes: a pull by another element", TestListAdmissionWokenByPulls);
+        Run("#95a Delay's capacity bounds the items it holds (finished ones too); a freed place asks upstream; 0 = no limit", TestDelayCapacity);
         Run("#88 Every random use of an element has its own stream: random routing, admission and labels leave the process times as they were", TestRandomUsesOwnStreams);
         Run("A label read that nothing sets (an unquoted text) is flagged; quoted texts, labels set elsewhere and the reference models are not", TestUnsetLabelReads);
         Run("The diagnosis names the real wait (a resource while processing, room downstream only when BLOCKED) and a member's task once", TestDiagnosisRealWaits);

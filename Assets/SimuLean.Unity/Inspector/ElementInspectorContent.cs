@@ -32,9 +32,9 @@ namespace SimuLean.Unity
     }
 
     /// <summary>
-    /// Extensibility hook of <see cref="ElementInspectorPanel"/>: a model adds its own rows / charts for the
+    /// Extensibility hook of <see cref="ElementInspector"/>: a model adds its own rows / charts for the
     /// elements it knows (e.g. custom counters of a model-specific element). Contributors are found (1) in the
-    /// panel's <c>contributors</c> list, (2) registered in code with <see cref="ElementInspectorPanel.RegisterContributor"/>,
+    /// panel's <c>contributors</c> list, (2) registered in code with <see cref="ElementInspector.RegisterContributor"/>,
     /// (3) as components implementing this interface on the selected object or its parents.
     /// <para>Contributors must be <b>read-only</b>: never change the model, schedule events or move items (the
     /// inspector must not change simulation results). They run on the main thread at the panel refresh rate.</para>

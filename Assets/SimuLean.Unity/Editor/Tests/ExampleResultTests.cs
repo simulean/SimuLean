@@ -10,11 +10,12 @@ namespace SimuLean.Unity.Editor.Tests
     /// The results of the example scenes that no other test checks by name each scene runs headless with a
     /// fixed seed (<see cref="SceneStudy"/>, as the SimuLean window does), without errors, deadlock or stall, every station
     /// processes items and every sink receives some; the numbers of the scene's card (seeded, or exact when every time is
-    /// constant) are checked too. <c>Factory_3DModels</c> is a gallery: only the smoke check.
+    /// constant) are checked too.
     /// </summary>
     public class ExampleResultTests
     {
-        private const string Library = "Assets/Scenes/LibraryExamples/";
+        private const string Packs = "Assets/Scenes/Packs/";
+        private const string Showcases = "Assets/Scenes/Showcases/";
 
         // the element types that process items (a station); sources, queues, storage and transport are not checked
         private static readonly HashSet<string> Stations = new HashSet<string>
@@ -57,44 +58,10 @@ namespace SimuLean.Unity.Editor.Tests
         private static double Mean(List<ResultRun> runs, string metric) => runs.Average(r => r.Metrics[metric]);
 
         [Test]
-        public void AssemblyKittingPacksATotePer20Seconds()
-        {
-            // constant times: 179 kits in 1 h (the totes, one every 20 s, are the bottleneck)
-            var run = RunChecked(Library + "Assembly_Kitting.unity", 3600, 1, 1, ("kits", "Kits.input"), ("util", "KittingBench.utilization"))[0];
-            Assert.AreEqual(179, run.Metrics["kits"], "kits (card)");
-            Assert.AreEqual(0.597, run.Metrics["util"], 0.001, "bench utilisation (card)");
-        }
-
-        [Test]
-        public void SetupChangeoverMatchesItsCard()
-        {
-            // card: seeds 1..3, 40 h, grouped by setup: 1186 out, 399 setups, wait 5.8 min
-            var runs = RunChecked(Library + "Setup_Changeover.unity", 2400, 1, 3,
-                                  ("out", "Exit.input"), ("setups", "Press.setups"), ("wait", "Buffer.stay_avg"));
-            Assert.AreEqual(1186.33, Mean(runs, "out"), 0.01, "items out (card)");
-            Assert.AreEqual(399, Mean(runs, "setups"), 0.01, "changeovers (card)");
-            Assert.AreEqual(5.83, Mean(runs, "wait"), 0.01, "buffer wait, min (card)");
-        }
-
-        [Test]
-        public void WorkshopResourcesMatchesItsCard()
-        {
-            // card: seed 1, 8 h: 288 normal and 62 urgent shipped, 47 preemptions, utilisation 0.81 / 0.24
-            var run = RunChecked(Library + "Workshop_Resources.unity", 28800, 1, 1,
-                                 ("normal", "Shipped.input"), ("urgent", "Shipped Urgent.input"), ("preemptions", "team:Operators.preemptions"),
-                                 ("operators", "team:Operators.utilization"), ("mechanics", "team:Mechanics.utilization"))[0];
-            Assert.AreEqual(288, run.Metrics["normal"], "normal orders shipped (card)");
-            Assert.AreEqual(62, run.Metrics["urgent"], "urgent orders shipped (card)");
-            Assert.AreEqual(47, run.Metrics["preemptions"], "preemptions (card)");
-            Assert.AreEqual(0.81, run.Metrics["operators"], 0.005, "operators' utilisation (card)");
-            Assert.AreEqual(0.24, run.Metrics["mechanics"], 0.005, "mechanic's utilisation (card)");
-        }
-
-        [Test]
         public void HospitalEmergencyDischargesItsPatients()
         {
             // constant times: 156 patients in, 140 discharged in 1000 s (the two boxes are the bottleneck)
-            var run = RunChecked(Library + "Hospital_Emergency.unity", 1000, 1, 1, ("in", "Arrivals.output"), ("out", "Discharge.input"))[0];
+            var run = RunChecked(Packs + "Hospital_Emergency.unity", 1000, 1, 1, ("in", "Arrivals.output"), ("out", "Discharge.input"))[0];
             Assert.AreEqual(156, run.Metrics["in"], "patients in (card)");
             Assert.AreEqual(140, run.Metrics["out"], "patients discharged (card)");
         }
@@ -103,7 +70,7 @@ namespace SimuLean.Unity.Editor.Tests
         public void ShipyardLibraryLaunchesItsShip()
         {
             // the sample hull: 7 sub-blocks (2 turned), 4 blocks erected in sequence, one ship launched at 83.78 s
-            var run = RunChecked(Library + "Shipyard_Library.unity", 200, 1, 1,
+            var run = RunChecked(Packs + "Shipyard_Library.unity", 200, 1, 1,
                                  ("sub", "Sub-Assembly.output"), ("turned", "Turning.output"), ("erected", "Slipway.output"),
                                  ("launched", "Launch.input"), ("makespan", "model.makespan"))[0];
             Assert.AreEqual(7, run.Metrics["sub"], "sub-blocks (card)");
@@ -114,10 +81,29 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
-        public void Factory3DModelsRuns()
+        public void AutomotivePlantBodiesRollAlongBodyInAndTheColourBankSortsFromAStock()
         {
-            // a gallery, not a study model: the smoke check only
-            RunChecked(Library + "Factory_3DModels.unity", 7200, 1, 1);
+            using (var iso = new IsolatedScene(Showcases + "Automotive_Plant.unity"))
+            {
+                var cfg = SceneStudy.Of(iso.Root).Model;
+                var bodyIn = cfg.Elements.Single(e => e.Name == "Body In");
+                var lane = bodyIn.SettingsAs<LengthLimitedQueueSettings>();
+                Assert.AreEqual("LengthLimitedQueue", bodyIn.Type, "Body In is a skid conveyor, not a plain queue");
+                Assert.Greater(lane.Speed, 0, "it has a speed: a body takes time to reach Weld 1");
+                Assert.IsTrue(lane.MoveUpAtSpeed, "its bodies roll up at the speed, as on the other rails");
+                Assert.IsTrue(cfg.Connections.Any(c => c.SourceId == cfg.Elements.Single(e => e.Name == "Order Release").Id && c.TargetId == bodyIn.Id)
+                              && cfg.Connections.Any(c => c.SourceId == bodyIn.Id && c.TargetId == cfg.Elements.Single(e => e.Name == "Weld 1").Id),
+                              "Order Release → Body In → Weld 1");
+                var bank = cfg.Elements.Single(e => e.Name == "Paint Queue").SettingsAs<ResequencingBufferSettings>();
+                Assert.AreEqual(ResequencingReleaseRule.GroupRuns, bank.ReleaseRule, "the colour bank sorts by colour runs");
+                Assert.Greater(bank.MinStock, 0, "it keeps a stock to sort from");
+                Assert.IsTrue(bank.SpreadEmptyLanes, "an empty-lane choice spreads over the lanes");
+            }
+            var run = RunChecked(Showcases + "Automotive_Plant.unity", 7200, 1, 1, ("ride", "Body In.stay_min"), ("pq", "Paint Queue.content_avg"),
+                                 ("l0", "Paint Queue.lane_entries:0"), ("l3", "Paint Queue.lane_entries:3"))[0];
+            Assert.GreaterOrEqual(run.Metrics["ride"], 59.9, "every body rides the 30 m conveyor at 0.5 m/s (about 60 s), never in zero time");
+            Assert.Greater(run.Metrics["pq"], 3, "the colour bank holds a stock");
+            Assert.Greater(run.Metrics["l3"], 0.5 * run.Metrics["l0"], "the nearest lane is used about as much as the farthest");
         }
     }
 }

@@ -45,6 +45,16 @@ namespace SimuLean.Unity
         [Min(0)] public int selected;
         [Tooltip("Your own model (a prefab or an FBX): shown instead of the options when set.")]
         public GameObject custom;
+        // Applies to the chosen model (the Model child) only: a kit piece placed under the station is decoration with its
+        // own HiddenModelParts, since the station neither builds nor rebuilds it.
+        [Tooltip("Parts of the model to hide, by name (any depth; a part's levels of detail go with it): e.g. a tunnel's Roof " +
+                 "and Glazing so the item inside shows. Kept when the model is rebuilt. Pieces placed under the station keep " +
+                 "their own hiddenParts.")]
+        public List<string> hiddenParts = new List<string>();
+
+        /// <summary>The fields that change the model shown: setting one rebuilds it (the agent commands).</summary>
+        public static readonly HashSet<string> LookFields = new HashSet<string>(StringComparer.Ordinal)
+            { "options", "selected", "custom", "modelYaw", "hiddenParts" };
         [Tooltip("Turn of the model about the vertical (degrees), e.g. a door crossed along the flow (+X) instead of facing " +
                  "the front. Its sockets turn with it.")]
         public float modelYaw;
@@ -76,6 +86,19 @@ namespace SimuLean.Unity
         /// <summary>The model instance (the <c>Model</c> child), or null.</summary>
         public Transform Instance => transform.Find(ModelChild);
 
+        /// <summary>The station whose model (<see cref="Instance"/>, rebuilt from <see cref="Chosen"/>) <paramref name="t"/> is
+        /// or is inside, or null. Other children of a station — kit pieces or models placed under it so they move with it —
+        /// are not its model: they keep their own <see cref="HiddenModelParts"/>.</summary>
+        public static StationModel OwnerOfModelPart(Transform t)
+        {
+            for (var p = t; p != null; p = p.parent)
+            {
+                var sm = p.parent != null && p.name == ModelChild ? p.parent.GetComponent<StationModel>() : null;
+                if (sm != null && sm.Instance == p) return sm;
+            }
+            return null;
+        }
+
         /// <summary>The first work socket of the shown model, or null.</summary>
         public Transform Socket()
         {
@@ -89,6 +112,8 @@ namespace SimuLean.Unity
 
         /// <summary>Where items come in (a box's door): the model's <c>EntrySocket</c>.</summary>
         public const string EntrySocket = "EntrySocket";
+        /// <summary>Where items go out (a tunnel's far end): the model's <c>ExitSocket</c>.</summary>
+        public const string ExitSocket = "ExitSocket";
         /// <summary>Where the staff works (a doctor in a box, an operator at a machine): <c>StaffSocket</c> /
         /// <c>StaffSocket_1</c> / <c>OperatorSocket</c>.</summary>
         public static readonly string[] StaffSockets = { "StaffSocket", "StaffSocket_1", "OperatorSocket" };
@@ -180,6 +205,13 @@ namespace SimuLean.Unity
             };
         }
 
+        // the parts named in hiddenParts switched off: a node at any depth with its levels of detail, or the <name>_LOD<n>
+        // meshes of a model that does not group them (ModelParts)
+        private void HideParts(Transform model)
+        {
+            foreach (var t in ModelParts.Find(model, hiddenParts)) t.gameObject.SetActive(false);
+        }
+
         /// <summary>Replaces the <c>Model</c> child by the chosen model and binds the element's item position to its
         /// socket (when the field is empty or still points into the former model). Editor only.</summary>
         [SimuLeanAction("Rebuild the station model with the chosen look")]
@@ -216,6 +248,7 @@ namespace SimuLean.Unity
                 // the model's own root rotation / scale (e.g. a Z-up import turned 270° about X) are kept
                 inst.transform.localRotation = Quaternion.Euler(0f, modelYaw, 0f) * chosen.transform.localRotation;
                 inst.transform.localScale = chosen.transform.localScale;
+                HideParts(inst.transform);
                 UnityEditor.Undo.RegisterCreatedObjectUndo(inst, "Station model");
             }
             var socket = Socket();

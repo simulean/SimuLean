@@ -10,7 +10,7 @@ namespace SimuLean.Unity
     /// default (<see cref="LogicOwner.Decisions"/>: <c>Route</c>, <c>Admit</c>, <c>Release order</c>, <c>Rule</c>…) with its
     /// run-time counters — items per output and the last choice with its scores, admission yes / no and wake-ups, releases,
     /// a rule's calls (<see cref="ModelLogic.Live"/>) — and its sentence as the note. Built into
-    /// <see cref="ElementInspectorPanel"/> (<see cref="Shared"/>), a code contributor, not a component. Read-only: the report is
+    /// <see cref="ElementInspector"/> (<see cref="Shared"/>), a code contributor, not a component. Read-only: the report is
     /// made once per run from the model the run built (<see cref="SimuLean.Headless.HeadlessModelFactory.Config"/>) and the
     /// counters are only read, at the panel's refresh rate.
     /// </summary>

@@ -68,23 +68,24 @@ namespace SimuLean.Unity.Editor.Tests
             try
             {
                 var (r, _, _) = Build(root);
+                r.actions.Clear();   // a reaction is either view only or a model reaction: looks alone
                 r.actions.Add(new UnityReaction.ActionSpec { kind = ReactionActionKind.SetItemLook, color = new Color(1f, 128f / 255f, 0f), scale = 2, name = "left over", value = "7" });
                 r.actions.Add(new UnityReaction.ActionSpec { kind = ReactionActionKind.SetItemLook, scale = 0.5f });
                 var rc = SceneExtractor.Extract(root).Config.Reactions.Single();
-                var look = rc.Settings.Actions[2];
+                var look = rc.Settings.Actions[0];
                 Assert.AreEqual("#FF8000", look.Color);
                 Assert.AreEqual(2.0, look.Scale);
-                Assert.IsNull(look.Value, "a look has no value (a leftover is not exported)");
-                Assert.IsNull(rc.Settings.Actions[3].Color, "colour off: kept");
-                Assert.AreEqual("#FF8000", rc.Get<string>("actions[2].color"), "its path");
-                CollectionAssert.AreEquivalent(new[] { "reactionEnabled", "actions[1].duration" },
+                Assert.AreEqual("'7'", look.Value, "a look's value is its variant: a number is a name, quoted (never a parameter)");
+                Assert.IsNull(rc.Settings.Actions[1].Color, "colour off: kept");
+                Assert.AreEqual("#FF8000", rc.Get<string>("actions[0].color"), "its path");
+                CollectionAssert.AreEquivalent(new[] { "reactionEnabled" },
                     SimuLean.Optimization.ModelParameterCatalog.ForReaction(rc).Select(p => p.Key).ToArray(), "a look is view only: no parameter");
-                StringAssert.EndsWith("item look #FF8000 ×2; item look ×0.5", UnityReactionEditor.Sentence(r));
+                StringAssert.EndsWith("item look #FF8000 ×2 variant 7; item look ×0.5", UnityReactionEditor.Sentence(r));
 
                 var clock = new SimClock(1);
                 var factory = SceneModelBuilder.Build(clock, new List<SElement>(), root);
-                Assert.AreEqual(SimuLean.Signals.ReactionActionKind.SetItemLook, r.Bound.Actions[2].Kind, "built");
-                Assert.AreEqual("#FF8000 ×2", r.Bound.Actions[2].Look.ToString());
+                Assert.AreEqual(SimuLean.Signals.ReactionActionKind.SetItemLook, r.Bound.Actions[0].Kind, "built");
+                Assert.AreEqual("#FF8000 ×2", r.Bound.Actions[0].Look.ToString());
             }
             finally { Object.DestroyImmediate(root); }
         }

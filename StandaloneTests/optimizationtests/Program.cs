@@ -41,9 +41,20 @@ static class Program
         Run("Model parameters: element key, team members, schedule sequence and binary column", TestModelParameters);
         Run("Declared text settings (a priority expression, a request order written in place) are study factors by their texts", TestTextSettingFactors);
         Run("The catalog lists text settings as a text kind (current text, no range); structural keys stay out", TestTextSettingsInTheCatalog);
+        Run("A distribution's type and an Expression distribution's formula are study factors together", TestDistributionFormulaFactors);
         Run("Simulation objective: metrics, fitness expression, replications, same candidate = same result", TestObjective);
         Run("Team size: the optimiser finds the best number of operators (= exhaustive search)", TestTeamSize);
         Run("Simulation objective: downtime metrics (repair crews) and preemption metrics in the fitness", TestDowntimeMetricsObjective);
+        // the size a study may reach: counted before anything is enumerated
+        Run("A study of 32 two-level factors is refused in milliseconds without allocating its scenarios", TestHugeStudyRefusedAtOnce);
+        Run("The scenario count is right with mixed level counts, explicit scenarios and their own replications", TestStudyCounts);
+        Run("A count past 2^63 saturates instead of overflowing, and is still refused", TestStudyCountOverflow);
+        Run("A study at the limit runs; one over it is refused; the limit can be raised on purpose", TestStudyAtTheLimit);
+        Run("Replications past the run limit are refused; a where filter refuses a walk past its limit", TestRunsAndFilterLimits);
+        Run("A check of a large study builds a covering subset of its scenarios: every level at least once", TestCheckBuildsCoveringSubset);
+        Run("A batch past its run limit is refused before its runs are listed", TestBatchRunLimit);
+        Run("An optimisation past the limits (a population, all its runs) is refused before it starts", TestSearchLimits);
+        Run("A structural key is refused as a factor naming why", TestStructuralKeyRefused);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
@@ -693,6 +704,45 @@ static class Program
         Check(error != null && error.Contains("has no parameter"), "and a misspelt team key: " + error);
     }
 
+    static void TestDistributionFormulaFactors()
+    {
+        var model = ReferenceModels.SetupChangeover();
+        Check(ModelParameterCatalog.IsTextSetting(model, ParameterScope.Element, "paint", "setup.time.expression"),
+              "an Expression distribution's formula is a text setting");
+        Check(!ModelParameterCatalog.IsTextSetting(model, ParameterScope.Element, "paint", "setup.setupBy.team"),
+              "a reference (the setup crew's team) is not");
+        var paint = ModelParameterCatalog.ForElement(model.Elements.Find(e => e.Name == "paint"));
+        Check(paint.All(p => p.Key != "setup.time.expression"), "a Constant setup lists no formula");
+
+        // Constant → Expression with its formula, in the same study: a time that waits for a date (the job starts no
+        // earlier than t = 3)
+        Study Make() => new Study(ReferenceModels.SetupChangeover()) { Threads = 1 }.WithRunTime(100)
+            .Factor("paint.setup.time.strategyType", "Expression").Factor("paint.setup.time.expression", "max(0, 3 - now())")
+            .Metric("out", "sink.input");
+        var study = Make();
+        Check(study.Validate() == null, "the study plans: " + study.Validate());
+        var check = study.Check();
+        Check(check.Ok, "the formula of another distribution is accepted when its type is varied too: " + string.Join(" | ", check.Errors));
+        var cfg = ReferenceModels.SetupChangeover();
+        study.Apply(cfg, study.Plan()[0].Name);
+        var paintTime = cfg.Elements.Find(e => e.Name == "paint").Get<SamplerSettings>("setup.time");
+        Check(paintTime?.ToString() == "Expression~max(0, 3 - now())", $"Study.Apply writes the distribution ({paintTime})");
+        var set = Make().Run();
+        Check(set.Runs.Count == 1 && set.Runs[0].Error == null, "the run builds and runs: " + set.Runs[0].Error);
+
+        // without its type, a key of another distribution is still refused (the scene exports only the chosen one's)
+        var alone = new Study(ReferenceModels.SetupChangeover()) { Threads = 1 }.Factor("paint.setup.time.expression", "now()")
+            .Metric("out", "sink.input").Check();
+        Check(!alone.Ok, "a formula on a Constant distribution, its type unchanged, is refused: " + string.Join(" | ", alone.Errors));
+
+        // once written, the formula is listed as a text kind with its current text
+        var written = ReferenceModels.SetupChangeover();
+        written.Elements.Find(e => e.Name == "paint").Set("setup.time", "Expression~item.type * 0.1");
+        var formula = ModelParameterCatalog.ForElement(written.Elements.Find(e => e.Name == "paint")).FirstOrDefault(p => p.Key == "setup.time.expression");
+        Check(formula != null && formula.IsText && formula.CurrentText == "item.type * 0.1",
+              "an Expression setup lists its formula as text: " + (formula == null ? "none" : formula.CurrentText));
+    }
+
     static void TestTextSettingsInTheCatalog()
     {
         var model = ReferenceModels.ResourceRequestPriority();
@@ -726,7 +776,7 @@ static class Program
         Check(!ModelParameterCatalog.IsTextSetting(model, ParameterScope.Element, "high", "processBy.requirements[0].priority"),
               "nor a record's expression (a list's records are not factors)");
         error = new Study(ReferenceModels.ResourceRequestPriority()).Factor("high.processBy.team", "ops", "other").Validate();
-        Check(error != null && error.Contains("has no parameter"), "a structural key is refused as a factor: " + error);
+        Check(error != null && error.Contains("is structural"), "a structural key is refused as a factor, naming why: " + error);
         Check(!ModelParameterCatalog.ForElement(model.Elements.Find(e => e.Name == "high")).Any(p => p.Key == "processBy.team"),
               "and is not in the catalog");
 
@@ -884,5 +934,187 @@ static class Program
         var ga = OptimizationEngine.Run(space, obj, new GeneticOptimizer { PopulationSize = 6, Generations = 6 }, new OptimizationSettings { Parallelism = 4 });
         Check((int)ga.Best.Number(0) == bestN && ga.BestEvaluation.Fitness == bestF, $"GA finds {bestN} operators (found {ga.Best})");
         Check(ga.Evaluations <= 6, $"each team size simulated once ({ga.Evaluations})");
+    }
+
+    // ── study size ───────────────────────────────────────────────────────
+
+    // up to 4 distinct factors of the multi-server model (each level valid); more repeat them (a size test: refused before
+    // the factors are read)
+    static Study Factorial(int factors, int levels)
+    {
+        var study = new Study(ReferenceModels.MultiServer3()) { Threads = 1, RunTime = 50 };
+        var paths = new[] { ("q.capacity", 1.0, 1.0), ("ms.capacity", 1.0, 1.0), ("ms.delayStrategy.triangularMax", 2.0, 0.1), ("ms.delayStrategy.triangularMin", 0.5, 0.1) };
+        for (int i = 0; i < factors; i++)
+        {
+            var (path, first, step) = paths[i % paths.Length];
+            study.Factor(path, Enumerable.Range(0, levels).Select(v => (first + v * step).ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+        }
+        return study;
+    }
+
+    static void TestHugeStudyRefusedAtOnce()
+    {
+        var study = Factorial(32, 2);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var check = study.Check();
+        string validate = study.Validate();
+        watch.Stop();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(study.ScenarioCount == 4294967296L, "2^32 scenarios counted: " + study.ScenarioCount);
+        Check(!check.Ok && check.Errors.Count == 1 && check.Errors[0].Contains("4,294,967,296 scenarios") && check.Errors[0].Contains("10,000"),
+              "refused with the count and the limit: " + string.Join(" | ", check.Errors));
+        Check(check.Errors[0].Contains("the full factorial of 32 factors") && check.Errors[0].Contains("(2 levels)") && check.Errors[0].Contains("27 more"),
+              "it names the factors that multiply it");
+        Check(check.Errors[0].Contains("maxScenarios") && check.Errors[0].Contains("algorithm=random") && !check.Errors[0].Contains("where="),
+              "it says how to reduce or raise it (no filter for a walk that large)");
+        Check(validate == check.Errors[0], "Validate gives the same refusal");
+        Check(watch.ElapsedMilliseconds < 1000, $"in milliseconds ({watch.ElapsedMilliseconds} ms)");
+        Check(allocated < 5_000_000, $"nothing enumerated ({allocated} bytes allocated)");
+        bool threw = false;
+        try { study.Plan(); } catch (StudyTooLargeException) { threw = true; }
+        Check(threw, "Plan refuses too");
+        threw = false;
+        try { study.Batch(); } catch (StudyTooLargeException) { threw = true; }
+        Check(threw, "Batch refuses too");
+        threw = false;
+        try { study.Run(); } catch (StudyTooLargeException) { threw = true; }
+        Check(threw, "Run refuses too");
+        // through the spec the commands and the runner use
+        var spec = new StudySpec { Horizon = 50, Factors = string.Join(";", Enumerable.Range(0, 32).Select(i => (i % 2 == 0 ? "q.capacity" : "ms.capacity") + "=1|2")) };
+        try { spec.Build(ReferenceModels.MultiServer3(), out _, out _); Check(false, "the spec refuses it"); }
+        catch (ArgumentException e) { Check(e.Message.Contains("too large"), "the spec refuses it: " + e.Message); }
+    }
+
+    static void TestStudyCounts()
+    {
+        var study = new Study(ReferenceModels.MultiServer3()).Factor("q.capacity", "1", "2", "3").Factor("ms.capacity", "1", "2").Factor("q.capacity", "5", "6", "7", "8", "9");
+        study.Replications = 4;
+        Check(study.ScenarioCount == 30 && study.RunCount == 120, $"3 × 2 × 5 = 30 scenarios, × 4 = 120 runs ({study.ScenarioCount}, {study.RunCount})");
+        Check(study.Plan().Count == 30 && study.Enumerate().Count() == 30, "the plan has as many");
+        var first = study.Enumerate().First();
+        var last = study.Enumerate().Last();
+        Check(string.Join(",", first.Values) == "1,1,5" && string.Join(",", last.Values) == "3,2,9", "first factor slowest, last fastest");
+        var e = new Study(ReferenceModels.MultiServer3()).Factor("q.capacity", "1", "2");
+        e.Replications = 3;
+        e.Scenario("a", 10, "1").Scenario("b", "2");
+        Check(e.ScenarioCount == 2 && e.RunCount == 13, $"explicit: 2 scenarios, 10 + 3 runs ({e.RunCount})");
+        Check(new Study(ReferenceModels.MultiServer3()).ScenarioCount == 1, "no factor: one scenario");
+    }
+
+    static void TestStudyCountOverflow()
+    {
+        Check(StudyLimits.Multiply(long.MaxValue / 2, 3) == long.MaxValue && StudyLimits.Add(long.MaxValue, 5) == long.MaxValue, "saturating arithmetic");
+        var study = Factorial(70, 2);
+        Check(study.ScenarioCount == long.MaxValue, "2^70 saturates");
+        string p = study.SizeProblem();
+        Check(p != null && p.Contains("more than 9.2 × 10^18"), "refused, the count said as more than 2^63: " + p);
+        var reps = new Study(ReferenceModels.MultiServer3()).Factor("q.capacity", "1", "2");
+        reps.Replications = int.MaxValue;
+        Check(reps.RunCount == 2L * int.MaxValue && reps.SizeProblem() != null, "runs counted in 64 bits");
+    }
+
+    static void TestStudyAtTheLimit()
+    {
+        var at = Factorial(2, 2);
+        at.MaxScenarios = 4; at.MaxRuns = 4;
+        Check(at.SizeProblem() == null && at.Check().Ok, "4 scenarios at a limit of 4: accepted");
+        var set = at.Run();
+        Check(set.Scenarios.Count == 4 && set.Runs.Count == 4 && set.Runs.All(r => r.Error == null), $"and run ({set.Runs.Count} runs)");
+        var over = Factorial(3, 2);
+        over.MaxScenarios = 4;
+        Check(over.SizeProblem() != null && over.SizeProblem().Contains("8 scenarios"), "8 scenarios at a limit of 4: refused");
+        over.MaxScenarios = 8;
+        Check(over.SizeProblem() == null, "the limit raised on purpose: accepted");
+        var spec = new StudySpec { Horizon = 50, Factors = "q.capacity=1|2;ms.capacity=1|2;ms.delayStrategy.triangularMax=2|2.1", MaxScenarios = 4 };
+        try { spec.Build(ReferenceModels.MultiServer3(), out _, out _); Check(false, "the spec's limit refuses 8"); }
+        catch (ArgumentException e) { Check(e.Message.Contains("over the limit of 4 scenarios"), "the spec's limit: " + e.Message); }
+        spec.MaxScenarios = 8;
+        Check(spec.Build(ReferenceModels.MultiServer3(), out _, out _).ScenarioCount == 8, "the spec's raised limit runs");
+        var file = StudySpec.Serialize(ReferenceModels.MultiServer3(), spec);
+        Check(StudySpec.Deserialize(file).spec.MaxScenarios == 8, "the limit travels in a study file");
+    }
+
+    static void TestRunsAndFilterLimits()
+    {
+        var study = new Study(ReferenceModels.MultiServer3()).Factor("q.capacity", "1", "2");
+        study.Replications = 60_000;
+        string p = study.SizeProblem();
+        Check(p != null && p.Contains("2 scenarios × 60000 replications = 120,000 runs") && p.Contains("100,000 runs"), "replications past the run limit: " + p);
+        study.MaxRuns = 120_000;
+        Check(study.SizeProblem() == null, "raised on purpose");
+        // a where filter over 2^24 combinations: more than 100 × the scenario limit to walk
+        var spec = new StudySpec { Horizon = 50, Factors = string.Join(";", Enumerable.Range(0, 24).Select(i => (i % 2 == 0 ? "q.capacity" : "ms.capacity") + "=1|2")),
+                                   Where = "q_capacity > 0" };
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        try { spec.Build(ReferenceModels.MultiServer3(), out _, out _); Check(false, "a filter walk past its limit is refused"); }
+        catch (StudyTooLargeException e) { Check(e.Message.StartsWith("where:") && e.Message.Contains("16,777,216"), "refused naming the combinations: " + e.Message); }
+        Check(watch.ElapsedMilliseconds < 1000, $"before walking ({watch.ElapsedMilliseconds} ms)");
+        // a filter that keeps more than the scenario limit stops as soon as it is past it
+        var keeps = new StudySpec { Horizon = 50, Factors = "q.capacity=1|2|3|4|5|6;ms.capacity=1|2|3|4|5", Where = "q_capacity > 0", MaxScenarios = 10 };
+        try { keeps.Build(ReferenceModels.MultiServer3(), out _, out _); Check(false, "kept past the limit"); }
+        catch (StudyTooLargeException e) { Check(e.Message.Contains("where keeps more than 10 of the 30 combinations"), "kept past the limit: " + e.Message); }
+    }
+
+    static void TestCheckBuildsCoveringSubset()
+    {
+        var study = Factorial(4, 4);   // 256 scenarios
+        study.Metric("out", "sink.input");
+        var check = study.Check();
+        Check(check.Ok, "a valid study: " + string.Join(" | ", check.Errors));
+        Check(check.Info.Any(i => i.StartsWith("13 of the 256 scenarios were built")), "1 + 4 × 3 = 13 built: " + string.Join(" | ", check.Info));
+        var bad = Factorial(4, 4);
+        bad.Factor("ms.delayStrategy.triangularMode", "1.2", "many");
+        var badCheck = bad.Check();
+        Check(!badCheck.Ok && badCheck.Errors.Any(x => x.Contains("'many' is not a number")), "every level is still read: " + string.Join(" | ", badCheck.Errors));
+        Check(Factorial(2, 3).Check().Info.All(i => !i.Contains("were built")), "a small study builds every scenario");
+    }
+
+    static void TestBatchRunLimit()
+    {
+        var batch = new StudyBatch { MaxRuns = 10 };
+        batch.Scenarios.Add(new StudyBatch.Scenario { Name = "a", Replications = 6 });
+        batch.Scenarios.Add(new StudyBatch.Scenario { Name = "b", Replications = int.MaxValue });
+        Check(batch.RunTotal == 6L + int.MaxValue, "the runs counted in 64 bits");
+        bool threw = false;
+        try { batch.Run(); } catch (StudyTooLargeException e) { threw = e.Message.Contains("over the limit of 10 runs"); }
+        Check(threw, "refused before its runs are listed");
+    }
+
+    static void TestSearchLimits()
+    {
+        var objective = new SimulationObjective(ReferenceModels.MultiServer3(), new ModelParameter[] { ConfigParameter.Of(ReferenceModels.MultiServer3(), ParameterScope.Element, "ms", "capacity", 1, 5) },
+                                                new[] { new ModelMetric("out", MetricScope.Element, "sink", "input") }, "out") { Replications = 2, RunTime = 20 };
+        var space = objective.BuildSpace();
+        bool Refused(IOptimizationAlgorithm a, OptimizationSettings s, string text)
+        {
+            try { OptimizationEngine.Run(space, objective, a, s); return false; }
+            catch (StudyTooLargeException e) { return e.Message.Contains(text); }
+        }
+        Check(Refused(new GeneticOptimizer { PopulationSize = 20_000, Generations = 1 }, new OptimizationSettings(), "20,000 candidates in one iteration"),
+              "a population past the scenario limit");
+        Check(Refused(new GeneticOptimizer { PopulationSize = 1000, Generations = 1000 }, new OptimizationSettings(), "2,000,000 runs in all"),
+              "a search whose runs pass the run limit");
+        Check(OptimizationEngine.SizeProblem(new GeneticOptimizer { PopulationSize = 1000, Generations = 1000 }, objective, new OptimizationSettings { MaxEvaluations = 100 }) == null,
+              "an evaluation budget bounds it");
+        Check(Refused(new RandomSearch { Samples = int.MaxValue, BatchSize = int.MaxValue }, new OptimizationSettings(), "candidates in one iteration"),
+              "a random batch past the limit");
+        Check(OptimizationEngine.SizeProblem(new GeneticOptimizer(), objective, new OptimizationSettings()) == null, "the defaults (30 × 50) pass");
+        Check(OptimizationEngine.SizeProblem(new GeneticOptimizer { PopulationSize = 20_000, Generations = 1 }, objective, new OptimizationSettings { MaxScenarios = 20_000, MaxRuns = 40_000 }) == null,
+              "raised on purpose");
+    }
+
+    static void TestStructuralKeyRefused()
+    {
+        foreach (var (name, model) in ReferenceModels.All())
+            foreach (var e in model.Elements)
+                foreach (var (key, _) in e.Values())
+                    if (ModelParameterCatalog.IsStructural(e, key))
+                    {
+                        try { ConfigParameter.Of(model, ParameterScope.Element, e.Name, key); Check(false, $"{name}: {e.Name}.{key} is refused"); }
+                        catch (ArgumentException x) { Check(x.Message.Contains("is structural"), $"{name}: {e.Name}.{key}: " + x.Message); }
+                        return;
+                    }
+        Check(false, "a reference model with a structural key");
     }
 }

@@ -21,7 +21,11 @@ the authored ones (x and z change sign in the export) --,
 
 Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD0/1/2 meshes under it):
     PaintBooth              root, on the floor at the booth centre
-    |- Body                 walls, roof, plenum, stack, filters, lights, floor grating, cabinet (static)
+    |- Body                 walls, frame with the roof edge, filters, lights, floor grating, cabinet (static)
+    |- Roof                 roof slab, plenum, exhaust stack, air make-up unit: hide it (StationModel hiddenParts
+    |                       "Roof") to look in from above -- the simulation camera's open-roof convention
+    |- Glazing              the front window panes (opaque dark glass with the folder material): hide it to see in;
+    |                       hiddenParts "Roof", "Glazing" opens the booth from above and through the window band
     |- Door_In              entry shutter, pivot at the top of the opening (-2.06, 2.20, 0): scale local Y
     |                       1 (closed) -> 0.05 (rolled up into the drum)
     |- Door_Out             exit shutter, pivot (+2.06, 2.20, 0): as Door_In
@@ -29,7 +33,11 @@ Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD
     |   |- Lamp_Green       working
     |   |- Lamp_Amber       waiting / blocked
     |   '- Lamp_Red         stopped / failed
+    |- EntrySocket          the floor at the entry shutter (-2.06, 0.05, 0): where an item comes in
+    |- ExitSocket           the floor at the exit shutter (+2.06, 0.05, 0): where it leaves
     '- WorkSocket           the floor centre (0, 0.05, 0): the item stands here while it is painted
+
+No robots: a scene that wants painting robots puts IndustrialRobot models beside the booth (no Robot_* parts here).
 
 The build / bake / export pipeline is station_parts.station_main.
 """
@@ -53,6 +61,7 @@ FLOOR = 0.05                     # grating top
 DOOR_X = HX + 0.06               # shutter plane (outside the end wall)
 CAB = (-1.90, -1.30, -1.88, -1.56, 1.70)   # control cabinet x0, x1, y0, y1, top
 BEACON_BASE = (-1.60, -1.72, CAB[4])
+WINDOWS = ((-1.6, -0.4), (0.4, 1.6))      # window band openings in the front wall, z 1.0 .. 2.0
 
 MATS = {}
 
@@ -104,8 +113,7 @@ def front_wall(p):
     p.box_minmax((-HX, y0, 2.0), (HX, y1, H), 'Panel')
     for xa, xb in ((-HX, -1.6), (-0.4, 0.4), (1.6, HX)):
         p.box_minmax((xa, y0, 1.0), (xb, y1, 2.0), 'Panel')
-    for xa, xb in ((-1.6, -0.4), (0.4, 1.6)):
-        p.box_minmax((xa, y0 + 0.02, 1.0), (xb, y1 - 0.02, 2.0), 'Glass')
+    for xa, xb in WINDOWS:                                                     # the panes are the Glazing part
         p.box_minmax((xa, y0 - 0.01, 0.97), (xb, y0 + 0.01, 1.0), 'Frame')      # sills
         p.box_minmax((xa, y0 - 0.01, 2.0), (xb, y0 + 0.01, 2.03), 'Frame')
 
@@ -134,6 +142,8 @@ def frame_posts(p):
 
 
 def roof(p):
+    """Roof slab, supply plenum, exhaust fan and stack, air make-up unit: the Roof part, hidden as one piece to open
+    the booth from above (the frame's roof edge stays with the Body)."""
     p.box_minmax((-HX, -HY, H - T), (HX, HY, H), 'Panel')
     p.box_minmax((-1.85, -1.30, H), (1.85, 1.30, H + 0.45), 'Panel')           # supply plenum
     p.box_minmax((-1.87, -1.32, H + 0.45), (1.87, 1.32, H + 0.48), 'Frame')
@@ -152,12 +162,16 @@ def roof(p):
 
 
 def inside(p):
-    """Floor grating, light fixtures along the roof edges."""
+    """Floor grating (the light fixtures under the roof edges are the Roof's: ceiling_lights)."""
     p.box_minmax((-HX + T, -HY + T, 0.0), (HX - T, HY - T, FLOOR - 0.01), 'Grate')
     n = 24
     for i in range(n):                                                          # grating bars
         x = -HX + T + 0.04 + i * (2 * (HX - T) - 0.08) / (n - 1)
         p.box_minmax((x - 0.012, -HY + T + 0.02, FLOOR - 0.01), (x + 0.012, HY - T - 0.02, FLOOR), 'Grate')
+
+
+def ceiling_lights(p):
+    """Light fixtures along the roof edges, inside (hidden with the roof they hang from)."""
     for sy in (1, -1):
         for xc in (-1.0, 1.0):
             y = sy * (HY - T - 0.10)
@@ -177,10 +191,17 @@ def build_body():
         front_wall(p)
         back_wall(p)
         frame_posts(p)
-        roof(p)
         inside(p)
         cabinet(p)
     return mk('Body', f)
+
+
+def build_glazing():
+    """The window panes of the front wall (opaque dark glass with the folder material: hide it to see in)."""
+    def f(p):
+        for xa, xb in WINDOWS:
+            p.box_minmax((xa, -HY + 0.02, 1.0), (xb, -HY + T - 0.02, 2.0), 'Glass')
+    return mk('Glazing', f, bevel=0.0)
 
 
 def build_door(name, sx):
@@ -199,18 +220,20 @@ def build_door(name, sx):
 
 def build_booth():
     build_materials()
-    body = build_body()
+    body, roof_, glazing = build_body(), mk('Roof', lambda p: (roof(p), ceiling_lights(p))), build_glazing()
     doors = [build_door('Door_In', -1), build_door('Door_Out', 1)]
     bo, lamps, _ = SP.build_beacon(MATS, BEACON_BASE, post=0.30, size=1.5)
-    return [body] + doors + SP.name_beacon(bo, lamps)
+    return [body, roof_, glazing] + doors + SP.name_beacon(bo, lamps)
 
 
-LOD_PLAN = {'Body': (0.5, 0.2), 'Door_In': (0.5, 0.15), 'Door_Out': (0.5, 0.15), **SP.BEACON_LODS}
-TEXEL_WEIGHTS = {'Body': 1.0, 'Door_In': 0.8, 'Door_Out': 0.8, 'Beacon': 2.0}
-NODES = {'Body': ((0, 0, 0), 'PaintBooth'),
+LOD_PLAN = {'Body': (0.5, 0.2), 'Roof': (0.5, 0.2), 'Glazing': (1.0, 1.0), 'Door_In': (0.5, 0.15),
+            'Door_Out': (0.5, 0.15), **SP.BEACON_LODS}
+TEXEL_WEIGHTS = {'Body': 1.0, 'Roof': 1.0, 'Glazing': 0.3, 'Door_In': 0.8, 'Door_Out': 0.8, 'Beacon': 2.0}
+NODES = {'Body': ((0, 0, 0), 'PaintBooth'), 'Roof': ((0, 0, 0), 'PaintBooth'), 'Glazing': ((0, 0, 0), 'PaintBooth'),
          'Door_In': ((-DOOR_X, 0, OPEN_Z), 'PaintBooth'), 'Door_Out': ((DOOR_X, 0, OPEN_Z), 'PaintBooth'),
          **SP.beacon_nodes(BEACON_BASE, 'PaintBooth'),
-         'WorkSocket': ((0, 0, FLOOR), 'PaintBooth')}
+         'WorkSocket': ((0, 0, FLOOR), 'PaintBooth'),
+         'EntrySocket': ((-DOOR_X, 0, FLOOR), 'PaintBooth'), 'ExitSocket': ((DOOR_X, 0, FLOOR), 'PaintBooth')}
 
 
 def build_preview():

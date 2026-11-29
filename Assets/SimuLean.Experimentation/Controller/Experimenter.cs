@@ -64,6 +64,11 @@ namespace SimuLean.Experimentation.Controller
         [Tooltip("Keep every state interval of elements and resources (the Gantt charts). Off by default: the results grow with every state change.")]
         [SerializeField] private bool recordTimeline = false;
 
+        [Tooltip("Scenarios this experiment may have (0 = the project's limit, by default 10,000): a larger one is refused before it runs. Raise it on purpose.")]
+        [Min(0)] [SerializeField] private long maxScenarios = 0;
+        [Tooltip("Runs (scenarios x replications) this experiment may make (0 = the project's limit, by default 100,000). Raise it on purpose.")]
+        [Min(0)] [SerializeField] private long maxRuns = 0;
+
         // progress and results: in memory only (the report keeps them) — never saved with the scene
         [NonSerialized] private string status = "Ready";
         [NonSerialized] private int completedRuns;
@@ -122,6 +127,10 @@ namespace SimuLean.Experimentation.Controller
                 SeriesInterval = seriesInterval, RecordTimeline = recordTimeline, Threads = threads, RecordStatistics = exportElementStats,
                 TableLoader = path => TableFiles.Read(path),   // Excel too (Unity reader)
             };
+            // its size limits (its own, else the project's): every run path checks them before enumerating (Study.EnsureSize)
+            var project = SimuLeanProjectSettings.Load();
+            study.MaxScenarios = maxScenarios > 0 ? maxScenarios : project.maxStudyScenarios;
+            study.MaxRuns = maxRuns > 0 ? maxRuns : project.maxStudyRuns;
             for (int i = 0; i < parameters.Count; i++)
             {
                 // a text setting: a choice among the scenarios' texts (a row takes the text to try)
@@ -232,7 +241,8 @@ namespace SimuLean.Experimentation.Controller
         /// there, <see cref="ExternalRunner"/>); the results in run order. False when cancelled (the runs done are kept).</summary>
         private bool Execute(Study study, CancellationToken token, ExternalRunner.Executor executor)
         {
-            totalRuns = Runs.Sum(s => Math.Max(1, s.replications));
+            study.EnsureSize();   // refused with its count and the limit before anything is listed
+            totalRuns = (int)Math.Min(int.MaxValue, study.RunCount);
             string where = executor.RunnerPath != null ? " outside the editor" : "";
             status = $"Running {totalRuns} runs{where}…";
             var set = executor.Run(study, token, (n, total) => { completedRuns = n; status = $"Run {n} / {total}{where}"; });

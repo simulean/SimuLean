@@ -72,6 +72,7 @@ namespace SimuLean.Serialization
             r.Register(new UnityStackerExtractor());
             r.Register(new UnityMultiServerExtractor());
             r.Register(new UnityDelayExtractor());
+            r.Register(new UnityResequencingBufferExtractor());
             r.Register(new UnityAgendaExtractor());
             r.Register(new UnityCombinerExtractor());
             r.Register(new UnitySinkExtractor());

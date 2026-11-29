@@ -18,6 +18,9 @@ namespace SimuLean.Unity.Editor
         public const string Name = "Floor";
         public const string MaterialPath = "Assets/SimuLean.Unity/Art/Floor/FloorGrid.mat";
 
+        /// <summary>The height (m) a laid floor's surface lies at: just under the ground, so nothing standing on it flickers.</summary>
+        public const float Level = -0.01f;
+
         /// <summary>Lays the default floor when <paramref name="scene"/> has no ground; returns the floor laid, or null.</summary>
         public static SimuLeanFloor Ensure(Scene scene)
         {
@@ -26,7 +29,7 @@ namespace SimuLean.Unity.Editor
         }
 
         /// <summary>True when the scene already has a ground: a SimuLean floor, a root object called Floor or Ground, or a
-        /// flat renderer at least <see cref="MinSize"/> m on both sides lying at ground level.</summary>
+        /// renderer that is a floor (<see cref="IsFloor(Renderer)"/>).</summary>
         public static bool HasGround(Scene scene)
         {
             foreach (GameObject root in scene.GetRootGameObjects())
@@ -34,12 +37,24 @@ namespace SimuLean.Unity.Editor
                 if (root.name == Name || root.name == "Ground") return true;
                 if (root.GetComponentInChildren<SimuLeanFloor>(true) != null) return true;
                 foreach (Renderer r in root.GetComponentsInChildren<Renderer>(true))
-                {
-                    Bounds b = r.bounds;
-                    if (b.size.x >= MinSize && b.size.z >= MinSize && b.size.y < 0.5f && b.max.y < 0.5f) return true;
-                }
+                    if (IsFloor(r)) return true;
             }
             return false;
+        }
+
+        /// <summary>Whether <paramref name="r"/> is ground: a SimuLean floor (a raised one too: a mezzanine), else — when it
+        /// belongs to no SimuLean object (<see cref="ModelLayout.OwnerOf"/>: an element's pad, a floor zone, a floor plan or
+        /// the building kit is no floor) — a flat renderer at least <see cref="MinSize"/> m on both sides lying at ground
+        /// level. The one floor test of the scene set-up, the layout check and the view check.</summary>
+        public static bool IsFloor(Renderer r) => IsFloor(r, ModelLayout.OwnerOf(r.transform));
+
+        /// <summary><see cref="IsFloor(Renderer)"/> with the renderer's owner already known.</summary>
+        internal static bool IsFloor(Renderer r, MonoBehaviour owner)
+        {
+            if (owner is SimuLeanFloor) return true;
+            if (owner != null) return false;
+            Bounds b = r.bounds;
+            return b.size.x >= MinSize && b.size.z >= MinSize && b.size.y < 0.5f && b.max.y < 0.5f;
         }
 
         /// <summary>A floor of <paramref name="size"/> (x, z) metres centred at <paramref name="center"/> (undoable).</summary>
@@ -49,7 +64,7 @@ namespace SimuLean.Unity.Editor
             go.name = Name;
             Object.DestroyImmediate(go.GetComponent<Collider>());   // decoration: nothing to hit (walk grids, placement)
             if (scene.IsValid()) SceneManager.MoveGameObjectToScene(go, scene);
-            go.transform.SetPositionAndRotation(new Vector3(center.x, -0.01f, center.z), Quaternion.Euler(90f, 0f, 0f));
+            go.transform.SetPositionAndRotation(new Vector3(center.x, Level, center.z), Quaternion.Euler(90f, 0f, 0f));
             go.transform.localScale = new Vector3(size.x, size.y, 1f);
             var material = AssetDatabase.LoadAssetAtPath<Material>(MaterialPath);
             if (material != null) go.GetComponent<MeshRenderer>().sharedMaterial = material;
@@ -92,10 +107,45 @@ namespace SimuLean.Unity.Editor
             }
             if (floor == null) return Create(scene, size, center);
             Undo.RecordObject(floor.transform, "Fit floor to model");
-            floor.transform.position = new Vector3(center.x, floor.transform.position.y, center.z);
-            floor.transform.localScale = new Vector3(size.x, size.y, 1f);
+            Resize(floor, size, new Vector2(center.x, center.z));
             return floor;
         }
+
+        /// <summary>The floor's size on the ground (world x, z, m) and its centre: its renderer's box, whatever its mesh (the
+        /// set-up's quad laid flat, a plane).</summary>
+        public static (Vector2 size, Vector2 center) Extent(SimuLeanFloor floor)
+        {
+            var b = floor.GetComponent<Renderer>().bounds;
+            return (new Vector2(b.size.x, b.size.z), new Vector2(b.center.x, b.center.z));
+        }
+
+        /// <summary>Scales <paramref name="floor"/> so that it covers <paramref name="size"/> (world x, z, m) centred on
+        /// <paramref name="center"/>, its height kept: each of its own axes lying along the world's X or Z is scaled by the
+        /// ratio wanted along that direction, so a quad laid flat and a plane resize alike. The caller records the undo.</summary>
+        public static void Resize(SimuLeanFloor floor, Vector2 size, Vector2 center)
+        {
+            var t = floor.transform;
+            var (now, at) = Extent(floor);
+            if (now.x < 1e-4f || now.y < 1e-4f) return;
+            float kx = size.x / now.x, kz = size.y / now.y;
+            var scale = t.localScale;
+            for (int i = 0; i < 3; i++)
+            {
+                var axis = t.rotation * (i == 0 ? Vector3.right : i == 1 ? Vector3.up : Vector3.forward);
+                if (Mathf.Abs(axis.x) > 0.9f) scale[i] *= kx;
+                else if (Mathf.Abs(axis.z) > 0.9f) scale[i] *= kz;
+            }
+            // the pivot's offset from the box centre scales with it
+            var p = t.position;
+            var offset = new Vector2(at.x - p.x, at.y - p.z);
+            t.localScale = scale;
+            t.position = new Vector3(center.x - offset.x * kx, p.y, center.y - offset.y * kz);
+        }
+
+        /// <summary>A floor size (m) for <paramref name="needed"/>: rounded up to whole <paramref name="cell"/>s, at least
+        /// <see cref="MinSize"/>.</summary>
+        public static Vector2 Rounded(Vector2 needed, float cell)
+            => new Vector2(RoundUp(Mathf.Max(MinSize, needed.x), cell), RoundUp(Mathf.Max(MinSize, needed.y), cell));
 
         private static float RoundUp(float v, float step) => Mathf.Ceil(v / step) * step;
 

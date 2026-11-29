@@ -28,6 +28,8 @@ namespace SimuLean.Unity.Editor
             public DateTime Started;
             public AgentReply.LogCapture Log;
             public volatile OptimizationProgress Progress;
+            // the published set of the best's re-run: the status pages to it while it is the last one
+            public volatile SimuLean.Results.ResultSet Set;
         }
         private static OptimizeJob optimizeJob;
 
@@ -51,13 +53,22 @@ namespace SimuLean.Unity.Editor
             [CliArg("horizon", "Simulated time of each run (-1 = the Optimizer's, else the model's).")] double horizon = -1,
             [CliArg("seed", "Seed of the runs and of the algorithm (-1 = the Optimizer's, else 1).")] int seed = -1,
             [CliArg("threads", "Candidates simulated at once (-1 = the Optimizer's, else half the logical processors, 1 to 16).")] int threads = -1,
-            [CliArg("root", "Model root GameObject when no Optimizer is named (empty = the scene's model).")] string root = "")
+            [CliArg("root", "Model root GameObject when no Optimizer is named (empty = the scene's model).")] string root = "",
+            [CliArg("file", "The best candidate's re-run (every replication) also records every item's stay in each element and " +
+                            "writes it to this project-relative CSV, as simulean_run_headless file= (empty = none).")] string file = "",
+            [CliArg("timeline", "The best candidate's re-run also records the state intervals of every element and resource and " +
+                                "writes them to this project-relative CSV, as simulean_run_headless timeline= (empty = none).")] string timeline = "",
+            [CliArg("maxScenarios", "Candidates one iteration (a generation, a batch) may build at once (0 = the project's limit, by default 10,000); a larger search is refused before it starts.")] int maxScenarios = 0,
+            [CliArg("maxRuns", MaxRunsHelp)] int maxRuns = 0)
             => AgentReply.Of(() => OptimizeStartOf(factors, metrics, fitness, optimizer, algorithm, algorithmSettings, maxEvaluations,
-                                                   maxSeconds, replications, horizon, seed, threads, root));
+                                                   maxSeconds, replications, horizon, seed, threads, root, RunFiles.Of(file, timeline), maxScenarios, maxRuns));
 
         [CliCommand("simulean_optimize_status", "The search of simulean_optimize_start: 'running' (iteration, candidates, best so far), " +
                                                 "then 'completed' with the best candidate (fitness, values) and its metrics re-run for " +
-                                                "every replication (mean ± half-width), or 'failed'. wait=s answers as soon as it ends " +
+                                                "every replication (mean ± half-width) and 'page', as a cut study's: its note says what " +
+                                                "is read apart and next the exact call (simulean_results action=read: the best's KPIs — " +
+                                                "elements, resources, teams, lists — paged as a study, the best candidates and the " +
+                                                "convergence history), or 'failed'. wait=s answers as soon as it ends " +
                                                 "(at most 55 s); cancel=true stops it (the best so far is kept).", Tags = new[] { Tag })]
         public static Task<object> OptimizeStatus(
             [CliArg("cancel", "Stop the search (the best so far is the result).")] bool cancel = false,
@@ -69,7 +80,8 @@ namespace SimuLean.Unity.Editor
 
         private static object OptimizeStartOf(string factors, string metrics, string fitness, string optimizer, string algorithm,
                                               string algorithmSettings, int maxEvaluations, double maxSeconds, int replications,
-                                              double horizon, int seed, int threads, string root)
+                                              double horizon, int seed, int threads, string root, RunFiles files = default,
+                                              int maxScenarios = 0, int maxRuns = 0)
         {
             if (optimizeJob != null && !optimizeJob.Task.IsCompleted)
                 throw new InvalidOperationException("A search is going on: poll simulean_optimize_status (or cancel it there).");
@@ -98,6 +110,13 @@ namespace SimuLean.Unity.Editor
             if (seed != -1) { setup.Objective.BaseSeed = seed; setup.Settings.Seed = seed; }
             if (threads != -1) setup.Settings.Parallelism = threads > 0 ? threads : throw new ArgumentException($"threads: {threads} — at least 1 (-1 = the Optimizer's).");
 
+            // the search's size: the command's limits, else the project's; refused before it starts (OptimizationEngine.SizeProblem)
+            var project = SimuLeanProjectSettings.Load();
+            setup.Settings.MaxScenarios = maxScenarios > 0 ? maxScenarios : project.maxStudyScenarios;
+            setup.Settings.MaxRuns = maxRuns > 0 ? maxRuns : project.maxStudyRuns;
+            string size = OptimizationEngine.SizeProblem(setup.Algorithm.Create(), setup.Objective, setup.Settings);
+            if (size != null) throw new ArgumentException(size);
+            if (files.Any) setup.RecordTimeline = true;   // the best candidate's re-run only, not the search
             setup.Executor = ExternalRunner.Prepare();   // main thread: each generation as one batch outside the editor, or here
             var job = new OptimizeJob { Cancel = new CancellationTokenSource(), Started = DateTime.Now, Log = new AgentReply.LogCapture(job: true) };
             string projectRoot = ResultsOutput.ProjectRoot, scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
@@ -107,8 +126,11 @@ namespace SimuLean.Unity.Editor
                 try
                 {
                     var (result, set, setError) = setup.Run(p => job.Progress = p, job.Cancel.Token);
-                    if (set != null) Kept(set, projectRoot, scene);
-                    return (object)AgentReply.With(OptimizeAnswer(result, set, setError, job), job.Log.Errors, job.Log.Warnings);
+                    WrittenFiles written = null;
+                    if (set != null) { Kept(set, projectRoot, scene); job.Set = set; written = files.Write(set, projectRoot, scene); }
+                    else if (files.Any)
+                        written = new WrittenFiles { Errors = { "file / timeline were not written: there is no re-run of a best candidate to record." } };
+                    return (object)AgentReply.With(OptimizeAnswer(result, set, setError, job, written), job.Log.Errors, job.Log.Warnings);
                 }
                 finally { job.Log.Dispose(); }
             });
@@ -238,11 +260,54 @@ namespace SimuLean.Unity.Editor
                 string error = job.Task.Exception?.GetBaseException().Message;
                 return new { status = "failed", error, errors = new[] { error }.Concat(job.Log.Errors).ToList(), warnings = job.Log.Warnings };
             }
-            return job.Task.Result;
+            // the answer is the best candidate; the rest is read from its set, so every poll says where (it may stop being last)
+            var answer = job.Task.Result is JObject done ? (JObject)done.DeepClone() : JObject.FromObject(job.Task.Result);
+            if ((string)answer["status"] == "completed")
+                answer["page"] = JObject.FromObject(OptimizePageOf(job.Set, ResultsOutput.Last));
+            return answer;
         }
 
-        private static object OptimizeAnswer(OptimizationResult r, SimuLean.Results.ResultSet set, string setError, OptimizeJob job)
+        /// <summary>
+        /// The <c>page</c> of a completed optimisation, as a cut study answer (<see cref="AnswerPages.Study"/>) gives it: the
+        /// status holds the best candidate, and the rest — the best's KPIs with every element, resource, team and list and each
+        /// run, the best distinct candidates and the convergence (<see cref="StudySpec.OptimizationExtras"/>) — is read from the
+        /// published result set through <c>simulean_results action=read</c> (<c>next</c>), paged as a study. While the set is
+        /// no longer the last one (another run since), there is no <c>next</c> and the note says so.
+        /// </summary>
+        internal static Dictionary<string, object> OptimizePageOf(SimuLean.Results.ResultSet set, SimuLean.Results.ResultSet last)
         {
+            if (set == null)
+                return new Dictionary<string, object>
+                {
+                    ["truncated"] = false,
+                    ["note"] = "No result set was published (no re-run of a best candidate): the KPIs, the candidates and the history are not available.",
+                };
+            bool isLast = ReferenceEquals(set, last);
+            const string read = "simulean_results action=read resultSet=last detail=full";
+            return new Dictionary<string, object>
+            {
+                ["scenarios"] = set.Scenarios.Count,
+                ["truncated"] = true,
+                ["next"] = isLast ? read : null,
+                ["note"] = "This answer gives the best candidate. Read apart, from the published result set '" + set.Name + "': its " +
+                           "KPIs — model, elements, resources, teams, lists, each run — paged as a study (top / offset / sort), the best " +
+                           $"candidates (candidates; top= also how many, {StudySpec.DefaultCandidates} by default) and the convergence (history): " +
+                           (isLast ? "next. " : "another run has replaced it as 'last' since: simulean_results action=list names the stored sets. ") +
+                           "Every number in files: simulean_results action=export formats=csv.",
+            };
+        }
+
+        private static object OptimizeAnswer(OptimizationResult r, SimuLean.Results.ResultSet set, string setError, OptimizeJob job,
+                                             WrittenFiles written = null)
+        {
+            Dictionary<string, object> files = null;
+            if (written != null)
+            {
+                files = new Dictionary<string, object>();
+                NoteWritten(written);
+                if (written.Trace != null) files["trace"] = new { file = written.Trace.File, rows = written.Trace.Rows.Values.Sum() };
+                if (written.Timeline != null) files["timeline"] = new { file = written.Timeline.File, rows = written.Timeline.Rows.Values.Sum() };
+            }
             object best = null;
             if (r.Best != null && r.BestEvaluation != null && r.BestEvaluation.Error == null && !double.IsNegativeInfinity(r.BestEvaluation.Fitness))
             {
@@ -262,7 +327,9 @@ namespace SimuLean.Unity.Editor
                 firstError = r.Candidates.FirstOrDefault(c => c.Evaluation?.Error != null)?.Evaluation.Error,
                 best,
                 resultSet = set?.Name,
-                warnings = setError != null ? new List<string> { "The best candidate's re-run failed: " + setError } : new List<string>(),
+                files,
+                warnings = (setError != null ? new List<string> { "The best candidate's re-run failed: " + setError } : new List<string>())
+                           .Concat(written?.Errors ?? new List<string>()).ToList(),
             };
         }
 

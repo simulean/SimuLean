@@ -19,7 +19,7 @@ authors:
     affiliation: "University of A Coruña"
 license: GPL-3.0-only
 repository-code: "https://github.com/simulean/SimuLean"
-version: "1.3.0"
+version: "1.4.0"
 doi: "10.5281/zenodo.24460337"
 identifiers:
   - type: doi
@@ -31,7 +31,7 @@ identifiers:
   - type: doi
     value: "10.5281/zenodo.23565564"
     description: "SimuLean 1.0.0 archived on Zenodo"
-date-released: "2026-11-20"
+date-released: "2026-11-29"
 keywords:
   - discrete-event simulation
   - Unity

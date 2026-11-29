@@ -38,7 +38,7 @@ namespace SimuLean.Unity
     /// </summary>
     [AddComponentMenu("SimuLean/Stacker")]
     [SimuLean.Unity.SimuLeanElement(SimuLean.Unity.SimuLeanModules.Assembly, "Stacker", Model = "BufferPosition/BufferPosition.fbx", Description = "Builds stacks at N positions, released as compound items", Order = 12, Icon = "Assets/SimuLean.Unity/Art/Models/BufferPosition/BufferPosition.fbx")]
-    public class UnityStacker : SElement, IVElement, IProcessResourceUser, ISetupUser
+    public class UnityStacker : SElement, IVElement, IProcessResourceUser, ISetupUser, IStagePlaces
     {
         [Tooltip("Setup (a gripper / pattern change) before an item's cycle: when, how long, by whom (Setup section).")]
         public StationSetupConfig setup = new StationSetupConfig();
@@ -176,7 +176,7 @@ namespace SimuLean.Unity
 
         private static void DestroyVisual(Item it)
         {
-            if (it?.vItem is GameObject go && go != null) Destroy(go);
+            if (it?.vItem is GameObject go && go != null) UnityCompat.DestroyObject(go);
         }
 
         // ── layout ───────────────────────────────────────────────────────────
@@ -259,6 +259,7 @@ namespace SimuLean.Unity
             if (theStacker == null || !(item?.vItem is GameObject go) || go == null) return;
             int pos = theStacker.PositionOf(item);
             if (pos < 0) return;
+            if (VisualStage.Drives(item, this)) return;   // a visual reaction draws it (the visual stage): its slot waits
             int level = theStacker.Positions[pos].LevelOf(item);
             go.transform.SetPositionAndRotation(SlotWorldPosition(pos, level, item), PositionRotation(pos));
         }
@@ -285,11 +286,20 @@ namespace SimuLean.Unity
 
         // ── VElement ─────────────────────────────────────────────────────────
 
+        // the visual stage lets an item go: on its stack slot now (or at the pick point when not stacked yet)
+        void IStagePlaces.PlaceItems(Item item)
+        {
+            if (theStacker == null || item == null || VisualStage.Drives(item)) return;
+            if (theStacker.PositionOf(item) >= 0) SnapToSlot(item);
+            else if (item.vItem is GameObject go && go != null)
+                go.transform.SetPositionAndRotation(PickBaseWorld + transform.up * PivotOffset(item), PickRotation);
+        }
+
         void IVElement.ReportState(string msg) { }
         object IVElement.GenerateItem(int type) => null;
         void IVElement.LoadItem(Item item)
         {
-            if (item?.vItem is GameObject go && go != null)
+            if (item?.vItem is GameObject go && go != null && !VisualStage.Drives(item, this))
                 go.transform.SetPositionAndRotation(PickBaseWorld + transform.up * PivotOffset(item), PickRotation);
         }
         void IVElement.UnloadItem(Item item) { }

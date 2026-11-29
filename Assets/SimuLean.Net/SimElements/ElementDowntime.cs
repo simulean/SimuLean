@@ -346,6 +346,39 @@ namespace SimuLean
         /// single-job station, Combiner, assembly station (the reactions' <c>ProcessEnded</c>).</summary>
         public event Action<Element, Item> ProcessEnded;
 
+        /// <summary>Raised when a station starts processing an item, its work just scheduled: (element, item, the work's
+        /// duration). Multi-Server, single-job station, Combiner, assembly station (each task), Separator, Paced Line (a
+        /// station's work). The reactions' <c>ProcessStarted</c>.</summary>
+        public event Action<Element, Item, double> ItemProcessStarted;
+
+        /// <summary>Raised when a Delay's item reaches its due time, before it tries to leave (the reactions'
+        /// <c>ItemReady</c>).</summary>
+        public event Action<Element, Item> ItemReady;
+
+        /// <summary>Raised when an item ready to leave is refused downstream and waits — once per item, beside the
+        /// element's state change to BLOCKED (the reactions' <c>ItemBlocked</c>).</summary>
+        public event Action<Element, Item> ItemBlocked;
+
+        /// <summary>Raised by a Paced Line after an index, once per vehicle on the line: (line, vehicle, its position
+        /// 0-based, the new takt). The reactions' <c>Indexed</c>.</summary>
+        public event Action<Element, Item, int, double> ItemIndexed;
+
+        /// <summary>The port elements whose entries are this element's own (a Combiner's component inputs: a case entering a
+        /// palletizer enters its input port). The reactions' <c>ItemEntered</c> on this element listens to them too, and a
+        /// view counts an item inside them as inside the element. Empty for most elements.</summary>
+        public virtual IReadOnlyList<Element> EntryPorts => NoPorts;
+
+        private static readonly Element[] NoPorts = new Element[0];
+
+        /// <summary>True when the element knows its items' stay at their entry (<see cref="KnownStay"/>): a reaction may
+        /// time a visual action as a fraction of it.</summary>
+        public virtual bool KnowsStay => false;
+
+        /// <summary>What is left of <paramref name="item"/>'s stay in this element, known now from the element's own work
+        /// (a Delay's delay, a station's process, a Paced Line's takt), NaN when unknown. Read only: nothing drawn,
+        /// nothing scheduled (the reactions' <c>signal.stay</c>).</summary>
+        public virtual double KnownStay(Item item) => double.NaN;
+
         // ── accepting items ───────────────────────────────────────────────────
 
         /// <summary>
@@ -650,6 +683,12 @@ namespace SimuLean
         internal void RaiseItemEntered(Item item) => ItemEntered?.Invoke(this, item);
         internal void RaiseItemExited(Item item)  => ItemExited?.Invoke(this, item);
         protected void RaiseProcessEnded(Item item) => ProcessEnded?.Invoke(this, item);
+        protected void RaiseProcessStarted(Item item, double duration) => ItemProcessStarted?.Invoke(this, item, duration);
+        protected void RaiseItemReady(Item item) => ItemReady?.Invoke(this, item);
+        protected void RaiseItemBlocked(Item item) => ItemBlocked?.Invoke(this, item);
+        protected void RaiseItemIndexed(Item item, int pitch, double takt) => ItemIndexed?.Invoke(this, item, pitch, takt);
+        /// <summary>True while something listens to <see cref="ItemIndexed"/> (a line skips the per-vehicle loop otherwise).</summary>
+        protected bool ItemIndexedHooked => ItemIndexed != null;
 
         // ── re-entrancy guard for Unblock ─────────────────────────────────────
         // While this element is inside its own SendItem (the destination's Receive is running),

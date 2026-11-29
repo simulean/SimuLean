@@ -23,19 +23,25 @@ namespace SimuLean.Unity.Editor
                                        "and the example scenes. action: list (default; with the examples), new (a folder of that name that holds no model yet, " +
                                        "e.g. its data, is used as it is), open, duplicate, " +
                                        "rename, copy_example (an example is never opened itself: it is copied into a new model, " +
-                                       "whose card names it), save (the open model, when these commands created or opened it in this " +
-                                       "editor session; never an example or another scene). Opening refuses while a scene has unsaved changes.", Tags = new[] { Tag })]
+                                       "whose card names it, with its own copies of the example folder's assets — never written back over " +
+                                       "the example), save (the open model, when these commands created or opened it in this " +
+                                       "editor session; never an example or another scene), neutral (back to the project's neutral scene when done). " +
+                                       "An example's maintainer opens the example itself with action=open example=<name> maintain=true; " +
+                                       "save then saves it in place (only an example opened so in this editor session). " +
+                                       "Opening refuses while a scene has unsaved changes.", Tags = new[] { Tag })]
         public static object Models(
-            [CliArg("action", "list | new | open | duplicate | rename | copy_example | save.")] string action = "list",
+            [CliArg("action", "list | new | open | duplicate | rename | copy_example | save | neutral (open the project's neutral scene, alone, to leave the editor clean; refused while a scene has unsaved changes).")] string action = "list",
             [CliArg("model", "The model (new: its name; open / duplicate / rename: an existing model's name; save: empty = the open one, else it must be the open one).")] string model = "",
             [CliArg("newName", "duplicate / rename: the new name (duplicate: empty = a free numbered name).")] string newName = "",
-            [CliArg("example", "copy_example: the example (its name or scene path, as list gives them).")] string example = "",
+            [CliArg("example", "copy_example: the example (its name or scene path, as list gives them); open with maintain=true: the example opened itself.")] string example = "",
             [CliArg("open", "new / duplicate / copy_example: open the model afterwards.")] bool open = true,
             [CliArg("timeUnit", "new: the model's time unit — s (the default), min, h, d, or the seconds per unit (e.g. 60). Every time of the model (delays, horizon, warm-up) is in it.")] string timeUnit = "",
             [CliArg("horizon", "new: the run length (the clock's maxTime) in that unit (-1 = the clock's default; the answer gives it).")] double horizon = -1,
             [CliArg("seed", "new: a fixed model seed (the clock's seed mode Fixed with this seed: every run of the scene is reproducible; -1 = a new seed each run, the default).")] int seed = -1,
-            [CliArg("warmup", "new: the warm-up in the model's time unit (statistics are reset then; -1 = none).")] double warmup = -1)
-            => AgentReply.Of(() => ModelsOf((action ?? "list").Trim().ToLowerInvariant(), model, newName, example, open, timeUnit, horizon, seed, warmup));
+            [CliArg("warmup", "new: the warm-up in the model's time unit (statistics are reset then; -1 = none).")] double warmup = -1,
+            [CliArg("maintain", "open with example=: open the example scene itself, to maintain it (its changes are the repository's example: " +
+                                "save writes them in place). Default false: an example is copied (copy_example), never opened.")] bool maintain = false)
+            => AgentReply.Of(() => ModelsOf((action ?? "list").Trim().ToLowerInvariant(), model, newName, example, open, timeUnit, horizon, seed, warmup, maintain));
 
         /// <summary>Seconds per model time unit from <c>s</c>, <c>min</c>, <c>h</c>, <c>d</c> (and their long forms) or a number of
         /// seconds; empty = 1 (a new model runs in seconds, which nothing else said).</summary>
@@ -91,8 +97,13 @@ namespace SimuLean.Unity.Editor
         }
 
         private static object ModelsOf(string action, string name, string newName, string example, bool open, string timeUnit = "", double horizon = -1,
-                                       int seed = -1, double warmup = -1)
+                                       int seed = -1, double warmup = -1, bool maintain = false)
         {
+            if (maintain && action != "open")
+                throw new ArgumentException("maintain=true opens an example itself: give action=open example=<name> (an example is never " +
+                                            "copied, saved or renamed through maintain; save saves the example opened so).");
+            if (action == "open" && !string.IsNullOrWhiteSpace(example))
+                return OpenExample(example, name, maintain);
             if (action != "new" && (!string.IsNullOrWhiteSpace(timeUnit) || horizon >= 0 || seed >= 0 || warmup >= 0))
                 throw new ArgumentException("timeUnit / horizon / seed / warmup apply to action=new only (an existing model: simulean_set object=SimClock " +
                                             "key=timeUnitSeconds / maxTime / seed with seedMode = Fixed / warmupTime).");
@@ -162,40 +173,91 @@ namespace SimuLean.Unity.Editor
                 }
                 case "copy_example":
                 {
-                    var examples = SimuLeanModels.Examples();
-                    string key = (example ?? "").Trim();
-                    var e = examples.FirstOrDefault(x => x.ScenePath == key)
-                            ?? examples.FirstOrDefault(x => string.Equals(x.Name, key, StringComparison.OrdinalIgnoreCase))
-                            ?? throw new ArgumentException($"example: no example '{example}' (examples: {string.Join(", ", examples.Select(x => x.Name))}).");
+                    var e = ExampleNamed(example);
                     if (open) RefuseUnsaved("copy_example");
                     var copies = SimuLeanModels.CopiesOf(e.ScenePath).Select(m => m.Name).ToList();
-                    var made = SimuLeanModels.CopyExample(e.ScenePath, string.IsNullOrWhiteSpace(name) ? null : name, open);
+                    var made = SimuLeanModels.CopyExample(e.ScenePath, string.IsNullOrWhiteSpace(name) ? null : name, open, out var own);
                     RecordAgentScene(made.ScenePath);
-                    return new
-                    {
-                        created = ModelSummary(made), example = e.ScenePath, opened = open,
-                        warnings = copies.Count > 0
-                            ? new[] { $"There were already copies of {e.Name} ({string.Join(", ", copies)}): open one with action=open instead of copying again." }
-                            : new string[0],
-                    };
+                    var warnings = new List<string>();
+                    if (copies.Count > 0)
+                        warnings.Add($"There were already copies of {e.Name} ({string.Join(", ", copies)}): open one with action=open instead of copying again.");
+                    if (own.Count > 0)
+                        warnings.Add($"The copy has its own copies of {own.Count} asset{(own.Count == 1 ? "" : "s")} of the example's folder that its scene " +
+                                     $"uses ({string.Join(", ", own.Take(5))}{(own.Count > 5 ? ", …" : "")}), with new GUIDs: never write its scene back over " +
+                                     $"the example (the example would point at assets it does not have). To change the example itself: " +
+                                     $"action=open example={e.Name} maintain=true.");
+                    return new { created = ModelSummary(made), example = e.ScenePath, opened = open, warnings };
                 }
                 case "save":
                     return SaveModel(name);
+                case "neutral":
+                {
+                    string r = SimuLean.Unity.Editor.SimuLeanTestRunner.OpenNeutral();
+                    if (r != "opened") throw new InvalidOperationException("neutral: " + r + " — save the model (action=save) or undo its changes first.");
+                    return new { opened = SceneManager.GetActiveScene().path };
+                }
                 default:
-                    throw new ArgumentException($"action: '{action}' is not one of list, new, open, duplicate, rename, copy_example, save.");
+                    throw new ArgumentException($"action: '{action}' is not one of list, new, open, duplicate, rename, copy_example, save, neutral.");
             }
         }
 
-        [CliCommand("simulean_card", "A model's card: what the model represents, the KPIs that matter, the parameters worth " +
+        /// <summary>The example named <paramref name="example"/> (its name, any case, or its scene path), or an error listing them.</summary>
+        private static SimuLeanModels.Example ExampleNamed(string example)
+        {
+            var examples = SimuLeanModels.Examples();
+            string key = (example ?? "").Trim();
+            return examples.FirstOrDefault(x => x.ScenePath == key)
+                   ?? examples.FirstOrDefault(x => string.Equals(x.Name, key, StringComparison.OrdinalIgnoreCase))
+                   ?? throw new ArgumentException($"example: no example '{example}' (examples: {string.Join(", ", examples.Select(x => x.Name))}).");
+        }
+
+        /// <summary><c>action=open example=… maintain=true</c>: the example scene itself opened, for its maintainer, and recorded
+        /// (<see cref="MaintainedExamples"/>) so <c>action=save</c> may save it in place. Without maintain the default protection
+        /// answers how to work on a copy.</summary>
+        private static object OpenExample(string example, string model, bool maintain)
+        {
+            if (!string.IsNullOrWhiteSpace(model))
+                throw new ArgumentException("open: give model= (a project model) or example= with maintain=true (an example itself), not both.");
+            var e = ExampleNamed(example);
+            if (!maintain)
+                throw new ArgumentException($"open: an example is never opened itself — copy it into a model of your own with action=copy_example " +
+                                            $"example={e.Name}. Only the example's maintainer opens it in place: action=open example={e.Name} maintain=true.");
+            RefuseUnsaved("open");
+            EditorSceneManager.OpenScene(e.ScenePath, OpenSceneMode.Single);
+            RecordMaintainedExample(e.ScenePath);
+            return new
+            {
+                opened = new { example = e.Name, scene = e.ScenePath, displayName = e.DisplayName, category = e.Category },
+                maintain = true,
+                warnings = new[] { $"{e.ScenePath} is a repository example, opened in place: action=save writes your changes into it. " +
+                                   "Leave it with action=neutral when done." },
+            };
+        }
+
+        private const string MaintainedExamplesKey = "SimuLean.MaintainedExamples";
+
+        /// <summary>The example scenes opened with <c>maintain=true</c> in this editor session (kept across domain reloads,
+        /// cleared when the editor closes): the only examples <c>action=save</c> saves.</summary>
+        internal static HashSet<string> MaintainedExamples
+            => new HashSet<string>((UnityEditor.SessionState.GetString(MaintainedExamplesKey, "") ?? "").Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries));
+
+        internal static void RecordMaintainedExample(string scenePath)
+        {
+            var set = MaintainedExamples;
+            if (set.Add(scenePath)) UnityEditor.SessionState.SetString(MaintainedExamplesKey, string.Join("|", set));
+        }
+
+        [CliCommand("simulean_card","A model's card: what the model represents, the KPIs that matter, the parameters worth " +
                                      "varying, the assumptions, plus its name, description, author, dates and the example it was " +
                                      "copied from. No field = the whole card; field + value = set it (displayName, description, " +
-                                     "author, represents, kpis, parameters, assumptions). Read it when you start on a model; " +
+                                     "author, represents, kpis, parameters, assumptions; append=true adds the value after the field's text). Read it when you start on a model; " +
                                      "write what you learn. scripts (the open model): its choice rules (owner, setting, Why, reads, " +
                                      "parameters) and its decisions by rung of the ladder field / expression / query / reaction / rule.", Tags = new[] { Tag })]
         public static object Card(
             [CliArg("field", "The field to set (empty = read the card).")] string field = "",
             [CliArg("value", "Its new text (with field).")] string value = "",
-            [CliArg("model", "The model (empty = the open scene's).")] string model = "")
+            [CliArg("model", "The model (empty = the open scene's).")] string model = "",
+            [CliArg("append", "With field + value: add the value after the field's text (a new line) instead of replacing it.")] bool append = false)
             => AgentReply.Of(() =>
             {
                 SimuLeanModelCard card;
@@ -212,7 +274,8 @@ namespace SimuLean.Unity.Editor
                     card = SimuLeanModels.CardOf(where);
                     if (card == null)
                         throw new ArgumentException($"The open scene ({(string.IsNullOrEmpty(where) ? "untitled" : where)}) has no model card: it is not one of " +
-                                                    "the project's models. Make one with simulean_models action=new, or copy an example with action=copy_example.");
+                                                    "the project's models. Name a model with model=<name> (simulean_models lists them), make one with " +
+                                                    "simulean_models action=new, or copy an example with action=copy_example.");
                 }
                 // the text an overwrite replaced, so it is never lost unseen (the card keeps no history)
                 string previous = null;
@@ -220,7 +283,9 @@ namespace SimuLean.Unity.Editor
                 {
                     string name = SimuLeanModels.WritableFields.FirstOrDefault(w => string.Equals(w, field.Trim(), StringComparison.OrdinalIgnoreCase));
                     previous = name != null ? card.Get(name) ?? "" : null;
-                    SimuLeanModels.SetCardField(card, field, value);
+                    // append: the new text after the old one, so a note adds to a field instead of replacing what is there
+                    string text = append && !string.IsNullOrWhiteSpace(previous) ? previous.TrimEnd() + "\n" + (value ?? "") : value;
+                    SimuLeanModels.SetCardField(card, field, text);
                 }
                 return new
                 {
@@ -281,6 +346,20 @@ namespace SimuLean.Unity.Editor
             var scene = SceneManager.GetActiveScene();
             string path = scene.path;
             var m = SimuLeanModels.ModelOfScene(path);
+            if (m == null && !string.IsNullOrEmpty(path) && SimuLeanModels.Examples().FirstOrDefault(x => x.ScenePath == path) is SimuLeanModels.Example ex)
+            {
+                // an example: saved only by its maintainer, who opened it in place in this editor session
+                if (!string.IsNullOrWhiteSpace(name) && !string.Equals(name.Trim(), ex.Name, StringComparison.OrdinalIgnoreCase) && name.Trim() != path)
+                    throw new ArgumentException($"save: '{name}' is not the open example ({ex.Name}); save saves the open one.");
+                if (!MaintainedExamples.Contains(path))
+                    throw new InvalidOperationException($"save: {path} is a repository example and was not opened with action=open example={ex.Name} " +
+                                                        "maintain=true in this editor session, so it is never saved by an agent. Work in a copy " +
+                                                        "(action=copy_example), or, as the example's maintainer, open it with maintain=true.");
+                if (!scene.isDirty) return new { saved = false, scene = path, example = ex.Name, note = "No unsaved changes." };
+                if (!EditorSceneManager.SaveScene(scene))
+                    throw new InvalidOperationException($"save: Unity could not save {path}.");
+                return new { saved = true, scene = path, example = ex.Name };
+            }
             if (m == null)
                 throw new InvalidOperationException($"save: the open scene ({(string.IsNullOrEmpty(path) ? "untitled" : path)}) is not one of the " +
                                                     $"project's models ({SimuLeanModels.ModelsFolder}/<Name>/<Name>.unity): an example, the neutral scene " +

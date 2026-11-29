@@ -15,7 +15,7 @@ namespace SimuLean.Unity.Editor
     internal static class TeamMemberPreviews
     {
         public const string Child = "MembersPreview";
-        private const float Spacing = 1.4f;
+        internal const float Spacing = 1.4f;
         // what each team's preview shows, and the preview object it was built in: a preview restored by an undo / redo or a
         // scene reload is another object, so it is rebuilt even when the signature is the same (a member drawn
         // at the team, not at its home node)
@@ -137,14 +137,33 @@ namespace SimuLean.Unity.Editor
             }
         }
 
-        /// <summary>Where member <paramref name="i"/> stands before a run: its own spawn point, else the team's home node when its
-        /// travel starts the members there (Network, Straight…: a Network forklift was drawn at the team object,
-        /// not at its dock), else the team; <paramref name="i"/> = −1: the point the members without their own share.</summary>
-        private static Transform PointOf(UnityResourceTeam team, int i)
+        /// <summary>Where member <paramref name="i"/> stands before a run: its own spawn point; else, as the run starts it with
+        /// Network or Straight travel, its own home node, else the team's next parking node (given in order to the members
+        /// without a home of their own: 36 robots on 36 parking nodes, not in a 50 m row at the team's home); else the team's
+        /// home node when its travel starts the members there (a Network forklift was drawn at the team object, not at its
+        /// dock), else the team. <paramref name="i"/> = −1: the point the members without their own share.</summary>
+        internal static Transform PointOf(UnityResourceTeam team, int i)
         {
             var own = i >= 0 ? team.SpawnPointOf(i) : team.transform;
             if (own != team.transform) return own;
+            if (i >= 0 && i < team.members.Count && (team.travel == TeamTravel.Network || team.travel == TeamTravel.Straight))
+            {
+                var home = team.members[i]?.homeNode;
+                if (home != null) return home.transform;
+                var parking = ParkingOf(team, i);
+                if (parking != null) return parking.transform;
+            }
             return team.homeNode != null && team.travel != TeamTravel.Abstract ? team.homeNode.transform : team.transform;
+        }
+
+        /// <summary>The parking node member <paramref name="i"/> starts on: the k-th of the team's parking nodes for the k-th
+        /// member without a home node of its own (the build's order); null when there are fewer.</summary>
+        internal static UnityTransportNode ParkingOf(UnityResourceTeam team, int i)
+        {
+            if (team.parkingNodes == null || team.parkingNodes.Count == 0) return null;
+            int k = 0;
+            for (int j = 0; j < i; j++) if (team.members[j]?.homeNode == null) k++;
+            return k < team.parkingNodes.Count ? team.parkingNodes[k] : null;
         }
 
         /// <summary>

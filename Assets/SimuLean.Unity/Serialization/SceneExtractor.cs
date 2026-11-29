@@ -147,6 +147,10 @@ namespace SimuLean.Unity
                 foreach (var e in simClock.StopAt)
                     if (e != null && x.ElementIds.TryGetValue(e, out string endId)) config.StopAt.Add(endId);
                 config.StopAtCount   = config.StopAt.Count > 0 ? simClock.StopAtCount : 0;
+                config.Kpis.Clear();
+                foreach (string k in simClock.Kpis) if (!string.IsNullOrWhiteSpace(k)) config.Kpis.Add(k.Trim());
+                config.KpiDisplay.Clear();
+                foreach (string k in simClock.KpiDisplay) if (!string.IsNullOrWhiteSpace(k)) config.KpiDisplay.Add(k.Trim());
                 config.StopWhenEmpty = simClock.StopWhenEmpty;
                 config.StopWhenNoProgressFor = simClock.StopWhenNoProgressFor;
                 // Fixed mode → that seed; random each run → the seed the scene used last (UseFixedSeed replays it).
@@ -179,7 +183,7 @@ namespace SimuLean.Unity
                     config.Elements.Find(e => e.Id == kv.Value).Set("workNodes", work.ConvertAll(n => n.NodeId));
             }
 
-            AddStraightTravelPoints(config, x, root);
+            AddAutoTravelPoints(config, x, root);
 
             // Travel matrices, walk grids, resource teams and each element's use of them
             foreach (var m in All<UnityTravelMatrix>(root))
@@ -199,6 +203,7 @@ namespace SimuLean.Unity
                 SElement se = x.ElementOf(ec.Id);
                 if (se == null) continue;
                 WarnIdleRequirements(se, se is IProcessResourceUser ? se.processBy : null, "processBy");
+                WarnUnusedProcessTeam(se);
                 WarnIdleRequirements(se, Has(ec, "transportBy") ? se.transportBy : null, "transportBy");
                 if (se is IProcessResourceUser && se.processBy != null && se.processBy.IsUsed)
                     se.processBy.Export(ec, TeamIdOf(x, se, se.processBy.team, "processed"),
@@ -238,7 +243,19 @@ namespace SimuLean.Unity
                              $"each requirement's team.", se);
         }
 
-        /// <summary>The prefix of the point a Straight team goes to at an element without a location.</summary>
+        // A process team on a type without a process use (not an IProcessResourceUser, e.g. the Separator) is not exported
+        // and does nothing — said, so a team set on it through a command or an old scene is not silently ignored.
+        private static void WarnUnusedProcessTeam(SElement se)
+        {
+            if (se is IProcessResourceUser || se.processBy == null) return;
+            bool set = se.processBy.IsUsed || (se.processBy.requirements != null && se.processBy.requirements.Count > 0);
+            if (!set) return;
+            Debug.LogWarning($"[SimuLean] '{se.name}': processBy is set, but a {Registry.EngineTypeOf(se.GetType().Name)} " +
+                             "takes no resources for its process: it is ignored. Clear processBy, or put a Multi-Server " +
+                             "with the team before or after it.", se);
+        }
+
+        /// <summary>The prefix of the point a Straight or Grid team goes to at an element without a location.</summary>
         public const string AutoPointPrefix = "pos:";
 
         /// <summary>The id an element gets in the extracted config (its type, name and object id; unique in the scene).</summary>
@@ -247,15 +264,16 @@ namespace SimuLean.Unity
         public const string AutoWorkPrefix = "work:";
 
         /// <summary>
-        /// Straight travel: members go in straight lines between points, so every element without a location
-        /// gets one — where a person works at it (<see cref="StationModel.StaffPosition"/>: its staff socket, else in front of
-        /// it), on its floor — and a team without a home node starts at its own position. Robot arms work at the station's
-        /// work socket instead (a work node). Only when a team travels straight: the other models are unchanged.
+        /// Straight and Grid travel (<see cref="ExtractionRules.UsesAutoPoints"/>): members go between free points of the
+        /// floor, so every element without a location gets one — where a person works at it
+        /// (<see cref="StationModel.StaffPosition"/>: its staff socket, else in front of it), on its floor — and a team
+        /// without a home node starts at its own position. Straight robot arms work at the station's work socket instead (a
+        /// work node). Only when such a team exists: the other models are unchanged.
         /// </summary>
-        private static void AddStraightTravelPoints(SimulationConfig config, SceneExtraction x, GameObject root)
+        private static void AddAutoTravelPoints(SimulationConfig config, SceneExtraction x, GameObject root)
         {
             var teams = new List<UnityResourceTeam>();
-            foreach (var t in All<UnityResourceTeam>(root)) if (t.travel == TeamTravel.Straight) teams.Add(t);
+            foreach (var t in All<UnityResourceTeam>(root)) if (ExtractionRules.UsesAutoPoints(t.travel)) teams.Add(t);
             if (teams.Count == 0) return;
             if (config.Network == null) config.Network = new NetworkConfig();
             var nodes = config.Network.Nodes;
@@ -276,7 +294,27 @@ namespace SimuLean.Unity
                 // a storage moved by a straight team: each lane without a node at its own position
                 if (se is UnityStorageSystem storage && storage.AutoLaneNodes)
                     foreach (var lane in storage.ResolveLanes())
-                        if (lane.NodeId != null && lane.NodeId.StartsWith("lane:")) Add(lane.NodeId, lane.Position);
+                        if (lane.NodeId != null && lane.NodeId.StartsWith("lane:")) Add(lane.NodeId, storage.AutoLanePoint(lane));
+                // a resequencing bank served by a stacker crane: each slot (compartment) a point, at its seat
+                if (se is UnityResequencingBuffer bank && bank.SlotsAreNodes)
+                {
+                    var slots = bank.Slots();
+                    int n = Mathf.Min(slots.Count, bank.lanes * bank.laneCapacity);
+                    for (int i = 0; i < n; i++) Add(bank.SlotNodeId(i), slots[i].position);
+                }
+                // a paced line's stations with operators: each one's work point beside its pitch
+                if (se is UnityPacedLine line && line.stations != null)
+                {
+                    var ls = ec.SettingsAs<PacedLineSettings>()?.Stations;
+                    for (int i = 0; i < line.stations.Count && ls != null && i < ls.Count; i++)
+                    {
+                        var st = line.stations[i];
+                        if (st == null || !st.hasWork || st.operators == null || !string.IsNullOrEmpty(ls[i].WorkLocation)) continue;
+                        string id = AutoWorkPrefix + kv.Value + "/" + (ls[i].Name ?? st.name);
+                        Add(id, line.OperatorPoint(st.position));
+                        ls[i].WorkLocation = id;
+                    }
+                }
                 bool noWorkNodes = se.workNodes == null || !se.workNodes.Exists(n => n != null);
                 if (noWorkNodes && ArmsWorkHere(se))
                 {
@@ -349,9 +387,11 @@ namespace SimuLean.Unity
                                  $"drawn on edge. Set its rotation to (0, {e.y:0}, 0); a model's own rotation belongs on its model.", element);
             // Its items walk by themselves (a grid / matrix by the ids the model's spaces get below).
             if (Has(ec, "walkBy")) element.walkBy?.Export(ec, SpaceId);
-            // Its pull's max wait (only when it pulls from a list and a limit is set)
+            // Its pull's max wait and its pulls under way (only when it pulls from a list and they are set)
             if (element.PullList != null && !string.IsNullOrWhiteSpace(element.pullMaxWait) && Has(ec, "pullMaxWait"))
                 ec.Set("pullMaxWait", element.pullMaxWait.Trim());
+            if (element.PullList != null && element.pullsInTransit > 1 && Has(ec, "pullsInTransit"))
+                ec.Set("pullsInTransit", element.pullsInTransit);
             // User properties (SElementProperties): numbers, texts, references to other elements by name.
             var userProps = element.GetComponent<SElementProperties>();
             if (userProps != null && userProps.Count > 0) ec.Set(PropertyRecords.Key, userProps.Records());

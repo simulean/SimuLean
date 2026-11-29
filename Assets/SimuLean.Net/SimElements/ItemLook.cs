@@ -5,37 +5,108 @@ using System.Globalization;
 namespace SimuLean
 {
     /// <summary>
-    /// How an item looks in the 3D view a colour and a scale of its visual, set by a reaction's
-    /// <c>SetItemLook</c> action. View-only data: kept outside the item's labels (<see cref="SimEntity.Properties"/>), so no
+    /// How an item looks in the 3D view — a colour and a scale of its visual, a look variant (a named material of its
+    /// model: <c>Primer</c>, <c>Red</c>), its 3D model (a library model by name) and models shown inside it (a carton in an
+    /// order tote) — set by a reaction's
+    /// <c>SetItemLook</c> / <c>SetItemModel</c> action. View-only data: kept outside the item's labels (<see cref="SimEntity.Properties"/>), so no
     /// rule, statistic or admission reads it and setting it changes no result; headless runs carry it and nothing reads it.
     /// </summary>
     public sealed class ItemLook
     {
+        /// <summary>The 3D model the item's visual becomes: a library model / prefab by name (null = its own visual).</summary>
+        public string Model { get; }
+        /// <summary>With <see cref="Model"/>: the new visual keeps the former visual's own scale (false = the model's).</summary>
+        public bool KeepScale { get; }
+
         /// <summary>The colour that tints the visual (null = its own).</summary>
         public LookColor? Color { get; }
         /// <summary>The visual's scale, a factor of its own (NaN = its own).</summary>
         public double Scale { get; }
+        /// <summary>The look variant: the name of a material its view shows instead of its own (null = unchanged; "" or a
+        /// name the view does not know = its own material).</summary>
+        public string Variant { get; }
 
-        public ItemLook(LookColor? color, double scale = double.NaN)
+        /// <summary>The models shown inside the item (a carton in an order tote), in the order they were added; empty = none.
+        /// Each change that adds some appends them (several reactions, or one firing again, add several pieces).</summary>
+        public IReadOnlyList<ItemContentModel> Contents { get; }
+
+        private static readonly ItemContentModel[] NoContents = new ItemContentModel[0];
+
+        public ItemLook(LookColor? color, double scale = double.NaN, string variant = null, string model = null, bool keepScale = false,
+                        IReadOnlyList<ItemContentModel> contents = null)
         {
             if (!double.IsNaN(scale) && !(scale > 0) || double.IsInfinity(scale))
                 throw new ArgumentOutOfRangeException(nameof(scale), $"the scale {scale} must be > 0.");
             Color = color;
             Scale = scale;
+            Variant = variant?.Trim();
+            Model = string.IsNullOrWhiteSpace(model) ? null : model.Trim();
+            KeepScale = Model != null && keepScale;
+            Contents = contents != null && contents.Count > 0 ? contents : NoContents;
         }
 
         /// <summary>True when it sets nothing.</summary>
-        public bool IsEmpty => Color == null && double.IsNaN(Scale);
+        public bool IsEmpty => Color == null && double.IsNaN(Scale) && Variant == null && Model == null && Contents.Count == 0;
 
-        /// <summary>This look with what <paramref name="change"/> sets (what it leaves unset stays).</summary>
+        /// <summary>This look with what <paramref name="change"/> sets (what it leaves unset stays; its contents are added to
+        /// these).</summary>
         public ItemLook With(ItemLook change)
         {
             if (change == null || change.IsEmpty) return this;
-            return new ItemLook(change.Color ?? Color, double.IsNaN(change.Scale) ? Scale : change.Scale);
+            IReadOnlyList<ItemContentModel> contents = Contents;
+            if (change.Contents.Count > 0)
+            {
+                var all = new List<ItemContentModel>(Contents.Count + change.Contents.Count);
+                all.AddRange(Contents);
+                all.AddRange(change.Contents);
+                contents = all;
+            }
+            return new ItemLook(change.Color ?? Color, double.IsNaN(change.Scale) ? Scale : change.Scale, change.Variant ?? Variant,
+                                change.Model ?? Model, change.Model != null ? change.KeepScale : KeepScale, contents);
         }
 
         public override string ToString()
-            => (Color != null ? Color.Value.ToString() : "") + (double.IsNaN(Scale) ? "" : (Color != null ? " " : "") + "×" + Scale.ToString("0.###", CultureInfo.InvariantCulture));
+        {
+            var parts = new List<string>();
+            if (Model != null) parts.Add("model " + Model + (KeepScale ? " (own scale)" : ""));
+            foreach (var c in Contents) parts.Add("+ " + c);
+            if (Color != null) parts.Add(Color.Value.ToString());
+            if (!double.IsNaN(Scale)) parts.Add("×" + Scale.ToString("0.###", CultureInfo.InvariantCulture));
+            if (Variant != null) parts.Add("variant " + (Variant.Length == 0 ? "(own)" : Variant));
+            return string.Join(" ", parts);
+        }
+    }
+
+    /// <summary>How a reaction's <c>SetItemModel</c> uses its model: it becomes the item's visual, or it is shown inside it.</summary>
+    public enum ItemModelMode
+    {
+        /// <summary>The item's visual becomes the model (the former one is removed).</summary>
+        Replace,
+        /// <summary>The model is shown inside the item (a carton in a tote): centred on its footprint, resting on its inner
+        /// floor (or on the pieces already inside), scaled by a factor or fitted to its inside.</summary>
+        AddInside,
+    }
+
+    /// <summary>A model shown inside an item (<see cref="ItemModelMode.AddInside"/>): a library model by name and its scale
+    /// (a factor of the model's own size; NaN = fitted to the item's inside, with a margin).</summary>
+    public readonly struct ItemContentModel
+    {
+        public readonly string Model;
+        public readonly double Scale;
+
+        public ItemContentModel(string model, double scale = double.NaN)
+        {
+            if (string.IsNullOrWhiteSpace(model)) throw new ArgumentException("give the model.", nameof(model));
+            if (!double.IsNaN(scale) && !(scale > 0) || double.IsInfinity(scale))
+                throw new ArgumentOutOfRangeException(nameof(scale), $"the scale {scale} must be > 0.");
+            Model = model.Trim();
+            Scale = scale;
+        }
+
+        /// <summary>True when it is fitted to the item's inside.</summary>
+        public bool Fitted => double.IsNaN(Scale);
+
+        public override string ToString() => Model + (Fitted ? " (fitted)" : " ×" + Scale.ToString("0.###", CultureInfo.InvariantCulture));
     }
 
     /// <summary>A colour of an <see cref="ItemLook"/>: red, green, blue and alpha in 0..1. Written <c>#RRGGBB</c>,

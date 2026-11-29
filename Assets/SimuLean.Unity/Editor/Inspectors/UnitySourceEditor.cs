@@ -18,7 +18,7 @@ namespace SimuLean.Unity.Editor
 
         protected override string[] DrawnFields => new[]
         {
-            "mode", "interArrivalDistribution", "ratePeriods", "dataTable", "tableSource", "tableDatabase", "demandFactor", "arrivalsOnStop", "createLabels",
+            "mode", "interArrivalDistribution", "itemsPerArrival", "ratePeriods", "dataTable", "tableSource", "tableDatabase", "demandFactor", "arrivalsOnStop", "createLabels",
             "itemPrefab", "sizeFromModel", "itemPosition", "separation",
         };
 
@@ -31,8 +31,12 @@ namespace SimuLean.Unity.Editor
                 "InterArrival: items arrive with a time between arrivals.\nSchedule: items arrive as listed in a table.\n" +
                 "RateTable: random arrivals (Poisson) at a rate that changes by period; rate 0 = none."));
             if (Mode == SourceMode.InterArrival)
+            {
                 EditorGUILayout.PropertyField(Prop("interArrivalDistribution"),
                     new GUIContent("Time between arrivals", "Constant 0 = items as fast as the next element takes them."));
+                EditorGUILayout.PropertyField(Prop("itemsPerArrival"), new GUIContent("Items per arrival",
+                    "The items that come together at each arrival (a batch); they leave one after another."));
+            }
             else if (Mode == SourceMode.RateTable)
             {
                 var source = (UnitySource)target;

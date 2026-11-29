@@ -42,7 +42,9 @@ namespace SimuLean.Results
     /// (time-weighted over the interval), <c>state:X</c> (share of the interval);</item>
     /// <item>resources — <c>utilization</c> and <c>state:X</c> (share of the interval); teams the same, the mean over
     /// their members;</item>
-    /// <item>lists — <c>content</c>, <c>content_avg</c>, <c>pushed</c>, <c>pulled</c>.</item>
+    /// <item>lists — <c>content</c>, <c>content_avg</c>, <c>pushed</c>, <c>pulled</c>;</item>
+    /// <item>the model's own KPIs — <c>kpi:name</c> (model scope, name <c>model</c>): each one's value at the boundary,
+    /// as a capture there would give it (they draw no random number, so the run is unchanged).</item>
     /// </list>
     /// With a warm-up the series start at the end of the warm-up (the statistics are reset there).
     /// </summary>
@@ -174,6 +176,7 @@ namespace SimuLean.Results
                 Add(ResultScope.List, n, ResultMetrics.ContentAvg, now, (cur.Integral - prev.Integral) / dt);
                 last[l] = cur;
             }
+            model.Kpis?.Evaluate(clock.Context, (name, value) => Add(ResultScope.Model, "model", ResultMetrics.Kpi(name), now, value));
             lastTime = now;
         }
 

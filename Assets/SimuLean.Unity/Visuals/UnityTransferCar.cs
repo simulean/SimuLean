@@ -60,7 +60,7 @@ namespace SimuLean.Unity
         public void Rebuild()
         {
             var old = transform.Find(GeneratedName);
-            if (old != null) { if (Application.isPlaying) { old.name = "(old)"; old.gameObject.SetActive(false); Destroy(old.gameObject); } else DestroyImmediate(old.gameObject); }
+            if (old != null) { old.name = "(old)"; UnityCompat.DestroyObject(old.gameObject, hideNow: true); }
             slots.Clear();
             var s = Spec;
             var root = new GameObject(GeneratedName).transform;

@@ -79,8 +79,7 @@ Feed the parts from a Queue with `offerOrder = AnyAccepted`, or from a list. See
 
 ## Warehouse and line supply
 
-The example scene `Assets/Scenes/LibraryExamples/Warehouse_ToLine.unity` puts these together (rebuild it from
-*Tools ▸ SimuLean ▸ Examples*; headless it is the reference model `warehouse_to_line`).
+The reference model `warehouse_to_line` puts these together headless.
 
 **A warehouse that feeds the line on demand**: put the stock in a Storage System (or Rack) whose *Send To* is a list
 (`Stock`); the elements that need it pull from the list with a query (`sku == A`). The storage retrieves the unit — the
@@ -100,13 +99,70 @@ depot queue, and a Milk Run with one tour type (flows depot → stop → line-si
 and collects the empty totes from a queue at the stop (`emptiesOrigins`). At the line a Line-Side Unpacker hands the pieces to the
 station one by one and sends the empty tote to that queue.
 
+**Goods to person with shelf-lifting robots**: the Warehousing pack's presets — a *Pod Storage Field* (cells of one
+pod, each on its own node, placed under the transport network), *Shelf Pods* connected to it (the pods of the start,
+their stock on labels `stock_<SKU>`), a *Goods-to-Person Picking Station* (its stock input takes the pods, its main
+input the order totes), a *Pod Replenishment Station* for pods running low, *Robot Chargers* under the network and a
+*Mobile Robot Fleet* carrying the pods (its chargers in *Energy ▸ Chargers*, its parking nodes). Give the network a
+node capacity of 1 so the fleet's deadlock avoidance has nodes to look at, and keep the robot under its pod through
+the bay with *Transport By ▸ Release* = *When Item Leaves*. Watch the station's lines per presentation
+(`pick_lines` / `source_containers`), the fleet's charging and the forced deadlock resolutions. Let each station call its
+pods (`callAhead`, `callOrdersAhead`) and hold several orders on a put wall (`openOrders`): see the Picking Station in
+[elements.md](elements.md#picking-station). The example `Assets/Scenes/Showcases/AMR_Warehouse.unity` (reference
+model `amr_warehouse`) is built this way: 36 robots, 120 pods, six stations with eight open orders each, chargers and a
+one-way grid with deadlock avoidance.
+
 **Sequenced supply (JIS)**: a Call-Off Point on the line's feed emits an order per vehicle; a Sequencing Station fills
 carriers in that order; the Paced Line fits the parts at its stations and stops when one is missing. See the reference
 models `call_off_buffer_line` and `sequencing_station_lot`.
 
+**A car plant from the Automotive presets** (`simulean_types pack=Automotive`; switch the pack on in the Library tab). The
+example `Assets/Scenes/Showcases/Automotive_Plant.unity` and its reference model `automotive_plant`
+(`Assets/SimuLean.Net/Testing/ReferenceModels.Automotive.cs`) are built from the same pieces. Each preset is an
+existing element with its settings — what is drawn on top is view only — so every key stays a study parameter:
+
+| Preset (`simulean_add_element type=…`) | Places | Keys it sets |
+|---|---|---|
+| `Body Buffer` | a Queue of bodies on skids | `capacity` 6, `layoutMode = Line`, `separation` 5 m, an Item Carrier mounting the `Skid` |
+| `Skid Conveyor` | a Conveyor (Length-Limited Lane) drawn as skid roller beds that follow its length | one lane of 12 m, `speed` 0.25 m/s, bodies 4.9 m long a skid gap (6 m) apart: the length sets how many it holds |
+| `Skid Turntable` | a Multi-Server on the skid turntable model, with two view-only reactions that turn its `Table` 90° with the body and back | `capacity` 1, 12 s: a body on the table keeps the conveyor before it waiting |
+| `Dip Tank` | a Delay on the dip-tank kit (entry slope, 13 modules, exit slope; each piece's `Roof` hidden), drawn as a conveyor (`itemView = Conveyor`: the bodies dive along the kit's path) | 600 s, `separation` 6 m, `capacity` 15 (what its kit holds a skid gap apart) |
+| `Colour Bank` | a Resequencing Bank of skid lanes drawn as conveyors (`laneView = Conveyor`: bodies roll to their places and come in square to the lanes) | 4 × 4, `laneRule = SameGroupTail` and `releaseRule = GroupRuns` on `colour` (runs of up to `maxRun` 10), `maxWait` 600 s |
+| `Body Paint Booth` | a Multi-Server on the paint tunnel (`hiddenParts` Roof, Glazing) and a Reaction | triangular 38-42-48 s, `setup` on a `colour` change (20 s); the reaction sets each body's look to `item.colour` on `ItemEntered`, Immediate |
+| `Curing Oven` | a Delay on a U-turn oven kit (2 rows of 11 modules, roofs hidden) drawn as a conveyor: two `Oven_Turn` turning chambers at the far end turn each body across to the exit row on their tables, rails between them | 900 s, `separation` 5.4 m |
+| `Paint Inspection` | a Multi-Server on the paint tunnel (roof and glazing hidden) | 30 s, `entryLabels` `defect = pick(95, 0, 5, 1)` |
+| `Selectivity Bank` | a Resequencing Bank drawn as a high-bay body store (a bay of 8 compartments per lane, its `EntrySocket` / `ExitSocket` at the infeed / outfeed) with its stacker crane as a resource: a *Body Store Crane* team of one under it, the points `Store Infeed` / `Store Outfeed` | 6 × 8, `SameGroupTail` on `colour`, `sequenceLabel = seq`, `maxWait` 900 s; `transportBy` the crane (3 m/s, 6 s per take or set-down), which takes each body from its compartment to the outfeed; the put-away is the transport of an infeed lane of capacity 1 (`location` `Store Infeed`, `transportBy` the crane) |
+| `Body Store Crane` | a resource team of one body store crane | Straight, `speed` 3 m/s, `members[0].loadTime` / `unloadTime` 6 s |
+| `Line Buffer` | a Queue in front of the line | `capacity` 3, `Line`, `separation` 5.5 m |
+| `Final Assembly Line` | a Paced Line | 20 positions × 6 m, takt 60 s; Trim 2, Wiring 5, Glazing 10, Wheels 16 (work 40-47-58 s, one kit each), Marriage 8 and Seats 12 (`matchLabel = vehicle`, called off at the line; the seat set shown at the body's `SeatSocket`); skillets with a hanger section 6–9; fitted parts shown as the empty `Fitted Parts Hidden` child |
+| `Part Sequencer` | a Resequencing Bank | 4 × 3, `SequenceFit` on `vehicle`, `maxWait = 0` (the seats' supplier in the example: 5 lanes) |
+
+Steps, as the reference model builds them: orders as a Source (every 58 s, `seq = id + 1`, `colour = pick(…)`,
+`repaint = 0`) → `Body Buffer` → eight welding Multi-Servers (42-46-52 s) with a 12 m `Skid Conveyor` between each two →
+skid conveyor, `Skid Turntable`, skid conveyor → a BIW buffer Queue (12) → turntable → `Dip Tank` → its exit skid
+conveyor → a turntable where the repaints join → `Colour Bank` → `Body Paint Booth` (a colour change is a setup by a
+matrix table `from` / `to` / `time`) → conveyor, turntable, conveyor, turntable → `Curing Oven` → `Paint Inspection` →
+a turntable routing `item.defect == 1 ? 1 : 0`. Output 1: a skid conveyor holding one body before sanding, then
+conveyors and turntables back along the hall to the repaint turntable (`entryLabels` `repaint = 1`). Output 0: two
+turntables and a conveyor to the store's infeed lane → `Selectivity Bank` → its outfeed skid conveyor → the line buffer
+(in the example a skid conveyor holding three) → `Final Assembly Line` → a lane of five cars to the yard Queue → a Sink.
+Give each straight run of the layout a skid conveyor (its length and speed: how many bodies it holds and how long they
+take) and each corner a turntable. Give the booth's colours to the body model through the *Item Materials* tool. On the
+line, the Marriage and Seats call-off destinations are the powertrain line and the seat supplier, each feeding the
+station through a `Part Sequencer`; each working station's `operators` is its own team of one operator.
+
+Kit supply to the line, with teams: trucks as a Source (24 bins every 24 min, `part = id % 4`) → a receiving dock Queue
+(24, `transportBy.team` = a forklift team) → an inbound `Pallet Rack` (Storage, carried by the same forklifts) that
+publishes its stock to a list → a supermarket put-away Multi-Server (2 at once, 30 s, `processBy.team` = two pickers)
+pulling from that list → the supermarket, a carton flow rack (a Storage of 10 lanes of 4, FIFO, `releaseAfterDwell`
+on: each bin passes on once put away; `putAwayByTransport`, carried by the pickers) → the `Tugger Train` (Warehousing:
+team of two tuggers, `capacity` 8, `trains` 2, `departure = Schedule` every 360 s, load and unload 15 s, one stop and
+one flow per station, `filter` `part == k`) → a `Line-Side Rack` (Manufacturing: each bin split into 4 kits) per
+working station, listed as that station's `feeders`.
+
 ## Time
 
-**A transit, a cure, a wait without capacity**: a Delay (every item its own time, all at once).
+**A transit, a cure, a wait without capacity**: a Delay (every item its own time, all at once). **A tank or an oven of so many places**: the same Delay with *Capacity* set (finished items keep their place until they leave).
 
 **A conveyor with travel time**: a Conveyor (accumulation limited by length) followed by a Delay with the travel time —
 the Conveyor alone has no transit time.

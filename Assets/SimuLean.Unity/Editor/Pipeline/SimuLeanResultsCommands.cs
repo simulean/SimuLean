@@ -16,12 +16,13 @@ namespace SimuLean.Unity.Editor
     {
         [CliCommand("simulean_results", "Result sets: action=list (the last one and the stored ones), read (a set's metrics per " +
                                         "scenario, mean ± half-width; the last study's answer as its command gave it, a page at a time with top / " +
-                                        "offset / sort, every digit and each run with detail=full), save (keep a set in the project's store), export (files: " +
+                                        "offset / sort, every digit and each run with detail=full, compareTo a scenario for paired differences; an optimisation's set also gives its best candidates and its convergence history), save (keep a set in the project's store), export (files: " +
                                         "csv, excel, sqlite, json), chart (a PNG / SVG: kind bar | box | histogram | scatter | " +
                                         "line | states; yAxis and xAxis written as in a study: a named metric, a factor path or a statistic path " +
                                         "'last' (default), a stored set's id or its name) or delete (path= a file or folder that export, " +
-                                        "chart, simulean_capture or simulean_record_start wrote in this editor session under the results " +
-                                        "folder or Recordings/, to the OS trash; or resultSet= a set that save stored in this session, " +
+                                        "chart, simulean_capture, simulean_record_start or a run's file / timeline / compareTo wrote in " +
+                                        "this editor session under the results folder, Recordings/ or Temp/, to the OS trash; or " +
+                                        "resultSet= a set that save stored in this session, " +
                                         "removed from the store; anything else is refused).", Tags = new[] { Tag })]
         public static object Results(
             [CliArg("action", "list | read | save | export | chart | delete.")] string action = "list",
@@ -34,16 +35,17 @@ namespace SimuLean.Unity.Editor
             [CliArg("title", "chart: its title.")] string title = "",
             [CliArg("path", "chart: the file, .png or .svg (empty = Recordings/Charts/<set>_<time>.png); delete: the file or folder to delete (as the command that wrote it answered, or relative to the project).")] string path = "",
             [CliArg("name", "save: the stored set's name (empty = the set's).")] string name = "",
-            [CliArg("detail", "read: 'metrics' (the compact answer: the named metrics, 6 significant digits) or 'full' (every digit, the model block, the elements' and resources' KPIs and perRun: each run's end reason and metric values); empty = as the study answered (a stored set: metrics).")] string detail = "",
-            [CliArg("top", "read: how many scenarios a page gives (0 = 25; an answer over ~40 KB without top / offset / sort is a table of the first ones).")] int top = 0,
+            [CliArg("detail", "read: 'metrics' (the compact answer: the named metrics, 6 significant digits) or 'full' (every digit, the model block, the elements', resources', teams' and lists' KPIs and perRun: each run's end reason and metric values); empty = as the study answered (a stored set: metrics).")] string detail = "",
+            [CliArg("top", "read: how many scenarios a page gives (0 = 25; an answer over ~40 KB without top / offset / sort is a table of the first ones); an optimisation's set: also how many best candidates (0 = 10).")] int top = 0,
             [CliArg("sort", "read: a page's order — a metric (ascending), -metric or 'metric desc' descending (empty = the plan's order).")] string sort = "",
-            [CliArg("offset", "read: a page's first scenario, from 0 (page.next of an answer gives the next page).")] int offset = 0)
+            [CliArg("offset", "read: a page's first scenario, from 0 (page.next of an answer gives the next page).")] int offset = 0,
+            [CliArg("compareTo", "read: a scenario (name or 1-based position) the others are compared with on common seeds — each other scenario's paired differences, as simulean_run_headless compareTo (empty = as the study answered).")] string compareTo = "")
             => AgentReply.Of(() =>
             {
                 switch ((action ?? "list").Trim().ToLowerInvariant())
                 {
                     case "list": return ListResults();
-                    case "read": return ReadResults(resultSet, detail, top, sort, offset);
+                    case "read": return ReadResults(resultSet, detail, top, sort, offset, compareTo);
                     case "save": return SaveResults(resultSet, name);
                     case "export": return ExportResults(resultSet, formats);
                     case "chart": return ChartResults(resultSet, kind, yAxis, xAxis, groupBy, title, path);
@@ -83,7 +85,7 @@ namespace SimuLean.Unity.Editor
         /// — its settings, warnings, reference scenario —, so its pages need no second run; another set (a stored one, an
         /// optimisation's) answers its scenarios and metrics.
         /// </summary>
-        private static object ReadResults(string set, string detail, int top, string sort, int offset)
+        private static object ReadResults(string set, string detail, int top, string sort, int offset, string compareTo = "")
         {
             var rs = ResultSetOf(set);
             string d = (detail ?? "").Trim();
@@ -92,12 +94,14 @@ namespace SimuLean.Unity.Editor
             var study = lastStudy;
             bool ofStudy = study != null && ReferenceEquals(study.Set, rs);
             bool full = d.Length > 0 ? d.Equals("full", StringComparison.OrdinalIgnoreCase) : ofStudy && study.Full;
-            var answer = ofStudy ? study.Answer(full) : SimuLean.Optimization.StudySpec.Answer(rs, full, null);
+            var answer = ofStudy ? study.Answer(full, compareTo) : SimuLean.Optimization.StudySpec.Answer(rs, full, null, compareTo: compareTo);
             answer["name"] = rs.Name;
             answer["source"] = rs.Source;
             answer["metadata"] = rs.Metadata.GroupBy(kv => kv.Key).ToDictionary(g => g.Key, g => (object)g.Last().Value);
+            // an optimisation's set: its best candidates and its convergence beside the scenarios (never among them)
+            foreach (var kv in SimuLean.Optimization.StudySpec.OptimizationExtras(rs, top, full)) answer[kv.Key] = kv.Value;
             string which = string.IsNullOrWhiteSpace(set) ? "last" : set.Trim();
-            return SimuLean.Optimization.AnswerPages.Study(answer, top, sort, offset, PagesOf(which.Contains(" ") ? $"'{which}'" : which, full), MaxAnswer);
+            return SimuLean.Optimization.AnswerPages.Study(answer, top, sort, offset, PagesOf(which.Contains(" ") ? $"'{which}'" : which, full, compareTo), MaxAnswer);
         }
 
         private static object SaveResults(string set, string name)
@@ -236,12 +240,14 @@ namespace SimuLean.Unity.Editor
                 Unlist(SavedSetsKey, k => k == hit.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 return new { deleted = $"#{hit.Id} {hit.Name}", from = "the results store" };
             }
+            while (RunFilesWritten.TryDequeue(out string run)) AgentWrote(run);   // the trace / timeline files of the runs since
             string full = FullPath(path.Trim());
             string root = ResultsOutput.ProjectRoot;
-            var places = new[] { FullPath(ResultsOutput.Folder(root)), FullPath(Path.Combine(root, "Recordings")) };
+            // the run files (trace, timeline, comparison) go to Temp/ by default
+            var places = new[] { FullPath(ResultsOutput.Folder(root)), FullPath(Path.Combine(root, "Recordings")), FullPath(Path.Combine(root, "Temp")) };
             if (!places.Any(f => Under(full, f)))
-                throw new ArgumentException($"path: '{path}' is not inside the results folder or Recordings/: not deleted (the commands delete only " +
-                                            "what they wrote there).");
+                throw new ArgumentException($"path: '{path}' is not inside the results folder, Recordings/ or Temp/: not deleted (the commands delete " +
+                                            "only what they wrote there).");
             if (SamePath(full, FullPath(ResultsOutput.DatabasePath(root))))
                 throw new ArgumentException($"path: '{path}' is the project database: not deleted.");
             var written = Listed(WrittenKey);

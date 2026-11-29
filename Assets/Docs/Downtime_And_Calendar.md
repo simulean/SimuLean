@@ -70,7 +70,7 @@ Shift: OFF_SHIFT + AfterCurrent); a timetable built from a config stops its rows
 | `MtbfMttrDowntime(target, ttf, ttr)` | random failures | any `IRandomSampler` for time-to-failure / repair, optional `FirstFailure`, `Basis` = `CalendarTime` (from the end of the last repair) or `BusyTime` (only while in `BusyStates`), `Code` |
 | `TimetableDowntime(target, intervals, overlap)` | historical stop traces, planned maintenance | `DowntimeInterval(start, duration, state, mode, code, reason)`; `OverlapPolicy` Allow / Serialize / Merge; intervals already over at start are skipped, a running one is clipped |
 | `PeriodicDowntime(target, period, duration, first, until, allowOverlap)` | repeating planned stops (preventive maintenance, a break every shift, cleaning cycles) | stops at `first`, `first + period`, … for `duration`; optional `until` (no stop starts at or after it); default SCHEDULED_DOWN + Immediate, `Code` "PERIODIC"; `duration > period` only with `allowOverlap` (stops stack); invalid values fail the build |
-| `ShiftDowntime(target, WeeklyShiftPattern.Parse("Mon-Fri 06:00-14:00,14:00-22:00; Sat 06:00-14:00"))` | working calendars | overnight windows (`22:00-06:00`), `AddHoliday(date)`; default AfterCurrent + OFF_SHIFT, on the model calendar; a window's end applies a hair early (`CloseTolerance`), so slots that fill the window exactly (12 × 20 min in 4 h) give 12 jobs, not 13 |
+| `ShiftDowntime(target, WeeklyShiftPattern.Parse("Mon-Fri 06:00-14:00,14:00-22:00; Sat 06:00-14:00"))` | working calendars | overnight windows (`22:00-06:00`), `AddHoliday(date)`, dated extra windows `AddWindow(start, end)` (a Saturday, overtime; text `2026-11-14 06:00-14:00`, also on a holiday); default AfterCurrent + OFF_SHIFT, on the model calendar; a window's end applies a hair early (`CloseTolerance`), so slots that fill the window exactly (12 × 20 min in 4 h) give 12 jobs, not 13 |
 
 `DowntimeTable.Build(rows | db + sql, mapping)` turns table rows into intervals grouped by target:
 `DowntimeTableMapping` names the target / start / end-or-duration / code / reason columns (start as a
@@ -85,7 +85,7 @@ Add *SimuLean → Downtime* (`UnityDowntime`) to any GameObject:
    per target).
 2. Stop behaviour: state name (empty = the kind's: MTBF/MTTR BREAKDOWN, Timetable STOPPED, Shift OFF_SHIFT, Periodic
    SCHEDULED_DOWN), mode (*Kind Default* = a Shift AfterCurrent, the others Immediate), input / output blocking.
-3. MTBF/MTTR: the distributions (same editor as processing times); Shift: pattern text + holidays;
+3. MTBF/MTTR: the distributions (same editor as processing times); Shift: pattern text + holidays + extra windows (dated: `2026-11-14 06:00-14:00`);
    Timetable: inline rows and/or a SQL query on the project database with a column mapping and
    per-code rules (`targetKeys` match the table's target column; empty = GameObject name);
    Periodic: first, period, duration, optional until, allow overlap, code (changing the kind clears a state left at
@@ -94,6 +94,11 @@ Add *SimuLean → Downtime* (`UnityDowntime`) to any GameObject:
 4. *Repair By* (not for shifts): the team whose members repair each stop, its requirements, priority, preemption and
    preemptable (off by default) — the same block as an element's Process resources. *Team Targets*: resource teams whose
    members break down (one generator per member).
+   A **shift or timetable on a team** is the crew's working calendar: the member is off (OFF_SHIFT / STOPPED), not
+   held by the station. To pause the job in hand at the end of the shift, set the downtime's mode to *Immediate* and a
+   *Preemption* mode on the station's Process block (*Resume*: the rest of the job when the member is back; the team's
+   *On Stop* chooses another member or waits for the same one); the station waits for its resource meanwhile. With the
+   shift's default (*After Current*) or no preemption mode, the job in hand runs to its end.
 
 `UnitySimClock` starts every `UnityDowntime` after the elements; `UnityModelExtractor` exports them
 as `DowntimeConfig`s (database rows resolved at extraction), so the same stops apply in headless
@@ -111,7 +116,7 @@ config.Downtimes.Add(dt);
 
 The keys are the downtime component's field paths (`DowntimeKeys`, 2026-11-05: `stateName`, `mode`, `timeToFailure`,
 `timeToRepair`, `firstFailure`, `basis`, `busyStates`, `failureCode`). Other kinds: `Timetable` (`rows` = a `List<DowntimeIntervalSettings>`:
-`target`, `start` (a model time or a date), `duration`, `state`, `mode`, `code`, `reason`; `overlap`), `Shift` (`shiftPattern`, `holidays`), `Periodic`
+`target`, `start` (a model time or a date), `duration`, `state`, `mode`, `code`, `reason`; `overlap`), `Shift` (`shiftPattern`, `holidays`, `extraWindows`), `Periodic`
 (`periodicPeriod`, `periodicDuration`, `periodicFirst`, optional `periodicUntil`, `allowOverlap`, `periodicCode`):
 
 ```csharp

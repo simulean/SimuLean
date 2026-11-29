@@ -87,18 +87,25 @@ static class Program
             string at = $" (warm-up {warmup})";
             Check(sink[ResultMetrics.Input] > 100, "the sink received items" + at);
             foreach (var (tis, tally) in new[] { (ResultMetrics.TisAvg, "mean"), (ResultMetrics.TisStd, "std"), (ResultMetrics.TisMin, "min"),
-                                                 (ResultMetrics.TisMax, "max"), (ResultMetrics.TisP90, "p90") })
+                                                 (ResultMetrics.TisMax, "max"), (ResultMetrics.TisP90, "p90"),
+                                                 (ResultMetrics.TisP95, "p95") })
                 Check(Near(sink[tis], sink[ResultMetrics.Tally("tis", tally)], 1e-12),
                       $"sink {tis} {sink[tis]:R} = tally:tis:{tally} {sink[ResultMetrics.Tally("tis", tally)]:R}" + at);
             Check(sink[ResultMetrics.Tally("tis", "count")] == sink[ResultMetrics.Input], "one time in system per item received" + at);
             Check(sink[ResultMetrics.TisMin] > 0 && sink[ResultMetrics.TisP90] <= sink[ResultMetrics.TisMax], "times in system are positive, p90 <= max" + at);
 
             var stays = model.GetAllElements()["q"].StatsCollector.StaySamples.OrderBy(x => x).ToList();
-            double h = (stays.Count - 1) * 0.9;
-            int lo = (int)Math.Floor(h);
-            double p90 = stays[lo] + (h - lo) * (stays[Math.Min(stays.Count - 1, lo + 1)] - stays[lo]);
+            double Quantile(double p)
+            {
+                double h = (stays.Count - 1) * p;
+                int lo = (int)Math.Floor(h);
+                return stays[lo] + (h - lo) * (stays[Math.Min(stays.Count - 1, lo + 1)] - stays[lo]);
+            }
+            double p90 = Quantile(0.9), p95 = Quantile(0.95);
             Check(stays.Count == q[ResultMetrics.StayCount] && Near(q[ResultMetrics.StayP90], p90, 1e-12),
                   $"queue stay_p90 {q[ResultMetrics.StayP90]:R} = the 90th percentile of its {stays.Count} stays {p90:R}" + at);
+            Check(Near(q[ResultMetrics.StayP95], p95, 1e-12) && q[ResultMetrics.StayP95] >= q[ResultMetrics.StayP90],
+                  $"queue stay_p95 {q[ResultMetrics.StayP95]:R} = the 95th percentile of its stays {p95:R}, >= stay_p90" + at);
             Check(q[ResultMetrics.StayP90] >= q[ResultMetrics.StayMin] && q[ResultMetrics.StayP90] <= q[ResultMetrics.StayMax], "stay_min <= stay_p90 <= stay_max" + at);
 
             var srv = r.Find(ResultScope.Element, "srv");
@@ -123,6 +130,55 @@ static class Program
         Check(problem != null && problem.Contains("stay_p90") && problem.Contains("Queue"), "stay_p90 of a server is refused, saying it is a queue's: " + problem);
         problem = MetricCatalog.Problem(new ModelMetric("t", MetricScope.Element, "q", ResultMetrics.TisAvg), e0, empty);
         Check(problem != null && problem.Contains("Sink") && problem.Contains("tis = age"), "tis_avg of a queue is refused, saying it is a sink's: " + problem);
+    }
+
+    // Every element that reports its own counters (IElementMetrics) restarts them at the warm-up, like the link-layer
+    // statistics: it overrides ResetStatistics. A line station's port is reset by its paced line.
+    static void TestElementCountersRestartAtWarmup()
+    {
+        var exempt = new HashSet<Type> { typeof(SimuLean.LineStationPort) };
+        var missing = typeof(Element).Assembly.GetTypes()
+            .Where(t => !t.IsAbstract && typeof(Element).IsAssignableFrom(t) && typeof(IElementMetrics).IsAssignableFrom(t) && !exempt.Contains(t))
+            .Where(t => t.GetMethod(nameof(Element.ResetStatistics)).DeclaringType == typeof(Element))
+            .Select(t => t.Name).ToList();
+        Check(missing.Count == 0, "elements with their own counters that keep the warm-up's: " + string.Join(", ", missing));
+        Console.WriteLine("- element counters (IElementMetrics) restart at the warm-up");
+    }
+
+    // A model's own KPIs: arithmetic over the run's statistics, in order (a KPI reads the ones before it), stored as
+    // model.kpi:name and read by a study as any metric; an unknown element, or a name that is no KPI before it, fails the build.
+    static void TestModelKpis()
+    {
+        var cfg = ReferenceModels.BasicLine();
+        cfg.Kpis.Add("busy = stat('srv', 'utilization')");
+        cfg.Kpis.Add("idle = 1 - busy");
+        cfg.Kpis.Add("per_hour = stat('sink', 'input') / now() * 60");
+        var clock = new SimClock(7);
+        var model = new HeadlessModelFactory(clock);
+        model.BuildModel(cfg);
+        model.StartModel();
+        clock.AdvanceClock(500);
+        var r = RunResults.Capture(model, "basic_line");
+        var m = r.Find(ResultScope.Model, r.Objects.First(o => o.Scope == ResultScope.Model).Id);
+        var srv = r.Find(ResultScope.Element, "srv");
+        var sink = r.Find(ResultScope.Element, "sink");
+        Check(Near(m[ResultMetrics.Kpi("busy")], srv[ResultMetrics.Utilization]), $"busy = the server's utilisation ({m[ResultMetrics.Kpi("busy")]})");
+        Check(Near(m[ResultMetrics.Kpi("idle")], 1 - srv[ResultMetrics.Utilization]), "a KPI reads the one before it");
+        Check(Near(m[ResultMetrics.Kpi("per_hour")], sink[ResultMetrics.Input] / 500 * 60), "data of the run: items per 60 time units");
+        var study = new Study(cfg) { Threads = 1 }.WithRunTime(500).Metric("idle", "model.kpi:idle");
+        Check(study.Check().Ok, "a study reads model.kpi:idle: " + string.Join(" | ", study.Check().Errors));
+
+        string Fails(string record)
+        {
+            var bad = ReferenceModels.BasicLine();
+            bad.Kpis.Add(record);
+            try { new HeadlessModelFactory(new SimClock(1)).BuildModel(bad); return null; } catch (FormatException e) { return e.Message; }
+        }
+        string err = Fails("busy = stat('srvv', 'utilization')");
+        Check(err != null && err.Contains("srvv") && err.Contains("srv"), "an unknown element fails the build with a suggestion: " + err);
+        err = Fails("x = later + 1");
+        Check(err != null && err.Contains("later"), "a name that is no KPI defined before fails: " + err);
+        Console.WriteLine("- model KPIs: arithmetic over the statistics, in order, as model.kpi:name");
     }
 
     static int Main()
@@ -177,6 +233,8 @@ static class Program
               && wide.Columns.Skip(3).Take(ResultMetrics.Element.Count).SequenceEqual(ResultMetrics.Element), "wide table: the scope's statistics first, in catalog order");
         Console.WriteLine("- RunResults: run info, element statistics, the long and wide tables");
         TestSinkTimeInSystemAndQueueStayP90();
+        TestElementCountersRestartAtWarmup();
+        TestModelKpis();
         Console.WriteLine("- A sink's time in system (tis_*) and a queue's stay_p90: as the tally 'tis = age' and the queue's stays, warm-up reset");
 
         // ── ResultSummary across replications ───────────────────────────────
@@ -500,6 +558,8 @@ static class Program
                 var db = new SimuLean.Data.ProjectDatabase(Path.Combine(dir, "project.db"));
                 var store = new ResultStore(db);
                 var first = MakeSet("study one", 1);
+                first.Runs[0].Results.Info.Warnings.Add("Unpacker 'U': an empty carrier received.");
+                first.Runs[0].Results.Info.Warnings.Add("Queue 'Q' at its default capacity filled.");
                 var second = MakeSet("study two", 100);
                 int id1 = store.Save(first), id2 = store.Save(second, "experiment");
                 second.Source = "experiment";   // the kind given to Save is the stored set's source
@@ -514,6 +574,8 @@ static class Program
                 var lts = loaded.Runs[0].Results.Series[0];
                 Check(lts.Times.SequenceEqual(new[] { 0.0, 50, 100 }) && lts.Values[1] == 3 && double.IsNaN(lts.Values[2]), "Load: the time series (NaN kept)");
                 Check(loaded.Runs[4].Results == null && loaded.Runs[4].Seed == 99, "Load: a run without results stays without");
+                Check(loaded.Runs[0].Results.Info.Warnings.SequenceEqual(first.Runs[0].Results.Info.Warnings) && loaded.Runs[1].Results.Info.Warnings.Count == 0,
+                      "Load: the model's warnings of each run, in order");
 
                 var list = store.List();
                 Check(list.Count == 2 && list[0].Id == id2 && list[0].Kind == "experiment" && list[1].Runs == 5 && list[1].Scenarios == 2 && list[1].Candidates == 3,
@@ -541,7 +603,7 @@ static class Program
                 bool gone = false;
                 try { store.Load(id1); } catch (KeyNotFoundException) { gone = true; }
                 long leftovers = 0;
-                foreach (var t in new[] { "rs_runs", "rs_objects", "rs_stats", "rs_series", "rs_candidates", "rs_candidate_values", "rs_extra", "rs_parameters" })
+                foreach (var t in new[] { "rs_runs", "rs_run_warnings", "rs_objects", "rs_stats", "rs_series", "rs_candidates", "rs_candidate_values", "rs_extra", "rs_parameters" })
                     leftovers += Convert.ToInt64(db.Query($"SELECT COUNT(*) AS n FROM {t} WHERE set_id = ?", id1)[0]["n"]);
                 Check(gone && leftovers == 0 && store.List().Count == 1 && Diff(second, store.Load(id2)) == null, "Delete removes every row of the set, and only those");
 
@@ -764,6 +826,62 @@ static class Program
             }
         }
         Console.WriteLine("- Charts: bar / box / histogram / scatter / line / states from the long tables (also .json); messages; raster and PNG");
+
+        // ── A run compared with a recorded history ──────────────
+        {
+            // two stations of one press group sharing one operator; the run's own jobs as the history: no error
+            SimuLean.Serialization.SimulationConfig Model()
+            {
+                var cfg = ReferenceModels.ResourceRequestPriority();
+                cfg.Elements.Find(e => e.Id == "high").Name = "Press 1";
+                cfg.Elements.Find(e => e.Id == "low").Name = "Press 2";
+                return cfg;
+            }
+            var hs = new Study(Model()) { Threads = 1, RecordTimeline = true }.WithReplications(1).WithSeed(3).WithRunTime(120).Run();
+            var hrun = hs.Runs[0].Results;
+            var names = hrun.Jobs.Where(j => j.Element.StartsWith("Press")).Select(j => j.Item).Distinct().ToList();
+            var probe = HistoryComparison.Compare(hrun, names.Select(n => new ObservedJob { Item = n, Station = "Press" }).ToList(), 120);
+            var history = probe.Jobs.Where(j => !double.IsNaN(j.ModelStart)).Select(j => new ObservedJob
+            {
+                Item = j.Observed.Item, Station = j.ModelStation, Start = j.ModelStart,
+                End = double.IsNaN(j.ModelEnd) ? double.NaN : j.ModelEnd, Crew = j.ModelCrew,
+            }).ToList();
+            Check(history.Count > 10 && probe.Jobs.All(j => j.ModelStation == null || j.ModelStation.StartsWith("Press ")),
+                  $"history: a group name ('Press') matches its parallel stations ({history.Count} jobs)");
+            Check(history.All(h => h.Crew.Count == 1 && h.Crew[0] == "Op"), "history: the run's crew of each job (its one operator): " + string.Join(" | ", history.Select(h => string.Join(";", h.Crew))));
+            var same = HistoryComparison.Compare(hrun, history, 120);
+            Check(same.Summary["untimed"] == 0, "history: every matched job has its run times");
+            Check(same.Summary["matched"] == history.Count && Near(same.Summary["start_error_max"], 0) && Near(same.Summary["end_error_max"], 0)
+                  && Near(same.Summary["order"], 1) && Near(same.Summary["same_station"], 1) && Near(same.Summary["crew_overlap"], 1)
+                  && Near(same.Summary["progress"], same.Summary["progress_model"]),
+                  "history: the run against its own jobs — no error, the same order, station and crew, the same progress");
+            var hshift = history.Select(h => new ObservedJob { Item = h.Item, Station = h.Station, Start = h.Start, End = h.End, Crew = h.Crew }).ToList();
+            hshift[0].Start -= 2;
+            hshift[1].Crew = new List<string> { "Somebody" };
+            var off = HistoryComparison.Compare(hrun, hshift, 120);
+            Check(Near(off.Summary["start_error_max"], 2) && Near(off.Summary["start_bias"], 2.0 / history.Count)
+                  && Near(off.Summary["crew_overlap"], (history.Count - 1.0) / history.Count),
+                  $"history: a start 2 earlier and another crew show in the errors ({off.Summary["start_error_max"]}, bias {off.Summary["start_bias"]}, n {history.Count}, crew {off.Summary["crew_overlap"]:F3})");
+            var other = history.Select(h => new ObservedJob { Item = h.Item, Station = h.Station, Start = h.Start, End = h.End, Crew = h.Crew }).ToList();
+            other[0].Station = other[0].Station == "Press 1" ? "Press 2" : "Press 1";
+            var swapped = HistoryComparison.Compare(hrun, other, 120);
+            Check(swapped.Summary["matched"] == history.Count && Near(swapped.Summary["same_station"], (history.Count - 1.0) / history.Count),
+                  $"history: a job recorded at the other parallel station is matched and counts as another station ({swapped.Summary["same_station"]:F3})");
+            var missing = HistoryComparison.Compare(hrun, new List<ObservedJob> { new ObservedJob { Item = "Nobody", Station = "Press", Start = 1, End = 2 } }, 120);
+            Check(missing.Summary["observed"] == 1 && missing.Summary["matched"] == 0 && missing.Jobs[0].ModelStation == null, "history: an item the run never had is not matched");
+            var read = HistoryComparison.Read(new Dictionary<string, List<string>>
+            {
+                ["Item"] = new List<string> { "A 1", "B 2" }, ["station"] = new List<string> { "Press 1", "Press" },
+                ["start"] = new List<string> { "1.5", "" }, ["end"] = new List<string> { "3", "" }, ["crew"] = new List<string> { "Op; Ana", "" },
+            });
+            Check(read.Count == 2 && read[0].Start == 1.5 && double.IsNaN(read[1].Start) && read[0].Crew.SequenceEqual(new[] { "Op", "Ana" }) && read[1].Weight == 1,
+                  "history: a table read (any case, empty = not yet, crew split by ;, weight 1 by default)");
+            bool hthrew = false;
+            try { HistoryComparison.Read(new Dictionary<string, List<string>> { ["item"] = new List<string> { "A" } }); } catch (FormatException) { hthrew = true; }
+            Check(hthrew, "history: a table without station / start / end fails, naming the column");
+            Check(same.JobsTable().RowCount == history.Count, "history: the per-job table");
+        }
+        Console.WriteLine("- History comparison: a run against a recorded history (start / end errors, station, crew, order, progress)");
 
         // ── Timeline and Gantt ──────────────────────────────────
         {

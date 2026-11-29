@@ -298,6 +298,7 @@ namespace SimuLean
                         double d = Sample(ProcessTime, job.Item);
                         ProcessStarted?.Invoke(this, job.Item, simClock.GetSimulationTime(), d);
                         StartWork(d, false, Processed);
+                        RaiseProcessStarted(job.Item, d);
                         break;
                     }
                     Processed();

@@ -8,8 +8,15 @@ namespace SimuLean.Expressions
     /// (the station processing it, the element routing it, the station a request comes from). A bare name reads the
     /// item's property. Reusable: set <see cref="Item"/> / <see cref="Element"/> and evaluate (no allocation).
     /// </summary>
-    public sealed class EntityScope : IExpressionScope, IDataScope, IRandomScope, IModelScope
+    public sealed class EntityScope : IExpressionScope, IDataScope, IRandomScope, IModelScope, ICalendarScope
     {
+        /// <summary>The element's working time from <paramref name="from"/> to <paramref name="to"/> (its shifts).</summary>
+        public double WorkTime(double from, double to)
+        {
+            var model = Model;
+            return model != null ? model.WorkTime(Element, from, to) : to - from;
+        }
+
         /// <summary>The element's model.</summary>
         public SimuLean.SimContext Model => Element?.GetSimClock()?.Context;
 

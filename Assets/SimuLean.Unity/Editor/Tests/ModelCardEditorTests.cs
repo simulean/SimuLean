@@ -11,11 +11,11 @@ namespace SimuLean.Unity.Editor.Tests
     /// <summary>
     /// The model card's inspector (<see cref="SimuLeanModelCardEditor"/>): its <i>Scripts / Logic</i> section reads the card's
     /// scripts as <c>simulean_card</c> does — the choice rules and the decisions by rung of the example
-    /// <c>ChoiceLogicDemo</c> — only while the card's scene is the open one (else a note), without dirtying the card or the scene.
+    /// <c>Tutorials/02_ChoiceLogic</c> — only while the card's scene is the open one (else a note), without dirtying the card or the scene.
     /// </summary>
     public class ModelCardEditorTests
     {
-        private const string Demo = "Assets/Scenes/ChoiceLogicDemo.unity";
+        private const string Demo = "Assets/Scenes/Tutorials/02_ChoiceLogic.unity";
 
         [Test]
         public void TheCardInspectorListsTheRuleOnlyWhileTheSceneIsOpen()

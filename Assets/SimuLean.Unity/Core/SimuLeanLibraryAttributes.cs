@@ -69,6 +69,45 @@ namespace SimuLean.Unity
     public sealed class SimuLeanVisualAttribute : Attribute { }
 
     /// <summary>
+    /// A decoration rule of a library pack: every element with the role <see cref="Role"/> gets the library model
+    /// <see cref="Asset"/> beside it when the scene is dressed (<c>simulean_place_model action=dress kits=decor</c>) —
+    /// on <see cref="Side"/> of its footprint in its own frame, <see cref="Gap"/> m clear, lined up by <see cref="Align"/>,
+    /// <see cref="Count"/> copies in a row (<see cref="Fill"/>: as many as fit along that side). The roles are the
+    /// dressing's (<c>SceneDress.Roles</c>: <c>manual-station</c>, <c>rack</c>, <c>people-queue</c>); the rule is the pack's
+    /// data, written on a class of the pack (its presets), so a sector's look stays in its pack and no scene hard-codes it.
+    /// Pure metadata: nothing happens at run time.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
+    public sealed class SimuLeanDecorAttribute : Attribute
+    {
+        public SimuLeanDecorAttribute(string pack, string role, string asset)
+        {
+            Pack = pack; Role = role; Asset = asset;
+        }
+
+        /// <summary>The pack the rule belongs to (<see cref="SimuLeanPacks"/>).</summary>
+        public string Pack { get; }
+        /// <summary>The role of the elements it decorates.</summary>
+        public string Role { get; }
+        /// <summary>A library model under <c>Art/Models/</c>: a folder (its own model) or <c>Folder/File</c> (a kit piece).</summary>
+        public string Asset { get; }
+        /// <summary>The name of the decoration after its element's: '&lt;element&gt; &lt;Name&gt;' (empty = the model's).</summary>
+        public string Name { get; set; } = "";
+        /// <summary>front, back, upstream or downstream of the element, in its own frame (front = its −Z).</summary>
+        public string Side { get; set; } = "back";
+        /// <summary>Metres clear of the element's footprint.</summary>
+        public float Gap { get; set; } = 0.5f;
+        /// <summary>center, upstream / downstream (in front or behind), front / back (beside an end).</summary>
+        public string Align { get; set; } = "center";
+        /// <summary>Copies in a row along the side.</summary>
+        public int Count { get; set; } = 1;
+        /// <summary>As many copies as fit along the element's side (at least one), side by side.</summary>
+        public bool Fill { get; set; }
+        /// <summary>The model's turn from the element's (degrees about the vertical).</summary>
+        public float RotY { get; set; }
+    }
+
+    /// <summary>
     /// The element a preset is a variant of: the Library draws it folded under that element's tile (its ▾),
     /// not as a tile of its own; an element left out of the Library (<see cref="SimuLeanElementAttribute.InLibrary"/>)
     /// is drawn by its first variant. E.g. the CNC Machine and the Paint Booth under the Multi-Server. Pure metadata.
@@ -96,6 +135,20 @@ namespace SimuLean.Unity
 
         /// <summary>Project path of the icon asset (e.g. <c>Assets/SimuLean.Unity/Art/Models/CncMachine/CncMachine.fbx</c>).</summary>
         public string AssetPath { get; }
+    }
+
+    /// <summary>
+    /// The one-line description of a preset (a <c>GameObject/SimuLean/…</c> menu method): its Library tile's tooltip, the
+    /// window's search and <c>simulean_types</c>. Presets without it are described by their menu path ("Creates a ready
+    /// …"). Pure metadata.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method, Inherited = false)]
+    public sealed class SimuLeanPresetDescriptionAttribute : Attribute
+    {
+        public SimuLeanPresetDescriptionAttribute(string text) { Text = text ?? ""; }
+
+        /// <summary>What the preset places, in one line.</summary>
+        public string Text { get; }
     }
 
     /// <summary>
@@ -160,11 +213,13 @@ namespace SimuLean.Unity
         public const string Core          = "Core";
         public const string Manufacturing = "Manufacturing";
         public const string Warehousing   = "Warehousing";
+        /// <summary>The car-plant presets (dip tank, curing oven, paint tunnel stations, skid conveyors and turntables, the final line).</summary>
+        public const string Automotive    = "Automotive";
         public const string Healthcare    = "Healthcare";
         public const string Shipbuilding  = "Shipbuilding";
 
         /// <summary>The packs that can be hidden, in display order.</summary>
-        public static readonly string[] Optional = { Manufacturing, Warehousing, Healthcare, Shipbuilding };
+        public static readonly string[] Optional = { Manufacturing, Warehousing, Automotive, Healthcare, Shipbuilding };
 
         /// <summary>The packs shown in a new project.</summary>
         public static readonly string[] DefaultShown = { Manufacturing, Warehousing };

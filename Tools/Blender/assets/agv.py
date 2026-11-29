@@ -5,7 +5,12 @@ and carries it, or carries a load on the turntable.
 
 Run (headless):
     blender -b --factory-startup -P Tools/Blender/assets/agv.py -- [--bake 4096] [--save 2048]
-            [--no-render] [--quick] [--cpu]
+            [--no-render] [--quick] [--cpu] [--look | --baked] [--out DIR]
+
+    --look     no bake: LODs with the source materials, the spec check against specs/AGV.json (exit
+               code 1 on a miss) and one contact sheet (simulean_look)
+    --baked    after a bake: the baked textures per LOD at 5 m and 25 m (simulean_look)
+    --out DIR  every output (maps, FBX, .blend, previews) into DIR instead of the repository folders
 
 Outputs
     Assets/SimuLean.Unity/Art/Models/AGV/AGV.fbx      (+ 5 PNG maps)
@@ -50,6 +55,7 @@ import bpy                                  # noqa: E402
 from mathutils import Euler                 # noqa: E402
 import simulean_kit as K                    # noqa: E402
 import simulean_materials as M              # noqa: E402
+import simulean_look as L                   # noqa: E402
 from simulean_kit import V, Part, rrect, circle, finish, boolean  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
@@ -59,14 +65,15 @@ PREVIEW_DIR = os.path.join(KIT, 'previews')
 FONT = 'C:/Windows/Fonts/bahnschrift.ttf'
 
 # ---------------------------------------------------------------- dimensions (metres)
-WID, LEN = 0.80, 1.05            # footprint (X across, Y along the travel)
+# specs/AGV.json holds the ones other models use (the shelf pod, the charger)
+WID, LEN = L.value('AGV', 'width'), L.value('AGV', 'length')   # footprint (X across, Y along the travel)
 Y0, Y1 = -LEN / 2, LEN / 2       # front (-Y) .. rear (+Y)
 CORNER = 0.14                    # plan corner radius
 Z_SKIRT0, Z_SKIRT1 = 0.025, 0.12    # brushed-steel skirt (floor clearance 25 mm)
 H_DECK = 0.33                    # top of the orange shell
-Z_LIFT0, Z_TOP = 0.332, 0.362    # turntable underside / top (lowered)
+Z_LIFT0, Z_TOP = 0.332, L.value('AGV', 'turntable_top')   # turntable underside / top (lowered)
 R_TABLE = 0.345                  # turntable radius
-LIFT_STROKE = 0.06
+LIFT_STROKE = L.value('AGV', 'lift_stroke')
 W_R, W_HW, W_X = 0.10, 0.032, 0.335  # drive wheel radius, half width, centre x
 POCKET = W_R + 0.02              # side pocket radius round the drive wheel
 CASTER_R = 0.035
@@ -352,15 +359,35 @@ def preview_renders(scene, root, quick):
 # Main
 # =============================================================================
 
+def look(args):
+    """--look: LODs with the source materials, the spec check and the contact sheet; no bake."""
+    parts, movers = build_agv()
+    shell = parts[0]
+    lo, hi = L.bounds([shell])
+    top = L.bounds(parts + movers)[1][2]
+    lods = build_lods(parts, movers)
+    levels = [[ls[lvl] for ls in lods.values() if len(ls) > lvl] for lvl in range(3)]
+    ok = L.check('AGV', {'AGV': levels}, {'LoadSocket': (0, 0, Z_TOP)},
+                 {'width': float(hi[0] - lo[0]), 'length': float(hi[1] - lo[1]), 'highest_point': float(top)})
+    if not args.no_render:
+        L.contact_sheet('AGV', levels[0], args.out, lods=levels[1:], quick=args.quick)
+    return ok
+
+
 def main():
-    argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+    global OUT_DIR, BUILD_DIR, PREVIEW_DIR
     ap = argparse.ArgumentParser()
     ap.add_argument('--bake', type=int, default=4096)
     ap.add_argument('--save', type=int, default=2048)
     ap.add_argument('--no-render', action='store_true')
     ap.add_argument('--quick', action='store_true', help='small bake + fast renders')
     ap.add_argument('--cpu', action='store_true', help='bake / render on the CPU (OptiX unavailable)')
-    args = ap.parse_args(argv)
+    args = L.parse(L.add_args(ap))
+    if args.baked:
+        L.baked_main('AGV', args.out, BUILD_DIR, quick=args.quick)
+        return
+    if args.out:
+        OUT_DIR = BUILD_DIR = PREVIEW_DIR = args.out
     if args.quick:
         args.bake, args.save = 1024, 1024
     t0 = time.time()
@@ -371,6 +398,12 @@ def main():
         from rail_shuttle import use_cpu
         use_cpu(scene)
     os.makedirs(BUILD_DIR, exist_ok=True)
+    if args.look:
+        ok = look(args)
+        print(f'[agv] look done in {time.time() - t0:.1f}s')
+        if not ok:
+            sys.exit(1)
+        return
 
     parts, movers = build_agv()
     everything = parts + movers

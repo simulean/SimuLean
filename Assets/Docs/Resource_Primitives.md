@@ -108,6 +108,27 @@ the Experimenter and the optimiser offer `team:Welders.requestOrder` with the na
 (`factors = team:Welders.requestOrder=Urgent|Oldest`). A request order written in place (`|priority desc`) still works but
 is not offered. A name that is none of the named orders fails the build, listing them.
 
+## 6. Who chooses: task first, resource first or a batch (fleet allocation)
+
+A team's **Assignment** (`assignment`) says who chooses when members are free and requests wait:
+
+- **Task First** (default): each request, oldest first (or by the request order), takes the best free member by the
+  member order — with `resourceOrder = |distance`, *the nearest free vehicle per task*.
+- **Resource First**: each freed member takes the best waiting request by the request order, read for that member: the
+  request field `distance` is measured from it, so `requestOrder = |distance` is *the nearest task first*. Only this mode
+  may order the requests by `distance` (the others have no member to measure from, and refuse it at the build).
+- **Batch**: the free members and the waiting single-member requests are matched at once, with the least total distance
+  (the Hungarian method: the most pairs, then the least total; ties by request order and member order, so a seeded run
+  is reproducible). The batch takes as many waiting requests as there are free members, in request order: it decides
+  who goes where, never which requests wait. **Batch Period** (`batchPeriod`) collects requests for that long — they
+  wait for the next multiple of the period — so the matching has a choice; at 0 a batch is solved at every request or
+  freed member and rarely differs from Task First. **Assignment Rule** (`assignmentRule`, see `Choice_Rules.md`) scores
+  each pair instead of the distance.
+
+Requests for several members (a crew of two, parts over several teams) are served task first in every mode, before the
+single-member ones. Each member counts its moves — distance loaded and empty, empty trips — so a study compares the
+modes by the empty distance per task (`team:Fleet.assignment = TaskFirst|Batch`).
+
 ## Which one?
 
 | The case says… | Use |
@@ -122,5 +143,5 @@ is not offered. A name that is none of the named orders fails the build, listing
 
 Reference models `resource_primitives` (the first three) and `max_wait` (queue reneging, an operator released by Give Up);
 tests `StandaloneTests/primitivetests`, `StandaloneTests/maxwaittests`. Example scene with every option at work:
-`Assets/Scenes/LibraryExamples/Workshop_Advanced.unity` (its model card gives the numbers: the crane HELD while its
+`Assets/Scenes/Tutorials/05_Workshop.unity` (its model card gives the numbers: the crane HELD while its
 driver comes, the timeouts per kind, the inspection BLOCKED before its process).

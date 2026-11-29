@@ -48,6 +48,24 @@ namespace SimuLean.Unity
             Rebuild();
         }
 
+        /// <summary>The generated pieces are not saved with the scene (they are rebuilt from the fields): a player rebuilds them
+        /// as it starts, the editor when the scene is opened (<c>ModularKitSceneHooks</c>).</summary>
+        protected virtual void Awake()
+        {
+            if (Application.isPlaying && !HasGenerated) Rebuild();
+        }
+
+        /// <summary>True when the generated pieces are there: an empty container (a build before the pieces were assigned —
+        /// a component added by a preset builds once, with nothing yet) is not.</summary>
+        public bool HasGenerated
+        {
+            get
+            {
+                var generated = transform.Find(ModularKit.GeneratedName);
+                return generated != null && generated.childCount > 0;
+            }
+        }
+
         /// <summary>Fresh, empty <c>Generated</c> container (the previous one is destroyed).</summary>
         protected Transform BeginBuild()
         {
@@ -104,21 +122,13 @@ namespace SimuLean.Unity
             {
                 foreach (var mf in old.GetComponentsInChildren<MeshFilter>(true))
                     if (mf.sharedMesh != null && mf.sharedMesh.name.StartsWith(CombinedPrefix))
-                        DestroySafe(mf.sharedMesh);
-                old.gameObject.SetActive(false);     // Destroy() is deferred in play mode
+                        UnityCompat.DestroyObject(mf.sharedMesh);
                 old.SetParent(null, false);
-                DestroySafe(old.gameObject);
+                UnityCompat.DestroyObject(old.gameObject, hideNow: true);
             }
             var go = new GameObject(name);
             go.transform.SetParent(owner, false);
             return go.transform;
-        }
-
-        public static void DestroySafe(Object o)
-        {
-            if (o == null) return;
-            if (Application.isPlaying) Object.Destroy(o);
-            else Object.DestroyImmediate(o);
         }
 
         public static GameObject Place(GameObject prefab, Transform parent, Vector3 position, Quaternion rotation,
@@ -261,7 +271,7 @@ namespace SimuLean.Unity
                     group.SetLODs(lods.ToArray());
                     group.RecalculateBounds();
                 }
-                foreach (var pm in kv.Value) DestroySafe(pm.Root);
+                foreach (var pm in kv.Value) UnityCompat.DestroyObject(pm.Root);
             }
         }
 
@@ -310,7 +320,7 @@ namespace SimuLean.Unity
                 }
                 result = new Mesh { indexFormat = format };
                 result.CombineMeshes(parts, false, false);
-                foreach (var p in parts) DestroySafe(p.mesh);
+                foreach (var p in parts) UnityCompat.DestroyObject(p.mesh);
             }
             result.name = $"{CombinedPrefix}_{name}";
 

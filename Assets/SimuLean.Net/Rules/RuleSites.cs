@@ -192,4 +192,45 @@ namespace SimuLean.Rules
             return all;
         }
     }
+    /// <summary>
+    /// A resource team's batch cost by a rule (<c>assignmentRule</c>), in place of the distance it mirrors: the
+    /// <see cref="IAssignmentRule"/> scores each pair of a waiting request and a free member, and the batch maximises the total
+    /// score (cost = −score). One decision per batch; the rule's draws are kept per request and member while the request waits.
+    /// </summary>
+    public sealed class RuleAssignment : RuleSiteBase
+    {
+        private readonly IAssignmentRule rule;
+        private readonly HashSet<object> waiting = new HashSet<object>();
+
+        public RuleAssignment(IAssignmentRule rule, string owner) : base(rule, owner, RuleSite.Assignment) { this.rule = rule; }
+
+        /// <summary>Starts one batch over <paramref name="requests"/> (forgets the draws of requests no longer waiting).</summary>
+        internal ChoiceContext Begin(SimClock clock, IReadOnlyList<ResourceRequest> requests, int candidates)
+        {
+            RandomFor(clock);
+            if (Random.HasRecords)
+            {
+                waiting.Clear();
+                foreach (var r in requests) waiting.Add(r);
+                Random.KeepOnly(waiting);
+                waiting.Clear();
+            }
+            return Context(clock, null, null, candidates);
+        }
+
+        /// <summary>The cost of giving <paramref name="member"/> (its index in the team: <paramref name="slot"/>) to
+        /// <paramref name="request"/>: minus the rule's score (+∞ when the rule says −∞: not allowed).</summary>
+        internal double Cost(in ChoiceContext ctx, ResourceRequest request, TaskExecutor member, int slot, SimClock clock)
+        {
+            double v;
+            var random = Random;
+            random.Begin(request, slot);
+            try { v = rule.Score(in ctx, new RequestView(request, ctx.Now), new MemberView(member, request.Location, ctx.Now)); }
+            catch (Exception e) { throw Fail(e, clock); }
+            finally { random.End(); }
+            if (double.IsPositiveInfinity(v))
+                throw Fail(new InvalidOperationException("the score is +∞ (a pair the batch must take): give it a large finite score; −∞ forbids a pair"), clock);
+            return -Checked(v, clock);
+        }
+    }
 }

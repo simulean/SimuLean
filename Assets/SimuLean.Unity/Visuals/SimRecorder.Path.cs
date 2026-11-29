@@ -5,6 +5,7 @@ using System.IO;
 using System.Text.RegularExpressions;
 using SimuLean.Results.Charts;
 using UnityEngine;
+using Item = SimuLean.Item;
 
 namespace SimuLean.Unity
 {
@@ -75,11 +76,77 @@ namespace SimuLean.Unity
                 case ShotFraming.Pose:
                     var p = sh.pose != null ? sh.pose : transform;
                     return new CameraPose(p.position, p.rotation, fov);
+                case ShotFraming.Track:
+                    return Around(TrackPoint(index, sh) + Vector3.up * sh.lookHeight, sh.distance, sh.elevation, sh.azimuth, fov);
                 default:
-                    Vector3 look = (sh.target != null ? sh.target.position : transform.position) + Vector3.up * sh.lookHeight;
+                    Vector3 look = (sh.Anchor ?? transform.position) + Vector3.up * sh.lookHeight;
                     float az = sh.azimuth + (sh.framing == ShotFraming.Orbit ? sh.orbitDegrees * Mathf.Clamp01(k) : 0f);
                     return Around(look, sh.distance, sh.elevation, az, fov);
             }
+        }
+
+        // ── tracking shots ───────────────────────────────────────────────────
+
+        // per take: each tracking shot's followed object (a member's view, or an item whose visual is read each frame) and
+        // where it was last seen (the camera holds there once it is gone)
+        [NonSerialized] private Dictionary<int, (Transform view, Item item)> tracked;
+        [NonSerialized] private Dictionary<int, Vector3> lastTracked;
+
+        /// <summary>Forgets the tracking shots' objects (a new take resolves them again).</summary>
+        public void ResetTracking()
+        {
+            tracked = null;
+            lastTracked = null;
+        }
+
+        /// <summary>The point a tracking shot follows: in Play, its object (<see cref="TrackedObject"/>), else where it was last
+        /// seen; out of Play or before it exists, its stand-in target, else the Recorder.</summary>
+        private Vector3 TrackPoint(int index, Shot sh)
+        {
+            if (Application.isPlaying)
+            {
+                if (lastTracked == null) lastTracked = new Dictionary<int, Vector3>();
+                var t = TrackedObject(index, sh);
+                if (t != null) return lastTracked[index] = t.position;
+                if (lastTracked.TryGetValue(index, out var last)) return last;
+            }
+            return sh.Anchor ?? transform.position;
+        }
+
+        /// <summary>The object tracking shot <paramref name="index"/> follows now: a member's view found by its name, or
+        /// <c>item@Element</c>: the first item inside that element (with a visual) the first time it is asked, then that item's
+        /// visual wherever it goes (null once it has none: it left the model). Null while there is none yet.</summary>
+        public Transform TrackedObject(int index, Shot sh)
+        {
+            if (tracked == null) tracked = new Dictionary<int, (Transform, Item)>();
+            if (tracked.TryGetValue(index, out var c))
+            {
+                if (c.item != null) return c.item.vItem is GameObject g && g != null ? g.transform : null;
+                if (c.view != null) return c.view;
+            }
+            string f = (sh?.follow ?? "").Trim();
+            if (f.Length == 0) return null;
+            if (f.StartsWith("item@", StringComparison.OrdinalIgnoreCase))
+            {
+                string holder = f.Substring(5).Trim();
+                foreach (var e in UnityCompat.FindAll<SElement>())
+                {
+                    if (e == null || e.name != holder) continue;
+                    var inside = e.GetElement()?.StatsCollector?.ItemsInside;
+                    if (inside == null) continue;
+                    foreach (Item item in inside)
+                        if (item.vItem is GameObject g && g != null)
+                        {
+                            tracked[index] = (null, item);
+                            return g.transform;
+                        }
+                }
+                return null;
+            }
+            var found = GameObject.Find(f);
+            if (found == null) return null;
+            tracked[index] = (found.transform, null);
+            return found.transform;
         }
 
         /// <summary>A camera <paramref name="distance"/> m from <paramref name="look"/>, <paramref name="elevation"/>° above

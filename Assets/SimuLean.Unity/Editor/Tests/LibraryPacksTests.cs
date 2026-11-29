@@ -30,7 +30,8 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(SimuLeanPacks.Core, Entry("Operators").Pack);
             var entries = SimuLeanWindow.CollectEntries();
             Assert.IsTrue(entries.All(e => e.Pack == SimuLeanPacks.Core || SimuLeanPacks.Optional.Contains(e.Pack)), "known packs only");
-            foreach (string p in new[] { SimuLeanPacks.Manufacturing, SimuLeanPacks.Healthcare, SimuLeanPacks.Shipbuilding })
+            Assert.AreEqual(SimuLeanPacks.Warehousing, Entry("Mobile Robot Fleet").Pack, "a team preset by its menu folder");
+            foreach (string p in new[] { SimuLeanPacks.Manufacturing, SimuLeanPacks.Warehousing, SimuLeanPacks.Healthcare, SimuLeanPacks.Shipbuilding })
                 Assert.IsTrue(entries.Any(e => e.Pack == p), $"the {p} pack has entries");
         }
 

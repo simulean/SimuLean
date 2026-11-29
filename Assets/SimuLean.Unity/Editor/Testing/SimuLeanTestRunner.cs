@@ -42,6 +42,25 @@ namespace SimuLean.Unity.Editor
         private static TestRunnerApi api;
         private static Collector collector;
 
+        // A domain reload (the editor entering Play, a recompile) drops the collector and Unity's runner stops the run without
+        // a callback: a status still 'running' after a reload belongs to a run that is gone, so it is marked aborted (it
+        // waited as 'running' for good). The wait for the runner's build marks its own reload 'interrupted' first.
+        [InitializeOnLoadMethod]
+        private static void AbortRunLostInReload()
+        {
+            try
+            {
+                if (!File.Exists(ResultsPath)) return;
+                string text = File.ReadAllText(ResultsPath);
+                const string running = "{\"status\":\"running\",\"message\":\"";
+                if (!text.StartsWith(running, StringComparison.Ordinal)) return;
+                text = "{\"status\":\"aborted\",\"message\":\"a domain reload (Play mode or a recompile) ended the run before its end: " +
+                       "check what entered Play, then start the run again; filter: " + text.Substring(running.Length);
+                File.WriteAllText(ResultsPath, text);
+            }
+            catch (IOException) { }
+        }
+
         /// <summary>
         /// The empty scene the agents and the tooling park the editor in (switching branches, between tasks). It never holds
         /// anyone's work, so its changes are discarded instead of asked about (<see cref="ModifiedScenes"/> leaves it out).
@@ -258,7 +277,9 @@ namespace SimuLean.Unity.Editor
 
         private static string Json(string s) => (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", "\\n");
 
-        private class Collector : ICallbacks
+        // IErrorCallbacks: when Unity's runner aborts (e.g. the editor entered Play mode mid-run) RunFinished never comes, so
+        // without OnError the status stayed "running" for good and a caller waited blind
+        private class Collector : IErrorCallbacks
         {
             /// <summary>After the run, the open scenes must keep the same root objects this long before they are checked.</summary>
             private const double SettleSeconds = 3.0;
@@ -311,6 +332,17 @@ namespace SimuLean.Unity.Editor
                     Write("completed", filter, this);
                 };
                 EditorApplication.update += check;
+            }
+
+            public void OnError(string message)
+            {
+                if (!Running) return;
+                ExternalRunner.Suspended = false;
+                Running = false;
+                Failed++;
+                Failures.Add("The EditMode run aborted before its end (Unity's Test Runner: " + message +
+                             "); check that nothing entered Play mode or recompiled, then start the run again");
+                Write("aborted", filter, this);
             }
 
             public void TestStarted(ITestAdaptor test) { if (!test.HasChildren) beforeTest = OpenScenes.Take(); }

@@ -99,7 +99,8 @@ namespace SimuLean.Logic
         public List<string> Next = new List<string>();
         /// <summary>Its decision sites, in the order of its settings.</summary>
         public List<DecisionSite> Sites = new List<DecisionSite>();
-        /// <summary>An element: the writes that offer its refused items again (the admission wake-up, <c>SimContext.WatchAdmissions</c>).</summary>
+        /// <summary>An element: the writes and the item flows that offer its refused items again (the admission wake-up,
+        /// <c>SimContext.WatchAdmissions</c>).</summary>
         public List<string> WokenBy = new List<string>();
         /// <summary>A team: the uses that ask it for members; a list: who pushes to it and who pulls from it.</summary>
         public List<string> UsedBy = new List<string>();
@@ -631,8 +632,33 @@ namespace SimuLean.Logic
                             owner.Notes.Add($"{owner.Name}: its admission condition reads property '{p}', which no reaction writes: no write " +
                                             "wakes it (its refused items are offered again only when something else moves).");
                     }
+                // what an element holds changes with its item flow, which wakes the condition (SimContext.WatchAdmissionFlow)
+                var flow = condition.ElementFlowRead(out bool own, out bool anyFlow);
+                string NameOf(string n, string id) => string.IsNullOrEmpty(n) ? id : n;   // as the build names them
+                var elementNames = new HashSet<string>(model.Elements.Select(x => NameOf(x.Name, x.Id)), StringComparer.Ordinal);
+                var listNames = new HashSet<string>(model.Lists.Select(l => NameOf(l.Name, l.Id)), StringComparer.Ordinal);
+                flow.IntersectWith(elementNames);
+                if (own) flow.Add(owner.Name);
+                foreach (string n in flow.OrderBy(x => x, StringComparer.Ordinal)) owner.WokenBy.Add($"an item entering or leaving '{n}'");
+                if (anyFlow) owner.WokenBy.Add("an item entering or leaving any element (the condition reads the sender's content or computes an element name)");
+                // a list's pushes and pulls wake it too (SimContext.WatchAdmissionLists)
+                var listsRead = condition.ListsRead(out bool anyList);
+                listsRead.IntersectWith(listNames);
+                foreach (string n in listsRead.OrderBy(x => x, StringComparer.Ordinal)) owner.WokenBy.Add($"a push or pull on list '{n}'");
+                if (anyList) owner.WokenBy.Add("a push or pull on any list (the condition computes a list name)");
+                // a read that changes only with item flow or a list's pushes and pulls, of an object the model has: woken
+                var flowDriven = condition.FlowDrivenReads();
+                bool WokenByFlow(string read)
+                {
+                    if (!flowDriven.Contains(read)) return false;
+                    int open = read.IndexOf("('", StringComparison.Ordinal);
+                    if (open < 0) return true;   // a computed name: every element's / list's changes wake it
+                    int close = read.IndexOf('\'', open + 2);
+                    string name = close > open ? read.Substring(open + 2, close - open - 2) : null;
+                    return name != null && (elementNames.Contains(name) || listNames.Contains(name));
+                }
                 // what else it reads changes without a write: a Retry action (or a freed place upstream) offers the items again
-                var other = condition.Reads().Where(x => x.Contains("(") || x == "random").ToList();
+                var other = condition.Reads().Where(x => (x.Contains("(") || x == "random") && !WokenByFlow(x)).ToList();
                 if (other.Count > 0)
                 {
                     string retried = retries.TryGetValue(owner.Name, out var rs) ? "; retried by " + string.Join(", ", rs)
@@ -682,7 +708,7 @@ namespace SimuLean.Logic
                 string members = team == null ? null : $"team {team} ({(a.Count > 0 ? a.Count.Value.ToString(CultureInfo.InvariantCulture) : "all")} members)";
                 if (team != null) s.Refs.Add(team);
                 if (target != null) s.Refs.Add(target);
-                else if (a.Kind != ReactionActionKind.SetItemLabel && a.Kind != ReactionActionKind.SetItemLook) s.Refs.AddRange(o.Next);
+                else if (a.Kind != ReactionActionKind.SetItemLabel && !ReactionActionKinds.IsViewOnly(a.Kind)) s.Refs.AddRange(o.Next);
                 if (a.Kind == ReactionActionKind.PushToList && !string.IsNullOrWhiteSpace(a.Name)) s.Refs.Add(a.Name.Trim());
                 switch (a.Kind)
                 {
@@ -706,8 +732,16 @@ namespace SimuLean.Logic
                     case ReactionActionKind.SetItemLook:
                         s.Value = "item look" + (string.IsNullOrWhiteSpace(a.Color) ? "" : " " + a.Color.Trim()) + (a.Scale != null ? $" ×{Num(a.Scale)}" : "");
                         s.ViewOnly = true; break;
+                    case ReactionActionKind.SetItemModel:
+                        s.Value = (a.ModelMode == ItemModelMode.AddInside ? "add inside the item " : "item model ")
+                                  + (string.IsNullOrWhiteSpace(a.Model) ? "?" : a.Model.Trim())
+                                  + (a.ModelMode == ItemModelMode.AddInside ? (a.Scale != null ? $" ×{Num(a.Scale)}" : " (fitted)")
+                                     : a.KeepScale == true ? " (own scale)" : "");
+                        s.ViewOnly = true; break;
                     default:
-                        s.Value = a.Kind.ToString(); break;
+                        s.Value = ReactionActionKinds.IsVisual(a.Kind) ? VisualText(a) : a.Kind.ToString();
+                        s.ViewOnly = ReactionActionKinds.IsVisual(a.Kind);
+                        break;
                 }
                 if (!string.IsNullOrWhiteSpace(a.OnlyIf))
                 {
@@ -720,6 +754,44 @@ namespace SimuLean.Logic
         }
 
         private static string Num(double? x) => x == null ? "?" : x.Value.ToString("R", CultureInfo.InvariantCulture);
+
+        // a visual action in words: "move item to WorkSocket via Path_* (0.25 of the stay)", "animate part Table rotate 90 (2 s, return)"
+        private static string VisualText(ReactionActionSettings a)
+        {
+            string Or(string t) => string.IsNullOrWhiteSpace(t) ? "?" : t.Trim();
+            string motion = a.Motion == VisualMotion.Auto ? "" : " " + a.Motion;
+            string amount = a.Amount != null ? " " + Num(a.Amount) : "";
+            string text;
+            switch (a.Kind)
+            {
+                case ReactionActionKind.MoveItem:
+                    text = "move item to " + Or(a.Place) + (string.IsNullOrWhiteSpace(a.Via) ? "" : " via " + a.Via.Trim()); break;
+                case ReactionActionKind.TurnItem:
+                    text = "turn item" + motion + (string.IsNullOrWhiteSpace(a.Place) ? "" : " to " + a.Place.Trim()) + amount; break;
+                case ReactionActionKind.AnimatePart:
+                    text = "animate part " + Or(a.Part) + motion + (string.IsNullOrWhiteSpace(a.Place) ? "" : " to " + a.Place.Trim()) + amount
+                           + (a.Axis != VisualAxis.Y ? " about " + a.Axis : ""); break;
+                case ReactionActionKind.AttachItem: text = "attach item to " + Or(a.Part); break;
+                case ReactionActionKind.DetachItem: text = "detach item" + (string.IsNullOrWhiteSpace(a.Part) ? "" : " from " + a.Part.Trim()); break;
+                case ReactionActionKind.ShowPart: text = "show part " + Or(a.Part); break;
+                case ReactionActionKind.HidePart: text = "hide part " + Or(a.Part); break;
+                default: text = "effect " + Or(a.Effect) + (string.IsNullOrWhiteSpace(a.Part) ? "" : " at " + a.Part.Trim()); break;
+            }
+            bool instant = a.Kind == ReactionActionKind.AttachItem || a.Kind == ReactionActionKind.DetachItem
+                           || a.Kind == ReactionActionKind.ShowPart || a.Kind == ReactionActionKind.HidePart;
+            var notes = new List<string>();
+            if (!instant)
+                switch (a.DurationMode)
+                {
+                    case VisualDuration.Seconds: notes.Add(Num(a.Duration) + " s"); break;
+                    case VisualDuration.Fraction: notes.Add(Num(a.Duration) + " of the stay"); break;
+                    case VisualDuration.Speed: notes.Add("at " + Num(a.Duration) + (a.Kind == ReactionActionKind.TurnItem || a.Motion == VisualMotion.Rotate ? " deg/s" : " m/s")); break;
+                    default: notes.Add("the rest"); break;
+                }
+            if (a.ReturnAfter == true) notes.Add("return");
+            if (a.WithPrevious == true) notes.Add("with previous");
+            return notes.Count == 0 ? text : text + " (" + string.Join(", ", notes) + ")";
+        }
 
         // ── settings declared as decisions ───────────────────────────────
 

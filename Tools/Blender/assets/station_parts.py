@@ -132,14 +132,26 @@ BEACON_LODS = {'Beacon': (0.5, 0.25), 'Lamp_Green': (0.6, 0.3), 'Lamp_Amber': (0
                'Lamp_Red': (0.6, 0.3)}
 
 
-def build_lods(objs, plan):
+def build_lods(objs, plan, proxies=None):
+    """-> {node: [LOD0, LOD1, LOD2]}.  plan {node: (rule LOD1, rule LOD2)}, a rule per level: a decimation ratio,
+    'proxy' (the hand-made object proxies[(node, level)], baked from LOD0 by transfer_to_proxies: decimation
+    cannot take many small separate bodies below a few hundred triangles) or None (the node has no mesh from
+    that level on)."""
     lods = {}
     for ob in objs:
         n = ob.name
-        r1, r2 = plan[n]
-        l1, l2 = K.make_lod(ob, r1, n + '_LOD1'), K.make_lod(ob, r2, n + '_LOD2')
+        levels = []
+        for lvl, rule in enumerate(plan[n], 1):
+            if rule is None:
+                break
+            if rule == 'proxy':
+                p = proxies[(n, lvl)]
+                p.name = p.data.name = f'{n}_LOD{lvl}'
+                levels.append(p)
+            else:
+                levels.append(K.make_lod(ob, rule, f'{n}_LOD{lvl}'))
         ob.name = ob.data.name = n + '_LOD0'
-        lods[n] = [ob, l1, l2]
+        lods[n] = [ob] + levels
     return lods
 
 
@@ -160,42 +172,79 @@ def rig(lods, root_name, nodes_plan):
     return nodes[root_name]
 
 
-def station_main(name, build, lod_plan, nodes_plan, weights=None, turn=0.0):
+def station_main(name, build, lod_plan, nodes_plan, weights=None, turn=0.0, proxies=None, proxy_reach=0.04,
+                 preview=None):
     """The command line of a station script: build() -> objects named after their nodes; bake one atlas,
     LODs, rig, export Assets/SimuLean.Unity/Art/Models/<name>/<name>.fbx (turned by `turn`, see STATION_TURN) and
-    Tools/Blender/build/<name>.blend."""
-    argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+    Tools/Blender/build/<name>.blend.
+    proxies      optional callable -> {(node, level): object}: hand-made far LODs (lod_plan rule 'proxy'), with
+                 their own islands in the atlas, baked from the node's LOD0 (transfer_to_proxies)
+    proxy_reach  how far (m) the proxy bake looks inwards for the LOD0 surface: a number or {node: number}
+    preview      optional callable(lods) -> dict for --look: values={key: measured} for the spec check,
+                 reference / extras for the contact sheet (simulean_look.contact_sheet), info=[lines]
+    Flags: --bake, --save, --quick, --cpu, and (simulean_look) --look, --baked, --out DIR, --no-render."""
+    import simulean_look as L
     ap = argparse.ArgumentParser()
     ap.add_argument('--bake', type=int, default=2048)
     ap.add_argument('--save', type=int, default=1024)
-    ap.add_argument('--quick', action='store_true')
-    ap.add_argument('--cpu', action='store_true')
-    args = ap.parse_args(argv)
+    args = L.parse(L.add_args(ap))
+    if args.baked:
+        L.baked_main(name, args.out, BUILD_DIR, quick=args.quick)
+        return
     if args.quick:
         args.bake, args.save = 1024, 1024
     t0 = time.time()
-    out_dir = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', name)
+    out_dir = args.out or os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', name)
+    build_dir = args.out or BUILD_DIR
     scene = K.reset_scene()
-    K.setup_cycles_gpu(scene)
+    K.setup_cycles_gpu(scene, backends=('CUDA', 'OPTIX', 'HIP', 'ONEAPI', 'METAL'))
     if args.cpu:
         from rail_shuttle import use_cpu
         use_cpu(scene)
-    os.makedirs(BUILD_DIR, exist_ok=True)
+    os.makedirs(build_dir, exist_ok=True)
     everything = build()
-    K.atlas_unwrap(everything, margin=0.003, weights=weights or {})
+    pmap = proxies() if proxies else {}
+    pobjs = list(pmap.values())
+    if args.look:
+        lods = build_lods(everything, lod_plan, pmap)
+        levels = [[ls[lvl] for ls in lods.values() if len(ls) > lvl] for lvl in range(3)]
+        opts = preview(lods) if preview else {}
+        sockets = {n: p for n, (p, _) in nodes_plan.items() if 'Socket' in n or n in (opts.get('nodes') or ())}
+        ok = L.check(name, {name: levels}, sockets, opts.get('values'), turn=turn, info=opts.get('info', ()))
+        if not args.no_render:
+            L.contact_sheet(name, levels[0], args.out, turn=turn, reference=opts.get('reference'), lods=levels[1:],
+                            extras=opts.get('extras', ()), quick=args.quick)
+        print(f'[{name}] look done in {time.time() - t0:.1f}s')
+        if not ok:
+            sys.exit(1)
+        return
+    os.makedirs(out_dir, exist_ok=True)
+    K.atlas_unwrap(everything + pobjs, margin=0.003, weights=weights or {})
     scene.world = bpy.data.worlds.new('BakeWorld')
     try:
         scene.world.light_settings.distance = 0.3
     except AttributeError:
         pass
-    paths = K.bake_texture_set(everything, out_dir, name, args.bake, args.save)
-    K.assign_single_material(everything, K.make_runtime_material(name, paths))
-    lods = build_lods(everything, lod_plan)
+    for o in pobjs:                                   # the proxies must not shade LOD0's occlusion
+        o.hide_render = True
+    paths = K.bake_texture_set(everything, out_dir, name, args.bake, args.save, atlas=everything + pobjs)
+    for o in pobjs:
+        o.hide_render = False
+    if pmap:
+        by_name = {o.name: o for o in everything}
+        reach = lambda n: proxy_reach.get(n, 0.04) if isinstance(proxy_reach, dict) else proxy_reach  # noqa: E731
+        maps = [(paths['albedo'], 'rgb', (0.30, 0.30, 0.30, 1)), (paths['emission'], 'rgb', (0, 0, 0, 1)),
+                (paths['metallic'], 'rgba', (0, 0, 0, 0.3)), (paths['normal'], 'normal', (0.5, 0.5, 1.0, 1)),
+                (paths['occlusion'], 'rgb', (0.6, 0.6, 0.6, 1))]
+        K.transfer_to_proxies([(p, [by_name[n]], reach(n)) for (n, _), p in pmap.items()], maps,
+                              margin=max(1, int(0.003 * args.save / 2)), atlas=everything + pobjs)
+    K.assign_single_material(everything + pobjs, K.make_runtime_material(name, paths))
+    lods = build_lods(everything, lod_plan, pmap)
     print(f'[{name}] triangles per LOD (renderers):')
     for lvl in range(3):
         obs = [ls[lvl] for ls in lods.values() if len(ls) > lvl]
         print(f'    LOD{lvl}  {sum(K.tri_count(o) for o in obs):>7}  ({len(obs)})')
     root = rig(lods, name, nodes_plan)
     K.export_fbx(root, os.path.join(out_dir, name + '.fbx'), turn=turn)
-    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(BUILD_DIR, name + '.blend'))
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(build_dir, name + '.blend'))
     print(f'[{name}] done in {time.time() - t0:.1f}s')

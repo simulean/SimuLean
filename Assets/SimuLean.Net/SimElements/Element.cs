@@ -75,6 +75,8 @@ namespace SimuLean
         /// single point that updates the state statistics.
         /// </summary>
         public ElementState CurrentState => _stateTracker.CurrentState;
+        /// <summary>When <see cref="CurrentState"/> was entered (the warm-up reset, if that is later).</summary>
+        public double CurrentStateSince => _stateTracker.CurrentStateSince;
 
         /// <summary>Changes of the state tracker (transitions, resets): a reader caching a value derived from the states
         /// recomputes it when this or the time changes.</summary>
@@ -87,6 +89,15 @@ namespace SimuLean
         /// Combiner's component input) is where its owner is.
         /// </summary>
         public virtual string Location { get; set; }
+
+        /// <summary>Where a carrier drops <paramref name="item"/> for this element (default its <see cref="Location"/>). A
+        /// storage with several I/O points, or one that is delivered straight to the lane, answers per item; asked once per
+        /// move, when the carrier sets off, so the answer may reserve the place.</summary>
+        public virtual string ArrivalNodeFor(Item item) => Location;
+
+        /// <summary>Where a carrier picks <paramref name="item"/> up from this element (default its <see cref="Location"/>):
+        /// a storage's retrieved load waits at its I/O point, or in its lane when it is collected there.</summary>
+        public virtual string DepartureNodeFor(Item item) => Location;
 
         /// <summary>
         /// Where the resources that process at this element stand: location ids around it, e.g.
@@ -458,21 +469,28 @@ namespace SimuLean
         private bool wakePending;
 
         /// <summary>Offers this element again the items waiting for it upstream — what its admission refused: a zero-delay event at the current time, after the event that asked (a reaction's actions all run first), once
-        /// however many writes ask before it. Asked when a property its admission condition reads is written, and by a
-        /// reaction's <c>Retry</c> action. It asks upstream as a freed place does, while it has room.</summary>
+        /// however many writes ask before it. Asked when a property its admission condition reads is written, when an item
+        /// enters or leaves an element whose content it reads (<see cref="SimContext.WatchAdmissions"/>), and by a reaction's
+        /// <c>Retry</c> action. It asks upstream as a freed place does, while it has room.</summary>
         public void WakeInput()
         {
             if (wakePending) return;
             wakePending = true;
-            Counters.WokenUp();
             simClock.Schedule(Wake, 0);
         }
 
+        // counted (logic viewer) only when it offered a refused item that now entered: a content read wakes on every entry
+        // and exit of what it reads, most of which find nothing waiting
         private void Wake()
         {
             wakePending = false;
+            bool offered = false;
             for (int i = 0; i < 100000 && !IsInputBlocked && GetFreeCapacity() != 0; i++)
+            {
                 if (!NotifyInput()) break;
+                offered = true;
+            }
+            if (offered) Counters.WokenUp();
         }
 
         public virtual void Start()

@@ -24,9 +24,20 @@ namespace SimuLean
             set
             {
                 visual = value;
-                if (value != null) VisualAttached?.Invoke(this);
+                if (value == null) return;
+                // only an item with a visual, and only while the view listens, reports its label writes (headless: nothing)
+                if (LabelChanged != null && labelWritten == null)
+                    Properties.Changed = labelWritten = name => { if (this.visual != null) LabelChanged?.Invoke(this, name); };
+                VisualAttached?.Invoke(this);
             }
         }
+
+        private System.Action<string> labelWritten;
+
+        /// <summary>Raised when a label of an item with a visual is written or removed (the item, the label's name), so a
+        /// view chosen by a label (a look by label) follows it. The Unity layer subscribes; the engine never does, and items
+        /// without a visual (headless runs) never raise it.</summary>
+        public static event System.Action<Item, string> LabelChanged;
 
         /// <summary>Raised when an item gets a visual (a source creating it, a station or combiner replacing its look,
         /// an erection dock gathering the ship). The Unity layer binds the visual's item views to it; the engine never

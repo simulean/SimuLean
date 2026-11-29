@@ -51,6 +51,10 @@ namespace SimuLean.Serialization
         // ── Build hooks: what the model factory (HeadlessModelFactory) asks of a type at its passes, so the factory
         //    branches on no element type. The defaults are those of most types.
 
+        /// <summary>Pass 1, once the element is placed (its location and work nodes set): what the type reads of the model's
+        /// locations (a storage's I/O nodes and lane distances).</summary>
+        internal virtual void Place(Element element, ElementConfig config, ModelSpace space) { }
+
         /// <summary>Pass 1a, before the setup and process resources: the element's own use of a transport team (a
         /// storage's moves, a milk run's trains). False = the type has no setup or process resources (not read).</summary>
         internal virtual bool ConfigureTransport(Element element, ElementConfig config,
@@ -85,5 +89,9 @@ namespace SimuLean.Serialization
         /// <summary>Its items pushed to a list are carried to the pullers by its transport team (false: it carries them
         /// itself).</summary>
         internal virtual bool ListPushesByTransport => true;
+
+        /// <summary>Its items to its next elements are carried by its transport team (false: a plain link, the team carrying
+        /// only what leaves by its other ports — a picking station's source containers).</summary>
+        internal virtual bool OutputByTransport(ElementConfig config) => true;
     }
 }

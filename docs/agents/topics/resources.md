@@ -29,18 +29,84 @@ repair crews. Every recipe gives the exact keys; `simulean_types type=…` adds 
   **A team with no `travel` given walks:** each job then includes the walk from where the member stands, and the walk
   counts as busy. A setter or repair crew whose walk the system does not describe needs `travel = Abstract`; the team's
   `simulean_model` block shows the travel it got.
-- **`homeNode`** — where idle members start and, with `returnHome = true`, go back to. **A `Straight` team needs no
+- **`homeNode`** — where idle members start and, with `returnHome = true`, go back to. **A `Straight` (or `Grid`) team needs no
   node:** its home is the team's own position (`add_team x / z`), and `simulean_set object=Mechanics key=returnHome
   value=true` sends the members back there (a mechanic's corner). Set a `homeNode` (a Transport Node) only when the home
   is elsewhere: `simulean_set object=Forklifts key=homeNode value=N_Dock` (Straight travel: straight lines from and to
   that node; a lone node needs no network). A Network team without one starts at the network's first node;
   `simulean_validate` names it under `info`. **Without `returnHome = true` a member stays where its last job ended**
   (the default). `add_team` takes neither: set them afterwards (the example below).
+- **A fleet (Network travel):** give it **`parkingNodes`** (`simulean_set object=Fleet key=parkingNodes value=P1,P2,P3`)
+  — members without a home start on them in order, and with `returnHome = true` each goes after a task to the nearest
+  free one — or a member its own `members[i].homeNode`. With traffic control, members stacked on one start node queue to
+  leave it: `simulean_validate` warns. **Traffic control** (`traffic = true`, Network travel): one vehicle per track
+  (the network's segment capacity, or a track's own). With the network's **node capacity** at 1 a vehicle also holds
+  the node it stands on — idle and working members too — and takes the next track and its end node together; idle
+  members on the routes are driven past and counted (`traffic.idle_passes`), so give such a fleet `parkingNodes` and
+  `returnHome`. `trafficDeadlocks = Avoid` (default `Resolve`) lets a vehicle enter a node only when that closes
+  no cycle and the traffic can still be scheduled to rest (a banker's check); else it waits. It guarantees that a deadlock
+  forms only after an entry it could not certify, on a network with `nodeCapacity = 1`, one-way aisles (two-way only into
+  dead ends), every team on Avoid and no preempted moves; give every vehicle somewhere to wait (loop stations with approach
+  places, parking off the routes). Read `traffic.uncertified_entries` and `traffic.deadlocks_resolved` (study metrics and
+  KPI paths like any statistic): 0 and 0 is the aim; `simulean_validate` warns when Avoid has no reserved nodes or the
+  network has two-way aisles between junctions. It costs about three times a Resolve run. `traffic.wait_max` is the
+  longest wait of a vehicle for a track or node (a wait under way included): hours there mean a floor that stopped —
+  look for a vehicle standing for good (held under a load) on a node others need. `turnTime` = time per 90° of heading change at
+  a node (traffic control only); `speedLoaded` = the speed with something on board (0 = `speed`; every travel with a
+  team speed). A run's `segments` table has each track's traversals, waits and mean occupancy. **Member order as a
+  study choice:** `namedOrders` (e.g. `Nearest = |distance`,
+  `LongestIdle =` empty) and `resourceOrderName = Nearest`; the catalog offers `team:T.resourceOrder` as a choice.
+- **Who chooses — `assignment`** (a team key, a study choice `team:T.assignment`): `TaskFirst` (default: each request,
+  oldest first, takes the best free member — with `resourceOrder = |distance`, "the nearest free robot per task"),
+  `ResourceFirst` (each freed member takes the best request; `requestOrder = |distance` = the nearest task: the request
+  field `distance` is measured from that member — any other mode refuses a request order on `distance`) or `Batch` (the
+  free members and the waiting single-member requests matched at once, least total distance). `batchPeriod` (time; 0 =
+  at every dispatch) makes the requests wait for the next multiple of the period so the batch has a choice — at 0 it
+  rarely differs from task first. `assignmentRule` (Batch only): a choice rule `IAssignmentRule` scoring each request ×
+  member pair instead of the distance (`simulean_rule_new kind=assignment`). Requests for several members are served task
+  first in every mode. Compare the modes with the members' `distance_empty` / `empty_trips` (and `distance`,
+  `distance_loaded`) and the team's sums (`team:Fleet.distance_empty`), divided by `tasks` for the empty distance per task.
+- **Parking while free — `parkWhenIdle = true`** (needs `parkingNodes`): a freed member with nothing to do drives to
+  the nearest free parking node and stays available on the way (a request takes it at once; the move ends at the next
+  node of its route). It replaces `returnHome`'s walk.
+- **Batteries — the `energy` group** of a team (absent = no energy): `energy.capacity` (any unit: kWh, %),
+  `energy.initial` (fraction), `energy.usePerDistanceEmpty` / `usePerDistanceLoaded` (per distance unit), `energy.usePerHourIdle` /
+  `usePerHourBusy`, `energy.chargeRate` (per hour), `energy.chargers` (nodes, one member each; absent = it charges where
+  it stands). Thresholds are fractions of the capacity: under **`chargeBelow`** at the end of a task a member drives to the
+  nearest free charger (or waits in line, not available) and charges to **`chargeTo`**; a free member under
+  **`opportunityBelow`** charges at a free charger while staying available — it yields to any request once its charge is at
+  least **`releaseAbove`**. Example (the case values of a goods-to-person fleet): `chargeBelow 0.25`, `chargeTo 0.85`,
+  `opportunityBelow 0.6`, `releaseAbove 0.35`. Charging is the member state `CHARGING` (not utilisation). The thresholds are
+  checked when a task or a charge ends and when a charger frees, not while a member stands idle. Results: each member's
+  `charge_avg` / `charge_min` (fractions), `charges`, `energy_used`, `state:CHARGING`; the team's `charge_avg`,
+  `charging_avg` (robots charging at once on average — compare with the number of chargers) and `charges`
+  (`team:Fleet.charging_avg` as a study metric). In a scene: `simulean_set object=Fleet key=energy.chargeBelow value=0.25`
+  (any `energy.*` key turns `useEnergy` on), `key=energy.chargers value=CH1,CH2` (transport nodes), `key=parkWhenIdle
+  value=true`; `key=showBatteries value=true` draws a battery bar over each member and lights the `Lamp` of a charger model
+  standing on a charger node while a member charges there.
 - **A station's request:** `processBy.team`, `processBy.requirements[j]` (`count`, `query`, `label`, `team`),
   `processBy.priority`, `processBy.release` (`EndOfProcess`, `ItemLeaves`, `AtElement` with `processBy.releaseAt`).
+  `processBy.crew`: the members who do each job, by name, separated by `;` — an expression over the item and the station
+  (`table('Jobs', item.job, 'crew')`, a label `crew`, or a quoted text `'Op1;Op2'`). With names, the job takes exactly
+  those members of the team, however many the requirements ask (a job done by fewer people than usual); empty = the
+  requirements. A name that is no member of the team is warned and left out.
   A transport — on the **sending** element (it carries every item that leaves it to its next elements):
   `transportBy.team`, `transportBy.priority`, `transportBy.loadTime` / `unloadTime`
   (with `transportBy.overrideLoadTimes = true`; see *Load and unload times* below).
+- **A carrier that stays with its load:** `transportBy.release` = `AtDelivery` (default) or `WhenItemLeaves`. With
+  `WhenItemLeaves` on the sending element, a carrier that delivers to an element which carries its items on **with the same
+  team** stays under the load, HELD and unavailable, while the item is there, then carries it on itself — no new request,
+  no empty trip (shelf-lifting robots through approach-queue cells and a pick station). Set it on every element of the chain
+  whose next place should keep the carrier (storage cell, queue cells); leave the **last** one (the station sending the load
+  back) at `AtDelivery`, or the carrier stays under the load in the storage cell too. Released when the item reaches an
+  element that does not carry on with that team, or leaves by any other way (taken off on the spot). One-carrier moves of a
+  direct connection, or a Storage System's retrieval for a pull of its published stock (`transportBy.release` on the storage:
+  its carrier stays under the load in the pulling queue cell) — not a list transfer or a milk run — into a Queue, lane, Delay, Multi-Server, Picking
+  Station, Combiner (its main item) or Separator whose own process does not use that team and whose transport any one member
+  can do (no filter, one member). A part fed to a combiner's part port, an item sent to a sink, a stacker or an assembly
+  station never keeps its carrier; a separator's contents ask for new carriers, its emptied container keeps its own.
+  Read the time under the loads as `state:HELD` of the members / the team (`team:Fleet.state:HELD`); the team's `served`
+  counts one request per visit.
 - **`team` and `requirements` of a use** (`processBy`, `setup.setupBy`, `transportBy`, `repairBy`, an assembly task's
   `tasks[i].processBy`): `team` is the switch and the **default team**; `requirements` say what each job needs (empty =
   one member of `team`). A requirement without a `team` takes the use's. A use with `team` empty but requirements that
@@ -51,6 +117,14 @@ repair crews. Every recipe gives the exact keys; `simulean_types type=…` adds 
   last one (numbered on: `Operator 3`), fewer keeps the first ones; a study varies it with `team:Operators.members`.
 - **A member's labels:** `members[i].properties = skill = 'weld', level = 3`; a requirement picks them with its `query`
   (`skill == 'weld'`); a study varies `team:T.members[skill=weld]`.
+
+## Operators at a paced line's stations
+
+A station of a Paced Line can be worked by people instead of (or as well as) fitting parts: `stations[k].hasWork=true`,
+`stations[k].workTime` (a distribution, in the model's time unit), `stations[k].operators` (the team) and
+`stations[k].crew` (members it takes at once); switch `stations[k].fitsParts` off for a station that only works. When
+the work is not done by the next index the line stops and waits: the line's `work_stops` and `work_stop_time` count it
+(read them with `simulean_results`). A one-member team per station keeps each operator at their own post.
 
 ## Load and unload times of a transport
 
@@ -66,6 +140,20 @@ The element's times win for its moves whenever `overrideLoadTimes` is on; otherw
 default: a move then takes only its travel). There is no team field of its own: `simulean_set object=Forklifts
 key=members[0].loadTime value=30` per member, or the factor `team:Forklifts.loadTime=30` for all of them. A milk run's
 empties have their own `overrideEmptiesTimes`, `emptiesLoadTime`, `emptiesUnloadTime` ([warehouse.md](warehouse.md)).
+
+## A stacker crane that serves a store
+
+A stacker crane is a team member that carries items, never a view-only animation: its travel and fork times are model
+time and can limit the flow. A storage rack moved by a team travelling between points (Straight) gets a point per lane;
+a **resequencing bank drawn as a body store** gets a point per compartment (`slotNodes`, added when its slots exist and
+such a team carries its items in or out), so the crane takes and sets down each body at its own compartment. The
+Automotive *Selectivity Bank* preset comes with its crane: a *Body Store Crane* team of one under the bank (Straight,
+`speed` 3 m/s, `members[0].loadTime` / `unloadTime` 6 s — the shuttle), the bank's `transportBy`, and two points,
+`Store Infeed` and `Store Outfeed`. Wire the put-away yourself: an infeed lane of **capacity 1** whose `location` is
+`Store Infeed` and whose `transportBy.team` is the crane, connected to the bank (it holds one body and blocks while the
+crane is busy); the outfeed's `location` is `Store Outfeed`. Read the crane with `simulean_results` (the team's
+`utilization`, `tasks`: one put-away and one retrieval per body), the infeed's `content_max` (1) and blocked share,
+and the line's starvation downstream. A released body waits in its compartment for the crane; the bank takes its next decision once it has left.
 
 ## A transport network (vehicles on tracks)
 
@@ -86,7 +174,16 @@ empties have their own `overrideEmptiesTimes`, `emptiesLoadTime`, `emptiesUnload
   distance).
 - With `travel = Network`, every element a member works at or carries from / to needs a `location` (a node of the
   network); a transport between elements without one fails at run time. `network` empty = the scene's.
-- `Straight` travel needs no network: each element without a location gets a point in front of it.
+- `Straight` travel needs no network: each element without a location gets a point in front of it. It goes **through**
+  whatever stands between (a straight line, no obstacles): members that must walk round machines, walls or decoration
+  need `travel = Grid` and a Walk Grid (`walkGrid`) — like Straight, a Grid team needs no location nodes (each element
+  without one gets the point in front of it, the team without a `homeNode` starts at its own position). The grid's bake reads the scene's models — station models,
+  decoration placed with `simulean_place_model`, building-kit walls (their doors stay open), colliders where there are
+  any — between the floor and `obstacleHeight`, with `clearance` around them; floors, floor zones and markings stay
+  walkable, and each element's work place in front of it, the transport nodes and a closed model's location node stay
+  reachable. **Re-bake after moving things:** `simulean_invoke object=<grid> action=Bake`; never hand-write its `rows`.
+  A grid saved before the model bake existed has `source = Colliders` (library models have no colliders: it blocks
+  nothing) — `simulean_set object=<grid> key=source value=CollidersAndModels`, then bake.
 - **Where a team stands:** `add_team` without `x` / `z` places it in front of the model (not at the origin, on an
   element); its members stand at the `homeNode` when it has one, else at the team. Overlaps (`simulean_apply`,
   `simulean_validate` `info`) include the members.
@@ -147,7 +244,8 @@ interrupt (and count) at a station, give its `processBy.preemption` a mode (`Res
   granted — with `acquireBeforeEntry`, until the part enters) with `processBy.onTimeout` = `KeepWaiting`, `GiveUp`
   (frees what it holds and asks again) or `Reroute` (`processBy.timeoutTarget`); a Queue's customers renege with
   `maxWait`, `onTimeout = Reroute`, `timeoutTarget` (no connection needed: the target gets a link of its own; a
-  connected target is also a normal route); a list puller `pullMaxWait`. While the target is busy a timed-out item keeps
+  connected target is also a normal route); a list puller `pullMaxWait` (and `pullsInTransit`: pulls under way at once, default 1 — raise it so a station fed
+  by carriers from a list is not starved while its single pull travels). While the target is busy a timed-out item keeps
   its place and leaves by whichever comes first, so `timeouts` can exceed the target's `input`. Statistics on the
   element that waits: `timeouts` (every timeout, whatever the action, `GiveUp` included), `timeouts:resource`,
   `timeouts:queue`, `timeouts:list_pull`. A reaction on `WaitTimedOut` acts on the timed-out item
@@ -167,11 +265,11 @@ A downtime is a tool: `simulean_add_element type=Downtime name=CNCFailures`, the
 | `downtimeEnabled` | `false` = it stops nothing (its statistics read 0); a study switches it as `downtime:Id.enabled=true\|false` |
 | `targets` | the elements it stops (names, comma-separated); `teamTargets` the teams whose members it stops |
 | `timeToFailure`, `timeToRepair` | distributions (`ExponentialMean~2400`); `basis` = `CalendarTime` (each time to failure counts from the end of the repair) or `BusyTime` (only while the target is `PROCESSING`) |
-| `shiftPattern`, `holidays` | `Mon-Fri 06:00-22:00` (needs the clock's `startDateTime`) |
+| `shiftPattern`, `holidays`, `extraWindows` | `Mon-Fri 06:00-22:00` (needs the clock's `startDateTime`); `extraWindows` adds dated working time on top: `2026-11-14 06:00-14:00` (a Saturday), `2026-11-16 22:00-24:00` (overtime), also on a holiday |
 | `periodicFirst`, `periodicPeriod`, `periodicDuration` | a periodic stop, in model time units (`periodicUntil` with `useUntil = true`) |
 | `mode` | `KindDefault` (the default: `AfterCurrent` for a Shift, `Immediate` for the other kinds), `Immediate` (the work in hand pauses) or `AfterCurrent` (the job in hand finishes first, then the stop starts and lasts its whole duration — a row 30+20 on a job 0..100 stops 100..120; a Shift's stop still ends at the next window). By design a Timetable's return moves with the overrun, so a fixed-hour calendar written as rows drifts day after day (125-min jobs: back at 06:20, 06:40, 07:00…): **for stops at fixed clock times use `kind = Shift`**. Rows that wait for the same job overlap under `overlap = Allow` (the default: the shorter is absorbed); `overlap = Serialize` queues them; `blockOutput` left at its default blocks the finished items only with `Immediate` |
 | `stateName` | the state the targets show while stopped, read as `state:<stateName>`; empty (the default) = the kind's: `BREAKDOWN` (MtbfMttr), `STOPPED` (Timetable), `OFF_SHIFT` (Shift), `SCHEDULED_DOWN` (Periodic) — or set a name of your own (`LUNCH`, `CALLED_AWAY`) |
-| `repairBy.team`, `repairBy.requirements`, `repairBy.priority`, `repairBy.preemption` | a repair crew: the repair waits for a member of that team |
+| `repairBy.team`, `repairBy.requirements`, `repairBy.priority`, `repairBy.preemption` | a repair crew: the repair waits for a member of that team; `timeToRepair` is then the repair work alone, from the member's arrival (the stop lasts the wait, the travel and `timeToRepair`) |
 
 - **Several targets = independent copies.** The build makes one generator per target (a team target: per member), so
   each target has its own failure clock (its own random streams, keyed `<downtime>:<target>`), its own stops and its own
@@ -187,6 +285,14 @@ A downtime is a tool: `simulean_add_element type=Downtime name=CNCFailures`, the
   the job asks again and any other member takes it) or `WaitForSame` (the job waits for that member) — for a job whose
   use has a preemption mode (above, *What counts*). Each member has its own failures: `downtime:Id@Operators_1.stops`
   (the member's name; an unnamed member is `<Team>_<n>`).
+- **A crew's working calendar** (`kind = Shift` or `Timetable`, `teamTargets = Welders`): each member is off
+  (`OFF_SHIFT` / `STOPPED`) outside its hours, not held by the station, and its busy time leaves the night out (its `utilization` is still over the whole run;
+  over the time on shift: an element's `utilization_onshift`). To
+  pause the job in hand at the end of a shift: the downtime's `mode = Immediate` **and** `processBy.preemption = Resume`
+  on the station's use (*What counts*, above: a member's stop interrupts only a job whose use has a preemption mode); the
+  station shows `WAITING_FOR_RESOURCE` meanwhile and the team's `jobOnMemberStop` gives the job to another member or
+  waits for the same one. With the shift's default (`AfterCurrent`) or no preemption mode the job runs to its end.
+  (`Restart` repeats the whole job: one longer than a shift never ends.)
 - **The paths to copy:** `simulean_model object=<team or downtime id>` — each team's and downtime's `metrics` list the
   path, the statistic names and, for a downtime on several targets, `eachTarget` with the target names (a team target's
   members), e.g. `{"path": "downtime:operatorFail.<statistic>", "statistics": "stops, downtime_total, repairs, …",
@@ -210,4 +316,5 @@ A downtime is a tool: `simulean_add_element type=Downtime name=CNCFailures`, the
   its item leaving), `WAITING` and `TRAFFIC_WAIT` count as busy; `IDLE`, `WAITING_DEPARTURE` and the stop states
   (breakdown, call-away, shift off) do not. Hands-on time alone: `team:T.state:PROCESSING` (+ `state:SETUP`); the
   `state:X` shares add up to 1. At a machine that breaks down mid-job the operator stays with the job, `PROCESSING`,
-  until the process ends (no preemption mode needed or used).
+  until the process ends (no preemption mode needed or used): that time counts in its `utilization` and its
+  `state:PROCESSING`.

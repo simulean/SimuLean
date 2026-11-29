@@ -92,7 +92,7 @@ namespace SimuLean.Unity.Editor.Tests
             var noWhy = Assert.Catch(() => SimuLeanCommands.RuleNew("routing", "MyRouting", ""));
             StringAssert.Contains("why", noWhy.Message);
             var badKind = Assert.Catch(() => SimuLeanCommands.RuleNew("routes", "MyRouting", "BestScore cannot read the order book of the stores"));
-            StringAssert.Contains("routing, release or dispatch", badKind.Message);
+            StringAssert.Contains("routing, release, dispatch or assignment", badKind.Message);
 
             string source = SimuLeanCommands.RuleTemplate("release", "MyRelease", "offerSort cannot look ahead at the next station's setup");
             StringAssert.Contains("public sealed class MyRelease : IReleaseRule", source);

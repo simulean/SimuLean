@@ -19,7 +19,7 @@ namespace SimuLean.Unity
     /// by Unity's encoder in the editor (nothing to install), or JPG frames encoded by ffmpeg. A view: the run is unchanged.
     /// <para>Files: this one (settings, shot data, state, the clock kept and restored), <c>SimRecorder.Path.cs</c> (shots
     /// and the fly-path), <c>SimRecorder.Captions.cs</c> (caption text and burning), <c>SimRecorder.Take.cs</c> (the take:
-    /// approach, capture, encoding).</para>
+    /// approach, capture, read-back, encoding, its timing).</para>
     /// </summary>
     [SimuLeanTool(SimuLeanToolCategories.Visualization, "Recorder",
         Description = "Records a demo video in Play mode: start at a model date, shots framing elements (fly-paths, orbits), captions with model time and live values, MP4.", Order = 51)]
@@ -37,6 +37,10 @@ namespace SimuLean.Unity
             Element,
             /// <summary>Around an element: the angle turns by <see cref="Shot.orbitDegrees"/> during the shot.</summary>
             Orbit,
+            /// <summary>A tracking shot: the camera follows a run-time object (<see cref="Shot.follow"/>: a team member's view, or
+            /// an item of an element) from a distance and angle, at its speed. Out of Play, and until the object exists, the
+            /// shot frames its <see cref="Shot.target"/> (a stand-in such as the member's home node), else the Recorder.</summary>
+            Track,
         }
 
         public enum VideoOutput
@@ -71,9 +75,32 @@ namespace SimuLean.Unity
             public Vector3 rotation;
             [Tooltip("Pose: where the camera stands and looks (a placed empty GameObject).")]
             public Transform pose;
-            [Tooltip("Element / Orbit: the element framed.")]
+            [Tooltip("Element / Orbit: the element framed. Track: the stand-in framed out of Play and until the followed object " +
+                     "exists (e.g. the member's home node).")]
             public Transform target;
-            [Tooltip("Element / Orbit: camera distance from the framed point (m).")]
+            [Tooltip("Track: what the camera follows in the run — a team member by its name (e.g. 'Robots 3'), or 'item@Element': " +
+                     "the first item inside that element when the shot needs it, followed through the model until it leaves.")]
+            public string follow = "";
+            [Tooltip("Element / Orbit: more objects framed with the target; the camera looks at the middle of all of them " +
+                     "(the mean of their positions, lookHeight above it), so the shot follows them when the layout changes.")]
+            public List<Transform> moreTargets = new List<Transform>();
+
+            /// <summary>The point an element or orbit shot looks at, before <see cref="lookHeight"/>: its target's position, or
+            /// the mean of its target's and <see cref="moreTargets"/>' positions; null without a target.</summary>
+            public Vector3? Anchor
+            {
+                get
+                {
+                    if (target == null) return null;
+                    Vector3 sum = target.position;
+                    int n = 1;
+                    if (moreTargets != null)
+                        foreach (var t in moreTargets)
+                            if (t != null) { sum += t.position; n++; }
+                    return sum / n;
+                }
+            }
+            [Tooltip("Element / Orbit / Track: camera distance from the framed point (m).")]
             [Min(0.5f)] public float distance = 12f;
             [Tooltip("Element / Orbit: angle above the horizon (degrees).")]
             [Range(-10f, 89f)] public float elevation = 35f;
@@ -95,6 +122,43 @@ namespace SimuLean.Unity
             public string title = "";
             [Tooltip("Caption subtitle.")]
             public string subtitle = "";
+            [Tooltip("The HUD of the shot: empty = the Recorder's preset, a preset (Standard, Minimal, Analyst, Presentation), " +
+                     "or none (a clean picture: the captions are burnt instead).")]
+            public string hud = "";
+            [Tooltip("KPI names or metric paths shown first in the shot's tiles, separated by ';' (empty = the HUD's pins).")]
+            public string kpis = "";
+            [Tooltip("Trend charts of the shot, bottom right: KPI names or metric paths separated by ';' (their recorded " +
+                     "series — the clock's Series Interval sets the step).")]
+            public string charts = "";
+            [Tooltip("Elements the shot is about, separated by ';': their badges ringed and named, the others dimmed.")]
+            public string focus = "";
+            [Tooltip("Optional views switched for the shot only, separated by ';': a view by its Library name or component type " +
+                     "(e.g. 'Congestion Heat Map') shown, '-Name' (or 'Name=off') hidden; put back as they were when the shot ends.")]
+            public string views = "";
+        }
+
+        /// <summary>A shot's list field ('A;B') as its names.</summary>
+        public static List<string> Names(string list)
+        {
+            var names = new List<string>();
+            if (string.IsNullOrWhiteSpace(list)) return names;
+            foreach (string part in list.Split(';'))
+            {
+                string n = part.Trim();
+                if (n.Length > 0 && !names.Contains(n)) names.Add(n);
+            }
+            return names;
+        }
+
+        /// <summary>A shot's <see cref="Shot.hud"/>: false when it names no preset (an error); <paramref name="none"/> for
+        /// none; empty = <paramref name="fallback"/>.</summary>
+        public static bool TryShotHud(string hud, HudPreset fallback, out HudPreset preset, out bool none)
+        {
+            preset = fallback; none = false;
+            string h = (hud ?? "").Trim();
+            if (h.Length == 0) return true;
+            if (string.Equals(h, "none", StringComparison.OrdinalIgnoreCase) || string.Equals(h, "off", StringComparison.OrdinalIgnoreCase)) { none = true; return true; }
+            return Enum.TryParse(h, true, out preset) && Enum.IsDefined(typeof(HudPreset), preset);
         }
 
         /// <summary>A camera position, rotation and field of view.</summary>
@@ -117,7 +181,8 @@ namespace SimuLean.Unity
             void AddFrame(Texture2D frame);
         }
 
-        [Tooltip("Model date of the first frame (e.g. 2026-03-10 08:45). Empty = when Play starts.")]
+        [Tooltip("The first frame's model time (a number, in the clock's unit) or model date (e.g. 2026-03-10 08:45; the clock " +
+                 "needs a start date). Empty = when Play starts.")]
         public string startAt = "";
         [Tooltip("The shots, in order; their lengths add up to the video. Empty = 10 s from this object's pose.")]
         public List<Shot> shots = new List<Shot>();
@@ -127,7 +192,22 @@ namespace SimuLean.Unity
         [Min(16)] public int height = 720;
         [Tooltip("Field of view of the recording camera (a shot can set its own).")]
         [Range(10f, 90f)] public float fieldOfView = 45f;
+        [Tooltip("Multisample anti-aliasing of the frames: 1 (off), 2, 4 or 8 samples per pixel (other values round down). " +
+                 "Smoother edges; each step renders and stores that many samples per pixel (GPU time and memory), so 8 costs " +
+                 "about twice 4 and 1 the least.")]
+        [Range(1, 8)] public int antiAliasing = 4;
 
+        [Header("Runtime HUD")]
+        [Tooltip("Show the runtime HUD in the frames (its Presentation preset: the KPI tiles, the legend, the shot's title " +
+                 "band and the clock, the SimuLean icon), composited on the GPU. Off: the captions below are burnt instead.")]
+        public bool showHud = true;
+        [Tooltip("The HUD preset of the take.")]
+        public HudPreset hudPreset = HudPreset.Presentation;
+        [Tooltip("The end card over the take's last seconds (0 = none): the SimuLean wordmark, the title below and the " +
+                 "headline KPIs as they stand at the end. Needs the HUD.")]
+        [Min(0f)] public float endCardSeconds;
+        [Tooltip("The end card's title (empty = the scene's name).")]
+        public string endCardTitle = "";
         [Header("Captions")]
         [Tooltip("Burn the shots' titles, the clock and the live values into the frames.")]
         public bool captions = true;
@@ -183,46 +263,58 @@ namespace SimuLean.Unity
         public bool Done { get; private set; }
         /// <summary>Why the take failed (null when it did not).</summary>
         public string Error { get; private set; }
-        public int FramesWritten => frame;
+        /// <summary>Frames handed to the encoder (or written as JPG) so far; the last few rendered frames follow once their
+        /// pixels are read back.</summary>
+        public int FramesWritten => framesWritten;
         public int TotalFrames => Mathf.Max(1, Mathf.RoundToInt(TotalSeconds * fps));
 
         private Camera cam;
         private RenderTexture rt;
+        private RenderTexture hudTexture;   // the take's HUD, drawn into by its own SimHud
+        private SimHud takeHud;
+        private int hudShot = -2;     // the shot the take's HUD is set for
+        private bool shotHudOff;      // the shot shows no HUD (its captions are burnt)
+        private int viewsShot = -2;   // the shot whose views are switched now
+        private ShotViews.Applied shotViews;   // what that shot switched, put back when it ends
+
+        // the views of shot i switched (the previous shot's put back first)
+        private void TakeShotViews(int i)
+        {
+            ShotViews.Restore(shotViews);
+            shotViews = null;
+            viewsShot = i;
+            var shot = i >= 0 && i < shots.Count ? shots[i] : null;
+            if (shot == null || string.IsNullOrWhiteSpace(shot.views)) return;
+            try { shotViews = ShotViews.Apply(ShotViews.Parse(shot.views)); }
+            catch (ArgumentException e) { Debug.LogWarning($"[SimuLean] Recorder: shot '{shot.name}': {e.Message}"); }
+        }
+
+        private void RestoreShotViews()
+        {
+            ShotViews.Restore(shotViews);
+            shotViews = null;
+            viewsShot = -2;
+        }
         private Texture2D tex;
         private IVideoWriter writer;
-        private int frame;
+        private int frame, framesWritten;
         private double startTime = double.NaN;
-        private byte[] frameBuffer;
 
         // the clock's driving settings, kept while the recorder drives it (the approach, the take) and given back after
         // (the approach left the clock at its last approach speed, a frozen video)
-        private bool clockSaved;
-        private double savedTimeScale;
-        private float savedFrameBudget;
-        private bool savedFastAsPossible;
-        private double approachLastTime = double.NaN;
-        private float approachStalledFor;
+        private readonly ClockApproach approach = new ClockApproach();
         /// <summary>A take that cannot reach its start date gives up after this many real seconds without progress.</summary>
-        public const float ApproachTimeout = 30f;
+        public const float ApproachTimeout = ClockApproach.Timeout;
 
-        private void SaveClock(UnitySimClock sim)
-        {
-            if (clockSaved) return;
-            clockSaved = true;
-            savedTimeScale = sim.TimeScale;
-            savedFrameBudget = sim.FrameBudgetMs;
-            savedFastAsPossible = sim.RunAsFastAsPossible;
-        }
+        private void SaveClock(UnitySimClock sim) => approach.Save(sim);
 
-        private void RestoreClock()
-        {
-            var sim = UnitySimClock.Instance;
-            if (!clockSaved || sim == null) return;
-            clockSaved = false;
-            sim.RunAsFastAsPossible = savedFastAsPossible;
-            sim.FrameBudgetMs = savedFrameBudget;
-            sim.TimeScale = savedTimeScale;
-        }
+        private void RestoreClock() => approach.Restore(UnitySimClock.Instance);
+
+        // A Recorder is placed switched off: an enabled one turns every Play by hand into a take (the clock driven to Start
+        // At, slowing as it nears it, then frames written to disk). A take from simulean_record_start switches it on for
+        // that Play only; tick the component to record by hand.
+        private void Reset() => enabled = false;
+
         private System.Text.StringBuilder log;
         private Dictionary<string, SElement> elements;
         private CultureInfo cultureInfo = CultureInfo.InvariantCulture;

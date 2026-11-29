@@ -27,6 +27,8 @@ Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD
     |                       the back) to push the item into the bin
     |- Beacon / Lamp_*      stack light on the gantry (station_parts)
     |- WorkSocket           on the belt under the camera (0, 0.85, 0)
+    |- EntrySocket          the belt top at its entry end (-1.10, 0.85, 0): a transfer into the station ends here
+    |- ExitSocket           the belt top at its exit end (+1.10, 0.85, 0): a transfer from it starts here
     '- RejectSocket         in the reject bin (0.70, 0.30, -0.62)
 """
 
@@ -199,6 +201,8 @@ NODES = {'Body': ((0, 0, 0), 'InspectionStation'),
          'Pusher': ((PUSH_X, PUSH_Y, BELT_Z), 'InspectionStation'),
          **SP.beacon_nodes(BEACON_BASE, 'InspectionStation'),
          'WorkSocket': ((0, 0, BELT_Z), 'InspectionStation'),
+         'EntrySocket': ((BELT_X0, 0, BELT_Z), 'InspectionStation'),
+         'ExitSocket': ((BELT_X1, 0, BELT_Z), 'InspectionStation'),
          'RejectSocket': (((BIN[0] + BIN[1]) / 2, (BIN[2] + BIN[3]) / 2, 0.30), 'InspectionStation')}
 
 

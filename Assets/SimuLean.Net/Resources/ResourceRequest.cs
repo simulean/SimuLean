@@ -41,7 +41,9 @@ namespace SimuLean.Resources
     /// setup / process at their end, or after a <c>Hold</c>).
     /// <para>List fields (for request-order rules): <c>priority</c>, <c>requestTime</c>, <c>count</c> (resources
     /// needed), text <c>station</c> (requester name), <c>taskType</c>, <c>skill</c> (the first requirement's
-    /// label), <c>oldestItemTime</c> (the time of the oldest item the request works for, <see cref="OldestItemTime"/>);
+    /// label), <c>oldestItemTime</c> (the time of the oldest item the request works for, <see cref="OldestItemTime"/>),
+    /// <c>distance</c> (from the member being matched to <see cref="Location"/> — a team whose <c>assignment</c> is
+    /// ResourceFirst orders its requests for each free member; 0 when no member is being matched);
     /// plus <c>age</c> from the list, and user fields of the list.</para>
     /// </summary>
     public sealed class ResourceRequest : IListFieldSource
@@ -105,6 +107,9 @@ namespace SimuLean.Resources
 
         internal ListEntry Entry;
 
+        /// <summary>The member a dispatcher is matching it with (its <c>distance</c> field is measured from it); null otherwise.</summary>
+        internal TaskExecutor MatchMember;
+
         /// <summary>The dispatcher it was made to (set by <see cref="ResourceDispatcher.Request"/>).</summary>
         public ResourceDispatcher Dispatcher { get; internal set; }
 
@@ -130,6 +135,7 @@ namespace SimuLean.Resources
                 case "requestTime": return RequestTime;
                 case "count": return TotalCount;
                 case "oldestItemTime": return double.IsNaN(OldestItemTime) ? RequestTime : OldestItemTime;
+                case "distance": return MatchMember == null || Location == null ? 0 : MatchMember.DistanceTo(Location);
             }
             return double.NaN;
         }

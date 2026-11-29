@@ -55,7 +55,7 @@ namespace SimuLean.Unity
             if (!keepItems)
             {
                 // a patient still drawn on its way finishes walking to the door (ItemWalkView), then goes
-                if (!ItemWalkView.DestroyWhenArrived(vItem, gItem)) Destroy(gItem);
+                if (!ItemWalkView.DestroyWhenArrived(vItem, gItem)) UnityCompat.DestroyObject(gItem);
                 return;
             }
             keptViews.Add(gItem);
@@ -90,7 +90,7 @@ namespace SimuLean.Unity
 
         public override void ClearViews()
         {
-            foreach (var g in keptViews) if (g != null) Destroy(g);
+            foreach (var g in keptViews) if (g != null) UnityCompat.DestroyObject(g);
             keptViews.Clear();
             keptRow = 0f;
         }

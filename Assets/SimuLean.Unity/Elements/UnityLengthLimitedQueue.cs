@@ -18,7 +18,7 @@ namespace SimuLean.Unity
     /// </summary>
     [AddComponentMenu("SimuLean/Length-Limited Queue")]
     [SimuLean.Unity.SimuLeanElement(SimuLean.Unity.SimuLeanModules.Buffers, "Length-Limited Lane", InLibrary = false, Description = "Accumulation lane(s) limited by the total item length (conveyors)", Order = 2, Icon = "Assets/SimuLean.Unity/Editor/Icons/RollerConveyor.png")]
-    public class UnityLengthLimitedQueue : SElement, IVElement
+    public class UnityLengthLimitedQueue : SElement, IVElement, IStageSlots, IItemEnds
     {
         private LengthLimitedQueue theQueue;
 
@@ -45,6 +45,11 @@ namespace SimuLean.Unity
                  "conveyor: an item takes the lane's length ÷ speed to reach the end, then leaves from the front.")]
         [Min(0f)] public float speed = 0f;
 
+        [Tooltip("With a speed: an item standing in the accumulation rolls up at the conveying speed when the one ahead " +
+                 "leaves, and may leave only once it has reached the end. Off: it is at its new place at once (the next item " +
+                 "may leave the moment the one ahead has gone).")]
+        public bool moveUpAtSpeed = false;
+
 
         [Header("Visualization")]
         [Tooltip("Lane exit and orientation (+X = flow direction). Empty = this transform.")]
@@ -57,20 +62,34 @@ namespace SimuLean.Unity
         /// <summary>The wrapped engine element (null before <see cref="InitializeSim"/>).</summary>
         public LengthLimitedQueue Queue => theQueue;
 
-        /// <summary>A conveyor's rollers (child <see cref="UnityRollerConveyor"/>, one per lane in order; the Conveyor preset)
-        /// and an accumulation lane's floor marking (<see cref="UnityLaneMarking"/>) fitted to the lanes' lengths and spacing.
-        /// Visual only: the inspector calls it after an edit, and so does <c>simulean_set</c>.</summary>
+        /// <summary>A conveyor's rollers (child <see cref="UnityRollerConveyor"/>, one per lane in order; the Conveyor preset),
+        /// a kit strip of bed modules (<see cref="UnityModularStrip"/>: its run along the lane, from the lane's entry to its
+        /// exit; the skid conveyor) and an accumulation lane's floor marking (<see cref="UnityLaneMarking"/>) fitted to the
+        /// lanes' lengths and spacing. Visual only: the inspector calls it after an edit, and so does <c>simulean_set</c>.</summary>
         public void FitLaneViews()
         {
             int lane = 0;
             foreach (Transform child in transform)
             {
                 var rollers = child.GetComponent<UnityRollerConveyor>();
+                var strip = child.GetComponent<UnityModularStrip>();
                 var marking = child.GetComponent<UnityLaneMarking>();
-                if (rollers == null && marking == null) continue;
+                if (rollers == null && strip == null && marking == null) continue;
                 if (lane >= laneLengths.Count) break;
-                if (rollers != null) rollers.FitTo(laneLengths[lane], lane * laneSpacing);
-                else marking.FitTo(laneLengths[lane], lane * laneSpacing);
+                float length = Mathf.Max(0.1f, laneLengths[lane]);
+                if (rollers != null) rollers.FitTo(length, lane * laneSpacing);
+                else if (strip != null)
+                {
+                    // a strip runs along its own +Z from its origin: the lane's entry, turned to the flow (+X)
+                    child.localPosition = new Vector3(-length, 0f, -lane * laneSpacing);
+                    child.localRotation = Quaternion.Euler(0f, 90f, 0f);
+                    if (!Mathf.Approximately(strip.length, length) || !strip.HasGenerated)
+                    {
+                        strip.length = length;
+                        strip.Rebuild();
+                    }
+                }
+                else marking.FitTo(length, lane * laneSpacing);
                 lane++;
             }
         }
@@ -108,7 +127,7 @@ namespace SimuLean.Unity
         {
             if (theQueue != null)
                 foreach (Item it in theQueue.Items)
-                    if (it.vItem is GameObject go) Destroy(go);
+                    if (it.vItem is GameObject go) UnityCompat.DestroyObject(go);
         }
 
         // ── VElement (visual only) ───────────────────────────────────────────
@@ -128,14 +147,62 @@ namespace SimuLean.Unity
         {
             if (theQueue == null) return;
             Transform o = laneOrigin != null ? laneOrigin : transform;
-            foreach (Item it in theQueue.Items)
+            // one pass per lane, front to back: each item's offset from the exit is the lengths and gaps before it
+            for (int lane = 0; lane < theQueue.LaneCount; lane++)
             {
-                if (!(it.vItem is GameObject go) || go == null) continue;
-                int lane = theQueue.LaneOf(it);
-                double z = theQueue.DistanceToExit(it) + theQueue.LengthOf(it) / 2.0;
-                go.transform.position = o.TransformPoint(new Vector3(-(float)z, itemHeight, -lane * laneSpacing));
-                go.transform.rotation = o.rotation * ItemVisuals.AlongFlow;
+                double offset = 0;
+                foreach (Item it in theQueue.ItemsOnLane(lane))
+                {
+                    double length = theQueue.LengthOf(it);
+                    if (it.vItem is GameObject go && go != null && !VisualStage.Drives(it, this))   // a visual reaction draws it (the visual stage): its place waits
+                        go.transform.SetPositionAndRotation(PoseOf(o, lane, theQueue.DistanceToExit(it, offset), length), o.rotation * ItemVisuals.AlongFlow);
+                    offset += length + theQueue.Gap;
+                }
             }
+        }
+
+        // an item's pivot on its lane, its leading edge that far from the exit
+        private Vector3 PoseOf(Transform o, int lane, double distanceToExit, double length)
+            => o.TransformPoint(new Vector3(-(float)(distanceToExit + length / 2.0), itemHeight, -lane * laneSpacing));
+
+        /// <summary>Where the lane draws <paramref name="item"/> now (its place in the accumulation, or on its way to it on a
+        /// conveyor), read only — nothing placed: the visual stage's <c>MySlot</c>, read every frame by a ride-in onto a
+        /// moving conveyor. False when the lane does not hold it.</summary>
+        public bool SlotOf(Item item, out Vector3 position, out Quaternion rotation)
+        {
+            position = default;
+            rotation = Quaternion.identity;
+            int lane = theQueue != null ? theQueue.LaneOf(item) : -1;
+            if (lane < 0) return false;
+            Transform o = laneOrigin != null ? laneOrigin : transform;
+            position = PoseOf(o, lane, theQueue.DistanceToExit(item), theQueue.LengthOf(item));
+            rotation = o.rotation * ItemVisuals.AlongFlow;
+            return true;
+        }
+
+        /// <summary>Where the first lane draws an item that comes in (a default-length item, its rear at the lane's entry; a
+        /// lane shorter than the item draws it with its front at the exit): what a reaction's <c>Next.Take</c> on the element
+        /// before it, and a ride-in onto it, aim at — the conveyor's middle made a body roll off a turntable and then jump
+        /// to its entry. With no speed, the tail of the accumulation. The lane's item height is read as the item's bottom (library
+        /// items stand on their pivot).</summary>
+        public Vector3 TakeWorld()
+        {
+            if (speed > 0f) return LanePoint(0, Mathf.Max(0f, FirstLane - defaultItemLength) + defaultItemLength / 2f);
+            // no transit: an item goes straight to the tail of the accumulation (at the exit when the lane is empty)
+            float tail = theQueue != null && theQueue.CountOnLane(0) > 0 ? (float)(theQueue.UsedLength(0) + theQueue.Gap) : 0f;
+            return LanePoint(0, Mathf.Min(Mathf.Max(0f, FirstLane - defaultItemLength), tail) + defaultItemLength / 2f);
+        }
+
+        /// <summary>Where the first lane draws the item at its front, about to leave (its front at the exit).</summary>
+        public Vector3 ReleaseWorld() => LanePoint(0, defaultItemLength / 2f);
+
+        private float FirstLane => laneLengths != null && laneLengths.Count > 0 ? Mathf.Max(0.01f, laneLengths[0]) : 0f;
+
+        // a point on lane `lane`, `fromExit` metres before its exit, at the items' height
+        private Vector3 LanePoint(int lane, float fromExit)
+        {
+            Transform o = laneOrigin != null ? laneOrigin : transform;
+            return o.TransformPoint(new Vector3(-fromExit, itemHeight, -lane * laneSpacing));
         }
 
         // ── authoring gizmos ─────────────────────────────────────────────────

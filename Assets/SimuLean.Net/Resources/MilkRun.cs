@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using SimuLean.Collections;
 using SimuLean.Statistics;
@@ -223,6 +223,11 @@ namespace SimuLean.Resources
         internal bool Delivering;
         /// <summary>Fill-then-deliver: when the first carrier of the cycle finished loading (NaN = none yet).</summary>
         internal double FirstLoadedAt = double.NaN;
+        /// <summary>Dynamic tours: the requests chosen at <see cref="TriedAt"/> with nothing changed since (the milk run's
+        /// change count <see cref="TriedStamp"/>) — one chosen twice means the steps between served nothing.</summary>
+        internal readonly HashSet<MilkRunRequest> Tried = new HashSet<MilkRunRequest>();
+        internal double TriedAt = double.NaN;
+        internal long TriedStamp;
 
         /// <summary>The stop it is at or last left (dynamic tours start where the last one ended).</summary>
         public MilkRunStop Position { get; internal set; }
@@ -287,6 +292,8 @@ namespace SimuLean.Resources
         private int patternIndex, timetableIndex;
         private double timetableBase;
         private Item loadingNow;
+        // Dynamic tours: what changed for the trains' choices (carriers offered, reserved, delivered; room; re-checks).
+        private long changes;
 
         public MilkRun(string name, SimClock clock, IVElement vElement = null) : base(name, clock, vElement)
         {
@@ -529,10 +536,12 @@ namespace SimuLean.Resources
             pickupRequests.Clear();
             Requests.Reset();
             originStop.Clear();
+            depotFlowOrigins.Clear();
             if (TourMode == MilkRunTourMode.Dynamic)
             {
                 foreach (var s in AllStops()) foreach (var o in s.Pickups) if (!originStop.ContainsKey(o)) originStop[o] = s;
-                foreach (var f in Flows) if (!originStop.ContainsKey(f.Origin)) originStop[f.Origin] = Depot;
+                foreach (var f in Flows)
+                    if (!originStop.ContainsKey(f.Origin)) { originStop[f.Origin] = Depot; depotFlowOrigins.Add(f.Origin); }
             }
             ClearStatistics();
             LoadOnBoard.Reset();
@@ -604,6 +613,7 @@ namespace SimuLean.Resources
 
         private void CheckDepartures()
         {
+            changes++;   // a re-check wakes a train waiting for a change (WaitForWakeUp)
             foreach (var t in trains)
             {
                 if ((t.Phase != MilkRunPhase.WaitingDeparture && t.Phase != MilkRunPhase.WaitingAtStop)
@@ -910,6 +920,7 @@ namespace SimuLean.Resources
         private MilkRunCargo Reserve(MilkRunTrain train, Item item, Element origin, Element destination, MilkRunFlow flow, MilkRunStop at)
         {
             reserved.Add(item);
+            changes++;
             inTransit[destination] = InTransitTo(destination) + 1;
             destination.PromiseRoom(item);
             var c = new MilkRunCargo { Item = item, Origin = origin, Destination = destination, Flow = flow, CollectedAt = at, Train = train };
@@ -1018,6 +1029,7 @@ namespace SimuLean.Resources
             inTransit[d] = InTransitTo(d) - 1;
             d.ReleaseRoom(c.Item, this);
             c.Delivered = true;
+            changes++;
             if (c.Loaded) LoadOnBoard.Update(-1, Now);
             c.Train.cargo.Remove(c);
             if (c.Request != null) { Requests.Remove(c.Request.Entry); c.Request = null; }
@@ -1060,6 +1072,16 @@ namespace SimuLean.Resources
 
         private readonly Dictionary<Item, MilkRunRequest> pickupRequests = new Dictionary<Item, MilkRunRequest>();
         private readonly Dictionary<Element, MilkRunStop> originStop = new Dictionary<Element, MilkRunStop>();
+        // Dynamic tours: flow origins in no stop's pick-ups, served at the depot. Their requests are at the depot, so the
+        // train there must be able to load them too (a stop loads from its pick-ups only: such a request was never served).
+        private readonly List<Element> depotFlowOrigins = new List<Element>();
+
+        // The origins a train at this stop loads from: its pick-ups, and at the depot the flow origins of no stop.
+        private IEnumerable<Element> OriginsAt(MilkRunStop stop)
+        {
+            foreach (var o in stop.Pickups) yield return o;
+            if (stop == Depot) foreach (var o in depotFlowOrigins) yield return o;
+        }
         private readonly List<Element> routeCandidates = new List<Element>();
         private readonly List<MilkRunFlow> routeFlows = new List<MilkRunFlow>();
         private readonly OutputStrategyContext routeContext = new OutputStrategyContext();
@@ -1121,6 +1143,11 @@ namespace SimuLean.Resources
                 if (train.cargo.Count > 0) WaitOnBoard(train, t);
                 return;
             }
+            // A request chosen again at the same time with nothing changed since (no carrier offered, reserved or delivered,
+            // no re-check): the steps since served nothing and took no time, so choosing on would repeat them for ever
+            // (zero-time legs, a request its stop cannot serve). Wait for a change instead.
+            if (train.TriedAt != Now || train.TriedStamp != changes) { train.Tried.Clear(); train.TriedAt = Now; train.TriedStamp = changes; }
+            if (!train.Tried.Add(r)) { WaitForWakeUp(train, t); return; }
             var next = r.Stop;
             var from = train.Position ?? Depot;
             MilkRunCargo cargo = null;
@@ -1141,6 +1168,19 @@ namespace SimuLean.Resources
                 t.Load(c.Item, ItemTime(c.Flow.LoadTime, DefaultLoadTime, c.Item, train.Executor, true), _ => Loaded(c));
             }
             t.Expand(tt => DynamicStep(train, tt));
+        }
+
+        // Nothing served for the requests chosen: wait (WAITING) where it is until the next re-check (a new carrier, room at
+        // a destination, a delivery, a time-out), then choose again.
+        private void WaitForWakeUp(MilkRunTrain train, TaskSequence t)
+        {
+            long seen = changes;
+            if (FillTimeout > 0 && !double.IsNaN(train.FirstLoadedAt) && train.FirstLoadedAt + FillTimeout > Now)
+                simClock.Schedule(ScheduleCheck, train.FirstLoadedAt + FillTimeout - Now);
+            t.Callback(() => { train.Phase = MilkRunPhase.WaitingAtStop; UpdateState(); })
+             .HoldUntil(train.HoldCondition = () => changes != seen, ResourceStates.WAITING)
+             .Callback(() => { train.Phase = MilkRunPhase.AtStop; train.HoldCondition = null; })
+             .Expand(tt => DynamicStep(train, tt));
         }
 
         // A pick-up assigned before the trip: reserved for this train (the flow its origin's route chooses now).
@@ -1279,7 +1319,7 @@ namespace SimuLean.Resources
         // Loads the first carrier of the stop's origins (in their offer order) that this train can take; false if none.
         private bool LoadOne(MilkRunTrain train, MilkRunStop stop, TaskSequence t)
         {
-            foreach (var origin in stop.Pickups)
+            foreach (var origin in OriginsAt(stop))
             {
                 if (!ready.TryGetValue(origin, out var l)) continue;
                 foreach (var item in l)
@@ -1296,7 +1336,7 @@ namespace SimuLean.Resources
 
         private bool CanLoadAt(MilkRunTrain train, MilkRunStop stop)
         {
-            foreach (var origin in stop.Pickups)
+            foreach (var origin in OriginsAt(stop))
                 if (ready.TryGetValue(origin, out var l))
                     foreach (var item in l) if (PickupFlow(train, origin, item) != null) return true;
             return false;
@@ -1343,6 +1383,7 @@ namespace SimuLean.Resources
         {
             if (theItem == null || source == null || !ready.TryGetValue(source, out var l) || l.Contains(theItem)) return;
             l.Add(theItem);
+            changes++;
             if (TourMode == MilkRunTourMode.Dynamic && originStop.TryGetValue(source, out var stop))
             {
                 var r = new MilkRunRequest { Owner = this, Stop = stop, Item = theItem, Origin = source };
@@ -1354,6 +1395,7 @@ namespace SimuLean.Resources
 
         public bool NotifyAvailable(Element source)
         {
+            changes++;
             for (int i = 0; i < waiting.Count; i++)
             {
                 var c = waiting[i];

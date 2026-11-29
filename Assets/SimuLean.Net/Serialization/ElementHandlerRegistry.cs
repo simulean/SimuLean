@@ -33,6 +33,7 @@ namespace SimuLean.Serialization
             r.Register(new StackerHandler());
             r.Register(new MultiServerHandler());
             r.Register(new DelayHandler());
+            r.Register(new ResequencingBufferHandler());
             r.Register(new AgendaHandler());
             r.Register(new CombinerHandler());
             r.Register(new SinkHandler());

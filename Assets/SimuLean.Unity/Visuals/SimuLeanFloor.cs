@@ -15,6 +15,14 @@ namespace SimuLean.Unity
         [Tooltip("Metres between the heavier grid lines (one tile of the grid texture); the light lines are every metre.")]
         [Min(1f)] public float gridCell = 5f;
 
+        public enum Surface { Grid, Concrete }
+
+        [Tooltip("Grid: the modelling grid (1 m lines). Concrete: a plant's sealed concrete floor, with its saw-cut joints " +
+                 "every Grid Cell metres (a showcase; the grid is gone).")]
+        public Surface surface = Surface.Grid;
+        [Tooltip("Concrete: the floor's tint (a darker one sets the equipment off from a sunlit floor).")]
+        public Color concreteTint = new Color(0.66f, 0.66f, 0.64f, 1f);
+
         private MaterialPropertyBlock block;
         private Vector3 appliedScale, appliedPosition;
 
@@ -41,10 +49,70 @@ namespace SimuLean.Unity
             float x0 = transform.position.x - size.x * 0.5f, z0 = transform.position.z - size.y * 0.5f;
             block ??= new MaterialPropertyBlock();
             r.GetPropertyBlock(block);
-            block.SetVector("_MainTex_ST", new Vector4(size.x / cell, size.y / cell, Frac(x0 / cell), Frac(z0 / cell)));
+            var st = new Vector4(size.x / cell, size.y / cell, Frac(x0 / cell), Frac(z0 / cell));
+            block.SetVector("_MainTex_ST", st);
+            if (surface == Surface.Concrete)
+            {
+                var tex = ConcreteTexture();
+                block.SetTexture("_BaseMap", tex);
+                block.SetTexture("_MainTex", tex);
+                block.SetVector("_BaseMap_ST", st);
+                block.SetColor("_BaseColor", concreteTint);   // sealed concrete: mid grey by default, not paper white
+                block.SetFloat("_Smoothness", 0.42f);
+            }
+            else
+            {
+                block.Clear();
+                block.SetVector("_MainTex_ST", st);
+            }
             r.SetPropertyBlock(block);
         }
 
         private static float Frac(float v) => v - Mathf.Floor(v);
+
+        private static Texture2D concrete;
+
+        /// <summary>One tile of sealed concrete (made once, never saved).</summary>
+        // mottled grey, fine speckle, a saw-cut joint at its edges
+        public static Texture2D ConcreteTexture()
+        {
+            if (concrete != null) return concrete;
+            const int n = 512;
+            concrete = new Texture2D(n, n, TextureFormat.RGBA32, true) { name = "SimuLeanConcrete", hideFlags = HideFlags.HideAndDontSave,
+                                                                         wrapMode = TextureWrapMode.Repeat, anisoLevel = 8 };
+            var px = new Color32[n * n];
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++)
+                {
+                    float u = x / (float)n, v = y / (float)n;
+                    float mottle = Tiled(u, v, 3f, 0f) * 0.55f + Tiled(u, v, 9f, 31f) * 0.30f + Tiled(u, v, 27f, 57f) * 0.15f;
+                    float speck = Speck(x, y);
+                    float g = 0.78f + (mottle - 0.5f) * 0.16f + (speck > 0.985f ? -0.10f : speck < 0.01f ? 0.06f : 0f);
+                    int dx = Mathf.Min(x, n - 1 - x), dy = Mathf.Min(y, n - 1 - y);
+                    if (Mathf.Min(dx, dy) < 1) g *= 0.80f;   // the saw-cut joint: a fine line, not a tile edge
+                    byte b = (byte)Mathf.Clamp(Mathf.RoundToInt(g * 255f), 0, 255);
+                    px[y * n + x] = new Color32(b, b, (byte)Mathf.Clamp(b - 4, 0, 255), 255);
+                }
+            concrete.SetPixels32(px);
+            concrete.Apply(true, true);
+            return concrete;
+        }
+
+        // a fixed speckle per pixel (an integer hash: a view's pattern, no random stream)
+        private static float Speck(int x, int y)
+        {
+            uint h = (uint)(x * 374761393 + y * 668265263);
+            h = (h ^ (h >> 13)) * 1274126177u;
+            return ((h ^ (h >> 16)) & 0xFFFFFF) / (float)0x1000000;
+        }
+
+        // Perlin noise that tiles over the unit square (the period is the scale)
+        private static float Tiled(float u, float v, float scale, float seed)
+        {
+            float x = u * scale, y = v * scale;
+            float a = Mathf.PerlinNoise(x + seed, y + seed), b = Mathf.PerlinNoise(x - scale + seed, y + seed);
+            float c = Mathf.PerlinNoise(x + seed, y - scale + seed), d = Mathf.PerlinNoise(x - scale + seed, y - scale + seed);
+            return Mathf.Lerp(Mathf.Lerp(a, b, u), Mathf.Lerp(c, d, u), v);
+        }
     }
 }

@@ -412,6 +412,15 @@ function Get-RunnerFolder {
     $files = @(Get-ChildItem -Path $engine -Recurse -File -Filter '*.cs' | Where-Object { $_.Extension -eq '.cs' } | ForEach-Object {
         [pscustomobject]@{ Name = $_.FullName.Substring($engine.Length + 1).Replace('\', '/'); Full = $_.FullName } })
     $files = [Linq.Enumerable]::ToArray([Linq.Enumerable]::OrderBy([object[]]$files, [Func[object, string]] { param($f) $f.Name }, [StringComparer]::Ordinal))
+    # the choice rules are part of the engine fingerprint too (EngineFingerprint.OfSources' userLogicRoot), after the engine
+    $userLogicDir = Join-Path $root 'Assets/SimuLean.UserLogic'
+    if (Test-Path $userLogicDir) {
+        $userLogic = (Resolve-Path $userLogicDir).Path.TrimEnd('\', '/')
+        $rules = @(Get-ChildItem -Path $userLogic -Recurse -File -Filter '*.cs' | Where-Object { $_.Extension -eq '.cs' } | ForEach-Object {
+            [pscustomobject]@{ Name = 'UserLogic/' + $_.FullName.Substring($userLogic.Length + 1).Replace('\', '/'); Full = $_.FullName } })
+        $rules = [Linq.Enumerable]::ToArray([Linq.Enumerable]::OrderBy([object[]]$rules, [Func[object, string]] { param($f) $f.Name }, [StringComparer]::Ordinal))
+        $files = @($files) + @($rules)
+    }
     $fp = Get-Sha $files 8
     $suffix = ''
     $runnerDir = Join-Path $root 'Tools/Runner'

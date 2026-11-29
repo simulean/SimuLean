@@ -18,6 +18,10 @@ Clips (30 fps, in place, no root motion; loops end where they start):
   PushWalk                        walking behind a bed / stretcher / wheelchair, hands on its handles (porters)
   HandOver                        reaching forward to give / take something (load and unload steps)
   MachineTend, Weld, Paint        working at a machine panel, welding (knees bent), spray painting
+  Assemble                        at a car on a line: leaning in, reaching with one hand then the other
+
+Standing clips are never still: the weight moves from foot to foot (the free knee bends), the head looks round
+slowly, the shoulders breathe and the arms sway — a person held in one pose for seconds reads as a statue.
 
 Poses are rotations about armature axes relative to the rest pose (front = -Y, lateral = X, up = Z): a negative
 angle about X swings a hanging limb (arm, leg) forward, a positive one leans an upright bone (spine, neck) forward.
@@ -59,38 +63,47 @@ def wave(t, phase=0.0, cycles=1.0):
 
 # ── clips: t in [0, 1) → {bone: [(axis, degrees), …]}, {bone: Vector armature-space offset} ─────────────────
 
-def idle(t, shift=0.0):
-    b = 1.2 * wave(t, cycles=2)                       # breathing, two breaths per loop
-    r = {'spine_03': [(X, -b)], 'neck_01': [(Z, 4 * wave(t, 0.1))],
-         'Arm_L': [(X, 1.5 * wave(t, 0.25))], 'Arm_R': [(X, -1.5 * wave(t, 0.25))],
-         'Forearm_L': [(X, RELAX)], 'Forearm_R': [(X, RELAX)]}   # the rest bends the forearms 45° forward
-    if shift:                                         # weight from one foot to the other
-        s = shift * wave(t)
-        r['Torso'] = [(Y, s)]
-        r['spine_01'] = [(Y, -0.6 * s)]
-        r['Leg_L'] = [(Y, -s)]
-        r['Leg_R'] = [(Y, -s)]
-    return r, {}
+def idle(t, shift=2.0, look=10.0):
+    b = 1.8 * wave(t, cycles=3)                       # breathing, three breaths per loop
+    s = shift * wave(t)                               # weight from one foot to the other, once a loop
+    off = max(0.0, s) / max(shift, 1e-6), max(0.0, -s) / max(shift, 1e-6)   # how free each leg is
+    r = {'Torso': [(Y, s), (Z, 2.0 * wave(t, 0.3))],
+         'spine_01': [(Y, -0.6 * s)], 'spine_03': [(X, -b), (Z, -1.5 * wave(t, 0.3))],
+         'clavicle_l': [(X, 0.8 * b)], 'clavicle_r': [(X, 0.8 * b)],
+         # the head looks round slowly (two looks a loop, not in step with the weight)
+         'neck_01': [(Z, look * wave(t, 0.1, cycles=2)), (X, 3 + 2 * wave(t, 0.4, cycles=3))],
+         'head': [(Z, 0.4 * look * wave(t, 0.15, cycles=2))],
+         'Arm_L': [(X, 3 * wave(t, 0.25, cycles=2)), (Y, 2 + s * 0.6)],
+         'Arm_R': [(X, -3 * wave(t, 0.6, cycles=2)), (Y, -2 + s * 0.6)],
+         'Forearm_L': [(X, RELAX - 4 * wave(t, 0.5, cycles=3))], 'Forearm_R': [(X, RELAX - 4 * wave(t, 0.8, cycles=3))],
+         # the free leg: its knee bends and its foot rolls
+         'Leg_L': [(Y, -s), (X, -4 * off[1])], 'Leg_R': [(Y, -s), (X, -4 * off[0])],
+         'Shin_L': [(X, 9 * off[1])], 'Shin_R': [(X, 9 * off[0])],
+         'foot_l': [(X, -4 * off[1])], 'foot_r': [(X, -4 * off[0])]}
+    return r, {'Torso': Vector((0, 0, -0.012 * (off[0] + off[1])))}
 
 
 def walk(t, carry=False):
-    swing = 24.0
+    swing = 26.0
     r = {
         'Leg_L': [(X, -swing * wave(t))], 'Leg_R': [(X, swing * wave(t))],
         # the knee bends while the leg swings forward (and a little at contact)
-        'Shin_L': [(X, 28 * max(0.0, wave(t, -0.15)) + 6)], 'Shin_R': [(X, 28 * max(0.0, wave(t, 0.35)) + 6)],
-        'foot_l': [(X, -8 * wave(t, 0.1))], 'foot_r': [(X, 8 * wave(t, 0.1))],
-        'Torso': [(Z, 4 * wave(t))], 'spine_02': [(Z, -5 * wave(t)), (X, 3)],
-        'neck_01': [(Z, 2 * wave(t))],
+        'Shin_L': [(X, 34 * max(0.0, wave(t, -0.15)) + 6)], 'Shin_R': [(X, 34 * max(0.0, wave(t, 0.35)) + 6)],
+        'foot_l': [(X, -12 * wave(t, 0.1))], 'foot_r': [(X, 12 * wave(t, 0.1))],
+        # the hips turn with the leg forward and drop on the swinging side; the shoulders turn against them
+        'Torso': [(Z, 7 * wave(t)), (Y, 3 * wave(t, 0.25))], 'spine_01': [(X, 3)],
+        'spine_02': [(Z, -6 * wave(t)), (X, 3)], 'spine_03': [(Z, -5 * wave(t))],
+        'neck_01': [(Z, 4 * wave(t)), (X, -2)],
     }
     if carry:
         r.update(carry_arms(t, small=True))
     else:
-        r['Arm_L'] = [(X, 16 * wave(t))]
-        r['Arm_R'] = [(X, -16 * wave(t))]
-        r['Forearm_L'] = [(X, RELAX - 6 - 10 * max(0.0, -wave(t)))]
-        r['Forearm_R'] = [(X, RELAX - 6 - 10 * max(0.0, wave(t)))]
-    return r, {}
+        r['Arm_L'] = [(X, 22 * wave(t, 0.03)), (Y, 3)]
+        r['Arm_R'] = [(X, -22 * wave(t, 0.03)), (Y, -3)]
+        r['Forearm_L'] = [(X, RELAX - 8 - 16 * max(0.0, -wave(t, 0.06)))]
+        r['Forearm_R'] = [(X, RELAX - 8 - 16 * max(0.0, wave(t, 0.06)))]
+    # the body rises over the standing leg and drops at each step (two bobs a cycle)
+    return r, {'Torso': Vector((0, 0, 0.025 * cos(4 * pi * t) - 0.01))}
 
 
 def carry_arms(t, small=False):
@@ -156,6 +169,22 @@ def hand_over(t):
     return r, loc
 
 
+def assemble(t):
+    """At a car on a line: leaning in, the right hand reaching in and back, then the left; the head following."""
+    kr = max(0.0, wave(t)) ** 1.5                     # right reach, first half of the loop
+    kl = max(0.0, -wave(t)) ** 1.5                    # left reach, second half
+    lean = 10 + 6 * (kr + kl)
+    s = 2.0 * wave(t, 0.25)
+    return ({'Torso': [(X, 3), (Y, s), (Z, 6 * (kr - kl))], 'spine_01': [(X, lean * 0.4)],
+             'spine_02': [(X, lean * 0.6), (Z, 4 * (kr - kl))], 'spine_03': [(X, lean * 0.4)],
+             'neck_01': [(X, 10 + 4 * (kr + kl)), (Z, 8 * (kr - kl))],
+             'Arm_R': [(X, -30 - 38 * kr), (Z, 6)], 'Forearm_R': [(X, flex(70 - 45 * kr))],
+             'Arm_L': [(X, -30 - 38 * kl), (Z, -6)], 'Forearm_L': [(X, flex(70 - 45 * kl))],
+             'hand_r': [(Z, 10 * wave(t, cycles=6) * kr)], 'hand_l': [(Z, 10 * wave(t, cycles=6) * kl)],
+             'Leg_L': [(X, -6), (Y, -s)], 'Leg_R': [(X, -6), (Y, -s)], 'Shin_L': [(X, 10)], 'Shin_R': [(X, 10)]},
+            {'Torso': Vector((0, 0.02, -0.03))})
+
+
 def machine_tend(t):
     """At a machine panel: both hands up at the controls, small presses."""
     a, b = wave(t, cycles=3), wave(t, 0.4, cycles=2)
@@ -184,10 +213,10 @@ def paint(t):
 
 
 CLIPS = {
-    'Idle': (90, lambda t: idle(t)),
-    'Idle2': (120, lambda t: idle(t, shift=3.0)),
+    'Idle': (240, lambda t: idle(t)),
+    'Idle2': (300, lambda t: idle(t, shift=3.5, look=16.0)),
     'Walk': (30, lambda t: walk(t)),
-    'CarryIdle': (90, carry_idle),
+    'CarryIdle': (180, carry_idle),
     'CarryWalk': (30, lambda t: walk(t, carry=True)),
     'WorkDesk': (120, work_desk),
     'Examine': (120, examine),
@@ -196,6 +225,7 @@ CLIPS = {
     'PushWalk': (30, push_walk),
     'HandOver': (60, hand_over),
     'MachineTend': (120, machine_tend),
+    'Assemble': (150, assemble),
     'Weld': (120, weld),
     'Paint': (60, paint),
 }

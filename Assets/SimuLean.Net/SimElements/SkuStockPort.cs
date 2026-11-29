@@ -56,6 +56,10 @@ namespace SimuLean
 
         public int TotalCount => totalCount;
 
+        /// <summary>Where the items it receives leave again, whole (a picking station's returns port for its source
+        /// containers); null = they are consumed here. A carrier that stays under its load may stay under such an item.</summary>
+        public Element PassesTo { get; set; }
+
         /// <summary>The items in stock, SKU by SKU in FIFO order (read-only: for views).</summary>
         public IEnumerable<Item> Stored
         {
@@ -91,6 +95,17 @@ namespace SimuLean
                 }
             }
             return drawn;
+        }
+
+        /// <summary>Removes one stored item (a source container sent back); false when it is not here.</summary>
+        public bool Remove(Item item)
+        {
+            if (item == null || !store.TryGetValue(KeyOf(item), out var q) || !q.Contains(item)) return false;
+            var rest = new Queue<Item>(q.Count);
+            foreach (var x in q) if (x != item) rest.Enqueue(x);
+            store[KeyOf(item)] = rest;
+            totalCount--;
+            return true;
         }
 
         /// <summary>Removes and returns every stored item (used for batch returns).</summary>

@@ -11,8 +11,13 @@ namespace SimuLean.Unity.Editor.Healthcare
     /// default behaviour and its look — a waiting list at home is a Queue drawn as a count, a home test a Delay with the
     /// virtual look, a consultation room a Multi-Server in the consultation box — plus the <see cref="UnityAgenda"/>. The
     /// <i>Outpatient Clinic</i> and the <i>Home Diagnostic Test</i> are composite presets: several elements placed already
-    /// connected under one parent. Times are in model time units (set the clock's unit, e.g. hours).
+    /// connected under one parent. Times are in model time units (set the clock's unit, e.g. hours). The pack's decoration
+    /// rules (what dressing a scene puts beside an element by its role) are written on it.
     /// </summary>
+    // a waiting area for a queue of patients that has no seats of its own: a row of seats behind it, facing it (the seats
+    // face their +X: turned 90° they face the queue, −Z, and the row runs along its X)
+    [SimuLeanDecor(SimuLeanPacks.Healthcare, "people-queue", "WaitingChairs/Seat_Row", Name = "seat", Side = "back", Gap = 0.4f,
+                   Count = 4, RotY = 90f)]
     public static class HealthcarePresets
     {
         private const string Menu = "GameObject/SimuLean/Healthcare/";
@@ -145,14 +150,12 @@ namespace SimuLean.Unity.Editor.Healthcare
             return list;
         }
 
-        /// <summary>A live dashboard with the healthcare charts (top right).</summary>
+        /// <summary>A live dashboard with the healthcare charts (shown in the HUD's charts strip).</summary>
         public static GameObject Dashboard(MenuCommand cmd)
         {
             var go = Group(cmd, "Healthcare Dashboard");
             var d = go.AddComponent<UnityDashboard>();
             d.charts = HealthcareCharts();
-            d.corner = UnityDashboard.Corner.TopRight;
-            d.columns = 2;
             d.refreshSeconds = 2f;
             Selection.activeObject = go;
             return go;

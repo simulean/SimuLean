@@ -22,6 +22,7 @@ namespace SimuLean.Serialization
                 LengthLabel               = s.LengthLabel ?? "",
                 AcceptOversizeOnEmptyLane = s.AcceptOversizeOnEmptyLane,
                 Speed                     = s.Speed,
+                MoveUpAtSpeed             = s.MoveUpAtSpeed,
             };
             queue.MaxItems = s.MaxItems > 0 ? s.MaxItems : int.MaxValue;
             ElementBuildHelpers.ApplyOutputStrategy(queue, config);

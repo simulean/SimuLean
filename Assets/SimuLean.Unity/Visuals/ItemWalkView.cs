@@ -104,7 +104,7 @@ namespace SimuLean.Unity
                     AnyWalking = true;
                     continue;
                 }
-                if (t.DestroyAtEnd != null) Object.Destroy(t.DestroyAtEnd);
+                if (t.DestroyAtEnd != null) UnityCompat.DestroyObject(t.DestroyAtEnd);
                 gone.Add(kv.Key);
             }
             foreach (var k in gone) tracks.Remove(k);
@@ -125,8 +125,7 @@ namespace SimuLean.Unity
             foreach (var t in tracks.Values)   // still on their way out
                 if (t.DestroyAtEnd != null)
                 {
-                    if (Application.isPlaying) Object.Destroy(t.DestroyAtEnd);
-                    else Object.DestroyImmediate(t.DestroyAtEnd);
+                    UnityCompat.DestroyObject(t.DestroyAtEnd);
                 }
             tracks.Clear();
             foreach (var link in listening) link.Arrived -= arrived.Add;

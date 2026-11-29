@@ -8,26 +8,40 @@ namespace SimuLean.Unity
     /// <summary>
     /// The walkable area of the layout for teams with <b>Grid</b> travel — operators, forklifts moving freely around
     /// obstacles. A rectangle centred on this transform (floor at its height), divided in
-    /// cells; <see cref="Bake"/> marks each cell free or blocked from the scene's colliders or its NavMesh, and the
+    /// cells; <see cref="Bake"/> marks each cell free or blocked from what stands in the scene — its colliders and, by
+    /// default, the models without any (<see cref="BakeSource.CollidersAndModels"/>), or its NavMesh — and the
     /// result is plain data (<see cref="rows"/>) that the engine searches with its own A* — scene and headless runs
     /// use the same grid, and a layout optimiser can change it without Unity. Re-bake after moving obstacles.
     /// </summary>
     [SimuLeanTool(SimuLeanToolCategories.Transport, "Walk Grid", Order = 3,
-        Description = "Walkable area (baked from colliders or the NavMesh) where resources move freely, paths by A*")]
+        Description = "Walkable area (baked from the scene's models and colliders, or the NavMesh) where resources move freely, paths by A*")]
     [AddComponentMenu("SimuLean/Walk Grid")]
     public class UnityWalkGrid : MonoBehaviour
     {
-        public enum BakeSource { Colliders, NavMesh }
+        /// <summary>Where <see cref="Bake"/> finds the obstacles. Values are only appended: saved grids keep theirs.</summary>
+        public enum BakeSource
+        {
+            /// <summary>The colliders only (a model without one blocks nothing).</summary>
+            Colliders,
+            /// <summary>The NavMesh (a cell is free when the NavMesh covers its centre).</summary>
+            NavMesh,
+            /// <summary>The colliders, and the meshes of every object without one (<see cref="WalkGridModels"/>).</summary>
+            CollidersAndModels,
+        }
 
         [Tooltip("Size of the area along x and z (world units), centred on this transform.")]
         public Vector2 size = new Vector2(20f, 20f);
         [Min(0.05f)] public float cellSize = 0.5f;
 
-        [Tooltip("Colliders: a cell is blocked when a collider of the mask is inside it (above the floor). NavMesh: a cell is free when the NavMesh covers its centre.")]
-        public BakeSource source = BakeSource.Colliders;
-        [Tooltip("Colliders: layers that block (the floor is ignored: only what rises above it counts).")]
+        [Tooltip("Colliders and models (default): a cell is blocked by a collider of the mask, or by the mesh of an object " +
+                 "without colliders (a station's model, decoration, the building's walls) — a closed body's inside too —, " +
+                 "between the floor and the obstacle height; floors, floor zones, doors and the team members block nothing, " +
+                 "and the places where people work stay reachable. Colliders: the colliders only. NavMesh: a cell is free " +
+                 "when the NavMesh covers its centre.")]
+        public BakeSource source = BakeSource.CollidersAndModels;
+        [Tooltip("Colliders / models: layers that block (the floor is ignored: only what rises above it counts).")]
         public LayerMask obstacleMask = ~0;
-        [Tooltip("Colliders: height checked above the floor.")]
+        [Tooltip("Colliders / models: height checked above the floor.")]
         [Min(0.01f)] public float obstacleHeight = 1.8f;
         [Tooltip("Extra margin around obstacles (e.g. half the width of whoever walks).")]
         [Min(0f)] public float clearance = 0.2f;
@@ -45,7 +59,7 @@ namespace SimuLean.Unity
         [SimuLeanAction("Bake the walkable cells from the scene")]
         public void Bake()
         {
-            if (source == BakeSource.Colliders) Physics.SyncTransforms();   // colliders just created / moved in the editor
+            if (source != BakeSource.NavMesh) Physics.SyncTransforms();   // colliders just created / moved in the editor
             rows = new List<string>(Depth);
             Vector3 o = Origin;
             var chars = new char[Width];
@@ -58,6 +72,7 @@ namespace SimuLean.Unity
                 }
                 rows.Add(new string(chars));
             }
+            if (source == BakeSource.CollidersAndModels) rows = WalkGridModels.Block(this, rows);
         }
 
         private bool Free(Vector3 cellCentre)
@@ -65,8 +80,7 @@ namespace SimuLean.Unity
             if (source == BakeSource.NavMesh)
                 return NavMesh.SamplePosition(cellCentre, out NavMeshHit hit, cellSize * 0.5f + clearance, NavMesh.AllAreas)
                        && new Vector2(hit.position.x - cellCentre.x, hit.position.z - cellCentre.z).magnitude <= cellSize * 0.5f;
-            const float lift = 0.05f;   // above the floor's own collider
-            var centre = cellCentre + Vector3.up * (lift + obstacleHeight * 0.5f);
+            var centre = cellCentre + Vector3.up * (WalkGridModels.Lift + obstacleHeight * 0.5f);
             var half = new Vector3(cellSize * 0.5f + clearance, obstacleHeight * 0.5f, cellSize * 0.5f + clearance);
             return !Physics.CheckBox(centre, half, Quaternion.identity, obstacleMask, QueryTriggerInteraction.Ignore);
         }
@@ -102,6 +116,157 @@ namespace SimuLean.Unity
                     if (rows[iz][ix] == '#')
                         Gizmos.DrawCube(new Vector3(o.x + (ix + 0.5f) * cellSize, o.y + 0.02f, o.z + (iz + 0.5f) * cellSize),
                                         new Vector3(cellSize * 0.95f, 0.02f, cellSize * 0.95f));
+        }
+    }
+
+    /// <summary>
+    /// The obstacles a walk grid finds in what is drawn (<see cref="UnityWalkGrid.BakeSource.CollidersAndModels"/>): the
+    /// library's models carry no colliders, so the colliders alone left an oven, a dip tank or a wall walkable. Every
+    /// object without colliders blocks by its meshes (<see cref="WalkGridSolid"/>: the triangles between the floor and the
+    /// obstacle height, a closed body's inside too), grouped by what it belongs to — an element, a building-kit piece, a
+    /// placed model; a renderer under a collider is left to the collider pass. Walkable things block nothing: floors, floor zones, pathway arrows, floor plans, transport nodes and
+    /// tracks, doors, labels, the walk grid, a team's members (a crane's building-kit runway and columns do block) and
+    /// editor previews. The places people go stay reachable: a closed pocket with a work place inside is a room (not
+    /// filled), and each work place (an element's staff position), team start without a home node and transport node in a
+    /// blocked cell gets a lane to the nearest free one.
+    /// </summary>
+    public static class WalkGridModels
+    {
+        /// <summary>Height above the floor where obstacles start: what lies lower is floor (markings, zones, the floor's
+        /// own collider).</summary>
+        public const float Lift = 0.05f;
+
+        /// <summary><paramref name="rows"/> (the colliders' bake) with the models' cells blocked and the work places opened.</summary>
+        public static List<string> Block(UnityWalkGrid g, List<string> rows)
+        {
+            Vector3 o = g.Origin;
+            var grid = WalkGrid.FromRows(o.x, o.z, g.cellSize, rows, o.y);
+            float lo = o.y + Lift, hi = lo + g.obstacleHeight;
+            float reach = g.clearance + g.cellSize;
+            var area = new Rect(o.x - reach, o.z - reach, g.Width * g.cellSize + 2f * reach, g.Depth * g.cellSize + 2f * reach);
+            var scene = g.gameObject.scene;
+
+            // where people stand (a pocket holding one is a room) and where they go
+            var stand = new List<Vector3>();
+            foreach (var se in UnityCompat.FindAll<SElement>())
+                if (se.gameObject.scene == scene) stand.Add(StationModel.StaffPosition(se, out _));
+            foreach (var team in UnityCompat.FindAll<UnityResourceTeam>())
+                if (team.gameObject.scene == scene && team.homeNode == null) stand.Add(team.transform.position);   // its start
+            var go = new List<Vector3>();
+            foreach (var n in UnityCompat.FindAll<UnityTransportNode>())
+                if (n.gameObject.scene == scene) go.Add(n.transform.position);
+            var keepOpen = new HashSet<int>();
+            foreach (var p in stand)
+            {
+                int ix = grid.Cell(p.x, grid.OriginX), iz = grid.Cell(p.z, grid.OriginZ);
+                if (grid.Inside(ix, iz)) keepOpen.Add(iz * grid.Width + ix);
+            }
+
+            // the solids: the renderers that may stand in the way, grouped by what they belong to
+            var groups = new Dictionary<GameObject, List<Renderer>>();
+            foreach (var r in UnityCompat.FindAll<Renderer>())
+            {
+                if (!MayBlock(r, scene, g.obstacleMask) || UnderCollider(r.transform, g.obstacleMask)) continue;
+                Bounds b = r.bounds;
+                if (b.max.y < lo || b.min.y > hi || b.max.x < area.xMin || b.min.x > area.xMax
+                    || b.max.z < area.yMin || b.min.z > area.yMax)
+                    continue;
+                var root = GroupOf(r.transform);
+                if (!groups.TryGetValue(root, out var list)) groups[root] = list = new List<Renderer>();
+                list.Add(r);
+            }
+            var meshes = new Dictionary<Mesh, (Vector3[] v, int[] t)>();
+            foreach (var kv in groups)
+            {
+                var solid = new WalkGridSolid(grid, lo, hi, g.clearance);
+                foreach (var r in kv.Value) Add(solid, r, meshes);
+                solid.Apply(keepOpen);
+            }
+
+            foreach (var p in stand) grid.OpenTo(p.x, p.z);
+            foreach (var p in go) grid.OpenTo(p.x, p.z);
+            return grid.ToRows();
+        }
+
+        // A drawn shape of this scene that may stand in the way: a mesh, on, not text, not an editor-only object (a team's
+        // member previews), on a blocking layer, and not part of something walkable or moving.
+        private static bool MayBlock(Renderer r, UnityEngine.SceneManagement.Scene scene, LayerMask mask)
+        {
+            if (!(r is MeshRenderer) && !(r is SkinnedMeshRenderer)) return false;
+            if (!r.enabled || !r.gameObject.activeInHierarchy || r.gameObject.scene != scene) return false;
+            if ((r.gameObject.hideFlags & HideFlags.DontSave) != 0 || (mask.value & (1 << r.gameObject.layer)) == 0) return false;
+            if (r.GetComponent<TextMesh>() != null) return false;
+            // up to what it belongs to (an element or a building-kit piece: a crane's runway and columns block even under
+            // its team; what holds an element — a zone, a network — does not make it walkable)
+            for (var t = r.transform; t != null; t = t.parent)
+            {
+                bool owner = false;
+                foreach (var c in t.GetComponents<MonoBehaviour>())
+                {
+                    if (c is SElement || c is ModularAssetBehaviour) owner = true;
+                    else if (c is UnityResourceTeam || c is SimuLeanFloor || c is UnityFloorZone || c is UnityPathwayArrows
+                             || c is FloorPlanUnderlay || c is UnityTransportNode || c is UnityTransportNetwork
+                             || c is UnityIndustrialDoor || c is UnityWalkGrid)
+                        return false;
+                }
+                if (owner) return true;
+            }
+            return true;
+        }
+
+        // What a renderer belongs to: its element, its building-kit piece, else the placed model (its outermost prefab
+        // instance) or its own object.
+        private static GameObject GroupOf(Transform t)
+        {
+            for (var p = t; p != null; p = p.parent)
+                if (p.GetComponent<SElement>() != null || p.GetComponent<ModularAssetBehaviour>() != null) return p.gameObject;
+#if UNITY_EDITOR
+            var prefab = UnityEditor.PrefabUtility.GetOutermostPrefabInstanceRoot(t.gameObject);
+            if (prefab != null) return prefab;
+#endif
+            return t.gameObject;
+        }
+
+        // A renderer under a collider of the mask (on its object or a parent: a primitive, a model with an authored collider)
+        // is left to the collider pass; a small collider elsewhere in the same model does not hide the model's mesh.
+        private static bool UnderCollider(Transform t, LayerMask mask)
+        {
+            for (; t != null; t = t.parent)
+                foreach (var c in t.GetComponents<Collider>())
+                    if (c.enabled && !c.isTrigger && (mask.value & (1 << c.gameObject.layer)) != 0) return true;
+            return false;
+        }
+
+        // A renderer's triangles in world space (the editor reads every mesh, in Play too, so a scene run and a headless
+        // extraction bake alike); a skinned mesh, or one a built player cannot read: its box. A mesh renderer without a
+        // mesh draws nothing and blocks nothing.
+        private static void Add(WalkGridSolid solid, Renderer r, Dictionary<Mesh, (Vector3[] v, int[] t)> meshes)
+        {
+            var filter = r is MeshRenderer ? r.GetComponent<MeshFilter>() : null;
+            Mesh mesh = filter != null ? filter.sharedMesh : null;
+            if (r is MeshRenderer && mesh == null) return;
+            if (mesh == null || (!mesh.isReadable && !Application.isEditor))
+            {
+                bool skinned = r is SkinnedMeshRenderer;
+                Bounds lb = skinned ? r.bounds : r.localBounds;
+                Matrix4x4 m = skinned ? Matrix4x4.identity : r.localToWorldMatrix;
+                Vector3 c = m.MultiplyPoint3x4(lb.center);
+                Vector3 ax = m.MultiplyVector(new Vector3(lb.extents.x, 0f, 0f));
+                Vector3 ay = m.MultiplyVector(new Vector3(0f, lb.extents.y, 0f));
+                Vector3 az = m.MultiplyVector(new Vector3(0f, 0f, lb.extents.z));
+                solid.AddBox(c.x, c.y, c.z, new double[] { ax.x, ax.y, ax.z }, new double[] { ay.x, ay.y, ay.z },
+                             new double[] { az.x, az.y, az.z });
+                return;
+            }
+            if (!meshes.TryGetValue(mesh, out var data)) meshes[mesh] = data = (mesh.vertices, mesh.triangles);
+            Matrix4x4 w = r.localToWorldMatrix;
+            var world = new Vector3[data.v.Length];
+            for (int i = 0; i < world.Length; i++) world[i] = w.MultiplyPoint3x4(data.v[i]);
+            for (int i = 0; i + 2 < data.t.Length; i += 3)
+            {
+                Vector3 a = world[data.t[i]], b = world[data.t[i + 1]], c = world[data.t[i + 2]];
+                solid.AddTriangle(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+            }
         }
     }
 }

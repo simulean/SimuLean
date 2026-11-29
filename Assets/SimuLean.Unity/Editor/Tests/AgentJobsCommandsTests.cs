@@ -99,6 +99,142 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsNotNull((double?)best["metrics"]["out"]["halfWidth"]);
         }
 
+        /// <summary>The data rows of a CSV the run commands wrote, split on commas (the test models' names hold none).</summary>
+        private static string[][] CsvRows(string projectFile, string header)
+        {
+            var lines = System.IO.File.ReadAllLines(System.IO.Path.GetFullPath(projectFile));
+            Assert.AreEqual(header, lines[0], projectFile);
+            return lines.Skip(1).Select(l => l.Split(',')).ToArray();
+        }
+
+        [Test]
+        public void ARunWritesTheStateTimelineAndTheItemTraceToFiles()
+        {
+            Line("T", 1.5);
+            SimuLeanCommands.AddTeam("TCrew", 1, "Abstract", 0, 0, 3, Root);
+            SimuLeanCommands.Set("TSrv", "processBy.team", "TCrew");
+            string folder = $"Temp/simulean_trace_test_{Guid.NewGuid():N}";
+            try
+            {
+                var a = J(SimuLeanCommands.RunHeadless(20, 1, 1, "TSrv.capacity=1|2", "out=TSink.input", Root, "metrics",
+                                                       file: folder + "/jobs.csv", timeline: folder + "/timeline.csv"));
+                Assert.AreEqual(folder + "/timeline.csv", (string)a["files"]["timeline"], a.ToString());
+                Assert.AreEqual(folder + "/jobs.csv", (string)a["files"]["trace"]);
+
+                var timeline = CsvRows(folder + "/timeline.csv", "run,scenario,replication,scope,name,state,start,end");
+                Assert.AreEqual(a["scenarios"].Sum(s => (int)s["timeline"]["rows"]), timeline.Length, "the answer counts the rows, never gives them");
+                foreach (var sc in a["scenarios"])
+                {
+                    string name = (string)sc["scenario"];
+                    Assert.Greater((int)sc["timeline"]["rows"], 0, name);
+                    // the station's intervals cover the whole run back to back, from 0 to the horizon
+                    var srv = timeline.Where(r => r[1] == name && r[3] == "element" && r[4] == "TSrv")
+                                      .Select(r => (start: double.Parse(r[6], System.Globalization.CultureInfo.InvariantCulture),
+                                                    end: double.Parse(r[7], System.Globalization.CultureInfo.InvariantCulture)))
+                                      .OrderBy(x => x.start).ToList();
+                    Assert.Greater(srv.Count, 0, name);
+                    Assert.AreEqual(0, srv[0].start, 1e-9);
+                    Assert.AreEqual(20, srv[srv.Count - 1].end, 1e-9, "to the horizon: the final stretch is in");
+                    for (int i = 1; i < srv.Count; i++) Assert.AreEqual(srv[i - 1].end, srv[i].start, 1e-9, "back to back");
+                    Assert.IsTrue(timeline.Any(r => r[1] == name && r[3] == "resource" && r[4].StartsWith("TCrew")), "the team member's states too");
+                }
+
+                var jobs = CsvRows(folder + "/jobs.csv", "run,scenario,replication,item,element,start,end");
+                Assert.AreEqual(a["scenarios"].Sum(s => (int)s["trace"]["rows"]), jobs.Length);
+                Assert.IsTrue(jobs.Any(r => r[4] == "TSrv"), "every item's stay in each element");
+            }
+            finally
+            {
+                if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true);
+            }
+        }
+
+        [Test]
+        public void ARunIsComparedWithARecordedHistory()
+        {
+            Line("H", 1.5);
+            SimuLeanCommands.AddTeam("HCrew", 1, "Abstract", 0, 0, 3, Root);
+            SimuLeanCommands.Set("HSrv", "processBy.team", "HCrew");
+            string folder = $"Temp/simulean_history_test_{Guid.NewGuid():N}";
+            try
+            {
+                // the run's own stays at the station, written as a history
+                J(SimuLeanCommands.RunHeadless(20, 1, 1, "", "out=HSink.input", Root, "metrics", file: folder + "/jobs.csv"));
+                var stays = CsvRows(folder + "/jobs.csv", "run,scenario,replication,item,element,start,end").Where(r => r[4] == "HSrv").ToList();
+                Assert.Greater(stays.Count, 2, "the station had jobs");
+                var csv = new System.Collections.Generic.List<string> { "item,station,start,end" };
+                csv.AddRange(stays.Select(r => $"{r[3]},HSrv,{r[5]},{r[6]}"));
+                System.IO.File.WriteAllLines(System.IO.Path.GetFullPath(folder + "/history.csv"), csv);
+
+                var a = J(SimuLeanCommands.RunHeadless(20, 1, 1, "", "out=HSink.input", Root, "metrics", compare: folder + "/history.csv"));
+                var cmp = a["scenarios"][0]["comparison"];
+                Assert.IsNotNull(cmp, a.ToString());
+                Assert.AreEqual(stays.Count, (int)cmp["observed"], a.ToString());
+                Assert.AreEqual(stays.Count, (int)cmp["matched"], "every recorded job found at its station");
+                Assert.AreEqual(1.0, (double)cmp["order"], 1e-9, "the same sequence");
+                string perJob = (string)a["files"]["comparison"];
+                StringAssert.EndsWith("history_comparison.csv", perJob);
+                Assert.AreEqual(stays.Count + 1, System.IO.File.ReadAllLines(System.IO.Path.GetFullPath(perJob)).Length, "one row per recorded job");
+
+                var e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.RunHeadless(20, 1, 1, "", "out=HSink.input", Root, "metrics",
+                                                                                           compare: folder + "/none.csv"));
+                StringAssert.Contains("compare", e.Message, "a history that is not there is refused before the run");
+            }
+            finally
+            {
+                if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true);
+                string perJob = "Temp/simulean_trace/history_comparison.csv";
+                if (System.IO.File.Exists(perJob)) System.IO.File.Delete(perJob);
+            }
+        }
+
+        [Test]
+        public void TheFilesOfARunAreCheckedBeforeItRuns()
+        {
+            Line("F", 1);
+            var e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.RunHeadless(20, 1, 1, "", "out=FSink.input", Root, "metrics",
+                                                                                       timeline: "../timeline.csv"));
+            StringAssert.Contains("timeline", e.Message, "a file outside the project");
+            e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.RunStart(20, 1, 1, "", "out=FSink.input", Root, "metrics",
+                                                                                file: "Temp/same.csv", timeline: "Temp/same.csv"));
+            StringAssert.Contains("its own file", e.Message);
+            e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.OptimizeStart("FSrv.capacity=1..3", "out=FSink.input", "out", "", "random",
+                                                                                     "samples=2", -1, -1, 1, 10, 1, 1, Root,
+                                                                                     timeline: System.IO.Path.GetFullPath("Temp/t.csv")));
+            StringAssert.Contains("inside the project", e.Message);
+        }
+
+        [UnityTest]
+        public IEnumerator TheBestCandidatesRerunWritesItsTimeline()
+        {
+            Line("B", 1.5);
+            string file = $"Temp/simulean_trace_test_{Guid.NewGuid():N}/best_timeline.csv";
+            try
+            {
+                var start = J(SimuLeanCommands.OptimizeStart("BSrv.capacity=1..2", "out=BSink.input", "out", "", "random",
+                                                             "samples=2;batchSize=2", -1, -1, 1, 20, 1, 1, Root, timeline: file));
+                Assert.AreEqual("running", (string)start["status"], start.ToString());
+                JObject status = null;
+                double t0 = UnityEditor.EditorApplication.timeSinceStartup;
+                while (UnityEditor.EditorApplication.timeSinceStartup - t0 < 60)
+                {
+                    status = J(SimuLeanCommands.OptimizeStatus(false, 0).Result);
+                    if ((string)status["status"] != "running") break;
+                    yield return null;
+                }
+                Assert.AreEqual("completed", (string)status["status"], status.ToString());
+                Assert.AreEqual(file, (string)status["files"]["timeline"]["file"], status.ToString());
+                var rows = CsvRows(file, "run,scenario,replication,scope,name,state,start,end");
+                Assert.AreEqual((int)status["files"]["timeline"]["rows"], rows.Length);
+                Assert.IsTrue(rows.Any(r => r[4] == "BSrv"), "the best candidate's station");
+            }
+            finally
+            {
+                string folder = System.IO.Path.GetDirectoryName(file);
+                if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true);
+            }
+        }
+
         [Test]
         public void AnOptimisationIsCheckedBeforeItStarts()
         {

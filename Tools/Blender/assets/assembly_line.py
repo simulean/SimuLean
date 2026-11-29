@@ -53,7 +53,7 @@ import simulean_kit as K                    # noqa: E402
 import simulean_materials as M              # noqa: E402
 import simulean_modular as KM               # noqa: E402
 from simulean_kit import V, Part, NB, finish, finalize_material  # noqa: E402
-import load_units as LU                     # noqa: E402
+import warehouse_load_units as LU                     # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
 OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'AssemblyLineKit')

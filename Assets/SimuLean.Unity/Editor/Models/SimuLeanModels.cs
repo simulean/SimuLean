@@ -161,7 +161,7 @@ namespace SimuLean.Unity.Editor
                 list.Add(new Example { Name = Path.GetFileNameWithoutExtension(path), ScenePath = path, Category = category,
                                        Card = AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(ExampleCardPath(path)) });
             }
-            return list.OrderBy(e => e.Category == "Basics" ? 0 : 1).ThenBy(e => e.Category).ThenBy(e => e.Name).ToList();
+            return list.OrderBy(e => CategoryRank(e.Category)).ThenBy(e => e.Category).ThenBy(e => e.Name).ToList();
         }
 
         /// <summary>The models copied from the example <paramref name="examplePath"/>, recent first.</summary>
@@ -255,6 +255,13 @@ namespace SimuLean.Unity.Editor
         /// a card whose <c>copiedFrom</c> is the example. Opened with <paramref name="open"/>.
         /// </summary>
         public static Model CopyExample(string examplePath, string name = null, bool open = true)
+            => CopyExample(examplePath, name, open, out _);
+
+        /// <summary><see cref="CopyExample(string, string, bool)"/>; <paramref name="ownAssets"/> = the example's own assets
+        /// (of its folders) the copied scene now references as copies with new GUIDs: the copy is self-contained, so its
+        /// scene can never be written back over the example (it would point at assets the example does not have) — an
+        /// example is edited in place by its maintainer (<c>simulean_models action=open example=… maintain=true</c>).</summary>
+        public static Model CopyExample(string examplePath, string name, bool open, out List<string> ownAssets)
         {
             if (string.IsNullOrEmpty(examplePath) || !examplePath.EndsWith(".unity", StringComparison.OrdinalIgnoreCase) || !File.Exists(Full(examplePath)))
                 throw new ArgumentException($"'{examplePath}' is not a scene of the project.");
@@ -274,6 +281,11 @@ namespace SimuLean.Unity.Editor
                 pairs.AddRange(FilesIn(own).Select(f => (f, target + f.Substring(own.Length))));
             }
             RemapReferences(pairs);
+            // the example's assets the copied scene now points at through their copies
+            string sceneText = File.Exists(Full(scenePath)) ? File.ReadAllText(Full(scenePath)) : "";
+            ownAssets = pairs.Skip(1).Where(x => !x.to.EndsWith("/" + SimuLeanModelCard.FileName, StringComparison.Ordinal))
+                             .Where(x => AssetDatabase.AssetPathToGUID(x.to) is string g && g.Length > 0 && sceneText.Contains("guid: " + g))
+                             .Select(x => x.from).ToList();
             // the example's card (in its own folder, copied with it) becomes the model's card, beside the scene
             var exampleCard = AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(ExampleCardPath(examplePath));
             string copiedDir = folder + "/" + exName, copiedCard = copiedDir + "/" + SimuLeanModelCard.FileName;
@@ -400,11 +412,39 @@ namespace SimuLean.Unity.Editor
         private static void OnSceneSaved(Scene scene)
         {
             var card = ModelCardOf(scene.path);
-            if (card == null) return;
+            if (card == null)
+            {
+                // an example's card (beside its scene) follows the scene's path too; its date is the example's, not each save's
+                FollowScene(CardOf(scene.path), scene.path);
+                return;
+            }
             card.modified = DateTime.Now.ToString(SimuLeanModelCard.DateFormat);
             if (card.scenePath != scene.path) card.scenePath = scene.path;
             SaveCard(card);
             CaptureThumbnailLater(scene.path);
+        }
+
+        /// <summary>Points <paramref name="card"/> at <paramref name="scenePath"/> when it names another path (saved; false when
+        /// there is no card or nothing to change).</summary>
+        public static bool FollowScene(SimuLeanModelCard card, string scenePath)
+        {
+            if (card == null || string.IsNullOrEmpty(scenePath) || card.scenePath == scenePath) return false;
+            card.scenePath = scenePath;
+            SaveCard(card);
+            return true;
+        }
+
+        /// <summary>A scene moved or renamed: its card (a model's, an example's beside it — found at the new path, else the
+        /// card that named the old one) names the new path.</summary>
+        public static void SceneMoved(string from, string to)
+        {
+            var card = CardOf(to);
+            if (card == null)
+            {
+                var old = CardOf(from);
+                if (old != null && old.scenePath == from) card = old;
+            }
+            FollowScene(card, to);
         }
 
         /// <summary>After this editor tick: the thumbnail of the open model scene <paramref name="scenePath"/> (when it is still
@@ -554,6 +594,10 @@ namespace SimuLean.Unity.Editor
         }
 
         private static string Full(string assetPath) => Path.Combine(ResultsOutput.ProjectRoot, assetPath);
+
+        // a reader starts with the tutorials (numbered in reading order), then the showcases, then the sector packs' examples
+        private static int CategoryRank(string category)
+            => category == "Basics" ? 0 : category == "Tutorials" ? 1 : category == "Showcases" ? 2 : category == "Packs" ? 3 : 4;
 
         private static string Humanise(string s) => Regex.Replace(s, "(?<=[a-z])(?=[A-Z])", " ");
     }

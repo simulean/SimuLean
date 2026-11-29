@@ -19,7 +19,9 @@ namespace SimuLean.Resources
     /// and the item leaves it (<c>OnExit</c>); it travels for the transport time, unloads and delivers it to the
     /// destination (<c>Receive</c>, <c>OnEntry</c>) — statistics stay link-driven. If the destination cannot take
     /// it then (another element filled it), the resource waits, HELD, until it can.</item>
-    /// <item>Resources are released at the delivery (task type Transport).</item>
+    /// <item>Resources are released at the delivery (task type Transport) — or, with <see cref="Release"/>
+    /// <see cref="TransportRelease.WhenItemLeaves"/>, the carrier stays with its load while it is in a next element that carries
+    /// it on with the same team, and carries it on itself from there (no new request; <see cref="CarrierHolds"/>).</item>
     /// </list>
     /// </summary>
     public sealed class ResourceTransportLink : ILink
@@ -36,7 +38,63 @@ namespace SimuLean.Resources
         {
             this.origin = origin ?? throw new ArgumentNullException(nameof(origin));
             Transport = transport ?? throw new ArgumentNullException(nameof(transport));
-            moves = new TransportMoves(origin, transport);
+            moves = new TransportMoves(origin, transport) { CarriesOn = CarriesOn };
+        }
+
+        /// <summary>When its carriers are released: at the delivery (default) or kept with the item while it is in a next
+        /// element that carries it on with the same team (<see cref="TransportRelease.WhenItemLeaves"/>; moves of one
+        /// carrier).</summary>
+        public TransportRelease Release { get => moves.Release; set => moves.Release = value; }
+
+        private bool CarriesOn(Element destination) => CarriesOnWith(destination, Transport.Dispatcher);
+
+        /// <summary>True when <paramref name="element"/> carries the items it receives on with one member of
+        /// <paramref name="team"/>, so a carrier of that team delivering there may stay with its load: the element sends on
+        /// the item it received (a queue, a delay, a Multi-Server, a single-job / picking station, a combiner's main item, a
+        /// separator's emptied container), does not need that team for its own work (its process resources), and its output —
+        /// or one of its outbound ports, the separator's <c>empties</c> — is a transport by that team asking one member, any
+        /// member. Elements that keep, gather or absorb items (a sink, a stacker, an assembly station, a combiner's part port)
+        /// never keep a carrier: it would wait under an item that does not move on by itself.</summary>
+        public static bool CarriesOnWith(Element element, ResourceDispatcher team)
+        {
+            // a port whose items leave again whole by another port (a picking station's source containers: stock port →
+            // returns port): carried on when that port's transport is by the team
+            if (element is SkuStockPort stock && stock.PassesTo != null)
+                return ByOneMember(stock.PassesTo.GetOutput(), team);
+            if (element == null || team == null || !PassesItemsOn(element)) return false;
+            if (element is IResourceUser user && user.Resources != null && Uses(user.Resources, team)) return false;
+            if (ByOneMember(element.GetOutput(), team)) return true;
+            if (element is IPortedElement ported)
+            {
+                var ports = ported.Ports;
+                for (int i = 0; i < ports.Count; i++)
+                    if (ports[i].Value is OutboundPort port && ByOneMember(port.GetOutput(), team)) return true;
+            }
+            return false;
+        }
+
+        private static bool PassesItemsOn(Element e)
+            => e is ItemsQueue || e is LengthLimitedQueue || e is Delay || e is MultiServer || e is SingleJobStation
+               || e is Combiner || e is Separator;
+
+        // the element's own work draws on the team: a member kept under the load could be the one it waits for
+        private static bool Uses(StationResources r, ResourceDispatcher team)
+        {
+            if (r.Dispatcher == team) return true;
+            var reqs = r.Requirements;
+            for (int i = 0; i < reqs.Count; i++) if (reqs[i].Team == team) return true;
+            return false;
+        }
+
+        // a transport by the team that any one member can do: the kept member is a member it would take
+        private static bool ByOneMember(ILink link, ResourceDispatcher team)
+        {
+            if (!(link is ResourceTransportLink t) || t.Transport.Dispatcher != team) return false;
+            var reqs = t.Transport.Requirements;
+            if (reqs.Count == 0) return true;
+            if (reqs.Count != 1) return false;
+            var q = reqs[0];
+            return q.Count == 1 && (q.Team == null || q.Team == team) && (q.Query == null || !q.Query.HasFilter);
         }
 
         /// <summary>Dispatcher, requirements and priority of the transport requests.</summary>
@@ -117,7 +175,11 @@ namespace SimuLean.Resources
             dest.PromiseRoom(theItem);                       // its place there, over every link into it
             onTheWay[theItem] = dest;
             requested.Add(theItem);
-            moves.Request(theItem, dest, Deliver);
+            // a carrier kept with it here carries it on: no request (here, or in the port it came through whole)
+            var hold = moves.HeldIn(theItem, source)
+                       ?? (source is ReturnsPort back && back.ReceivesFrom != null ? moves.HeldIn(theItem, back.ReceivesFrom) : null);
+            if (hold != null) moves.CarryOn(hold, theItem, dest, Deliver);
+            else moves.Request(theItem, dest, Deliver);
             return false;                                    // stays in the origin until loaded
         }
 

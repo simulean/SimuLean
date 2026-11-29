@@ -23,6 +23,9 @@ namespace SimuLean.Collections
         /// no filter (nothing cached) — not a new one at every pull without a query.</summary>
         public static ListQuery All { get; } = new ListQuery();
 
+        /// <summary>True when it filters the entries (false: every entry passes; it may still order them).</summary>
+        public bool HasFilter => filters.Count > 0;
+
         /// <summary>Entries whose <paramref name="field"/> compares to <paramref name="value"/> (numeric when both are numbers, else text).</summary>
         public ListQuery Where(string field, ListOp op, object value)
         {

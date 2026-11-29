@@ -15,6 +15,9 @@ namespace SimuLean.Unity
 
         public string NodeId => string.IsNullOrEmpty(nodeId) ? gameObject.name : nodeId;
 
+        [Tooltip("Traffic: vehicles that can stand on this node at once. 0 = the network's Node Capacity.")]
+        [Min(0)] public int capacity;
+
         [Tooltip("Gizmo sphere radius in scene view.")]
         public float gizmoRadius = 0.25f;
 

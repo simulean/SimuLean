@@ -84,7 +84,7 @@ namespace SimuLean.Unity.Editor.Tests
             exp.Parameters.Add(new ParameterSpec { name = "who", target = ParameterTarget.Element, element = Station, key = "processBy.team" });
             exp.Scenarios[0].parameterValues.Add("TOps");
             exp.Scenarios[1].parameterValues.Add("TOps");
-            StringAssert.Contains("has no parameter", exp.Validate());
+            StringAssert.Contains("is structural", exp.Validate(), "refused, naming why");
         }
 
         [Test]

@@ -32,7 +32,8 @@ namespace SimuLean.Unity.Editor.Tests
             ResultsOutput.StoreOverride = null;
         }
 
-        private static JObject J(object answer) => (JObject)answer;
+        // a command's answer (simulean_capture answers a task: done at once unless it waits for a job)
+        private static JObject J(object answer) => (JObject)(answer is System.Threading.Tasks.Task<object> t ? t.Result : answer);
         private static GameObject Go(string name) => GameObject.Find(name);
         private static SElement El(string name) => Go(name).GetComponent<SElement>();
         private static string[] Next(string name) => El(name).nextElements.Where(e => e != null).Select(e => e.name).ToArray();
@@ -238,11 +239,13 @@ namespace SimuLean.Unity.Editor.Tests
             {
                 var shot = J(SimuLeanCommands.Capture("", 40, 30, 0, 40, "", 320, 180, file));
                 StringAssert.Contains("1 transport nodes", (string)shot["framed"]);
-                StringAssert.Contains("1 teams (2 members shown)", (string)shot["framed"]);
+                StringAssert.Contains("1 team (2 members)", (string)shot["framed"]);
                 Assert.GreaterOrEqual((int)shot["drawn"]["connections"], 3, "the flow is drawn");
                 Assert.GreaterOrEqual((int)shot["drawn"]["markers"], 1, "the node is drawn as a marker");
                 var none = J(SimuLeanCommands.Capture("", 40, 30, 0, 40, "", 64, 64, file, "none"));
                 Assert.AreEqual(0, (int)none["drawn"]["connections"]);
+                StringAssert.Contains("connection bands", (string)shot["overlay"], "the answer says the overlay is drawn");
+                StringAssert.StartsWith("none", (string)none["overlay"]);
                 Assert.Throws<ArgumentException>(() => SimuLeanCommands.Capture("", 40, 30, 0, 40, "", 64, 64, file, "flows"), "an unknown group");
             }
             finally { if (System.IO.File.Exists(file)) System.IO.File.Delete(file); }
@@ -340,6 +343,40 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void AListItemIsReadWholeByItsIndex()
+        {
+            // a paced line's station sets more than six fields: its one-line text was cut short, the socket out of reach
+            var go = new GameObject("IxLine");
+            go.transform.SetParent(Test.Root.transform, false);
+            var line = go.AddComponent<UnityPacedLine>();
+            line.stations = new System.Collections.Generic.List<LineStationDef>
+            {
+                new LineStationDef { name = "Trim", position = 1 },
+                new LineStationDef { name = "Seats", position = 3, matchLabel = "vehicle", portCapacity = 3, callOffAtLine = true,
+                                     callOffPosition = 1, hasWork = true, crew = 2, vehicleSocket = "SeatSocket" },
+            };
+            var compact = J(SimuLeanCommands.Params("IxLine"));
+            string stations = (string)compact["fields"].First(f => (string)f["path"] == "stations")["value"];
+            StringAssert.Contains("…", stations, "the list's own line still cuts the item short (the answer stays small)");
+            StringAssert.Contains("fields=stations[i]", (string)compact["items"], "and says how to read an item whole: " + compact["items"]);
+
+            var item = J(SimuLeanCommands.Params("IxLine", fields: "stations[1]"));
+            var paths = item["fields"].Select(f => (string)f["path"]).ToList();
+            CollectionAssert.Contains(paths, "stations[1].vehicleSocket", string.Join(", ", paths));
+            Assert.AreEqual("SeatSocket", (string)item["fields"].First(f => (string)f["path"] == "stations[1].vehicleSocket")["value"]);
+            Assert.AreEqual("distribution", (string)item["fields"].First(f => (string)f["path"] == "stations[1].workTime")["type"], "a distribution as its text");
+            Assert.IsFalse(paths.Any(p => p.StartsWith("stations[0]")), "only the item asked for");
+
+            var one = J(SimuLeanCommands.Params("IxLine", fields: "stations[1].vehicleSocket"));
+            Assert.AreEqual(1, one["fields"].Count(), one.ToString());
+
+            var past = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Params("IxLine", fields: "stations[5]"));
+            StringAssert.Contains("has 2 item(s)", past.Message);
+            var typo = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Params("IxLine", fields: "stations[1].vehicleSoket"));
+            StringAssert.Contains("vehicleSocket", typo.Message, "the item's fields, with the closest");
+        }
+
+        [Test]
         public void RackLanesAreSetByIdOrPatternAndListedWhenRebuilt()
         {
             // bay indexes are 0-based; many lanes set in one call
@@ -357,6 +394,21 @@ namespace SimuLean.Unity.Editor.Tests
             var one = J(SimuLeanCommands.Set("LRack", "lanes[B0_S0_L0].capacity", "1"));
             Assert.AreEqual(1, (int)one["matched"], one.ToString());
             Assert.Throws<ArgumentException>(() => SimuLeanCommands.Set("LRack", "lanes[B9_*].node", "LBay1"), "no lane matches");
+        }
+
+        [Test]
+        public void ALaneSetAfterTheRackLayoutInOneApplyFindsTheNewLanes()
+        {
+            // the lanes were rebuilt only after the whole list: a lane of the new layout set in the same list was not found
+            SimuLeanCommands.AddElement("Pallet Rack", "ARack", 0, 0, 0, Root);
+            SimuLeanCommands.AddElement("Transport Node", "ABay", 2, 0, -3, Root);
+            var applied = J(SimuLeanCommands.Apply(
+                "[{\"op\":\"set\",\"object\":\"ARack\",\"key\":\"bays\",\"value\":\"5\"}," +
+                "{\"op\":\"set\",\"object\":\"ARack\",\"key\":\"lanes[B4_*].node\",\"value\":\"ABay\"}]"));
+            Assert.AreEqual(0, ((JArray)applied["errors"]).Count, applied.ToString());
+            var r = Go("ARack").GetComponent<UnityStorageRack>();
+            Assert.IsTrue(r.lanes.Any(l => l.laneId.StartsWith("B4_")), "the new bay's lanes exist");
+            Assert.IsTrue(r.lanes.Where(l => l.laneId.StartsWith("B4_")).All(l => l.node != null && l.node.name == "ABay"), "bay 4's lanes set");
         }
 
         [Test]
@@ -402,19 +454,19 @@ namespace SimuLean.Unity.Editor.Tests
         {
             SimuLeanCommands.Apply(LineOps("M"));
             // no Straight team: an element's place does not enter a run
-            var m = J(SimuLeanEditCommands.Move("MBuf", 2, 8));
+            var m = J(SimuLeanEditCommands.Move("MBuf", "2", "8"));
             Assert.AreEqual(2f, Go("MBuf").transform.position.x, 1e-4f);
             Assert.AreEqual(8f, Go("MBuf").transform.position.z, 1e-4f);
             CollectionAssert.AreEqual(new[] { 2f, 8f }, m["at"].Select(v => (float)v).ToArray());
             Assert.IsFalse(m["warnings"].Any(w => ((string)w).Contains("travel distances changed")), m.ToString());
             // with a Straight team, an element without a location node and the team itself are walked between
             SimuLeanCommands.AddTeam("MCrew", 1, "", 0, 0, 0, Root, "operator");
-            var e = J(SimuLeanEditCommands.Move("MSrv", 4, 12));
+            var e = J(SimuLeanEditCommands.Move("MSrv", "4", "12"));
             Assert.IsTrue(e["warnings"].Any(w => ((string)w).StartsWith("travel distances changed") && ((string)w).Contains("'MSrv'")), e.ToString());
-            var t = J(SimuLeanEditCommands.Move("MCrew", -3, -6));
-            Assert.IsTrue(t["warnings"].Any(w => ((string)w).Contains("Straight team 'MCrew'")), t.ToString());
+            var t = J(SimuLeanEditCommands.Move("MCrew", "-3", "-6"));
+            Assert.IsTrue(t["warnings"].Any(w => ((string)w).Contains("Straight / Grid team 'MCrew'")), t.ToString());
             // onto another element: the overlap is named; one undo step puts it back
-            var onto = J(SimuLeanEditCommands.Move("MSink", 2, 8));
+            var onto = J(SimuLeanEditCommands.Move("MSink", "2", "8"));
             Assert.IsTrue(onto["overlaps"].Any(o => ((string)o).Contains("'MBuf'")), onto.ToString());
             UnityEditor.Undo.PerformUndo();
             Assert.AreEqual(6f, Go("MSink").transform.position.x, 1e-4f, "undone");
@@ -425,9 +477,9 @@ namespace SimuLean.Unity.Editor.Tests
                 {""op"": ""add"", ""type"": ""Transport Node"", ""name"": ""MNa"", ""x"": 0, ""z"": -20, ""parent"": ""MNet""},
                 {""op"": ""add"", ""type"": ""Transport Node"", ""name"": ""MNb"", ""x"": 10, ""z"": -20, ""parent"": ""MNet""},
                 {""op"": ""connect"", ""from"": ""MNa"", ""to"": ""MNb""}]");
-            var n = J(SimuLeanEditCommands.Move("MNb", 20, -20));
+            var n = J(SimuLeanEditCommands.Move("MNb", "20", "-20"));
             Assert.IsTrue(n["warnings"].Any(w => ((string)w).Contains("MNa <-> MNb 10 → 20 m")), n.ToString());
-            var bad = Assert.Throws<ArgumentException>(() => SimuLeanEditCommands.Move("Nothing here", 0, 0));
+            var bad = Assert.Throws<ArgumentException>(() => SimuLeanEditCommands.Move("Nothing here", "0", "0"));
             StringAssert.Contains("Nothing here", bad.Message);
         }
 
@@ -624,6 +676,17 @@ namespace SimuLean.Unity.Editor.Tests
             SimuLeanCommands.Set("TSrv", "processBy.priority", "5");
             var p = J(SimuLeanCommands.Params("TSrv"));
             CollectionAssert.Contains(p["fields"].Select(f => (string)f["path"]).ToList(), "processBy.priority", "a changed shared field is listed");
+        }
+
+        [Test]
+        public void APresetsTypesGiveTheFieldsOfTheTypeItPlaces()
+        {
+            // a preset answered only a note: an agent could not see which fields it sets
+            var preset = J(SimuLeanCommands.Types("Pallet Rack"));
+            Assert.AreEqual("Pallet Rack", (string)preset["name"], preset.ToString());
+            Assert.IsNotNull(preset["variantOf"], preset.ToString());
+            Assert.IsNotNull(preset["fields"], "the base type's fields: " + preset);
+            CollectionAssert.Contains(preset["fields"].Select(f => (string)f["path"]).ToList(), "bays");
         }
 
         [Test]

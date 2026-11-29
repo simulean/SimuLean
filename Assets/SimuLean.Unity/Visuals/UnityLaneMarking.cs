@@ -76,7 +76,7 @@ namespace SimuLean.Unity
 
         private void OnDestroy()
         {
-            if (mesh != null) { if (Application.isPlaying) Destroy(mesh); else DestroyImmediate(mesh); }
+            if (mesh != null) UnityCompat.DestroyObject(mesh);
         }
     }
 }

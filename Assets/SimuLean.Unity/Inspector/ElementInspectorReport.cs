@@ -70,6 +70,7 @@ namespace SimuLean.Unity
                         k.Add(new InspectorRow($"   lane {i + 1}", ElementInspectorContext.N(lane.CountOnLane(i)) + " items",
                                                ElementInspectorContext.N(lane.UsedLength(i), "N1") + " / " + ElementInspectorContext.N(lane.LaneLengths[i], "N1")));
             }
+            else if (e is StorageSystem store) StorageRows(store, k);
             else if (!(e is Sink))
             {
                 int free = e.GetFreeCapacity();
@@ -99,6 +100,26 @@ namespace SimuLean.Unity
                     if (snap.TryGetValue(s, out double x) && x > 0)
                         k.Add(new InspectorRow(InspectorPalette.StateText(s), ElementInspectorContext.Pct(x, now), c.Duration(x), InspectorPalette.StateColor(s)));
             }
+        }
+
+        /// <summary>A storage's occupancy (positions used of all its lanes', lanes full / empty), its moves since the warm-up
+        /// (put-aways, retrievals, relocations) and the work in progress.</summary>
+        public static void StorageRows(StorageSystem s, List<InspectorRow> k)
+        {
+            int used = 0, capacity = 0, full = 0, empty = 0;
+            foreach (var lane in s.Lanes)
+            {
+                used += lane.Count; capacity += lane.Capacity;
+                if (lane.Count == 0) empty++;
+                else if (lane.Count >= lane.Capacity) full++;
+            }
+            k.Add(new InspectorRow("Occupancy", ElementInspectorContext.N(used) + " of " + ElementInspectorContext.N(capacity) + " positions",
+                                   ElementInspectorContext.Pct(used, capacity)));
+            k.Add(new InspectorRow("Lanes", ElementInspectorContext.N(s.Lanes.Count),
+                                   ElementInspectorContext.N(full) + " full · " + ElementInspectorContext.N(empty) + " empty"));
+            k.Add(new InspectorRow("Put-aways", ElementInspectorContext.N(s.TotalPutaways), s.PutAwaysInProgress > 0 ? s.PutAwaysInProgress + " in progress" : null));
+            k.Add(new InspectorRow("Retrievals", ElementInspectorContext.N(s.TotalRetrievals), s.WaitingPullCount > 0 ? s.WaitingPullCount + " pulls waiting" : null));
+            if (s.TotalRelocations > 0) k.Add(new InspectorRow("Relocations", ElementInspectorContext.N(s.TotalRelocations)));
         }
 
         // The reactions that listen to the element or act on it: how many times each fired, when last, with which
@@ -133,6 +154,10 @@ namespace SimuLean.Unity
                 case SimuLean.Signals.SignalKind.Stopped: return "a stop starts";
                 case SimuLean.Signals.SignalKind.ProcessEnded: return "a process ends";
                 case SimuLean.Signals.SignalKind.WaitTimedOut: return "a wait reaches its max wait";
+                case SimuLean.Signals.SignalKind.ProcessStarted: return "a process starts";
+                case SimuLean.Signals.SignalKind.ItemReady: return "an item is ready";
+                case SimuLean.Signals.SignalKind.ItemBlocked: return "an item is blocked";
+                case SimuLean.Signals.SignalKind.Indexed: return "the line indexes";
                 default: return "a stop ends";
             }
         }
@@ -257,6 +282,56 @@ namespace SimuLean.Unity
             d.Series.Add(new ChartSeries { Name = "mean", Color = InspectorPalette.Rgb(InspectorPalette.Content), Values = avg.Select(v => (double)v).ToArray() });
             d.Series.Add(new ChartSeries { Name = "max", Color = InspectorPalette.Rgb(InspectorPalette.Max), Values = max.Select(v => (double)v).ToArray() });
             return d;
+        }
+    }
+
+    /// <summary>
+    /// The inspector's view of a resource team (a click on its row in the HUD's Teams panel): its members now (busy, free,
+    /// requests waiting), its totals read through <see cref="SimuLean.Results.TeamMetrics"/> (the reader the results and
+    /// <c>team()</c> use), and each member's state and utilisation. <b>Read-only</b>.
+    /// </summary>
+    public static class TeamInspectorReport
+    {
+        public static InspectorView Build(SimuLean.Resources.ResourceDispatcher team, ElementInspectorContext c)
+        {
+            double Read(string metric) => SimuLean.Results.TeamMetrics.TryRead(team, metric, c.Now, out double v) ? v : double.NaN;
+            double busy = Read(SimuLean.Results.TeamMetrics.Busy), members = team.Members.Count;
+            var v = new InspectorView
+            {
+                Title = team.Name,
+                Subtitle = "Resource team · " + ElementInspectorContext.N(members) + (members == 1 ? " member" : " members"),
+                StateText = ElementInspectorContext.N(busy) + " of " + ElementInspectorContext.N(members) + " busy",
+                StateColor = busy > 0 ? InspectorPalette.Busy : InspectorPalette.Idle,
+            };
+            var k = v.Kpis;
+            k.Add(InspectorRow.H("Now"));
+            k.Add(new InspectorRow("Busy", ElementInspectorContext.N(busy), null, InspectorPalette.Busy));
+            k.Add(new InspectorRow("Free", ElementInspectorContext.N(Read(SimuLean.Results.TeamMetrics.Free)), null, InspectorPalette.Idle));
+            k.Add(new InspectorRow("Requests waiting", ElementInspectorContext.N(Read(SimuLean.Results.TeamMetrics.Waiting))));
+            k.Add(InspectorRow.H("Totals"));
+            k.Add(new InspectorRow("Utilisation", ElementInspectorContext.N(100 * Read(SimuLean.Results.ResultMetrics.Utilization), "N1") + " %", "mean of the members"));
+            k.Add(new InspectorRow("Requests served", ElementInspectorContext.N(Read(SimuLean.Results.ResultMetrics.Served)), c.Rate(Read(SimuLean.Results.ResultMetrics.Served))));
+            k.Add(new InspectorRow("Tasks done", ElementInspectorContext.N(Read(SimuLean.Results.ResultMetrics.Tasks))));
+            k.Add(new InspectorRow("Request wait avg", c.Duration(Read(SimuLean.Results.ResultMetrics.RequestWaitAvg)),
+                                   "requests waiting avg " + ElementInspectorContext.N(Read(SimuLean.Results.ResultMetrics.RequestsWaitingAvg), "N2")));
+            double distance = Read(SimuLean.Results.ResultMetrics.Distance);
+            if (!double.IsNaN(distance))
+                k.Add(new InspectorRow("Distance travelled", ElementInspectorContext.N(distance, "N0"),
+                                       "loaded " + ElementInspectorContext.N(Read(SimuLean.Results.ResultMetrics.DistanceLoaded), "N0")));
+            k.Add(InspectorRow.H("Members"));
+            foreach (var m in team.Members)
+            {
+                string state = m.CurrentState.Name;
+                k.Add(new InspectorRow(m.Name, InspectorPalette.StateText(state), ElementInspectorContext.N(100 * m.Utilization, "N0") + " % busy",
+                                       InspectorPalette.StateColor(state)));
+            }
+
+            var d = v.Detail;
+            d.Add(InspectorRow.H("Team"));
+            d.Add(new InspectorRow("Members", ElementInspectorContext.N(members)));
+            d.Add(new InspectorRow("Pre-emptive", team.Preemptive ? "yes" : "no"));
+            foreach (var m in team.Members) d.Add(new InspectorRow(m.Name, ((object)m).GetType().Name, m.Mode.ToString()));
+            return v;
         }
     }
 }

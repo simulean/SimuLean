@@ -1,0 +1,19 @@
+{
+  "name": "ShelfPod",
+  "description": "Mobile fabric-bin rack of a goods-to-person warehouse; the AGV drives under it and lifts it by the CarrySocket. Kit frame (authored +Y = Unity +Z), pivot = floor centre, symmetric. Pieces ShelfPod and ShelfPod_Sparse share this spec.",
+  "turn": 180,
+  "size": [1.20, 2.20, 1.20],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "CarrySocket": [0.0, 0.42, 0.0]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [6000, 1500, 250], "renderers": [1, 1, 1]},
+  "values": {
+    "upright_section": [0.04, 0.001],
+    "clear_gap": [1.12, 0.005],
+    "frame_underside": [0.42, 0.002],
+    "agv_clearance": [0.052, 0.032]
+  }
+}

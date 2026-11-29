@@ -348,6 +348,16 @@ static class Program
         Check(waits != null && waits.Contains("routing gives output 5 of 2"), "the diagnosis names the routing, not the outputs: " + waits);
         Check(((List<string>)diag["warnings"]).Count == 1, "the diagnosis lists the model's warnings");
 
+        // the diagnosis names a type as the model writes it (Queue), not the engine class (ItemsQueue)
+        var line = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1));
+        line.BuildModel(SimuLean.Testing.ReferenceModels.BasicLine());
+        line.StartModel();
+        line.Clock.AdvanceClock(20);
+        string queueType = null;
+        foreach (var o in (List<object>)SimuLean.Headless.ModelDiagnosis.Of(line, line.Clock, all: true)["elements"])
+            if ((string)((Dictionary<string, object>)o)["name"] == "q") queueType = (string)((Dictionary<string, object>)o)["type"];
+        Check(queueType == "Queue", "the diagnosis types a queue 'Queue': " + queueType);
+
         // an Expression sampler needs its text
         var bad = RoutedModel("0");
         var m1 = bad.Elements.Find(e => e.Id == "m1");

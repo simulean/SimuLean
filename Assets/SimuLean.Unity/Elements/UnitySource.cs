@@ -59,6 +59,11 @@ namespace SimuLean.Unity
                  "factor). A study parameter: run demand scenarios without editing the scene.")]
         [Min(0.01f)] public float demandFactor = 1f;
 
+        [Tooltip("Time between arrivals: the items that come together at each arrival (a batch: a truck of 4 pallets, a group " +
+                 "of patients). They leave one after another as the next element takes them; the next arrival is drawn once the " +
+                 "last has left. Default 1.")]
+        [Min(1)] public int itemsPerArrival = 1;
+
         [Tooltip("While the source is stopped (a downtime on it): Hold — the arrivals wait and leave when it ends (a schedule's " +
                  "items pile up; a time-between-arrivals source holds the one that came); Pause — no arrivals and the timetable " +
                  "shifts by the stop (a supplier that does not work); Lose — they come and are dropped, counted in lost_arrivals " +
@@ -111,7 +116,7 @@ namespace SimuLean.Unity
 
         public override void ClearViews()
         {
-            foreach (var go in itemViews) if (go != null) Destroy(go);
+            foreach (var go in itemViews) if (go != null) UnityCompat.DestroyObject(go);
             itemViews.Clear();
         }
 
@@ -127,12 +132,17 @@ namespace SimuLean.Unity
             // the engine passes the new item's id: views that vary by item (e.g. MaterialVariants) are told which one they show
             foreach (var init in newItem.GetComponentsInChildren<IItemViewInit>(true)) init.OnItemCreated(type);
 
-            // Apply separation offset for visual stacking
+            // Apply separation offset for visual stacking. The item faces the source's flow (its +Z along the source's +X,
+            // the item frame): an element that only positions its items (a server's slots) keeps the heading it came with,
+            // so a new item passing straight through would otherwise stand at its prefab's heading
             Vector3 offset = new Vector3(0f, separation, 0f);
-            newItem.transform.position = itemPosition.position + offset;
-            
+            newItem.transform.SetPositionAndRotation(itemPosition.position + offset, FlowHeading * itemPrefab.transform.rotation);
+
             return newItem;
         }
+
+        /// <summary>The heading a new item gets: its +Z (the item frame's front) along the source's flow, its +X.</summary>
+        public Quaternion FlowHeading => transform.rotation * ItemVisuals.AlongFlow;
 
         void IVElement.LoadItem(Item vItem)
         {

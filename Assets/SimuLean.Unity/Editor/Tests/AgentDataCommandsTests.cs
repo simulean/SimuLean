@@ -60,6 +60,10 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual("study-test", (string)byId["name"]);
             var byName = J(SimuLeanCommands.Results("read", "study-test"));
             Assert.AreEqual(2, byName["scenarios"].Count());
+            // a stored set compared after the run, as the study's compareTo would have
+            var paired = J(SimuLeanCommands.Results("read", "study-test", compareTo: "1"));
+            Assert.IsNull(paired["scenarios"][0]["paired"], "the reference has no paired block: " + paired);
+            Assert.IsNotNull(paired["scenarios"][1]["paired"]?["metrics"]?["out"], "the other one has its paired differences: " + paired);
             var e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Results("read", "no such set"));
             StringAssert.Contains("study-test", e.Message, "the stored sets are named");
             Assert.Throws<ArgumentException>(() => SimuLeanCommands.Results("paint"));

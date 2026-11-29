@@ -160,7 +160,10 @@ namespace SimuLean.Optimization
                         case SimuLean.Serialization.SettingRole.NumberList: s.NumberList(path, a.Integer); break;
                         case SimuLean.Serialization.SettingRole.File: s.File(path); break;
                         case SimuLean.Serialization.SettingRole.Expression: s.Expression(path); break;
-                        case SimuLean.Serialization.SettingRole.Rule: s.Choice(path, SimuLean.Rules.ChoiceRules.Names(SimuLean.Rules.ChoiceRules.SiteOf(a.Logic))); break;
+                        case SimuLean.Serialization.SettingRole.Rule:
+                            s.Choice(path, SimuLean.Rules.ChoiceRules.Names(a.RuleKind != null ? SimuLean.Rules.ChoiceRules.SiteOfKey(a.RuleKind)
+                                                                                                : SimuLean.Rules.ChoiceRules.SiteOf(a.Logic)));
+                            break;
                         default: if (u.IsEnum) s.Choice(path, Enum.GetNames(u)); break;
                     }
                     if (a != null && (a.Label != null || !double.IsNaN(a.Min) || !double.IsNaN(a.Max)))
@@ -266,5 +269,19 @@ namespace SimuLean.Optimization
         /// (<c>actions[i].value</c>), its stop duration and its number of members; expressions, names and references are
         /// structural.</summary>
         public static ParameterSchema Reaction => Of(typeof(SimuLean.Serialization.ReactionSettings));
+
+        private static ParameterSchema network;
+
+        /// <summary>The parameters of the transport network (<see cref="SimuLean.Serialization.NetworkConfig"/>, the
+        /// <c>network:</c> scope): the network's track and node capacities, a node's capacity, a track's capacity, length,
+        /// direction and type; a node's coordinates are the layout (structural: moved in the scene).</summary>
+        public static ParameterSchema Network
+            => network ?? (network = new ParameterSchema()
+                   .Structural("x", "y", "z")
+                   .Choice<SimuLean.Transport.TrackType>("type")
+                   .Describe("segmentCapacity", "Vehicles a track holds at once (traffic)", min: 1)
+                   .Describe("nodeCapacity", "Vehicles on a node at once (traffic; 0 = nodes not reserved)", min: 0)
+                   .Describe("capacity", "Vehicles at once (traffic; 0 = the network's)", min: 0)
+                   .Describe("length", "Track length (< 0 = the straight distance)"));
     }
 }

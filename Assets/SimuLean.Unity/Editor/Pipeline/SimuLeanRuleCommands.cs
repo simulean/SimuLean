@@ -21,12 +21,13 @@ namespace SimuLean.Unity.Editor
         public const string RulesFolder = "Assets/SimuLean.UserLogic";
 
         [CliCommand("simulean_rule_new", "Write a choice rule from a template: kind routing (scores each next element), release (scores " +
-                                         "each item a Queue holds) or dispatch (scores each pending request of a team); name = its class " +
+                                         "each item a Queue holds), dispatch (scores each pending request of a team) or assignment (scores each " +
+                                         "pair of a request and a free member in a team's batch); name = its class " +
                                          "name; why = the declarative form tried first (BestScore expression, offerSort, a request order, a " +
                                          "reaction) and why it is not enough — refused without it. Writes Assets/SimuLean.UserLogic/<name>.cs " +
                                          "and starts a recompile: edit its Score, then simulean_rule_check.", Tags = new[] { Tag })]
         public static object RuleNew(
-            [CliArg("kind", "The site: routing, release or dispatch.")] string kind = "",
+            [CliArg("kind", "The site: routing, release, dispatch or assignment.")] string kind = "",
             [CliArg("name", "The rule's class name (a C# identifier, e.g. NearestFreeCell).")] string name = "",
             [CliArg("why", "The declarative form tried first and why it is not enough (required).")] string why = "")
             => AgentReply.Of(() =>
@@ -72,7 +73,7 @@ namespace SimuLean.Unity.Editor
                     f.BuildModel(ConfigCloner.DeepClone(model));
                     f.StartModel();
                     f.Clock.AdvanceClock(h);
-                    var site = SiteOf(f, owner);
+                    var site = SiteOf(f, owner, name.Trim());
                     return site?.Decisions ?? 0;
                 }
                 long first = Run(), second = Run();
@@ -115,13 +116,15 @@ namespace SimuLean.Unity.Editor
                 case "routing": return RuleSite.Routing;
                 case "release": return RuleSite.Release;
                 case "dispatch": return RuleSite.Dispatch;
+                case "assignment": return RuleSite.Assignment;
             }
-            throw new ArgumentException($"kind: '{kind}' is not a rule site (routing, release or dispatch).");
+            throw new ArgumentException($"kind: '{kind}' is not a rule site (routing, release, dispatch or assignment).");
         }
 
         private static string SettingOf(RuleSite site)
             => site == RuleSite.Routing ? "outputStrategy.strategyType = Rule, outputStrategy.rule = <name>"
              : site == RuleSite.Release ? "a Queue's offerRule = <name>"
+             : site == RuleSite.Assignment ? "a team's assignment = Batch, assignmentRule = <name>"
              : "a team's requestOrderName = rule:<name>";
 
         /// <summary>The source of a new rule (<c>simulean_rule_new</c>): the template of the site with the name and Why.</summary>
@@ -147,6 +150,11 @@ namespace SimuLean.Unity.Editor
                     iface = "IReleaseRule"; args = "in ChoiceContext context, in ItemView item";
                     body = "-item.Get(\"due\") + Weight * item.Age";
                     alt = "the Queue's offerSort (order keys over labels and expressions)";
+                    break;
+                case RuleSite.Assignment:
+                    iface = "IAssignmentRule"; args = "in ChoiceContext context, in RequestView request, in MemberView member";
+                    body = "-member.Distance - Weight * member.Utilization";
+                    alt = "the batch's own cost, the member's distance to the request (assignment = Batch without a rule)";
                     break;
                 default:
                     iface = "IDispatchRule"; args = "in ChoiceContext context, in RequestView request";
@@ -210,7 +218,7 @@ namespace SimuLean.UserLogic
             => SimuLean.Logic.ModelLogic.Of(model).RuleSites(name).Select(x => SimuLean.Logic.LogicReport.RuleUse(x.Owner, x.Site)).ToList();
 
         // the rule site an owner has in a built model (its routing, its release order, its team's request order)
-        private static RuleSiteBase SiteOf(SimuLean.Headless.HeadlessModelFactory f, string owner)
+        private static RuleSiteBase SiteOf(SimuLean.Headless.HeadlessModelFactory f, string owner, string rule)
         {
             var e = f.Find(owner);
             if (e != null)
@@ -218,7 +226,11 @@ namespace SimuLean.UserLogic
                 if (e.GetOutputStrategy() is RuleSiteBase r) return r;
                 if (e is ItemsQueue q && q.OfferSort is RuleSiteBase o) return o;
             }
-            return f.Clock.Context.FindTeam(owner)?.RequestRule;
+            var team = f.Clock.Context.FindTeam(owner);
+            // a team may have a dispatch and an assignment rule: the one named
+            if (team?.AssignmentRule != null && (team.RequestRule == null || team.AssignmentRule.RuleName == rule || team.AssignmentRule.Rule.GetType().FullName == rule))
+                return team.AssignmentRule;
+            return team?.RequestRule;
         }
     }
 }

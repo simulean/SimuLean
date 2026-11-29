@@ -9,7 +9,7 @@ namespace SimuLean.Unity
     /// Exposes Combiner strategies and configuration in Inspector.
     /// </summary>
     [SimuLean.Unity.SimuLeanElement(SimuLean.Unity.SimuLeanModules.Assembly, "Combiner", Description = "Joins a main item with components from its other input connections; Capacity = assemblies in parallel, each matching its own main item (kitting by key: Assets/Docs/Kitting_By_Key.md)", Prefab = "Combiner.prefab", Order = 1)]
-    public class UnityCombiner : SElement, IVElement, IProcessResourceUser, ISetupUser
+    public class UnityCombiner : SElement, IVElement, IProcessResourceUser, ISetupUser, IViewState, IStagePlaces
     {
         [Tooltip("Setup (changeover) before an assembly's process: when (by the main item), how long, by whom (Setup section).")]
         public StationSetupConfig setup = new StationSetupConfig();
@@ -159,14 +159,20 @@ namespace SimuLean.Unity
             Custom
         }
 
-        // every frame after the clock's Update (it was FixedUpdate)
-        void LateUpdate()
+        // the visual stage lets an item go (or asks where it would draw it): the assemblies laid out now — places only, no
+        // animator, no process lerp, no travelling parts
+        void IStagePlaces.PlaceItems(Item item) => FrameStep(layoutOnly: true);
+
+        // every frame after the clock's Update
+        void LateUpdate() => FrameStep(layoutOnly: false);
+
+        private void FrameStep(bool layoutOnly)
         {
             if (theCombiner == null || theCombiner.Assemblies == null)
                 return;
 
             var assemblies = theCombiner.Assemblies;
-            if (serverAnimator != null)
+            if (serverAnimator != null && !layoutOnly)
             {
                 bool simPaused = UnitySimClock.Instance != null && UnitySimClock.Instance.SimPaused;
                 serverAnimator.speed = simPaused ? 0f : 1f;
@@ -183,7 +189,9 @@ namespace SimuLean.Unity
                 // != null: the items of a restarted run are destroyed (ClearViews) before the new model is bound
                 GameObject mainGo = a.Process.theItem?.vItem as GameObject;
                 Vector3 mainSize = mainGo != null ? ItemVisuals.SizeOf(mainGo) : Vector3.zero;
-                if (state == ElementState.RECEIVING && mainGo != null)
+                // a main item a visual reaction draws (the visual stage) is left to it
+                bool mainDriven = mainGo != null && VisualStage.Drives(a.Process.theItem, this);
+                if (state == ElementState.RECEIVING && mainGo != null && !mainDriven)
                     PlaceMain(mainGo, work);   // the main item on the work point
                 // the components gathered so far wait at their entry (else behind the main item / on the work point), or
                 // On Load: in their place in the main item's load
@@ -193,7 +201,12 @@ namespace SimuLean.Unity
                     float behind = 0f;
                     for (int i = 0; i < inputCount; i++)
                         foreach (Item item in a.PartsOf(i))
-                            if (item.vItem is GameObject go && go != null) arm.PlaceWaiting(go, transform, ref behind);
+                            if (item.vItem is GameObject go && go != null)
+                            {
+                                // one a visual reaction draws keeps its place on the infeed: the cases behind it wait
+                                if (VisualStage.Drives(item, this)) arm.ReserveWaiting(go, transform, ref behind);
+                                else arm.PlaceWaiting(go, transform, ref behind);
+                            }
                 }
                 else if (componentLayout == ComponentLayout.OnLoad && state == ElementState.RECEIVING && mainGo != null)
                     LayGathered(a, mainGo, inputCount);
@@ -205,14 +218,20 @@ namespace SimuLean.Unity
                         float pile = 0f;
                         int j = 0;
                         foreach (Item item in a.PartsOf(i))
-                            if (item.vItem is GameObject go && go != null) PlaceWaiting(go, i, inputCount, j++, work, mainSize, ref stack, ref pile);
+                            if (item.vItem is GameObject go && go != null)
+                            {
+                                // one a visual reaction draws keeps its place: the parts after it do not move up
+                                if (VisualStage.Drives(item, this)) ReserveWaiting(go, i, ref stack, ref pile);
+                                else PlaceWaiting(go, i, inputCount, j, work, mainSize, ref stack, ref pile);
+                                j++;
+                            }
                     }
                 }
-                if (state == ElementState.PROCESSING && serverAnimator == null)
+                if (state == ElementState.PROCESSING && serverAnimator == null && !layoutOnly && UnitySimClock.Instance != null)
                 {
                     // default animation (smooth sim-time lerp, pause-aware)
                     var proc = a.Process;
-                    if (proc.theItem != null && outItemPosition != null && mainGo != null)
+                    if (proc.theItem != null && outItemPosition != null && mainGo != null && !mainDriven)
                     {
                         float currentSimTime = UnitySimClock.Instance.SmoothSimTime;
                         float p = proc.lastDelay > 0
@@ -222,7 +241,45 @@ namespace SimuLean.Unity
                     }
                 }
             }
-            AdvanceMoves();
+            if (!layoutOnly) AdvanceMoves();
+        }
+
+        /// <summary>How the combiner draws its assemblies now: the component layout and the visual mode, a column arm, and
+        /// per assembly its state, main item, the parts gathered against those required per input and the parts still
+        /// travelling onto the main item; the work points, the component entries and the output point as places.
+        /// Read-only.</summary>
+        public void DescribeView(ViewState view)
+        {
+            view.Set("layout", componentLayout.ToString());
+            view.Set("visualMode", visualMode.ToString());
+            if (arm != null) view.Set("arm", true);
+            if (theCombiner == null || theCombiner.Assemblies == null) return;
+            var assemblies = theCombiner.Assemblies;
+            int inputCount = theCombiner.GetInputsCount();
+            float spacing = AssemblySpacing();
+            var rows = new List<string>();
+            for (int k = 0; k < assemblies.Count; k++)
+            {
+                var a = assemblies[k];
+                Item main = a.Main;
+                GameObject mainGo = main?.vItem as GameObject;
+                var parts = new List<string>();
+                for (int i = 0; i < inputCount; i++)
+                {
+                    int need = main != null ? Required(main, i) : requirements != null && i < requirements.Length ? requirements[i] : 0;
+                    parts.Add($"{a.PartsOf(i).Count}/{need}");
+                }
+                int moving = 0;
+                foreach (var mv in moves) if (mainGo != null && mv.Main == mainGo.transform) moving++;
+                rows.Add($"{k}: {a.State.Name}" + (main != null ? $", main {main.Name}#{main.GetId()}" : "") +
+                         $", parts {string.Join(" ", parts)}" + (moving > 0 ? $", {moving} moving" : ""));
+                Vector3 mainSize = mainGo != null ? ItemVisuals.SizeOf(mainGo) : Vector3.zero;
+                view.Places.Add((AssemblyPoint(k, assemblies.Count, spacing), 1f + mainSize.magnitude));
+            }
+            view.Set("assemblies", rows);
+            for (int i = 0; i < inputCount; i++) view.Place(EntryOf(i), 1f);
+            view.Place(outItemPosition, 1f);
+            view.Place(itemPosition, 1f);
         }
 
         // assemblies side by side along the combiner's right axis (one assembly: on the work point)
@@ -231,6 +288,14 @@ namespace SimuLean.Unity
 
         private void PlaceMain(GameObject main, Vector3 work) =>
             main.transform.SetPositionAndRotation(work + transform.up * ItemVisuals.PivotHeight(main), transform.rotation);
+
+        // the room a waiting component takes (its place kept while a visual reaction draws it)
+        private void ReserveWaiting(GameObject go, int input, ref float stack, ref float pile)
+        {
+            Vector3 size = ItemVisuals.SizeOf(go);
+            if (EntryOf(input) != null) pile += size.y * 1.02f;
+            else stack += size.y;
+        }
 
         // a component waiting for its assembly: piled on its input's entry, else by the Component Layout (part j of the input)
         private void PlaceWaiting(GameObject go, int input, int inputCount, int j, Vector3 work, Vector3 mainSize,
@@ -274,7 +339,12 @@ namespace SimuLean.Unity
             {
                 var gathered = a.PartsOf(i);
                 foreach (Item item in gathered)
-                    if (item.vItem is GameObject go && go != null) Add(go);
+                    if (item.vItem is GameObject go && go != null)
+                    {
+                        // a part a visual reaction draws keeps its place in the load, empty for now
+                        if (VisualStage.Drives(item, this)) { parts.Add(null); sizes.Add(SizeIn(go, m)); }
+                        else Add(go);
+                    }
                 if (gathered.Count == 0 || !(gathered[gathered.Count - 1].vItem is GameObject last) || last == null) continue;
                 Vector3 size = SizeIn(last, m);
                 for (int r = gathered.Count; r < Required(mainItem, i); r++) { parts.Add(null); sizes.Add(size); }
@@ -318,6 +388,9 @@ namespace SimuLean.Unity
             public Vector3 FromLocal, ToLocal;
             public Quaternion FromRotLocal, ToRotLocal;
             public Quaternion FromRotWorld;   // how it waited (a column arm's infeed stays put while the main item moves)
+            // a part a visual reaction was drawing when the process started: a column arm picks it where it was drawn
+            public bool Drawn;
+            public Vector3 FromStation;   // its drawn pose in the combiner's frame (the infeed moves with the combiner)
             public double Start, Duration;
             public int Index, Count;
         }
@@ -341,7 +414,8 @@ namespace SimuLean.Unity
             return Vector3.Lerp(from, to, e);
         }
 
-        private void StartMoves(Item assembled, GameObject main, List<(Transform part, Vector3 pos, Quaternion rot)> from)
+        private void StartMoves(Item assembled, GameObject main, List<(Transform part, Vector3 pos, Quaternion rot)> from,
+                                HashSet<Transform> drawn = null)
         {
             var clock = UnitySimClock.Instance;
             if (clock == null || from.Count == 0) return;
@@ -358,6 +432,9 @@ namespace SimuLean.Unity
                     Part = part, Main = m, ToLocal = part.localPosition, ToRotLocal = part.localRotation,
                     FromLocal = m.InverseTransformPoint(pos), FromRotLocal = Quaternion.Inverse(m.rotation) * rot, FromRotWorld = rot,
                     Start = start, Duration = duration, Index = k, Count = from.Count,
+                    // a column arm picks a drawn part where it was drawn when it can reach it there, else from its infeed slot
+                    Drawn = drawn != null && drawn.Contains(part) && (arm == null || arm.Reaches(part.gameObject, pos)),
+                    FromStation = transform.InverseTransformPoint(pos),
                 };
                 moves.Add(mv);
                 Place(mv, 0f);
@@ -426,8 +503,10 @@ namespace SimuLean.Unity
             if (arm != null)
             {
                 // the case being carried now drives the arm, picked at the pick point; the others wait on the infeed
-                Vector3 pickAt = arm.InfeedPoint(mv.Part.gameObject, transform, 0f);
-                if (p <= 0f) { mv.Part.position = InfeedOf(mv); mv.Part.rotation = mv.FromRotWorld; return; }
+                // a drawn part waits and is picked at one point, where it was drawn
+                Vector3 drawnAt = mv.Drawn ? transform.TransformPoint(mv.FromStation) : default;
+                Vector3 pickAt = mv.Drawn ? drawnAt : arm.InfeedPoint(mv.Part.gameObject, transform, 0f);
+                if (p <= 0f) { mv.Part.position = mv.Drawn ? drawnAt : InfeedOf(mv); mv.Part.rotation = mv.FromRotWorld; return; }
                 mv.Part.position = arm.Carry(mv.Part.gameObject, pickAt, m.TransformPoint(mv.ToLocal), p, p < 1f, out float turn);
                 mv.Part.rotation = Quaternion.Slerp(mv.FromRotWorld, toRot, turn);
                 return;
@@ -605,7 +684,7 @@ namespace SimuLean.Unity
             int k = 0;
             for (int n = 0; n < assemblies.Count; n++) if (assemblies[n].Process.GetItem() == assembled) k = n;
             Vector3 work = AssemblyPoint(k, assemblies.Count, AssemblySpacing());
-            PlaceMain(main, work);
+            if (!VisualStage.Drives(assembled, this)) PlaceMain(main, work);
             if (subs == null) return;
             Vector3 mainSize = ItemVisuals.SizeOf(main);
             int inputCount = theCombiner.GetInputsCount();
@@ -617,9 +696,22 @@ namespace SimuLean.Unity
                 if (!inputOf.TryGetValue(sub, out int i) || i >= inputCount) continue;
                 inputOf.Remove(sub);
                 if (!(sub.vItem is GameObject go) || go == null) continue;
+                if (VisualStage.Drives(sub, this))
+                {
+                    // its place stays taken: the parts after it do not close up
+                    if (arm != null) arm.ReserveWaiting(go, transform, ref behind);
+                    else { ReserveWaiting(go, i, ref stack, ref piles[i]); counts[i]++; }
+                    continue;
+                }
                 if (arm != null) arm.PlaceWaiting(go, transform, ref behind);
                 else PlaceWaiting(go, i, inputCount, counts[i]++, work, mainSize, ref stack, ref piles[i]);
             }
+        }
+
+        // a visual reaction drawing a part lets it go: the process takes the parts
+        private static void TakeOverAll(List<Item> subs)
+        {
+            if (subs != null) foreach (Item sub in subs) VisualStage.TakeOver(sub);
         }
 
         /// <summary>Processing starts: the components join the main item (how they look depends on <see cref="visualMode"/>).</summary>
@@ -634,17 +726,25 @@ namespace SimuLean.Unity
                 // where the components waited: they travel from there during the process (animateAssembly; On Load they
                 // are already in their places)
                 bool travel = animateAssembly && (componentLayout != ComponentLayout.OnLoad || arm != null);   // a column arm carries them
+                // the parts a visual reaction was drawing travel from where it drew them (not from their waiting place)
+                HashSet<Transform> drawn = null;
+                if (travel && subs != null && VisualStage.Current != null)
+                    foreach (Item sub in subs)
+                        if (sub.vItem is GameObject dg && dg != null && VisualStage.Drives(sub))   // a chain draws it (not a claim)
+                            (drawn ??= new HashSet<Transform>()).Add(dg.transform);
                 if (travel) LayOutForStart(vItem, main, subs);
+                TakeOverAll(subs);   // the parts are the combiner's from now on
                 var from = new List<(Transform, Vector3, Quaternion)>();
                 if (travel && subs != null)
                     foreach (Item sub in subs)
                         if (sub.vItem is GameObject sg && sg != null) from.Add((sg.transform, sg.transform.position, sg.transform.rotation));
                 AttachOnTop(main, subs);
-                StartMoves(vItem, main, from);
+                StartMoves(vItem, main, from, drawn);
                 if (subs != null) foreach (Item sub in subs) inputOf.Remove(sub);
                 return;
             }
 
+            TakeOverAll(subs);
             // MainOnly / NewItem: the components' visuals are consumed
             if (subs != null)
                 foreach (Item sub in subs)
@@ -652,7 +752,7 @@ namespace SimuLean.Unity
                     inputOf.Remove(sub);
                     if (sub.vItem is GameObject subGItem && subGItem != null)
                     {
-                        Destroy(subGItem);
+                        UnityCompat.DestroyObject(subGItem);
                         sub.vItem = null;
                     }
                 }
@@ -662,7 +762,7 @@ namespace SimuLean.Unity
                 GameObject newItem = Instantiate(combinedItemPrefab, main.transform.position, main.transform.rotation);
                 newItem.SetActive(true);
                 newItem.name = "CombinedItem" + vItem.GetId();
-                Destroy(main);
+                UnityCompat.DestroyObject(main);
                 vItem.vItem = newItem;   // the new visual travels on with the item
             }
         }
@@ -768,13 +868,13 @@ namespace SimuLean.Unity
             foreach (Item it in items)
             {
                 if (it.vItem is GameObject go)
-                    Destroy(go);
+                    UnityCompat.DestroyObject(go);
                 if (batchMode && it.GetSubItems() != null)
                 {
                     foreach (Item sub in it.GetSubItems())
                     {
                         if (sub.vItem is GameObject subGo)
-                            Destroy(subGo);
+                            UnityCompat.DestroyObject(subGo);
                     }
                 }
             }

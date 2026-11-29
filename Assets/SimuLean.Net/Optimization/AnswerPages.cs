@@ -13,7 +13,8 @@ namespace SimuLean.Optimization
     /// spills a larger one to a file the agent may not read. A study's answer above <see cref="MaxChars"/> becomes a table of
     /// its first scenarios with the arguments that page through all of them (<see cref="Study"/>); nothing is dropped —
     /// every scenario's entry is one page away, every digit and every run with <c>detail=full</c>, and the exports are
-    /// unchanged. <see cref="SizeOf"/> measures an answer as the client shows it.
+    /// unchanged. A tree answer (<c>simulean_model</c>) above it comes a page at a time (<see cref="Parts"/>; <see cref="Join"/>
+    /// puts the pages back together). <see cref="SizeOf"/> measures an answer as the client shows it.
     /// </summary>
     public static class AnswerPages
     {
@@ -29,6 +30,14 @@ namespace SimuLean.Optimization
         {
             var sb = new StringBuilder(4096);
             Indented(sb, value, 0);
+            return sb.Length;
+        }
+
+        // the length of a value written at this depth (its inner lines indented as they would be there)
+        private static int SizeAt(object value, int depth)
+        {
+            var sb = new StringBuilder(1024);
+            Indented(sb, value, depth);
             return sb.Length;
         }
 
@@ -150,6 +159,185 @@ namespace SimuLean.Optimization
                 count = Math.Max(1, Math.Min(slice.Count - 1, (int)(slice.Count * (double)maxChars / SizeOf(result) * 0.95)));
                 shrunk = true;
             }
+        }
+
+        // ── a tree answer (simulean_model) in parts ──────────────────────
+
+        /// <summary>
+        /// A tree answer — sections of lists and blocks, as <c>simulean_model</c> gives them (<c>clock</c>, <c>elements</c>,
+        /// <c>teams</c>, <c>network</c>…) — as an agent can read it. With <paramref name="offset"/> 0 an answer within
+        /// <paramref name="maxChars"/> is returned as it is. A larger one, or any <paramref name="offset"/> &gt; 0, is cut into
+        /// parts in the answer's order — each item of a section that is a list (an element, a team), each entry of a section
+        /// that is a block (<c>clock.horizon</c>) or each item of a list inside a block (<c>network.nodes</c>), a scalar section
+        /// whole — and a page holds the parts from <paramref name="offset"/> that fit, in the answer's own shape (a section with
+        /// only this page's items), with <c>page</c> first: the parts in all, the offset, how many it shows, what it holds
+        /// (<c>elements 1–40 of 312</c>), every section's parts (<c>contents</c>) and the exact arguments of the next page
+        /// (<paramref name="more"/> followed by <c>offset=</c>). Walking the pages from offset 0 until a page has no
+        /// <c>next</c> and joining them (<see cref="Join"/>: lists concatenated, blocks merged) gives the whole answer. A part
+        /// larger than a page is a page of its own. <paramref name="narrow"/> says, in the notes, how to ask for less (default:
+        /// a model's <c>object=</c> / <c>parameters=false</c>); <paramref name="measure"/> sizes the answer and its pages
+        /// (default <see cref="SizeOf"/>) for a caller that measures its answers its own way.
+        /// </summary>
+        public static Dictionary<string, object> Parts(IDictionary<string, object> answer, int offset = 0, string more = null, int maxChars = MaxChars,
+                                                       string narrow = null, Func<object, int> measure = null)
+        {
+            if (answer == null) throw new ArgumentNullException(nameof(answer));
+            if (offset < 0) throw new ArgumentException($"offset: {offset} — the first part of a page, from 0.");
+            measure = measure ?? SizeOf;
+            narrow = string.IsNullOrWhiteSpace(narrow) ? "One object whole: object=<its name>; the structure only: parameters=false." : narrow.Trim();
+            int whole = measure(answer);
+            if (offset == 0 && whole <= maxChars)
+                return answer as Dictionary<string, object> ?? answer.ToDictionary(kv => kv.Key, kv => kv.Value);
+
+            var parts = PartsOf(answer);
+            string reader = string.IsNullOrWhiteSpace(more) ? "the same command" : more.Trim();
+            var contents = new Dictionary<string, object>();
+            foreach (var p in parts) contents[p.Section] = (contents.TryGetValue(p.Section, out object c) ? (int)c : 0) + 1;
+
+            // the parts that fit by their sizes as written at their depth, then checked on the page itself
+            int budget = maxChars - 1500 - 40 * contents.Count;
+            int count = 0;
+            for (int i = offset, used = 0; i < parts.Count; i++)
+            {
+                used += parts[i].Size;
+                if (count > 0 && used > budget) break;
+                count++;
+            }
+            while (true)
+            {
+                var page = Page(parts, offset, count, contents, reader, whole, maxChars, narrow);
+                int size = measure(page);
+                if (count <= 1 || size <= maxChars)
+                {
+                    if (count == 1 && size > maxChars)
+                    {
+                        var pg = (Dictionary<string, object>)page["page"];
+                        pg["note"] = (pg.TryGetValue("note", out object n) ? n + " " : "") +
+                                     $"This one part is ~{size / 1000} KB. {narrow}";
+                    }
+                    return page;
+                }
+                count = Math.Max(1, Math.Min(count - 1, (int)(count * (double)maxChars / size * 0.95)));
+            }
+        }
+
+        /// <summary>The pages of <see cref="Parts"/> joined back, section by section (lists concatenated, blocks merged;
+        /// <c>page</c> left out): walked from offset 0, the whole answer.</summary>
+        public static Dictionary<string, object> Join(IEnumerable<IDictionary<string, object>> pages)
+        {
+            var whole = new Dictionary<string, object>();
+            foreach (var page in pages)
+                foreach (var kv in page)
+                {
+                    if (kv.Key == "page") continue;
+                    if (!whole.TryGetValue(kv.Key, out object have)) whole[kv.Key] = Copy(kv.Value);
+                    else if (have is List<object> list && IsList(kv.Value)) list.AddRange(((IEnumerable)kv.Value).Cast<object>());
+                    else if (have is Dictionary<string, object> block && kv.Value is IDictionary entries)
+                        foreach (DictionaryEntry e in entries)
+                        {
+                            string k = Convert.ToString(e.Key, CultureInfo.InvariantCulture);
+                            if (block.TryGetValue(k, out object sub) && sub is List<object> subList && IsList(e.Value))
+                                subList.AddRange(((IEnumerable)e.Value).Cast<object>());
+                            else block[k] = Copy(e.Value);
+                        }
+                    else whole[kv.Key] = kv.Value;
+                }
+            return whole;
+
+            // a list or block later pages extend: a copy of its own (the pages are not changed)
+            object Copy(object v)
+            {
+                if (v is IDictionary d)
+                {
+                    var c = new Dictionary<string, object>();
+                    foreach (DictionaryEntry e in d)
+                        c[Convert.ToString(e.Key, CultureInfo.InvariantCulture)] = IsList(e.Value) ? ((IEnumerable)e.Value).Cast<object>().ToList() : e.Value;
+                    return c;
+                }
+                return IsList(v) ? ((IEnumerable)v).Cast<object>().ToList() : v;
+            }
+        }
+
+        private sealed class Part
+        {
+            public string Section, Entry;   // Entry: its key inside a block section (null: an item of a list section, or a scalar section)
+            public bool Item;               // an item of a list (the section's, or its Entry's inside a block)
+            public object Value;
+            public int Size;
+        }
+
+        private static bool IsList(object v) => v is IEnumerable && !(v is string) && !(v is IDictionary);
+
+        private static List<Part> PartsOf(IDictionary<string, object> answer)
+        {
+            var parts = new List<Part>();
+            foreach (var kv in answer)
+            {
+                int key = kv.Key.Length + 8;
+                if (kv.Value is IDictionary block && block.Count > 0)
+                    foreach (DictionaryEntry e in block)
+                    {
+                        string entry = Convert.ToString(e.Key, CultureInfo.InvariantCulture);
+                        var items = IsList(e.Value) ? ((IEnumerable)e.Value).Cast<object>().ToList() : null;
+                        if (items != null && items.Count > 0)
+                            parts.AddRange(items.Select(x => new Part { Section = kv.Key, Entry = entry, Item = true, Value = x, Size = SizeAt(x, 3) + 8 + key }));
+                        else
+                            parts.Add(new Part { Section = kv.Key, Entry = entry, Value = e.Value, Size = SizeAt(e.Value, 2) + entry.Length + 10 + key });
+                    }
+                else if (IsList(kv.Value) && ((IEnumerable)kv.Value).Cast<object>().Any())
+                    parts.AddRange(((IEnumerable)kv.Value).Cast<object>().Select(x => new Part { Section = kv.Key, Item = true, Value = x, Size = SizeAt(x, 2) + 6 }));
+                else
+                    parts.Add(new Part { Section = kv.Key, Value = kv.Value, Size = SizeAt(kv.Value, 1) + key });
+            }
+            return parts;
+        }
+
+        private static Dictionary<string, object> Page(List<Part> parts, int offset, int count, Dictionary<string, object> contents,
+                                                       string reader, int whole, int maxChars, string narrow)
+        {
+            var slice = parts.Skip(offset).Take(count).ToList();
+            var info = new Dictionary<string, object>
+            {
+                ["parts"] = parts.Count, ["offset"] = offset, ["shown"] = slice.Count,
+                ["truncated"] = offset > 0 || offset + slice.Count < parts.Count,
+            };
+            var result = new Dictionary<string, object> { ["page"] = info };
+            foreach (var p in slice)
+            {
+                if (p.Entry == null)
+                {
+                    if (!p.Item) { result[p.Section] = p.Value; continue; }
+                    if (!(result.TryGetValue(p.Section, out object l) && l is List<object> list)) result[p.Section] = list = new List<object>();
+                    list.Add(p.Value);
+                    continue;
+                }
+                if (!(result.TryGetValue(p.Section, out object b) && b is Dictionary<string, object> block)) result[p.Section] = block = new Dictionary<string, object>();
+                if (!p.Item) { block[p.Entry] = p.Value; continue; }
+                if (!(block.TryGetValue(p.Entry, out object sl) && sl is List<object> subList)) block[p.Entry] = subList = new List<object>();
+                subList.Add(p.Value);
+            }
+            // what this page holds: each section's parts here, numbered from 1 within the section
+            var holds = new List<string>();
+            foreach (var group in slice.Select((p, i) => (p, i: offset + i)).GroupBy(x => x.p.Section))
+            {
+                int first = parts.FindIndex(p => p.Section == group.Key);
+                int total = (int)contents[group.Key];
+                int from = group.First().i - first + 1, to = group.Last().i - first + 1;
+                holds.Add(total == 1 ? group.Key : from == 1 && to == total ? $"{group.Key} (all {total})" : $"{group.Key} {from}–{to} of {total}");
+            }
+            info["holds"] = string.Join(", ", holds);
+            info["contents"] = contents;
+            var notes = new List<string>();
+            if (offset >= parts.Count) notes.Add($"offset {offset} is past the last part ({parts.Count} in all, from offset 0).");
+            if (offset + slice.Count < parts.Count)
+            {
+                info["next"] = $"{reader} offset={offset + slice.Count}";
+                notes.Add($"The answer (~{whole / 1000} KB) is over the ~{maxChars / 1000} KB a tool answer holds: it comes in {parts.Count} parts " +
+                          "(each item of a list — an element, a team, a field… — one part; a block such as the clock one part per entry), a page at a time. " +
+                          "The rest: next, until a page has no next; contents counts every section's parts. " + narrow);
+            }
+            if (notes.Count > 0) info["note"] = string.Join(" ", notes);
+            return result;
         }
 
         // the named metrics of the answer's scenarios, in their order

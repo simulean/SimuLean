@@ -37,7 +37,7 @@ namespace SimuLean.Headless
                 var row = new Dictionary<string, object>
                 {
                     ["name"] = e.Name,
-                    ["type"] = e.GetType().Name,
+                    ["type"] = TypeOf(model, e),
                     ["state"] = e.CurrentState.Name,
                     ["items"] = held,
                     ["stopped"] = e.IsDown,
@@ -176,6 +176,14 @@ namespace SimuLean.Headless
         {
             int i = text.IndexOf(mark, StringComparison.Ordinal);
             return i < 0 ? null : text.Substring(i + mark.Length);
+        }
+
+        // the type as the model writes it (Queue, MultiServer…), the one simulean_types and simulean_model use; the engine
+        // class name (ItemsQueue) only for an element the configuration does not list
+        private static string TypeOf(HeadlessModelFactory model, Element e)
+        {
+            var config = model.Config?.Elements?.Find(c => c != null && (c.Name == e.Name || (string.IsNullOrEmpty(c.Name) && c.Id == e.Name)));
+            return !string.IsNullOrEmpty(config?.Type) ? config.Type : e.GetType().Name;
         }
     }
 }

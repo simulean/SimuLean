@@ -54,6 +54,8 @@ namespace SimuLean.Results
             "CREATE TABLE IF NOT EXISTS rs_runs (set_id INTEGER NOT NULL, id INTEGER, scenario_id INTEGER, replication INTEGER, seed INTEGER, " +
                 "elapsed REAL, recorded INTEGER, model TEXT, end_time REAL, warmup REAL, end_reason TEXT, deadlocked INTEGER, waiting TEXT, PRIMARY KEY (set_id, id))",
             "CREATE TABLE IF NOT EXISTS rs_run_metrics (set_id INTEGER NOT NULL, run_id INTEGER, position INTEGER, name TEXT, value REAL)",
+            // the model's own warnings of a run (RunInfo.Warnings): a table of their own, so a store made before them reads as it was
+            "CREATE TABLE IF NOT EXISTS rs_run_warnings (set_id INTEGER NOT NULL, run_id INTEGER, position INTEGER, text TEXT)",
             "CREATE TABLE IF NOT EXISTS rs_objects (set_id INTEGER NOT NULL, run_id INTEGER, id INTEGER, scope TEXT, object_id TEXT, name TEXT, type TEXT, grp TEXT)",
             "CREATE TABLE IF NOT EXISTS rs_stats (set_id INTEGER NOT NULL, run_id INTEGER, object INTEGER, position INTEGER, metric TEXT, value REAL)",
             "CREATE TABLE IF NOT EXISTS rs_series (set_id INTEGER NOT NULL, run_id INTEGER, series INTEGER, scope TEXT, name TEXT, metric TEXT, t REAL, value REAL)",
@@ -61,6 +63,10 @@ namespace SimuLean.Results
             "CREATE TABLE IF NOT EXISTS rs_timeline (set_id INTEGER NOT NULL, run_id INTEGER, scope TEXT, name TEXT, state TEXT, t_start REAL, t_end REAL)",
             "CREATE TABLE IF NOT EXISTS rs_jobs (set_id INTEGER NOT NULL, run_id INTEGER, item TEXT, element TEXT, t_start REAL, t_end REAL)",
             "CREATE INDEX IF NOT EXISTS rs_jobs_by_run ON rs_jobs (set_id, run_id)",
+            // the traffic of each track (RunResults.Segments): a table of its own, so a store made before it reads as it was
+            "CREATE TABLE IF NOT EXISTS rs_segments (set_id INTEGER NOT NULL, run_id INTEGER, node_from TEXT, node_to TEXT, capacity INTEGER, " +
+                "traversals INTEGER, waits INTEGER, wait_total REAL, occupancy_avg REAL)",
+            "CREATE INDEX IF NOT EXISTS rs_segments_by_run ON rs_segments (set_id, run_id)",
             "CREATE TABLE IF NOT EXISTS rs_candidates (set_id INTEGER NOT NULL, id INTEGER, iteration INTEGER, fitness REAL, error TEXT)",
             "CREATE TABLE IF NOT EXISTS rs_candidate_values (set_id INTEGER NOT NULL, candidate_id INTEGER, position INTEGER, kind TEXT, name TEXT, text TEXT, value REAL)",
             "CREATE INDEX IF NOT EXISTS rs_runs_by_scenario ON rs_runs (set_id, scenario_id)",
@@ -75,8 +81,8 @@ namespace SimuLean.Results
 
         private static readonly string[] SetTables =
         {
-            "rs_set_meta", "rs_metric_names", "rs_scenarios", "rs_parameters", "rs_runs", "rs_run_metrics", "rs_objects", "rs_stats",
-            "rs_series", "rs_extra", "rs_candidates", "rs_candidate_values", "rs_timeline", "rs_jobs",
+            "rs_set_meta", "rs_metric_names", "rs_scenarios", "rs_parameters", "rs_runs", "rs_run_metrics", "rs_run_warnings", "rs_objects", "rs_stats",
+            "rs_series", "rs_extra", "rs_candidates", "rs_candidate_values", "rs_timeline", "rs_jobs", "rs_segments",
         };
 
         private void EnsureSchema()
@@ -124,11 +130,13 @@ namespace SimuLean.Results
 
                 var runs = new List<object[]>();
                 var runMetrics = new List<object[]>();
+                var runWarnings = new List<object[]>();
                 var objects = new List<object[]>();
                 var stats = new List<object[]>();
                 var series = new List<object[]>();
                 var timeline = new List<object[]>();
                 var jobs = new List<object[]>();
+                var segments = new List<object[]>();
                 int objectId = 0, seriesId = 0;
                 for (int r = 0; r < set.Runs.Count; r++)
                 {
@@ -143,6 +151,7 @@ namespace SimuLean.Results
                     int m = 0;
                     foreach (var kv in run.Metrics) runMetrics.Add(new object[] { id, r, m++, kv.Key, Real(kv.Value) });
                     if (run.Results == null) continue;
+                    for (int w = 0; w < run.Results.Info.Warnings.Count; w++) runWarnings.Add(new object[] { id, r, w, run.Results.Info.Warnings[w] });
                     foreach (var o in run.Results.Objects)
                     {
                         objects.Add(new object[] { id, r, objectId, ResultSet.Scope(o.Scope), o.Id, o.Name, o.Type, o.Group });
@@ -159,14 +168,18 @@ namespace SimuLean.Results
                     foreach (var e in run.Results.Timeline)
                         timeline.Add(new object[] { id, r, ResultSet.Scope(e.Scope), e.Name, e.State, e.Start, e.End });
                     foreach (var j in run.Results.Jobs) jobs.Add(new object[] { id, r, j.Item, j.Element, j.Start, j.End });
+                    foreach (var s in run.Results.Segments)
+                        segments.Add(new object[] { id, r, s.From, s.To, s.Capacity, s.Traversals, s.Waits, Real(s.WaitTotal), Real(s.OccupancyAvg) });
                 }
                 Batch("INSERT INTO rs_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", runs);
                 Batch("INSERT INTO rs_run_metrics VALUES (?, ?, ?, ?, ?)", runMetrics);
+                Batch("INSERT INTO rs_run_warnings VALUES (?, ?, ?, ?)", runWarnings);
                 Batch("INSERT INTO rs_objects VALUES (?, ?, ?, ?, ?, ?, ?, ?)", objects);
                 Batch("INSERT INTO rs_stats VALUES (?, ?, ?, ?, ?, ?)", stats);
                 Batch("INSERT INTO rs_series VALUES (?, ?, ?, ?, ?, ?, ?, ?)", series);
                 Batch("INSERT INTO rs_timeline VALUES (?, ?, ?, ?, ?, ?, ?)", timeline);
                 Batch("INSERT INTO rs_jobs VALUES (?, ?, ?, ?, ?, ?)", jobs);
+                Batch("INSERT INTO rs_segments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", segments);
 
                 var extra = new List<object[]>();
                 for (int i = 0; i < set.Extra.Count; i++) extra.Add(new object[] { id, i, set.Extra[i].Name, TableJson(set.Extra[i]) });
@@ -300,6 +313,8 @@ namespace SimuLean.Results
             }
             foreach (var r in db.Query("SELECT run_id, name, value FROM rs_run_metrics WHERE set_id = ? ORDER BY run_id, position", id))
                 if (runs.TryGetValue(Int(r["run_id"]), out var run)) run.Metrics[Str(r["name"])] = Dbl(r["value"]);
+            foreach (var r in db.Query("SELECT run_id, text FROM rs_run_warnings WHERE set_id = ? ORDER BY run_id, position", id))
+                if (runs.TryGetValue(Int(r["run_id"]), out var run) && run.Results != null) run.Results.Info.Warnings.Add(Str(r["text"]));
 
             var objects = new Dictionary<int, ResultObject>();
             foreach (var r in db.Query("SELECT run_id, id, scope, object_id, name, type, grp FROM rs_objects WHERE set_id = ? ORDER BY id", id))
@@ -330,6 +345,14 @@ namespace SimuLean.Results
             foreach (var r in db.Query("SELECT run_id, item, element, t_start, t_end FROM rs_jobs WHERE set_id = ? ORDER BY rowid", id))
                 if (runs.TryGetValue(Int(r["run_id"]), out var run) && run.Results != null)
                     run.Results.Jobs.Add(new JobEntry(Str(r["item"]), Str(r["element"]), Dbl(r["t_start"]), Dbl(r["t_end"])));
+
+            foreach (var r in db.Query("SELECT run_id, node_from, node_to, capacity, traversals, waits, wait_total, occupancy_avg FROM rs_segments WHERE set_id = ? ORDER BY rowid", id))
+                if (runs.TryGetValue(Int(r["run_id"]), out var run) && run.Results != null)
+                    run.Results.Segments.Add(new SimuLean.Resources.TrafficSegmentStatistics
+                    {
+                        From = Str(r["node_from"]), To = Str(r["node_to"]), Capacity = Int(r["capacity"]), Traversals = Int(r["traversals"]),
+                        Waits = Int(r["waits"]), WaitTotal = Dbl(r["wait_total"]), OccupancyAvg = Dbl(r["occupancy_avg"]),
+                    });
 
             foreach (var r in db.Query("SELECT name, json FROM rs_extra WHERE set_id = ? ORDER BY position", id))
                 set.Extra.Add(TableFromJson(Str(r["name"]), Str(r["json"])));

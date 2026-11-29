@@ -12,15 +12,22 @@ Tools/Blender/
                           steel, rubber, lenses...) that get baked into the atlas
   simulean_modular.py     modular-kit pipeline: many FBX pieces, one shared atlas
                           (Piece, seamless-tiling bake, per-piece LODs and export)
+  simulean_look.py        --look (spec check + contact sheet), --baked (baked textures per LOD), --out:
+                          the preview and check steps every asset script shares
+  specs/<Name>.json       a model's spec: size, sockets, budgets, named dimensions other models read
   assets/<name>.py        one script per asset (forklift.py, rail_shuttle.py, gantry_stacker.py, ship_block.py,
                           block_workspace.py, level_luffing_crane.py, spmt.py, goliath_crane.py
                           --variant goliath|welding) or kit (ship_items.py, shipyard_people.py,
                           industrial_building.py, overhead_crane.py, robot_tools.py, load_units.py, warehouse_load_units.py, small_carton.py,
-                          tugger_train.py, truck_trailer.py, car_body.py, assembly_line.py); the station
+                          tugger_train.py, truck_trailer.py, car_carrier.py, car_body.py, assembly_line.py,
+                          lineside_supply.py, skid_conveyor.py, assembly_carriers.py,
+                          framing_station.py, dip_tank.py, curing_oven.py, body_store.py
+                          on paint_shop_parts.py); the station
                           scripts (cnc_machine.py, assembly_bench.py, inspection_station.py, unpacking_station.py,
                           picking_station.py, ... on station_parts.py)
   assets/workshop_preview.py  assembles both kits into a 24 x 18 m workshop and renders it
   export_external.py      re-export a built asset for another 3D / simulation tool
+  reexport_kit.py         re-export kit pieces from build/<Kit>.blend without a bake (a fix in the export only)
   previews/               turntable/LOD renders written by each asset script (git-ignored)
   build/                  regenerable .blend sources (git-ignored)
 ```
@@ -46,6 +53,30 @@ that shipped a black Forklift atlas in commit `fbd5990`.)
 | `--paint yellow\|orange\|red\|blue` | Colour variant. Only `yellow` writes the FBX. Other colours write an extra texture set `<Name>_<Colour>_*.png`, which uses the same UVs and so the same mesh. |
 | `--no-render` | Skip the preview renders. |
 | `--cpu` | Bake and render on the CPU (forklift, rail shuttle, gantry stacker, AGV, operator). |
+| `--look` | No bake: LODs with the source materials, the spec check (exit code 1 on a miss) and one contact sheet (`simulean_look`; the station scripts, AGV, shelf pod, robot charger). |
+| `--baked` | After a bake: the baked textures per LOD at 5 m and 25 m, one sheet, and the mean albedo per material region. |
+| `--out DIR` | Every output (sheets, maps, FBX, `.blend`) into `DIR`: a test bake that touches nothing in the repository. |
+
+**Node names are per model.** A kit builds all its pieces in one Blender file, where a second `Path_1`, `Roof` or
+`SkidSocket` becomes `Path_1.001`; `export_fbx` gives every node of the model it writes its plain name for the export
+(`claim_names`) and puts the file's names back afterwards, so no FBX carries a `.NNN` suffix (Unity finds sockets
+and parts by name; the EditMode test `ModelNodeNameTests` checks the shipped sockets). A fix in the export alone needs
+no bake: `reexport_kit.py --blend build/<Kit>.blend --folder <Folder> --pieces A,B` writes the pieces again from the
+kit's last production `.blend` (compare its printed nodes and triangles with the shipped FBX). A node added to a
+model's contract (a socket or path point) or renamed needs no bake either: `--socket Piece:Name:x,y,z[:Parent]` adds
+the empty (in the `.blend`'s frame: a kit's Unity point (x, y, z) is (−x, −z, y) there; a station script's, (x, z, y)),
+`--rename Piece:Old:New` renames one and `--pivot Piece:Node:x,y,z` moves a node's pivot, its meshes and the nodes under
+it staying put (a translating part pivoted at its carry point); make the same change in the asset script.
+
+**Node contract.** The models that views and visual reactions drive name their nodes the same way, and each script's
+header lists its contract: sockets are empties (`EntrySocket`, `ExitSocket`, `WorkSocket`, `Path_1..n` in order along
+the piece's run, `Slot_n`, `LiftSocket`); moving parts are nodes pivoted on their axis with the rest pose as modelled
+(`Table`, `Lift`, `Hanger`, `Robot_*`), the sockets that move with them under them; flow along local +X (stations) or
+the kit's run (+Z), front −Z; `Roof` / `Glazing` are the parts a camera looking in hides (`hiddenParts`). A
+length-variable asset is a kit (entry / module × n / exit) whose path is its pieces' `Path_*` joined in piece order
+(a Delay's `pathFromSockets` sorts them along its entry → exit line instead: the same on a straight run, not through a
+U-turn).
+The EditMode test `ModelNodeNameTests` checks each listed model's contract.
 
 ### Exporting for other tools (comparison / reuse)
 
@@ -185,7 +216,8 @@ and carries (below). Member prefabs: `Prefabs/ResourceMembers/AGV.prefab`, `Oper
 ```
 
 `--cpu` bakes and renders on the CPU. Add `--no-render`: the CPU previews take ~12 min each. The
-shipped AGV atlas is the default 4096 → 2048 bake on CUDA (≈ 5 min).
+shipped AGV atlas is the default 4096 → 2048 bake on CUDA (≈ 5 min). `--look` checks it against `specs/AGV.json`
+(footprint 0.80 × 1.05, highest point 0.368, `LoadSocket` 0.362 — the numbers the shelf pod and the charger read).
 
 ## Operator (MPFB / MakeHuman)
 
@@ -224,7 +256,9 @@ helmet). `build_preview(look, helmet)` builds the dressed rig in an open Blender
 `assets/people_animations.py` keys the people's clips on the operator rig (`operator.build_preview`) and exports
 them as the takes of one armature-only FBX, `Operator/People_Animations.fbx` (30 fps, in place, no root motion):
 `Idle`, `Idle2`, `Walk` (1.4 m a cycle), `CarryIdle`, `CarryWalk`, `WorkDesk`, `Examine`, `SitIdle`, `LieOnBed`, and
-`PushWalk`, `HandOver`, `MachineTend`, `Weld`, `Paint`.
+`PushWalk`, `HandOver`, `MachineTend`, `Assemble` (at a car on a line: leaning in, reaching with one hand then the
+other), `Weld`, `Paint`. Standing clips are never still — the weight moves from foot to foot with the free knee bent,
+the head looks round, the shoulders breathe and the arms sway — and the walk has its bob and its hip / shoulder turn.
 Poses are rotations about armature axes relative to the rest pose (front −Y, lateral X): − about X swings a hanging
 limb forward, + leans an upright bone (spine, neck) forward; the rest already bends the elbows 45° (`flex()`).
 Every look shares the rig, so the one set serves all of them (Generic import). Needs MPFB (no `--factory-startup`):
@@ -424,11 +458,83 @@ runs headless: `reset_scene` falls back to `read_homefile` where the MCP sandbox
 pieces into `build/WarehouseLoadUnits_test/` and never writes to Unity. The scripts bake on CUDA first: on the
 RTX 5090 workstation OptiX faulted twice on the 4096 px bake (illegal address).
 
+## Shelf pod (goods-to-person warehouse)
+
+`assets/shelf_pod.py` builds the mobile rack an `AGV` drives under, lifts and carries, as a kit of two pieces in
+`Art/Models/ShelfPod/` (one texture set `ShelfPod_*.png`, one material `ShelfPod.mat`). Generic, no brands. Kit
+frame, pivot = floor centre; the pod is symmetric and has no front. Frame 1.20 × 1.20 m, 2.20 m high. Steel shows
+only below the fabric: four slotted 40 mm legs on rubber feet (clear gap 1.12 m) and a 60 mm lower rail with its
+underside at 0.42 m, a tray and a gusset per leg. Above it a lemon-yellow fabric body that wraps the corner posts and
+the top rail: 4 × 8 cells on the two fine faces (Unity ±Z), 2 × 6 deep cells between two seamed side strips on the
+other two (Unity ±X), each cell with a sagging lip, elastic strap(s) and a label plate (column number + level letter,
+A at the bottom); the fabric top lies 50 mm below the rail, ridged over the cell walls. Goods (cartons, packs, bags,
+bottles, in low relief) stand in part of the cells.
+
+| FBX | what | LOD0 / LOD1 / LOD2 tris (renderers) |
+|---|---|---|
+| `ShelfPod` | goods in about 70 % of the cells | 5.6 k / 420 / 60 (1) |
+| `ShelfPod_Sparse` | goods in about 35 % of the cells: the same meshes and UV islands without part of the goods | 4.9 k / 420 / 60 (1) |
+
+Socket `CarrySocket` (0, 0.42, 0), the underside of the lower rail: put it on the AGV's `LoadSocket`. The AGV's
+height and lift come from `specs/AGV.json` (highest point 0.368 m, so it drives under with 52 mm to spare; its raised
+`LoadSocket` is at 0.422 m); `--look` checks that clearance. Budget for this bulk item (`specs/ShelfPod.json`): LOD0
+≤ 6 k, LOD1 ≤ 1.5 k, LOD2 ≤ 250, one renderer per LOD. LOD1 / LOD2 are proxies baked from LOD0
+(`transfer_to_proxies`): LOD1 keeps the cell grid as 50 mm recesses — every item lies behind them, and the cage
+starts in front of the straps and labels — and LOD2 is a box on four legs. The cell labels of a face are one
+`render_layout_sheet` print.
+
+```bash
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/shelf_pod.py -- --look
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/shelf_pod.py -- --quick --out <folder>
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/shelf_pod.py -- --baked --out <folder>
+```
+
+The pod's lessons are kit features now (see *Adding an asset*):
+
+- **Shader bevels and near surfaces.** `nb.bevel_normal` reads any surface of the same object nearer than its radius
+  as an edge, even one facing away, and shades it black (it bakes that way too). Keep back-to-back walls of one part
+  further apart than the bevel (the deep cells end 15 mm inside the fine cells' back wall), or put them in separate
+  parts. `finish` warns when more than 5 % of a part's shader-bevelled area has such a neighbour.
+- **Narrow proxy faces.** A proxy island narrower than a texel is never baked and stays black. The LOD2 legs
+  (40 mm faces) are a part of their own with a higher texel weight, joined with the box at export.
+  `transfer_to_proxies` warns about such triangles.
+- **Fill the gutters of an atlas of small islands.** The pod has thousands of islands a few texels wide (a lip is a
+  dozen texels high) and half the atlas was black between them, so every mip level below the first mixed black into
+  the fabric: measured on the outer fabric, 221 / 205 / 99 at full size fell to 157 / 146 / 69 three levels down, and
+  the LOD1 fronts to 132 / 122 / 34. `bake_texture_set` now fills the unused texels of every map with the colour of
+  the islands around them (`fill_gutters`), and warns when more than 45 % of the atlas is unused; the albedo carries
+  colour only — the shared materials mix no cavity term in (occlusion has its own map, which the engine applies to
+  ambient light).
+
+## Robot charger (warehouse showcase)
+
+`assets/robot_charger.py` builds `Art/Models/RobotCharger/RobotCharger.fbx`: an automatic floor charger for low
+shelf-lifting robots (the AGV, docking nose-first). Cabinet 0.45 W × 0.30 D × 0.60 H in mid-light grey on a
+0.60 × 0.50 × 0.008 base plate with four anchor bolts, two yellow bollards (0.40 m, Ø 0.09) at x ±0.52 so a docked
+0.80 m robot clears them. Station frame: the front (on Unity −Z) has a sprung contact shoe (narrow neck, springs, head
+with 45° lead-in chamfers, two copper rails; 80 mm out, centre 0.15 m high), louvres, a blue panel with a reset
+button, a status lamp bar recessed in a dark bezel and a hazard-striped kerb; the sides have louvres; the back (+Z)
+has a service door with a gap and two latches, and a conduit in the right rear corner rising to 1.20 m into a junction
+box with an isolator handle. Generic, no marks. One piece, one atlas, pivot = floor centre of the cabinet.
+
+| FBX | nodes / sockets | LOD0 / LOD1 / LOD2 tris (renderers) |
+|---|---|---|
+| `RobotCharger` | `Lamp` (own node and renderer, baked green with its emission on: tint it with a `MaterialPropertyBlock`), `DockSocket` (0, 0, −0.76) = where the AGV's centre stops, nose at the shoe tip | 1 984 / 680 / 124 (2) |
+
+LOD1 is decimated from LOD0; LOD2 is a hand-made proxy of boxes and prisms baked from LOD0 — the `'proxy'` rule of
+`station_parts.station_main` — because the many small separate bodies of LOD0 cannot be decimated below ~400
+triangles. Its sizes, sockets and budgets are `specs/RobotCharger.json`; the robot's size comes from `specs/AGV.json`.
+
+```bash
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/robot_charger.py -- --look
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/robot_charger.py -- --bake 2048 --save 1024
+```
+
 ## Tugger train (kit)
 
 `assets/tugger_train.py` builds a route train for sequenced supply in `Art/Models/TuggerTrain/` (one atlas
 `TuggerTrain_*`, `TuggerTrain.mat`): the stand-on electric `TowTractor` (orange, 1.86 × 0.90 m), four
-wagons and two sequenced parts. Every hitch is 0.30 m high: a wagon's `Hitch_Front` (the drawbar eye,
+wagons, a roll-frame trailer and two sequenced parts. Every hitch is 0.30 m high: a wagon's `Hitch_Front` (the drawbar eye,
 under the yaw node `Drawbar`) goes on the `Hitch_Rear` pin of the unit in front. Wheels `Wheel_*` spin
 about local X; the tractor steers with `Steer_FL/FR`, the wagons' front castors swivel with
 `Castor_FL/FR` (yaw about local Y). A standing `Operator` goes on the tractor's `DriverSocket`. Far
@@ -441,6 +547,7 @@ LODs merge the wheels into the body.
 | `ConsoleWagon` | `Slot_0..8` (3 shelves × 3, yaw −90° so a console lies across) | 6.2 k (8) / 2.5 k (8) / 0.58 k (2) |
 | `SteeringWheelWagon` | `Slot_0..35` (3 levels × 12 cradles, hub centres) | 6.9 k (8) / 2.8 k (8) / 0.53 k (2) |
 | `ToteTrolley` | `Slot_0..5` (2 shelves × 3 totes 600 × 400, yaw −90°; the totes are `WarehouseLoadUnits/SmallLoadCarrier_600x400x280`) | 5.2 k (8) / 2.1 k (8) / 0.54 k (2) |
+| `RollFrameTrailer` | 1.70 × 1.05 m C-frame trailer for a roll dolly, open on local +X (side frame on −X): `Lift` (translate local Y 0 … +0.03, the dolly carried) › `Dolly` (1.25 × 0.75 × 0.95 m, two shelves; translate local X, +0.95 = rolled out) › `Slot_0..5` (as the `ToteTrolley`) | 7.3 k (10) / 3.0 k (10) / 0.77 k (3) |
 | `CentralConsole` | — (0.60 × 0.30 × 0.35, pivot bottom centre; proxy LODs) | 598 / 24 / 12 (1) |
 | `SteeringWheel` | — (dia 0.38, pivot = hub centre; proxy LODs) | 460 / 128 / 28 (1) |
 
@@ -452,34 +559,113 @@ LODs merge the wheels into the body.
 
 `assets/truck_trailer.py` builds `Art/Models/TruckTrailer/`: `SemiTrailer` (13.6 m curtain-sider, deck
 1.27 m, the +X curtain drawn open to the ends for side loading; sockets `Deck`, `KingPin`; nodes
-`Axle_1..3`) and `TractorUnit` (cab-over 4x2; `Steer_FL/FR` › `Wheel_FL/FR`, `Axle_R`, socket
-`FifthWheel`). Put the trailer's `KingPin` on the tractor's `FifthWheel`.
+`Axle_1..3`) and `TractorUnit` (generic European cab-over 4x2: sleeper cab with roof deflector and side fairings,
+wheelbase 3.70 m, 315/70 R22.5; `Steer_FL/FR` › `Wheel_FL/FR`, `Axle_R`, socket `FifthWheel` (0, 1.15, −1.60), 0.55 m
+ahead of the rear axle). Put the trailer's `KingPin` on the tractor's `FifthWheel`. Sizes, sockets and budgets:
+`specs/TractorUnit.json`; `--look` checks them and renders the contact sheet with the trailer coupled, `--baked` /
+`--out` as for the other assets. The kit atlas packs its ~3 900 islands with a 0.001 gap (`ATLAS_GAP`; the tugger
+kit's 0.0025 left three quarters of the atlas empty): about 78 texels/m on the tractor in the 2048 maps.
 
 | FBX | LOD0 / LOD1 / LOD2 tris (renderers) |
 |---|---|
 | `SemiTrailer` | 9.3 k (4) / 3.4 k (4) / 1.2 k (1) |
-| `TractorUnit` | 6.8 k (4) / 2.3 k (4) / 0.5 k (1) |
+| `TractorUnit` | 25.0 k (4) / 7.5 k (4) / 2.0 k (1) |
+
+## Car carrier (finished-car dispatch)
+
+`assets/car_carrier.py` builds `Art/Models/CarCarrier/CarCarrier.fbx` (`CarCarrier_*`): a low-deck cab-over tractor (dark blue cab, anthracite frames)
+with a headrack and an open two-deck semi-trailer (steel frame, gooseneck, three axles, side columns with hydraulic
+cylinders, wheel chocks, stowed rear ramps), in the vehicle frame (front = travel = Unity +Z, pivot = ground at the
+footprint centre). Eight `CarBody` positions: `Car_1..4` upper deck front to rear, `Car_5..8` lower deck; a `CarBody`
+root goes on each with identity rotation. The positions are spaced for bodies up to 4.30 m long and 1.63 m tall
+(eight of them need the 20.75 m combination; a 16.5 m one holds six or seven), so the `CarBody` (3.86 × 1.40 m) rides
+with room; loaded height about 4.1 m. Nodes: `Steer_FL/FR` › `Wheel_FL/FR`, `Axle_R`, `Trailer`
+(kingpin, yaw to articulate) › `Axle_1..3`, `UpperDeck` (translate local Y −1.10 … 0) › `Car_3/4`; `Car_6..8` under
+`Trailer`. Positions in the script docstring.
+
+| FBX | LOD0 / LOD1 / LOD2 tris (renderers) |
+|---|---|
+| `CarCarrier` | 21.3 k (9) / 7.9 k (9) / 2.0 k (2) |
+
+```bash
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/car_carrier.py -- --quick
+```
+
+The previews load `build/CarBody.blend` and the `CarBody_<Colour>` sets (build the car body first).
 
 ## Car body (trim assembly)
 
-`assets/car_body.py` builds `Art/Models/CarBody/`: `CarBody` (a generic compact SUV, 4.30 × 1.80 ×
-1.63 m, no brand) in the trim-assembly state — painted, doors on, **no glass fitted yet** (windscreen,
-rear and side windows open, so the painted cabin, the dashboard and fitted parts are visible), empty
-wheel arches with dark wheelhouse tubs — and the option piece `CarWheel` (215/60 R17, pivot = hub
-centre). Paint is a texture set per colour on the same UVs: `CarBody_*` (white, `CarBody.mat`),
-`CarBody_Red_*` and `CarBody_Blue_*` (`CarBody_Red.mat`, `CarBody_Blue.mat`). The pivot is the
-ground under the body centre as if it stood on its wheels (ground clearance 0.19 m).
+`assets/car_body.py` builds `Art/Models/CarBody/`: `CarBody` (a generic two-box compact hatchback in the
+style of the mid / late 1970s, 3.86 × 1.72 × 1.40 m — 1.77 m over the arch lips that cover the tyres, 1.81 m
+over the bumper ends — no brand and no copy of any real model: gently bellied sides under a crisp shoulder
+line, tumblehome, crowned roof and bonnet, every transition a smooth radius in section, along the car and in
+plan; short overhangs (0.64 m front, 0.57 m rear, on the 2.65 m wheelbase), a short low nose with modelled round
+headlamp units (domed lens, chrome bezel) in a recessed black grille band with slats, amber indicator lenses in
+the bumper, moulded wrap-around black bumpers with soft ends, rolled arch lips of one even section that follow
+the wings and sink into them towards the sills and the bumpers; a windscreen opening whose header and A-pillars
+are one thin sheet-metal form with a rubber seal round it, a rear side window shorter than the front one and a
+broad C-pillar with a small air-extractor grille over a hatch about 25° from vertical, window frames with rounded
+corners set inboard of the side, bonnet / hatch / door shut lines, door handles, a fuel filler flap; at the rear
+tail-lamp clusters seated in pockets of the corners and wrapping round them (amber, red, reverse, reflector), a
+pressed hatch panel with a finisher strip, a handle and a blank number plate — light grey with a thin dark
+border, in a black-lined recess, so it reads on any paint — a sealed rear window with a parked wiper, bumper
+reflectors and an exhaust tip) in the trim-assembly state — painted, doors on, **no glass fitted yet**
+(windscreen, rear and side windows open, so the painted cabin, the dashboard and fitted parts are visible),
+empty wheel arches with dark wheelhouse tubs, no mirrors (fitted later; at plant scale they read as debris) —
+and the option piece `CarWheel` (a tall-sidewall 185 R15 tyre on a silver pressed-steel wheel with ventilation
+slots and a small chrome hubcap; radius 0.345 m, pivot = hub centre, outer face +X). Paint is a texture set per
+colour on the same UVs: `CarBody_*` (white, `CarBody.mat`), `CarBody_Red_*`, `CarBody_Blue_*`,
+`CarBody_Black_*`, `CarBody_Silver_*` (metallic: its own metal / smoothness), `CarBody_Green_*` and
+`CarBody_Yellow_*` (`CarBody_<Colour>.mat`). Two more sets are the body's earlier **states** on the same mesh:
+`CarBody_BodyInWhite_*` (bare galvanised steel) and `CarBody_Primer_*` (flat grey e-coat over the whole body);
+both bake their own metal / smoothness and an unlit emission, so a scene switches the state by swapping the
+material. **Nothing is fitted in those two states:** the parts that go on after paint (bumpers, lamp units and
+lenses, grille slats, wiper, exhaust tip) are one part of the mesh, and the states' albedo is RGBA with alpha 0
+on its texels (and on the bumper bars of LOD1 / LOD2), so the importer makes `CarBody_BodyInWhite.mat` and
+`CarBody_Primer.mat` alpha-clipped and the body shows the empty headlamp holes, grille opening and tail-lamp
+pockets and no bumpers; the arch lips are pressed in the wings and stay. A consumer that ignores the alpha (a
+Blender preview that reads only the colour) sees those parts in the state's finish. The pivot is the ground
+under the body centre as if it stood on its wheels (ground clearance 0.19 m).
 
 | FBX | sockets | LOD0 / LOD1 / LOD2 tris |
 |---|---|---|
-| `CarBody` | `ConsoleSocket` (cabin floor, for `CentralConsole`), `SteeringSocket` (hub, tilted 25°, for `SteeringWheel`), `DoorSocket_L/R` (front-door centre, +Z out), `Wheel_FL/FR/RL/RR` (hub centres for `CarWheel`; left ones turned 180°) | 7.0 k / 500 / 156 (1) |
-| `CarWheel` | — | 1116 / 164 / 28 (1) |
+| `CarBody` | `ConsoleSocket` (cabin floor, for `CentralConsole`), `SteeringSocket` (hub, tilted 25°, for `SteeringWheel`), `SeatSocket` (0, 0.40, −0.05: the front row's centre on the cabin floor, for `JisSeats/SeatSet`), `SeatSocket_FL/FR` (±0.37, 0.40, −0.05: under the driver's — left, behind the wheel — and the passenger's seat), `SeatSocket_R` (0, 0.40, −0.70: the rear bench's centre), `DoorSocket_L/R` (front-door centre, x ±0.875, +Z out), `Wheel_FL/FR/RL/RR` (hub centres for `CarWheel`; left ones turned 180°); all but the steering, door and left wheel sockets without a turn | 11.6 k / 668 / 200 (1) |
+| `CarWheel` | — | 1344 / 164 / 28 (1) |
 
-LOD1 / LOD2 are proxies baked from LOD0 (one renderer each).
+**Seats.** The seat sockets stand on the cabin floor (0.40 m): the front row on the seat-rail pads with its backrests
+by the B-pillar and 0.25 m of knee room to the dash, the driver's seat on the steering column's line. The library
+`FrontSeat` (1.09 m) is taller than this cabin (roof lining 1.30–1.32 m): at full size on `SeatSocket_FL` / `FR` its
+headrest pierces the roof. What a line shows as fitted is therefore `JisSeats/SeatSet` (built by `jis_seats.py`, no
+bake: copies of the `FrontSeat` / `RearBench` LOD meshes on the same atlas): both front seats at 80 % (the driver's
+mirrored, its recliner outboard) and the rear bench at 77 % (1.00 m, the width between the rear wheelhouses), pivot
+= the front row's centre on the floor, so it goes on `SeatSocket` with no turn and clears the lining by about 4 cm. The
+final line's *Seats* station: `vehicleSocket` `SeatSocket`, `fittedPrefab` `JisSeats/SeatSet.fbx` (one seat-set item
+per vehicle, shown once); the part keeps its own look (a `FrontSeat`) on the way.
+
+| FBX | what / nodes | LOD0 / LOD1 / LOD2 tris (renderers) |
+|---|---|---|
+| `JisSeats/SeatSet` | two front seats and the rear bench as fitted in a `CarBody`, 1.24 W × 1.30 D × 0.87 H; no nodes | 5.9 k / 168 / 72 (1) |
+
+```bash
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/jis_seats.py -- --seat-set
+```
+
+`--seat-set` writes only `SeatSet.fbx` from the saved `build/JisSeats.blend` (`--blend <path>` reads another); a
+production run of `jis_seats.py` writes it with the kit.
+
+LOD1 / LOD2 are proxies baked from LOD0 (one renderer each). LOD0 budget: 12 k (the smooth body sections and
+rings, the rolled arch lips, the rounded openings). `--look` renders the modelled shapes with the procedural
+materials, without baking (a minute; `carbody_look*.png`).
 
 ```bash
 "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/car_body.py -- --quick
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/car_body.py -- --only BodyInWhite,Primer
 ```
+
+`--only <sets>` bakes just those texture sets (names of `PAINTS` in the script) and their proxy texels,
+and leaves the base set and the FBX untouched: the atlas unwrap is deterministic, so the new sets fit the
+exported meshes' UVs (checked against the shipped FBX). `previews/carbody_states*.png` show every set; `carbody_side.png`, `carbody_rear.png`, `carbody_rear34_l/r.png` and `carbody_front34.png` the profile, tail and
+three-quarter views.
 
 ## Assembly-line kit
 
@@ -501,6 +687,152 @@ material). Floor pieces have their pivot on the floor; hanging pieces at the sus
 "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/assembly_line.py -- --quick
 ```
 
+## Line-side supply kit (material supply and hall fixtures)
+
+`assets/lineside_supply.py` builds the kit `Art/Models/LinesideSupply/` (`LinesideSupply_*`, one material). Kit
+frame; floor pieces have their pivot on the floor, hanging pieces at the suspension point.
+
+| FBX | what / nodes | LOD0 / LOD1 / LOD2 tris (renderers) |
+|---|---|---|
+| `FlowRack` | 2.40 W × 1.24 D × 2.00 H carton flow rack, picking face local −Z: three levels of 6 roller lanes inclined 1:10 to the front (track tops at the front 0.35 / 0.85 / 1.35 m), stop lips, a label rail with lane cards, a top return lane for empties falling to the back; 51 blue KLT 400 × 300 × 147 bins in the model, under the node `Bins` | 12.6 k / 5.6 k / 2.6 k (2) |
+| `FlowRack_Empty` | the same rack without bins (same meshes and UVs) | 4.5 k / 2.7 k / 1.6 k (1) |
+| `KitCart` | 0.90 × 0.55 × 1.05 m sequenced-parts cart, 125 mm castors, three lined shelves, push handle at the rear (front = local +Z); `Shelf_0..2` (tops 0.25 / 0.55 / 0.85 m) | 3.8 k / 1.8 k / 0.64 k (1) |
+| `HighBayLight` | round LED high-bay lamp (dia 0.40 m), finned body, 0.25 m rod pendant; pivot = top of the hook eye, diffuser at y = −0.445; node `Lamp` (diffuser, emission baked full white, ×2 in the material: bloom picks it up) | 2.3 k / 0.94 k / 0.36 k (2) |
+| `CableTray_6m` | segment along local +Z over [0, 6]: 400 × 80 mm perforated tray with cables on trapeze hangers every 1.5 m; pivot centred, at the top of the hanger rods (tray bottom y = −0.66) | 1.6 k / 1.6 k / 1.4 k (1), never decimated |
+
+```bash
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/lineside_supply.py -- --quick
+```
+
+## Skid conveyor kit (body shop / paint shop)
+
+`assets/skid_conveyor.py` builds the kit `Art/Models/SkidConveyor/` (`SkidConveyor_*`, one material) for car bodies
+carried on skids (paint-shop lanes, painted-body / selectivity banks). Kit frame; every piece has its pivot on the
+floor. Roller top 0.50 m, roller lines at x = ±0.50 (guide rollers flanged on −X, chain + gearmotor on +X).
+
+| FBX | what / nodes | LOD0 / LOD1 / LOD2 tris (renderers) |
+|---|---|---|
+| `RollerBed_6m` | segment, tiles along Z over [0, 6]: two U-section roller beams, 8 rollers per line, chain under a yellow guard, legs every 3 m, one gearmotor; `SkidSocket` (0, 0.50, 3.0) | 5.1 k / 4.6 k / 1.0 k (1) |
+| `Turntable` | 6 m turntable: base (pedestal, slewing ring, support rail, yellow floor ring r 3.0); `Table` (the deck: roller lines, rollers, drive, support wheels; pivot at the centre, rotate about local Y; rest pose: rails along local Z, in line with a `RollerBed_6m`) › `SkidSocket`, `WorkSocket` (0, 0.50, 0); no `EntrySocket` / `ExitSocket` (a turntable placed under a transfer Delay would give it its ends) | 8.2 k / 3.3 k / 1.0 k (2) |
+| `Skid` | the carried item, 4.90 × 1.56 m: runners, cross members, X brace, four posts with pads and locating pins; `BodySocket` (0, 0.19, 0) for a `CarBody` (nose along +Z); LOD1 / LOD2 are proxies | 836 / 120 / 80 (1) |
+
+```bash
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/skid_conveyor.py -- --quick
+```
+
+## Assembly carriers kit (final assembly)
+
+`assets/assembly_carriers.py` builds the kit `Art/Models/AssemblyCarriers/` (`AssemblyCarriers_*`, one material): what a
+car body rides on in final assembly and the operators' seat manipulator. Kit frame, the vehicle frame of the `CarBody`
+it carries (the body's nose = the carrier's local +Z). The carriers are made for `ItemCarrier`: a standing carrier's
+top (the Skillet's pads) goes at the body's bottom; a hanging carrier's `HangSocket` goes at the top-centre of the body.
+Both also have a `BodySocket` (a `CarBody` root there rests its sills on the pads). Sizes and positions in the
+script docstring.
+
+| FBX | what / nodes | LOD0 / LOD1 / LOD2 tris (renderers) |
+|---|---|---|
+| `Skillet` | 6.0 × 3.2 × 0.46 m height-adjustable skillet: steel frame on runners, plank deck (top 0.20 m) with hazard ends and side fascias, a scissor lifting table in a hazard-bordered opening, four rubber pads at the jacking points (top 0.46 m, the highest point); `BodySocket` (0, 0.27, 0) | 5.8 k / 4.2 k / 1.6 k (1) |
+| `OverheadHanger` | 2.62 × 2.52 × 4.65 m scissor hanger: two trolleys (drive, current collector), load bar, belt-hoist scissor, two U-frames passing outside the body with arms under the sills; pivot = the pads' top (the sill plane); `HangSocket` (0, 1.44, 0) = the body's roof centre, `BodySocket` (0, −0.19, 0). Rides in a floor-standing `HangerRail_6m` when the sills are at 1.85 m | 7.4 k / 3.3 k / 1.2 k (1) |
+| `HangerRail_6m` | segment, tiles along Z over [0, 6]: monorail I-beam (top 6.50 m, wheel tread 6.22 m), bus-bar duct on +X, two hanger brackets with a roof-steel stub (to 7.85 m); pivot on the floor | 1.9 k / 1.9 k / 40 (1) |
+| `LiftAssist` | floor-column lift-assist manipulator, ~3.0 m reach (column 2.45 m): `Arm` (yaw) › `Forearm` (yaw at the elbow, 1.60 m out) › `Gripper` (yaw; seat C-gripper with tines and a handlebar) › `LoadSocket` (a `JisSeats/FrontSeat` root) | 4.0 k / 1.6 k / 0.6 k (4) |
+
+```bash
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/assembly_carriers.py -- --quick
+```
+
+The previews (`previews/carriers_*.png`) put `CarBody` / `FrontSeat` meshes from `build/CarBody.blend` and
+`build/JisSeats.blend` on the carriers when those are built.
+
+## Paint-shop process kits (dip tank, curing oven, body store)
+
+Three kits for the paint shop of a car plant, on the skid conveyor's dimensions (roller top 0.50 m, runner lines
+x = ±0.50, `Skid` 4.90 × 1.56 m, a `CarBody` on its `BodySocket` about 1.6 m tall). Kit frame, pivots on the floor at the
+centre line, metres; the coordinates below are Unity's. Shared builders and the preview loaders are in
+`assets/paint_shop_parts.py`. The previews borrow the `Skid` / `RollerBed_6m` from `build/SkidConveyor.blend` and the
+body from `build/CarBody.blend` (its `BodyInWhite` / `Primer` / paint sets): build those first.
+
+**Dip tank** (`assets/dip_tank.py` → `Art/Models/DipTank/`, `DipTank_*`): a pretreatment / e-coat dip. The tank is
+2.90 m wide inside and 2.80 m deep, sunk so its rim is 0.45 m above the floor; the bath surface (y 0.30) has its own
+material area (dark grey-blue e-coat). Grating walkways (0.90 m) with guard rails run along both sides. A hood with
+LED light lines and a roof extraction duct covers the tank. Circulation headers with a branch and valve run beside the
+walkways. The body follows an inclined run: level at 0.50, then a 30° dive to the submerged seat y −1.70 (roof 0.12 m
+under the surface), and back up at the exit; the run's path is the pieces' `Path_*` joined in piece order (entry,
+modules, exit). Rolling the body over (rotational dip) is up to the view. Each piece's
+hood roof (slab, extraction duct, cable tray, the light lines under it; on the caps the exhaust fan and stack) is its child `Roof`: switch
+that GameObject off to look into the hood from above. The bath stays opaque.
+
+| FBX | what / nodes | LOD0 / LOD1 / LOD2 tris (renderers) |
+|---|---|---|
+| `DipTank_Module` | segment, tiles along Z over [0, 6]; `DipSocket` and `Path_1` (0, −1.70, 3.0); `Roof` | 4.0 k / 3.9 k / 1.6 k (2) |
+| `DipTank_Entry` | cap over [−6, 0]: sloped tank end, steps, exhaust fan and stack, the inclined skid rails; `EntrySocket` (0, 0.50, −6.0), `Path_1` (0, 0.50, −4.80, the dive starts), `Path_2` (0, −1.70, −0.99, the dive ends); `Roof` | 6.1 k / 6.0 k / 3.3 k (2) |
+| `DipTank_Exit` | cap over [0, 6], at the end of the run unturned: the mirror; `Path_1` (0, −1.70, 0.99), `Path_2` (0, 0.50, 4.80), `ExitSocket` (0, 0.50, 6.0); `Roof` | 6.2 k / 6.2 k / 3.5 k (2) |
+
+**Curing oven** (`assets/curing_oven.py` → `Art/Models/CuringOven/`, `CuringOven_*`): an insulated tunnel 3.50 m wide
+and 4.30 m high inside, built from 0.20 m panels (outside ±1.95, roof 4.50) on steel columns every 6 m. Inside are a
+galvanised lining, nozzle ducts low on the walls, a return duct under the ceiling and the skid kit's roller bed
+(0.50). On the roof are the supply and return ducts and, on every module, a heater box with a burner and circulation
+fan. A yellow gas main runs along the +X wall. Bodies are drawn by the simulator. A 100 m oven is the entry, 17
+modules and the exit; a U-turn oven turns through two `Oven_Turn` chambers, and its path is the pieces' `Path_*`
+joined in piece order (`EntrySocket`, the modules' points, the turns' corners, `ExitSocket`). Each piece's roof (roof panel and ceiling lining, the return duct and its grilles under the
+ceiling, the supply and return ducts on top, and the piece's roof plant: the module's heater box with burner, gas riser
+and duct supports, the vestibule's air-seal fan unit, exhaust stack and duct end caps, the window module's lamp strips)
+is its child `Roof`: `hiddenParts` = `["Roof"]` opens the tunnel from above. The walls with their coping, the columns
+with their roof beams, the gas main and the air-knife frame stay. `--look` renders the kit unbaked, closed and open
+(`previews/curingoven_look*.png`), and prints the triangles per LOD.
+
+| FBX | what / nodes | LOD0 / LOD1 / LOD2 tris (renderers) |
+|---|---|---|
+| `Oven_Module_6m` | segment over [0, 6]; `SkidSocket` and `Path_1` (0, 0.50, 3.0); `Roof` | 7.3 k / 6.9 k / 1.3 k (2) |
+| `Oven_Module_6m_Door` | the same with an insulated access door (0.9 × 2.0 m) in the −X wall at z 2.55–3.45 and a temperature panel; `Roof` | 7.9 k / 7.6 k / 1.3 k (2) |
+| `Oven_Module_6m_Window` | the same with an inspection window in both walls (u 0.60–5.40, z 0.95–2.75: a body on its skid shows whole), framed with three mullions and a transom, and a lamp strip under the ceiling inside each wall; open, no pane (the kit's one baked material cannot be transparent): one or two where the camera passes; `Roof` | 8.3 k / 8.0 k / 2.3 k (2) |
+| `Oven_Entry` | cap over [−3, 0]: air-seal vestibule, end wall with a body-shaped opening (2.16 m wide to 1.75 m, 1.50 m at its 2.50 m top), air-knife frame, air-seal fan unit and exhaust stack; `EntrySocket` (0, 0.50, −3.0); `Roof` | 4.2 k / 4.2 k / 1.8 k (2) |
+| `Oven_Exit` | cap over [0, 3], unturned: the mirror; `ExitSocket` (0, 0.50, 3.0); `Roof` | 4.5 k / 4.4 k / 2.0 k (2) |
+| `Oven_Turn` | fixed: a turning chamber 6.20 × 6.20 m (x ±3.10, z 0 – 6.20) that turns the run right: in along +Z through its −Z wall, out along +X (opening centred at z 3.10); a skid turntable inside, `Table` (pivot (0, 0, 3.10), the 5.4 m deck, rest pose rails along local Z) › `WorkSocket` (0, 0.50, 3.10); `Path_1` (0, 0.50, 3.10) the corner; `Roof` (roof, the roof ducts with end caps, a heater box). A U-turn is two: the second at (3.10, 0, 3.10) from the first, turned Euler(0, 90, 0); the rows are then 6.20 m apart (walls 2.30 m) | 10.1 k / 4.8 k / 2.1 k (3) |
+
+**Body store** (`assets/body_store.py` → `Art/Models/BodyStore/`, `BodyStore_*`): a high-bay store for painted bodies
+on skids. Two rack walls face a 2.50 m aisle; compartment centres are at x = ±2.45 (wall A −X, wall B +X). Skids lie
+along the aisle on two 80 mm rails at the skid gauge. A twin-mast stacker crane runs on a floor rail with a top guide.
+`--levels N --level-height H` (defaults 4 and 2.0 m, seat of level n = 0.50 + (n − 1)·H) re-proportion the bay, the
+rail's top guide and the crane. 2.0 m is the least level height for a body.
+
+| FBX | what / nodes | LOD0 / LOD1 / LOD2 tris (renderers) |
+|---|---|---|
+| `BodyStore_Bay` | segment over [0, 5.4]: one compartment per level per wall; `Slot_<n>` (−2.45, seat_n, 2.78) for wall A, `Slot_<N + n>` (+2.45, seat_n, 2.78) for wall B (by default `Slot_1..4` A, `Slot_5..8` B, bottom up) | 5.9 k / 3.7 k / 2.5 k (1) |
+| `BodyStore_End` | the frame line that closes a run: put it at z = n · 5.4 | 842 (1) |
+| `BodyStore_Rail` | segment over [0, 6]: floor rail (top 0.12) and top guide (underside 9.00) | 688 / 688 / 48 (1) |
+| `BodyStore_Crane` | 7.3 m along the aisle, mast tops 8.65; `Lift` (translate local Y by seat_n − 0.50) › `Shuttle` (forks, translate local X by ∓2.45 for wall A / B) › `SkidSocket` (0, 0.50, 0); `Lift` and `Shuttle` pivoted at the carry point (0, 0.50, 0), so translating one to a place brings the forks' seat there; the member model of the *Body Store Crane* team, driven by `StackerCraneView` (the *Selectivity Bank* preset: a store per bank, its crane team under it) | 3.9 k / 2.3 k / 0.9 k (3) |
+
+```bash
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/dip_tank.py -- --quick
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/curing_oven.py -- --quick
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/body_store.py -- --quick
+```
+
+## Framing station (body in white)
+
+`assets/framing_station.py` builds `Art/Models/FramingStation/FramingStation.fbx` (`FramingStation_*`): a gate
+framer in the station frame (flow +X, front −Z) — portal frame, two side tooling gates and a roof gate with clamps
+and locating pins, the skid kit's roller bed over x ∈ [−3, 3] (RollerBed_6m modules join it at x = ±3) with skid
+clamps, six robot risers, a control cabinet with a stack light. No robots: the scene puts an `IndustrialRobot` on each
+`RobotMount_1..6` (front row −Z, back row +Z, each turned to face the body). Nodes `Gate_Front` / `Gate_Back` (translate
+local Z ∓0.40 to open), `RoofGate` (local Y +0.40), `Beacon` › `Lamp_*`, `SkidSocket` and `BodySocket` (turned
+Euler(0, 90, 0): the skid / body run along +X), `WorkSocket` (0, 0.50, 0), the roller top at the body place, and
+`EntrySocket` / `ExitSocket` (∓5.20, 0.50, 0), where transfers end and start: a 4.9 m skid body there clears the one at
+work by 0.3 m (the paint tunnel's are placed the same way); positions in the script docstring. Built in the kit frame
+(`simulean_modular`), so it exports with no turn.
+
+| FBX | LOD0 / LOD1 / LOD2 tris (renderers) |
+|---|---|
+| `FramingStation` | 30.7 k / 10.9 k / 3.6 k (8) |
+
+```bash
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/skid_conveyor.py
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/framing_station.py
+```
+
+The station's previews use `build/IndustrialRobot.blend`, `build/SkidConveyor.blend` and the `CarBody` FBX when they
+exist (build the skid kit first).
+
 ## Load units, pallet truck, safety fencing, AS/RS
 
 Generic warehouse / cell assets in the library palette (no marks). Kits share one atlas per folder; sockets
@@ -510,7 +842,7 @@ are named nodes (`LoadSocket` etc.) and their positions are in each script's doc
 |---|---|---|---|
 | `assets/load_units.py` (kit) | `LoadUnits/` | `RollCage` (the pallet and the tote it built — 0.9 k / 1.3 k — are now `warehouse_load_units.py`'s `EuroPallet` / `SmallLoadCarrier_600x400x280`, lighter: one renderer per LOD, proxy LODs); `RollCage` 800 × 720 × 1800 mm, galvanised mesh on three sides, 4 casters (3.3 k) | `LoadSocket` (deck top / inside floor); the tote's `StackSocket` (rim) |
 | `assets/pallet_truck.py` | `PalletTruck/` | hand pallet truck, forks 1150 × 540 mm, library yellow (3.3 k / 5 renderers) | `Lift` › `LoadSocket` (raise by `liftStroke`), `Handle` (tiller), `Wheel_L` / `Wheel_R` (r 0.10 m), `DriverSocket` — the tiller goes first: an operator pulls it |
-| `assets/safety_fence.py` (kit) | `SafetyFence/` | `Fence_Panel` segment, 1.0 m (post + 2.0 m black wire mesh; 0.9 k, mesh dropped at LOD1), `Fence_End` cap (end post), `Fence_Door` 1.0 m (2.2 k) | the door's `Door` (hinge, rotate about local Y) |
+| `assets/safety_fence.py` (kit) | `SafetyFence/` | `Fence_Panel` segment, 1.0 m (post + 2.0 m black wire mesh; 0.9 k, mesh dropped at LOD1), `Fence_End` cap (end post), `Fence_Door` 1.0 m (2.2 k). **Pitch 1.00 m post to post**; a panel's box is ≈ 1.03 m along the run (−0.06 to 0.975: its own post's foot plate behind the origin and the clamps that grip the next post), so neighbouring boxes overlap ≈ 3 cm by design — tile it at 1.0 m (`UnityModularStrip.segmentLength` 1, the *Safety Fence* preset; a row of copies `step=1 along=z`), never at its box size | the door's `Door` (hinge, rotate about local Y) |
 | `assets/asrs.py` (kit) | `ASRS/` | `Rack_Bay` segment, 1.4 m along the aisle, single-deep EUR pallet racking, 5 levels (1.8 k, bracing / supports dropped at LOD1 → 0.6 k); `Rack_End` cap; `Aisle_Rail` segment; `StackerCrane` 8.2 m single mast (2.7 k / 3 renderers; `StackerCraneView` stretches the mast above 2.3 m to a taller rack, so keep the base plain there) | rack `Slot_1..5` (pallet seats); crane `Carriage` (lift) › `Forks` (telescope along X, either side) › `LoadSocket` |
 
 New material `simulean_materials.wood` (sawn softwood: grain along a given axis, knots, grime).
@@ -535,21 +867,32 @@ and AssemblyStation prefabs, same footprints, selectable per station). Each carr
 (`assets/station_parts.py`, shared): `Beacon` › `Lamp_Green` / `Lamp_Amber` / `Lamp_Red`, one renderer per lamp so
 a state view can light one (working / waiting-blocked / stopped-failed); baked lit. `station_parts.station_main`
 is the shared bake / LOD / rig / export command line of the station scripts (`--bake`, `--save`, `--quick`,
-`--cpu`, as the other assets).
+`--cpu`, as the other assets, and `--look`, `--baked`, `--out`). A LOD rule per node and level is a decimation
+ratio, `None` (no mesh from that level on) or `'proxy'`: a hand-made object from `proxies()` with its own islands,
+baked from the node's LOD0 (`transfer_to_proxies`); `preview(lods)` adds measured values, a reference box and
+close-ups to `--look`.
 
 | Script | Folder | Model | Nodes / sockets |
 |---|---|---|---|
-| `assets/paint_booth.py` | `PaintBooth/` | drive-through spray booth, inside 4 × 3 × 3 m: roof plenum and exhaust stack, back-wall dry filters, window band, end roll-up shutters, control cabinet | `Door_In` / `Door_Out` (pivot at the top of the opening: scale local Y 1 → 0.05 to roll up), `WorkSocket` (floor centre), `Beacon` |
+| `assets/paint_booth.py` | `PaintBooth/` | drive-through spray booth, inside 4 × 3 × 3 m: roof plenum and exhaust stack, back-wall dry filters, window band, end roll-up shutters, control cabinet. 7.6 k / 3.8 k / 1.5 k tris | `Roof` (slab, plenum, stack, make-up unit, the light fixtures under it), `Glazing` (the window panes), `Door_In` / `Door_Out` (pivot at the top of the opening: scale local Y 1 → 0.05 to roll up), `WorkSocket` (floor centre), `EntrySocket` / `ExitSocket` (the floor at the shutters, x ∓2.06), `Beacon`; no robots (a scene puts `IndustrialRobot` models beside it) |
+| `assets/paint_tunnel.py` | `PaintTunnel/` | car-scale drive-through paint booth / oven enclosure, inside 6.0 × 3.5 × 3.2 m (a car body on an `AssemblySkid`): sandwich panels on a graphite frame, white cabin with a filter ceiling and light boxes on the upper walls, window bands on both sides, a personnel door, end roll-up shutters (2.9 × 2.6 m openings), a 7.4 m skid roller section through it (roller top 0.45 m), supply-air unit, plenum and two exhaust stacks on the roof, control cabinet. 24.3 k / 11.2 k / 0.7 k tris (10 / 10 / 8 renderers); LOD2 is a hand-built low body and roof; `--look` builds and renders without baking | `Roof` (slab, filter ceiling, plenum, plants), `Door_In` / `Door_Out` (as the paint booth), `Lights` (the light boxes), `Glazing` (the panes: give it a transparent material or hide it, the folder material makes it opaque), `WorkSocket` (roller top at the centre: an `AssemblySkid` root, yawed 90°), `EntrySocket` / `ExitSocket`, `Beacon` |
+
+**Seeing in from above (both booths).** The simulation camera looks from above (the open-roof convention), so the
+roof is its own node: a station opens the booth with the station model's `hiddenParts` = `["Roof", "Glazing"]` (the
+roof, then the dark panes so the item also shows through the window band); the frame's roof edge stays and outlines
+the cabin. The panes are opaque in the folder's single material, as on every station model; hiding them is the
+supported way to see through.
 | `assets/palletizer.py` | `Palletizer/` | column (slewing-arm) palletizer: 3.1 m column, carriage with arm and case clamp, 2.4 m roller infeed, EUR pallet place with floor marks, cabinet | `Slew` (rotate about local Y; 0 = pallet, 180 = infeed) › `Lift` (translate Y) › `Reach` (translate X) › `LoadSocket`; `PickSocket`, `PalletSocket`, `Beacon` |
 | `assets/cnc_machine.py` | `CncMachine/` | compact vertical machining centre, 1.5 × 1.1 × 2.1 m (the old `WorkstationProcessor` footprint): full guarding, two sliding doors with open sight windows, stainless interior, chip conveyor, coolant tank, swivel pendant | `Door_L` / `Door_R` (translate local X, ∓0.38 open), `Table` (X axis) › `WorkSocket` (vise), `Head` (Z axis, translate Y) › `Spindle` (rotate Y), `Beacon` |
 | `assets/assembly_bench.py` | `AssemblyBench/` | manual ESD assembly workbench of aluminium profile, 1.6 × 0.8 m, worktop 0.90 m (the old `AssemblyWorkstation` footprint): 2 × 3 picking bins, LED light bar, tool balancer, drawer unit, instruction monitor | `Screwdriver` (on the balancer cable, translate Y −0.30 … 0), `WorkSocket` (mat), `PartsSocket` (middle lower bin), `Beacon` |
-| `assets/inspection_station.py` | `InspectionStation/` | vision inspection: belt conveyor, aluminium-profile gantry with a camera hood, LED bars, side camera, monitor arm, pneumatic reject pusher and bin | `Lights` (the LED bars, to flash), `Pusher` (translate local Z 0 … 0.72), `WorkSocket` (belt under the camera), `RejectSocket` (bin), `Beacon` |
+| `assets/inspection_station.py` | `InspectionStation/` | vision inspection: belt conveyor, aluminium-profile gantry with a camera hood, LED bars, side camera, monitor arm, pneumatic reject pusher and bin | `Lights` (the LED bars, to flash), `Pusher` (translate local Z 0 … 0.72), `WorkSocket` (belt under the camera), `EntrySocket` / `ExitSocket` (the belt's ends, x ∓1.10), `RejectSocket` (bin), `Beacon` |
 | `assets/unpacking_station.py` | `UnpackingStation/` | decanting / unpacking station (the Separator's model), 2.7 × 1.5 m: 1.25 m gravity roller section at 0.75 m (a EUR pallet fits) with a side guide and a pop-up stop, 1.4 × 0.8 m worktop at 0.90 m, light bar, terminal and hand scanner, an inclined empties chute behind the rollers, a cardboard waste cage | `Stop` (translate local Y 0 … −0.06), `WorkSocket` (roller top, where the container is opened), `PiecesSocket` (worktop centre), `EmptiesSocket`, `StaffSocket`, `Beacon` |
 | `assets/picking_station.py` | `PickingStation/` | pick-to-light workstation (the Picking Station's model), 1.8 × 1.4 m: 1.7 × 0.7 m worktop at 0.90 m with the tote's place marked, a shelf of 3 × 4 open-fronted bins (0.38 × 0.50 m) behind it with a pick module (display + confirm button) under each, terminal, light bar, confirm button | `PickLights` (the modules' lit faces), `WorkSocket` (the order tote's place), `StockSocket_0..11` (bin floor centres, bottom row first, left to right from the front), `StaffSocket`, `Beacon` |
 
 ```bash
 "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/weld_positioner.py
 "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/paint_booth.py
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/paint_tunnel.py
 "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/palletizer.py
 "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/inspection_station.py
 "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/unpacking_station.py
@@ -622,7 +965,10 @@ vehicles are member prefabs (`Prefabs/ResourceMembers`); pallets, totes, roll ca
    `_Albedo`, `_MetallicSmoothness` (R = metal, A = smoothness), `_Normal`
    (OpenGL, MikkTSpace), `_Occlusion` and `_Emission`. The bake margin uses
    `ADJACENT_FACES`, which continues texels across UV seams so dark
-   neighbouring islands can't bleed into them.
+   neighbouring islands can't bleed into them. Afterwards the unused texels
+   of every map are filled from the islands around them, so the lower mips
+   keep the islands' colour; the albedo carries colour only (occlusion is
+   its own map).
 4. **LODs.** Levels come from COLLAPSE decimation with UVs preserved, so every
    LOD reuses the same material and atlas. Normals are re-sharpened and
    re-weighted afterwards. Far LODs also merge renderers to cut draw calls
@@ -657,6 +1003,16 @@ of `UnityModularStrip` — and are turned where they are laid: the Waiting Room 
 row runs along the queue's +X and the seats (the kit's +X) face its front, −Z; a wall has no front. The load units are
 unchanged. The hand-made models under `Art/Models/` (no script) are
 turned into the frame on import by `Editor/Tools/HandMadeModelFrame`.
+
+**Items use the vehicle frame.** An item model — what a source creates and the elements pass on (`CarBody`,
+`Powertrain`, `FrontSeat`, the load units, a pod) — has its **leading end on Unity +Z** (+X its right, pivot on its
+bottom): the item views turn every item so that +Z points the way it travels (paced line, a Delay's path, the layouts
+along an element's flow by `ItemVisuals.AlongFlow`, a member's load, a carrier; architecture §4.8 *The item frame*).
+Author it either in the kit frame (front on authored +Y, then `simulean_modular.rotate_to_export`: `car_body`,
+`marriage_station`'s `Powertrain`, `jis_seats`, `tugger_train`) or as a vehicle (front on authored −Y, `turn` 0); never
+with the station turn. An item without a front (pallet, tote, pod) puts its length along Z. A carrier of an item
+(skid, skillet, hanger, car transporter decks) uses the same frame, so the item sits on its socket with identity
+rotation. The EditMode `ItemModelFrameTests` check the vehicle-like items' fronts on the imported prefabs.
 
 ## Conventions (the Unity side relies on these)
 
@@ -752,11 +1108,61 @@ Budgets for new assets:
 
 ## Adding an asset
 
-1. Copy the structure of `assets/forklift.py`:
-   - `build_*()` part builders;
-   - a `LOD_PLAN` with ratios per part (`None` drops the part at that level);
-   - `NODE_PIVOTS` / `NODE_PARENTS` for the rig.
-2. Iterate with `--quick` and check `previews/`.
-3. Document the animation contract (node names, axes, ranges) in the script
-   docstring.
-4. Run the production bake, then open Unity. The postprocessor does the rest.
+One flow for every new model. Each step has a command; nothing is written under `Assets/` before step 5.
+
+1. **Spec.** Write `specs/<Name>.json` first (see `simulean_look`'s docstring): the export `turn` (0 vehicle frame —
+   vehicles, people **and items**, front on Unity +Z —, 180 station / kit frame), `size` in Unity axes, `base`, `sockets` (Unity coordinates), `budget` (triangles and
+   renderers per LOD) and `values` — the named dimensions the check measures and other models read. The script reads
+   its own sizes from it (`L.value(name, key)`, `L.socket(name, key)`) and **never repeats another model's size**:
+   the pod reads the AGV's height from `specs/AGV.json`, the charger the robot's length.
+2. **Build and look.** A station-like model uses `station_parts.station_main(name, build, LOD_PLAN, NODES, weights,
+   turn, proxies=..., preview=...)` and gets every flag; another script adds them with `L.add_args(ap)` and calls
+   `L.check` and `L.contact_sheet` (the AGV, the pod). Iterate with
+   `-- --look --quick`: seconds, LODs with the source materials, the spec check (exit code 1 on a miss) and one
+   ≤ 1024 px contact sheet in `previews/<name>/` — front, rear, side, two three-quarters, top, low angle, a 1.75 m
+   person with the reference box (the vehicle that carries or docks with the model), a black-fill silhouette, the
+   LODs side by side and up to six close-ups. Apply the rubric below to this sheet.
+3. **Test bake.** `-- --quick --out <temp folder>`: a 1024 px bake, the FBX and the `.blend`, all in the temp folder.
+   Read the `[kit]` lines: the atlas share on islands (warning above 45 % unused), narrow proxy islands, shader-bevel
+   warnings.
+4. **Baked sheet.** `-- --baked --out <the same folder>`: LOD0 / LOD1 / LOD2 with the baked maps from 5 m and 25 m
+   under a neutral light, each with the albedo mip level a 1080p view samples there, plus the atlas at three mip
+   levels; the mean albedo per material region, per LOD and per mip, with a warning when a LOD or a far mip is more
+   than 15 % darker or lighter than LOD0 at full size. A grey or dark far LOD shows here, not in Unity.
+5. **Production bake.** Without `--out` (`--bake 4096 --save 2048`, or the script's default), one bake at a time on
+   the GPU. Then `--baked` again without `--out` reads `build/<Name>.blend`.
+6. **Import check.** Open Unity: the postprocessor makes the material, the LODGroup and the colour sets. Check the
+   node names and sockets the views use, and the size of the imported prefab against the spec.
+
+Bake defaults (since the shelf pod): every map's unused texels take the colour of the islands around them
+(`fill_gutters`; `fill=False` to opt out); the shared materials' albedo is colour only — cavity grime is an opt-in
+(`M.set_cavity_grime(True)`, or `cavity_grime=True` on `M.paint`); `transfer_to_proxies(..., atlas=every object)`
+refills the gutters once the proxies are baked.
+
+Part tools: `Part(name, bevel=False)` is never bevelled by `finish` (springs, hex bolts, thin sweeps), `with
+part.no_bevel():` leaves only the geometry added inside out of the bevel; `Part(name, texel=w)` /
+`K.texel_weight(ob, w)` store a texel weight per face, so it survives `join` (a body joined from many parts keeps
+each part's weight); `K.render_text_sheet(labels)` renders many labels into one image (each label's rectangle goes
+into a decal's `rect`), `K.render_layout_sheet` a print of a whole face.
+
+Document the animation contract (node names, axes, ranges) in the script docstring.
+
+### Model rubric (check on the `--look` sheet, then on the `--baked` sheet)
+
+- [ ] **Dimensions:** size, pitches and heights within 3 % of the reference, printed by `--look` against the spec;
+      the 1.75 m person stands beside it.
+- [ ] **Silhouette:** side, front and rear outlines match the reference; the type reads in the black-fill tile.
+- [ ] **No slabs:** panels have crown and edge radii; no large perfectly flat face or knife edge on a hero item.
+- [ ] **Function is modelled, not painted:** lamps, handles, seams, hinges, guards, feet have depth; the rear gets
+      the same care as the front.
+- [ ] **Parts fit the type and the state** (no part that is not fitted yet at that process state).
+- [ ] **Materials read as what they are:** rubber matte, glass as glass, lit parts emissive; nothing default white.
+- [ ] **It stands on something:** contact with the floor / carrier is real; sockets where the carrier expects them
+      (the spec check).
+- [ ] **Generic:** no brand, logo or signature design of one product.
+- [ ] **Pipeline:** the model frame (a station's front on −Z, its flow on +X; a vehicle's, person's or **item's**
+      front — a car body's nose — on +Z, the way the views move it), the pivot, one atlas / one material, three LODs
+      within the budget, a reproducible script.
+- [ ] **Baked:** on the `--baked` sheet the colours hold at 25 m and on every LOD (no grey or black far LOD), the
+      atlas has no black gutters at the lower mips.
+- [ ] **Shared sizes** come from the specs; no other model's number is typed into the script.

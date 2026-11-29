@@ -9,16 +9,16 @@ and a **condition** holds. It reads as a sentence:
 Reactions are model logic without code: stop a line when a buffer fills up and start it again when it drains, switch a
 routing rule after a time, mark the items that went through a station, post an order to a list when stock runs low.
 
-**Example:** `Assets/Scenes/ReactionsDemo.unity` — Source → Buffer → Machine → Sink, the source faster than the
+**Example:** `Assets/Scenes/Tutorials/03_Reactions.unity` — Source → Buffer → Machine → Sink, the source faster than the
 machine. *Buffer full* (an item enters the Buffer, if `element.content >= 8` → stop Source) and *Buffer drained* (an item
 leaves it, if `element.content <= 2` → resume Source) keep the buffer at 8 at most; switch *Buffer full* off and it grows
 past 80 in 2000 s.
 
-`Assets/Scenes/ChoiceLogicDemo.unity` has a clock reaction *Flex Cell Shift* (every 1800 s, Set Element Property
+`Assets/Scenes/Tutorials/02_ChoiceLogic.unity` has a clock reaction *Flex Cell Shift* (every 1800 s, Set Element Property
 `open = 1 - get('Flex Cell', 'open')`: the Flex Cell's admission `element.open == 1` wakes up by itself) and *Colour By
 Family* (Set Item Look on *Item Exited* of Orders, one colour per `item.family`, prio 3 drawn larger).
 
-`Assets/Scenes/LibraryExamples/Workshop_Advanced.unity` has a reaction on *Wait Timed Out* (*Late Rush*: a rush order
+`Assets/Scenes/Tutorials/05_Workshop.unity` has a reaction on *Wait Timed Out* (*Late Rush*: a rush order
 rerouted after its max wait is labelled `late = 1` and counted in the queue's property `lateRush`).
 
 ## Creating one
@@ -35,7 +35,7 @@ Reactions sit in the model hierarchy's **Logic** group. Their name is the GameOb
 |---|---|
 | **Enabled** | Off: the reaction does nothing (a study can switch it). |
 | **When ▸ Elements** | The elements it listens to (any number; not for clock signals). |
-| **When ▸ Signal** | Of the elements: *Item Entered*, *Item Exited*, *Process Ended* (a station finished an item, before sending it on), *State Changed* (optionally **to** one state: `PROCESSING`, `BLOCKED`, `STOPPED`…), *Stopped* / *Resumed* (optionally stops in one state), *Wait Timed Out* (a wait reached its [max wait](Resource_Primitives.md#4-a-limit-on-any-wait-max-wait): `signal.kind` — `resource`, `queue`, `list_pull`, as the metrics `timeouts:<kind>` spell it —, `signal.waited`, `signal.action`; the item if any). Of the clock: *Run Started*, *Every* (a period; the first time optional, else one period after the start), *At Time*. |
+| **When ▸ Signal** | Of the elements: *Item Entered* (on a Combiner, also each component coming in on a component input), *Item Exited*, *Process Ended* (a station finished an item, before sending it on), *State Changed* (optionally **to** one state: `PROCESSING`, `BLOCKED`, `STOPPED`…), *Stopped* / *Resumed* (optionally stops in one state), *Wait Timed Out* (a wait reached its [max wait](Resource_Primitives.md#4-a-limit-on-any-wait-max-wait): `signal.kind` — `resource`, `queue`, `list_pull`, as the metrics `timeouts:<kind>` spell it —, `signal.waited`, `signal.action`; the item if any), *Process Started* (a station started an item's process: `signal.stay` = its duration), *Item Ready* (a Delay's item reached its time, before it tries to leave), *Item Blocked* (an item ready to leave was refused and waits; once per item), *Indexed* (a Paced Line moved on: once per vehicle, `signal.pitch` = its position from 0, `signal.stay` = the takt). An entry into a Delay, a Multi-Server, a single-job station or a Paced Line carries `signal.stay` (what is left of the item's delay, process or takt). Of the clock: *Run Started*, *Every* (a period; the first time optional, else one period after the start), *At Time*. |
 | **If ▸ Condition** | Optional. An [expression](Expressions.md) over the signal's item and element: `element.content >= 5`, `item.type == 'A'`, `now() > 3600`, `rand() < 0.1`, `get('Line 2', 'mode') == 1`, data tables. Empty = always. |
 | **Do** | Its actions, in order (below). |
 | **Advanced ▸ Timing** | *Next Event* (default) or *Immediate* (below). |
@@ -50,10 +50,59 @@ Reactions sit in the model hierarchy's **Logic** group. Their name is the GameOb
 | **Resume** | Of, Element or Team + Members, Group | Ends the stops **reactions** started on the element **in its group**, or calls back *Members* of the team that group sent off (in the order they were sent off) — whichever reaction stopped them; never a downtime's stops. |
 | **Push To List** | List, Value | Pushes the value to a model list (an order, a request). |
 | **Release** | Queue released on command (empty = the one that signalled), How many (empty = 1) | Releases that many items from a [Queue released on command](../../docs/guide/elements.md#queue): orders every period (*Every* signal), or a kanban — one released for each item that leaves the station (*Item Exited*). |
-| **Set Item Look** | Change colour + Colour, Scale (0 = keep) | Changes how the signal's item looks in the 3D view (item signals only): its colour (settings `actions[i].color`: `#RRGGBB`, `#RRGGBBAA`, `#RGB` or a name — `red`, `green`, `blue`, `yellow`, `orange`…) and / or the scale of its visual (`actions[i].scale`, a factor of its own size). **View only:** not a label, nothing scheduled, every result identical; headless runs ignore it. The items it carries keep their own look, a new visual of the item (a station's output look) gets it again, and the item's size labels do not change. Use *Only if* for a colour per case (`item.type == 'B'` → orange). |
-| **Retry** | Element (empty = the one that signalled) | Offers the element again the items waiting for it upstream, so its admission condition is evaluated again — for a condition over something other than an element property (`content('Buffer') < 5`, `now()`); a property write needs none. |
+| **Set Item Look** | Change colour + Colour, Scale (0 = keep) | Changes how the signal's item looks in the 3D view (item signals only): its colour (settings `actions[i].color`: `#RRGGBB`, `#RRGGBBAA`, `#RGB` or a name — `red`, `green`, `blue`, `yellow`, `orange`…) and / or the scale of its visual (`actions[i].scale`, a factor of its own size). **View only:** not a label, nothing scheduled, every result identical; headless runs ignore it. The items it carries keep their own look, a new visual of the item (a station's output look) gets it again, and the item's size labels do not change. Use *Only if* for a colour per case (`item.type == 'B'` → orange). **Variant** (the value): a material of the item's model by name — `'Primer'`, or `item.colour` to pick it by a label — listed in the scene's *Item Materials* tool (for a model of material `M`, the variant `V` is `M_V`: `CarBody_Primer`); an unknown name shows the model's own. |
+| **Set Item Model** | Model, Mode (Replace / Add Inside), Keep scale (Replace), Scale (Add Inside; 0 = fitted) | Gives the signal's item a 3D model — a library model or any prefab (settings `actions[i].model`, the model's name as `simulean_place_model` names it; item signals only). **Replace** swaps the item's model where its visual is (the items it carries move to the new one; *Keep scale* keeps the former visual's size). **Add Inside** shows the model inside the item: centred on its footprint, resting on its inner floor (a tote's, a roll cage's; a pallet's top) or on the pieces already inside, fitted inside with a small margin — or scaled by *Scale*, a factor of the model's own size; each firing adds one more piece, which keeps its own colour. Example: on *Item Entered* at the take-away conveyor, add a carton (`WarehouseLoadUnits/CardboardCarton_400x300x250`) inside the order tote. **View only**, as *Set Item Look*: every result identical, headless runs ignore it; the model stays with the item, so a visual it gets later shows it too. |
+| **Move Item** | To place, Via, Motion (Auto / Square), Duration | Moves the signal's item in the 3D view to a place of the element's model: a socket or node (`WorkSocket`, `Table`), `Exit`, `MySlot`, `Next.Take`, or an expression (`item.bay`, `item.lane == 1 ? 'Slot_1' : 'Slot_2'`); straight (*Motion* Auto), or through waypoints (*Via*: `Path_*` — every node so named, by its number — or `A\|B`), or *Square*: across the element's flow onto the place's line, then along it — never diagonally (a body leaving a bank lane straight into a booth; no *Via*). **Visual action** (below). |
+| **Turn Item** | Turn (Flow / To Place / Rotate), To place, Angle, Axis, Duration | Turns the item to the flow, to a place's heading (+X) or by an angle. Visual action. |
+| **Animate Part** | Part, Motion (Rotate / Translate / To Place), Amount, Axis, Return after, Duration | Moves a named node of the element's own model — a table turning 90°, a lift rising 2 m, a hanger tilting —, eased, and back to its rest pose after if asked. *Translate* with a place and no amount moves along *Axis* only, until the item the part carries (else the part's own pivot) is level with the place there — a crane's travel, lift and forks reaching the item's slot (`MySlot`) one axis each; the place `Rest` is the part's rest pose. Visual action. |
+| **Attach Item** / **Detach Item** | Part | The item rides the part (a turntable, a lift) from now on, its pose continuous; detached, it stays where it is drawn. Instant. Visual action. |
+| **Show Part** / **Hide Part** | Part | Shows / hides a node of the element's model (a door, a lamp). Instant. Visual action. |
+| **Effect** | Effect, At part, Duration | Plays a particle / light cue (sparks, spray) at a part for its duration. Visual action. |
+| **Retry** | Element (empty = the one that signalled) | Offers the element again the items waiting for it upstream, so its admission condition is evaluated again — for a condition over something that changes with no event (`now()`, a table, a team's state, a time-weighted statistic); a property write, an element's content (`content('Buffer') < 5`) and a list's content need none. |
 
 A **Value** is a number (`3`) or an expression (`item.weight * 2`, `'red'`, `now()`).
+
+### Visual actions
+
+The visual actions (*Move Item*, *Turn Item*, *Animate Part*, *Attach* / *Detach Item*, *Show* / *Hide Part*, *Effect*)
+dress a base element as a specialised machine — a turntable, a lift, a paint booth — without code: the element's logic
+and statistics stay those of the base element, the reaction only says what the picture does.
+
+- **Timing.** Each timed action has a **Duration mode**: *Seconds* (model time), *Fraction* of the stay known at the
+  signal (`signal.stay`: a Delay's delay, a process time, a takt; only on *Item Entered* of an element that knows it,
+  *Process Started* and *Indexed* — refused at build elsewhere), *Speed* (m/s, or degrees/s for a turn — a turn alongside a move timed by a speed turns over the move), or *Rest* (until
+  the next action's signal or the item's exit); and an **Ease**. The actions of a reaction run **in order**; *With
+  previous* runs one alongside the action before. A part does one thing at a time: an action that needs a busy part
+  waits for it.
+- **View only.** A reaction is **either view only** (looks, models, visual actions) **or a model reaction**: the build
+  refuses a mix — split it into two reactions on the same signal. A view-only reaction never schedules an event of its own: it
+  runs in the step that raised the signal, or — *Next Event* — right after a model reaction built before it on the same
+  signal (so it sees the labels that reaction wrote). Its visual actions reach the 3D view only, and a run without a view
+  (headless, a study, the runner) does not even listen — its *fired* count is then 0. The model's results and event
+  counts are the same with or without them, and their fields are never study factors.
+- **Names.** A part or place is a node name of the element's own model; one the model lacks is warned when the run
+  starts, with the model's node names. `Exit` is the model's `ExitSocket` (else the element's downstream end),
+  `MySlot` the place the element's own view gives the item (for a part: that item's slot), `Next.Take` where the next
+  element (the first connected) takes it in, and for a part `Rest` its rest pose. A Paced Line has no sockets: its
+  `Exit` is a vehicle's bottom on its last pitch, its take point on its first.
+- **How it is drawn.** In a scene run the *visual stage* draws each firing as a chain in model time: fixed durations
+  first, fractions scaled into the stay, *Rest* the remainder; a chain longer than the stay is compressed to fit. The
+  time an item waits for a busy part comes out of *Rest*. A move to a socket another item still stands on (drawn there
+  by the element after it) waits until that item has cleared it, but starts at the latest when its steps would no
+  longer fit the stay left. A move to `MySlot` on a moving conveyor follows the item's place along the lane and ends
+  on it. The model wins: an item that leaves before its chain ends is
+  let go where it is drawn (a chain on *Item Exited* carries it on for a moment); part actions after the item's (a
+  table turning back) go on after it left. An item a chain has drawn stays where it was left — blocked, it holds there —
+  until it leaves, unless the chain ends with *Move Item* to `MySlot`, which hands it back to the element's own view.
+  The element's own view never places an item a chain is drawing, and a model without visual reactions is drawn exactly
+  as before.
+- **Ride-in** (a recipe, never a default): a reaction on the element's *Item Entered* with one action, *Move Item* to
+  `MySlot`, *Speed* 1.5 m/s — the item rides from where it was drawn to its place and is handed back.
+- A **stacker crane** is not drawn by reactions: its moves take time, so it is a resource team whose member carries the
+  items (the Automotive *Selectivity Bank*'s crane takes and sets down each body at its compartment).
+
+> **When** *Transfer* (a Delay): an item enters **→** move item to `Table` (0.25 of the stay) · attach item to `Table` ·
+> animate `Table` rotate 90 (0.15 of the stay) · detach item · move item to `Exit` (the rest)
 
 Every action has an optional **Only if**: an expression checked when its turn comes, after the actions before it. One
 reaction can then *decrement, then stop if zero*:
@@ -70,9 +119,11 @@ group's.
 **A property change opens a gate by itself**. When *Set Element Property* (or any write)
 changes a property that an admission condition reads (`element.open == 1`, `get('Gate', 'open') == 1`), the items that
 condition refused are offered again at the same time, after the reaction's actions — no Stop + Resume poke. Which
-properties wake which elements is known when the model is built, so other writes cost nothing. A condition over
-something else (`content('Buffer') < 5`, `now() >= 480`, a table) is not evaluated again by itself: add a **Retry** of the
-receiver to a reaction on what changes it. A max wait is not a gate: it gives up or reroutes at its limit.
+properties wake which elements is known when the model is built, so other writes cost nothing. The same holds for what an
+element or a list holds: a condition reading `element.content`, `content('Buffer')`, `origin.content`, `count('L', …)` or
+`list('L', 'content')` is evaluated again whenever an item enters or leaves that element or the list is pushed or pulled.
+A condition over something that changes with no event (`now() >= 480`, a table, a team's state, a time-weighted
+statistic) is not evaluated again by itself: add a **Retry** of the receiver to a reaction on what changes it. A max wait is not a gate: it gives up or reroutes at its limit.
 
 ### Clock signals
 

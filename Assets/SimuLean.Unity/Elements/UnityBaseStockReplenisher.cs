@@ -138,7 +138,7 @@ namespace SimuLean.Unity
             if (replenisher == null) return;
             // Only the loads still at the dock: released loads belong to the elements they went to.
             foreach (var l in replenisher.DockLoads)
-                if (l.vItem is GameObject go && go != null) Destroy(go);
+                if (l.vItem is GameObject go && go != null) UnityCompat.DestroyObject(go);
         }
 
         void IVElement.ReportState(string msg) { }

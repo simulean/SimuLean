@@ -189,7 +189,7 @@ namespace SimuLean.Results
             }
 
             // the long tables (sheet names distinct from the readable ones: Excel ignores case)
-            foreach (var (t, sheet) in new[] { (set.SummaryTable(), "Statistics"), (set.ResultsTable(), "Run statistics"), (set.SeriesTable(), "Series"), (set.TimelineTable(), "Timeline"), (set.JobsTable(), "Jobs") })
+            foreach (var (t, sheet) in new[] { (set.SummaryTable(), "Statistics"), (set.ResultsTable(), "Run statistics"), (set.SeriesTable(), "Series"), (set.TimelineTable(), "Timeline"), (set.JobsTable(), "Jobs"), (set.SegmentsTable(), "Segments") })
                 if (t.RowCount > 0) xlsx.AddSheet(sheet).AddTable(t);
             foreach (var t in set.Extra) xlsx.AddSheet(t.Name).AddTable(t);
             xlsx.AddSheet("Metadata").AddTable(set.MetadataTable());

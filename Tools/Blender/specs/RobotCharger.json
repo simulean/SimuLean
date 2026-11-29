@@ -1,0 +1,25 @@
+{
+  "name": "RobotCharger",
+  "description": "Floor charger for low shelf-lifting robots (the AGV docks nose-first onto its contact shoe). Station frame: front on Unity -Z, pivot = floor centre of the cabinet.",
+  "turn": 180,
+  "size": [1.18, 1.20, 0.57],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "DockSocket": [0.0, 0.0, -0.76],
+    "Lamp": [0.0, 0.572, -0.15]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [2000, 700, 150], "renderers": [2, 2, 2]},
+  "values": {
+    "cabinet_width": [0.45, 0.002],
+    "cabinet_depth": [0.30, 0.002],
+    "cabinet_height": [0.60, 0.002],
+    "shoe_protrusion": [0.08, 0.002],
+    "shoe_centre_height": [0.15, 0.002],
+    "bollard_height": [0.40, 0.002],
+    "bollard_x": [0.52, 0.002],
+    "conduit_top": [1.20, 0.002],
+    "dock_nose_gap": [0.0, 0.005]
+  }
+}

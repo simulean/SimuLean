@@ -16,6 +16,9 @@ namespace SimuLean.Rules
         Release,
         /// <summary>Which pending request a resource team serves first: the rule scores each request (<see cref="IDispatchRule"/>).</summary>
         Dispatch,
+        /// <summary>Which free member serves which waiting request in a team's batch: the rule scores each pair
+        /// (<see cref="IAssignmentRule"/>).</summary>
+        Assignment,
     }
 
     /// <summary>
@@ -27,7 +30,8 @@ namespace SimuLean.Rules
     /// static state, no <c>System.Random</c>, no Unity, no I/O. Its instance fields are its memory within a run (one instance
     /// per element and site, built with the model). Public fields marked <see cref="RuleParameterAttribute"/> are its
     /// parameters (catalog keys <c>&lt;Element&gt;.rule.&lt;Field&gt;</c>). Implement one of <see cref="IRoutingRule"/>,
-    /// <see cref="IReleaseRule"/> or <see cref="IDispatchRule"/>; a public parameterless constructor is required.
+    /// <see cref="IReleaseRule"/>, <see cref="IDispatchRule"/> or <see cref="IAssignmentRule"/>; a public parameterless constructor
+    /// is required.
     /// </summary>
     public interface IChoiceRule
     {
@@ -57,6 +61,17 @@ namespace SimuLean.Rules
     {
         /// <summary>The score of <paramref name="request"/> (higher = served first; NaN stops the run).</summary>
         double Score(in ChoiceContext context, in RequestView request);
+    }
+
+    /// <summary>An assignment rule: the score of giving one free member to one waiting request in a team's batch
+    /// (<c>assignment = Batch</c>, <c>assignmentRule</c>; <see cref="ChoiceContext.Owner"/> = the team). Mirrors the batch's
+    /// distance cost: the batch finds the matching with the highest total score (the most pairs first), ties by request order
+    /// and member order. Without a rule a pair scores minus the member's distance to the request.</summary>
+    public interface IAssignmentRule : IChoiceRule
+    {
+        /// <summary>The score of giving <paramref name="member"/> to <paramref name="request"/> (higher = better; NaN stops the
+        /// run; −∞ = not allowed).</summary>
+        double Score(in ChoiceContext context, in RequestView request, in MemberView member);
     }
 
     /// <summary>Describes a choice rule: its label, <see cref="Why"/> (the declarative form tried first and why it was not
@@ -285,6 +300,38 @@ namespace SimuLean.Rules
         public string Text(string field) => r?.GetListText(field);
     }
 
+    /// <summary>A read-only view of a member of a resource team, as an assignment rule sees it while scoring it for one
+    /// request.</summary>
+    public readonly struct MemberView
+    {
+        private readonly TaskExecutor m;
+        private readonly string location;
+        private readonly double now;
+
+        internal MemberView(TaskExecutor member, string requestLocation, double now) { m = member; location = requestLocation; this.now = now; }
+
+        /// <summary>There is a member.</summary>
+        public bool Exists => m != null;
+        /// <summary>Its name.</summary>
+        public string Name => m?.Name;
+        /// <summary>Where it is (a location; null for an abstract team).</summary>
+        public string Location => m?.Location;
+        /// <summary>Its distance to the request's location (network distance on a network; 0 for an abstract team; +∞ when it
+        /// cannot get there).</summary>
+        public double Distance => m == null || location == null ? 0 : m.DistanceTo(location);
+        /// <summary>How long it has been free.</summary>
+        public double IdleTime => m == null ? double.NaN : now - m.IdleSince;
+        /// <summary>Its utilisation so far.</summary>
+        public double Utilization => m?.Utilization ?? double.NaN;
+        /// <summary>Tasks it completed.</summary>
+        public int Tasks => m?.TasksDone ?? 0;
+        /// <summary>A number field or property, as the team's member queries read it (<c>capacity</c>, a skill level…; NaN
+        /// when missing); <c>distance</c> is to the request scored.</summary>
+        public double Get(string field) => field == "distance" ? Distance : m?.GetListNumber(field) ?? double.NaN;
+        /// <summary>A text field or property (<c>name</c>, <c>location</c>, a skill; null when missing).</summary>
+        public string Text(string field) => m?.GetListText(field);
+    }
+
     /// <summary>
     /// A rule's random numbers (<see cref="ChoiceContext.Random"/>), drawn from the stream the model gives the owner for the
     /// site (<c>clock.Context.CreateRandomStream(owner, "rule:&lt;site&gt;")</c>, created at the first draw: a rule that never
@@ -418,13 +465,15 @@ namespace SimuLean.Rules
             if (e is ChoiceRuleException cre) return cre;
             Errors++;
             double now = c?.GetSimulationTime() ?? 0;
-            string kind = Site == RuleSite.Dispatch ? "Resource team" : "Element";
+            string kind = Site == RuleSite.Dispatch || Site == RuleSite.Assignment ? "Resource team" : "Element";
             return new ChoiceRuleException(
                 $"t={now.ToString("0.###", CultureInfo.InvariantCulture)} {kind} '{Owner}': {SettingsKey(Site)} rule '{RuleName}': {e.Message}",
                 now, Owner, RuleName, e);
         }
 
-        /// <summary>The site's name in settings and stream keys (<c>routing</c>, <c>release</c>, <c>dispatch</c>).</summary>
-        public static string SettingsKey(RuleSite site) => site == RuleSite.Routing ? "routing" : site == RuleSite.Release ? "release" : "dispatch";
+        /// <summary>The site's name in settings and stream keys (<c>routing</c>, <c>release</c>, <c>dispatch</c>,
+        /// <c>assignment</c>).</summary>
+        public static string SettingsKey(RuleSite site)
+            => site == RuleSite.Routing ? "routing" : site == RuleSite.Release ? "release" : site == RuleSite.Assignment ? "assignment" : "dispatch";
     }
 }

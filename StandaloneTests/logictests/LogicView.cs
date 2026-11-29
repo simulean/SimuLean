@@ -1,6 +1,6 @@
 // The logic viewer's plain view: every decision setting shown and read only when its owning strategy / mode uses
 // it (LogicWhen), defaults detected when an extractor writes them explicitly (LogicDefaultValue), one sentence per decision
-// with its links, and the default view of the ChoiceLogicDemo-like model without the noise lines.
+// with its links, and the default view of the 02_ChoiceLogic-like model without the noise lines.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -190,7 +190,7 @@ static partial class Program
               "the lift's two-team request has one priority, 2: " + string.Join(" | ", lift.Sites.Select(s => s.Line)));
     }
 
-    // the ChoiceLogicDemo example scene's model, as the extractor writes it
+    // the 02_ChoiceLogic tutorial scene's model, as the extractor writes it
     static SimulationConfig DemoModel(int arrivals = 40)
     {
         var c = new SimulationConfig { UseFixedSeed = true, Seed = 7, MaxSimulationTime = 3600 };

@@ -77,8 +77,8 @@ namespace SimuLean.Unity
 
         private void OnDestroy()
         {
-            if (material != null) Destroy(material);
-            if (mesh != null) Destroy(mesh);
+            if (material != null) UnityCompat.DestroyObject(material);
+            if (mesh != null) UnityCompat.DestroyObject(mesh);
         }
 
         /// <summary>Drawing rectangle (metres) covered by the texture: from the JSON when valid, else <see cref="drawingRect"/>.</summary>

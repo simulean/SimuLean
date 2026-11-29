@@ -116,6 +116,12 @@ namespace SimuLean.Unity.Editor
                         "When there is no runner, download the release's prebuilt one (once, about 35 MB, from the SimuLean repository " +
                         "on GitHub) into SimuLeanRunner/ — only while the project's engine is the release's own. Off: a .NET 10 SDK " +
                         "builds it, or the work runs in the editor."), s.downloadRunner);
+                s.maxStudyScenarios = System.Math.Max(1, EditorGUILayout.LongField(new GUIContent("Max scenarios",
+                    "Scenarios a study or experiment may have (a full factorial multiplies its factors' levels): a larger one is refused " +
+                    "before anything is enumerated. Default 10,000; raise it on purpose."), s.maxStudyScenarios));
+                s.maxStudyRuns = System.Math.Max(1, EditorGUILayout.LongField(new GUIContent("Max runs",
+                    "Runs (scenarios x replications; a search: candidates x replications) a study, experiment or search may make. " +
+                    "Default 100,000; raise it on purpose."), s.maxStudyRuns));
                 if (EditorGUI.EndChangeCheck()) { s.confidence = System.Math.Round(s.confidence, 3); s.Save(); }
             }
 
@@ -161,8 +167,8 @@ namespace SimuLean.Unity.Editor
 
             var added = Undo.AddComponent(host, type);
             var camCtl = UnityCompat.FindAny<SimCameraController>();
-            if (added is SimRuntimeHud hud) { hud.simClock = clock; hud.cameraController = camCtl; EditorUtility.SetDirty(hud); }
-            if (added is ElementInspectorPanel panel) { panel.simClock = clock; panel.cameraController = camCtl; EditorUtility.SetDirty(panel); }
+            if (added is SimHud hud) { hud.simClock = clock; hud.cameraController = camCtl; EditorUtility.SetDirty(hud); }
+            if (added is ElementInspector panel) { panel.simClock = clock; panel.cameraController = camCtl; EditorUtility.SetDirty(panel); }
         }
     }
 }

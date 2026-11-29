@@ -8,10 +8,11 @@ using SimuLean.Serialization;
 
 namespace SimuLean.Optimization
 {
-    /// <summary>What a parameter belongs to.</summary>
     /// <summary>The scope of a factor path (<c>[scope:]Owner.key</c>, the lower-case name; element when omitted). Data =
-    /// a data table's source per level (<c>data:Table.file</c> / <c>.sql</c>), not a catalog key.</summary>
-    public enum ParameterScope { Element, Team, Downtime, Reaction, Data }
+    /// a data table's source per level (<c>data:Table.file</c> / <c>.sql</c>), not a catalog key. Network = the transport
+    /// network: its own keys under the owner <c>network</c> (<c>network:network.nodeCapacity</c>), a node's by its id
+    /// (<c>network:N3.capacity</c>), a track's by its ends (<c>network:N1-N2.capacity</c>).</summary>
+    public enum ParameterScope { Element, Team, Downtime, Reaction, Data, Network }
 
     /// <summary>How a parameter's value is stored in the config (how a candidate's value is written back).</summary>
     public enum ValueEncoding
@@ -119,6 +120,43 @@ namespace SimuLean.Optimization
         public static IReadOnlyList<ParameterInfo> ForReaction(ReactionConfig reaction)
             => reaction == null ? new List<ParameterInfo>() : Describe(new SettingsBag(reaction), ParameterSchema.Reaction, null, typeof(ReactionSettings));
 
+        /// <summary>The kind of an element's configuration key as its schema declares it: <c>structural</c> (a name, a
+        /// reference, a table: never a study factor), <c>file</c> (varied by file levels), <c>choice</c>, <c>numberList</c>,
+        /// <c>properties</c>, <c>expression</c>; null for a key decided by its value's type (a number, a bool, a number array:
+        /// a factor). A list record's key is read by its pattern (<c>tasks[2].duration</c> → <c>tasks[].duration</c>).</summary>
+        public static string KindOf(ElementConfig element, string key)
+        {
+            var entry = element == null ? null : SchemaOf(element, null).Find(key);
+            if (entry == null) return null;
+            string rule = entry.Rule.ToString();
+            return char.ToLowerInvariant(rule[0]) + rule.Substring(1);
+        }
+
+        /// <summary>True when an element's key can never be a study factor (<see cref="KindOf"/> structural).</summary>
+        public static bool IsStructural(ElementConfig element, string key) => KindOf(element, key) == "structural";
+
+        /// <summary>The owner of the transport network's own keys (<c>network:network.nodeCapacity</c>).</summary>
+        public const string NetworkOwner = "network";
+
+        /// <summary>A track's owner name in a factor path: its ends, <c>From-To</c> (<c>network:N1-N2.capacity</c>).</summary>
+        public static string TrackName(NetworkTrackConfig t) => (t?.From ?? "") + "-" + (t?.To ?? "");
+
+        /// <summary>The parameters of the transport network (<paramref name="owner"/> = <see cref="NetworkOwner"/>: its
+        /// <c>segmentCapacity</c> and <c>nodeCapacity</c>), of one of its nodes (by id: <c>capacity</c>) or of one of its
+        /// tracks (by <see cref="TrackName"/>: <c>capacity</c>, <c>length</c>, <c>bidirectional</c>, <c>type</c>). Empty
+        /// without a network.</summary>
+        public static IReadOnlyList<ParameterInfo> ForNetwork(SimulationConfig model, string owner = NetworkOwner)
+            => model?.Network == null ? new List<ParameterInfo>() : Describe(new NetworkBag(model.Network, owner), ParameterSchema.Network, null);
+
+        /// <summary>The owner names of the network scope: <see cref="NetworkOwner"/>, every node id and every track name.</summary>
+        public static IEnumerable<string> NetworkOwners(SimulationConfig model)
+        {
+            if (model?.Network == null) yield break;
+            yield return NetworkOwner;
+            foreach (var n in model.Network.Nodes) if (!string.IsNullOrEmpty(n?.Id)) yield return n.Id;
+            foreach (var t in model.Network.Tracks) if (t != null) yield return TrackName(t);
+        }
+
         /// <summary>The parameters of <paramref name="owner"/> (an element / team name, a downtime id) in a model — those its
         /// current settings use (the chosen distribution's, the team's travel mode's), labelled by their role.</summary>
         public static IReadOnlyList<ParameterInfo> For(SimulationConfig model, ParameterScope scope, string owner)
@@ -143,6 +181,8 @@ namespace SimuLean.Optimization
             foreach (var t in model.ResourceTeams) Describe(new TeamBag(t), ParameterSchema.Team, k => list.Add("team." + k));
             foreach (var d in model.Downtimes) Describe(new SettingsBag(d), ParameterSchema.Downtime, k => list.Add("downtime." + d.Kind + "." + k));
             foreach (var r in model.Reactions) Describe(new SettingsBag(r), ParameterSchema.Reaction, k => list.Add("reaction." + k));
+            foreach (string owner in NetworkOwners(model))
+                Describe(new NetworkBag(model.Network, owner), ParameterSchema.Network, k => list.Add("network." + k));
             return list;
         }
 
@@ -160,6 +200,13 @@ namespace SimuLean.Optimization
         /// <summary>The fields of each distribution (<see cref="SamplerSettings"/>): the keys after a distribution's path
         /// (<c>delayStrategy.uniformMin</c>, <c>setup.time.uniformMin</c>, a downtime's <c>timeToFailure.exponentialMean</c>).</summary>
         internal static Dictionary<string, string[]> FlatSamplerKeys => SamplerSpec.Fields;
+
+        // an Expression distribution's formula is its one field (a text: SamplerSpec writes it apart from the numbers)
+        private const string ExpressionLeaf = "expression";
+
+        /// <summary>The flat keys a distribution of <paramref name="type"/> uses (null for an unknown type).</summary>
+        private static string[] LeavesOf(string type)
+            => type == "Expression" ? new[] { ExpressionLeaf } : FlatSamplerKeys.TryGetValue(type, out var keys) ? keys : null;
 
         /// <summary>The label of a distribution setting of an element (its <see cref="SettingAttribute"/> label: "Service
         /// time", "Setup time"), else its path in words.</summary>
@@ -180,6 +227,7 @@ namespace SimuLean.Optimization
             if (dot <= 0) return false;
             field = key.Substring(0, dot); leaf = key.Substring(dot + 1);
             if (leaf == "strategyType" || !has(ElementBuildHelpers.SamplerKey(field, "strategyType"))) return false;
+            if (leaf == ExpressionLeaf) return true;
             foreach (var keys in FlatSamplerKeys.Values) if (Array.IndexOf(keys, leaf) >= 0) return true;
             return false;
         }
@@ -188,11 +236,14 @@ namespace SimuLean.Optimization
         private static readonly Dictionary<string, string[]> TravelKeys = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
         {
             [""] = new string[0], ["Abstract"] = new string[0],
-            ["Network"] = new[] { "speed", "traffic", "returnHome" }, ["Matrix"] = new[] { "speed", "returnHome" },
-            ["Straight"] = new[] { "speed", "returnHome" }, ["Grid"] = new[] { "speed", "returnHome" }, ["Axes"] = new[] { "axisSpeed", "axisAccel", "axesSequential", "returnHome" },
+            ["Network"] = new[] { "speed", "speedLoaded", "traffic", "trafficDeadlocks", "turnTime", "returnHome" },
+            ["Matrix"] = new[] { "speed", "speedLoaded", "returnHome" },
+            ["Straight"] = new[] { "speed", "speedLoaded", "returnHome" }, ["Grid"] = new[] { "speed", "speedLoaded", "returnHome" },
+            ["Axes"] = new[] { "axisSpeed", "axisAccel", "axesSequential", "returnHome" },
             ["Calibrated"] = new[] { "speed", "returnHome" },
         };
-        private static readonly string[] TravelOnly = { "speed", "traffic", "axisSpeed", "axisAccel", "axesSequential", "returnHome" };
+        private static readonly string[] TravelOnly =
+            { "speed", "speedLoaded", "traffic", "trafficDeadlocks", "turnTime", "axisSpeed", "axisAccel", "axesSequential", "returnHome" };
 
         /// <summary>
         /// What is offered of a described list: an element's flat sampler keys only for its chosen distribution, labelled by
@@ -217,7 +268,8 @@ namespace SimuLean.Optimization
                 string key = p.ConfigKey ?? p.Key;
                 if (!IsFlatSamplerKey(key, present.Contains, out string field, out string leaf)) { offered.Add(p); continue; }
                 string type = bag.Get(ElementBuildHelpers.SamplerKey(field, "strategyType")) as string ?? "Constant";
-                if (!FlatSamplerKeys.TryGetValue(type, out var keys) || Array.IndexOf(keys, leaf) < 0) continue;   // not used by the chosen distribution
+                var keys = LeavesOf(type);
+                if (keys == null || Array.IndexOf(keys, leaf) < 0) continue;   // not used by the chosen distribution
                 string role = SamplerRole(settingsType, field);
                 p.Label = type == "Constant" ? role : role + " — " + p.Label;
                 offered.Add(p);
@@ -236,7 +288,8 @@ namespace SimuLean.Optimization
             var e = model.Elements.Find(x => x.Name == owner);
             if (e == null || !IsFlatSamplerKey(key, e.Has, out string field, out string leaf)) return null;
             string type = e.Get<string>(ElementBuildHelpers.SamplerKey(field, "strategyType")) ?? "Constant";
-            return FlatSamplerKeys.TryGetValue(type, out var keys) && Array.IndexOf(keys, leaf) >= 0 ? null : type;
+            var keys = LeavesOf(type);
+            return keys != null && Array.IndexOf(keys, leaf) >= 0 ? null : type;
         }
 
         // ── the catalog ──────────────────────────────────────────────────
@@ -252,6 +305,7 @@ namespace SimuLean.Optimization
              : scope == ParameterScope.Team ? ParameterSchema.Team
              : scope == ParameterScope.Reaction ? ParameterSchema.Reaction
              : scope == ParameterScope.Downtime ? ParameterSchema.Downtime
+             : scope == ParameterScope.Network ? ParameterSchema.Network
              : throw new ArgumentException($"Parameter: a {scope} factor has no catalog keys (data:Table.file / data:Table.sql).");
 
         /// <summary>
@@ -266,7 +320,7 @@ namespace SimuLean.Optimization
         {
             try
             {
-                if (scope == ParameterScope.Data || string.IsNullOrWhiteSpace(key)) return false;
+                if (scope == ParameterScope.Data || scope == ParameterScope.Network || string.IsNullOrWhiteSpace(key)) return false;
                 var entry = Schema(model, scope, owner).Find(key);
                 if (entry == null) return false;
                 if (!IsTextRule(key, entry)) return false;
@@ -281,7 +335,22 @@ namespace SimuLean.Optimization
             => scope == ParameterScope.Element ? FindElement(model, owner).Settings?.GetType() ?? typeof(ElementSettings)
              : scope == ParameterScope.Team ? typeof(ResourceTeamConfig)
              : scope == ParameterScope.Reaction ? typeof(ReactionSettings)
+             : scope == ParameterScope.Network ? null   // plain records: no typed settings, no text settings
              : typeof(DowntimeSettings);
+
+        /// <summary>
+        /// Whether <paramref name="key"/> is a distribution's type (<c>&lt;distribution&gt;.strategyType</c>, e.g.
+        /// <c>setup.time.strategyType</c>). The catalog offers it as a choice of the numeric distributions; a study that gives
+        /// the level <c>Expression</c> — with the formula as another factor — sets it as a text (<see cref="TextSettingParameter"/>):
+        /// an optimiser never picks a formula it was not given.
+        /// </summary>
+        public static bool IsDistributionType(SimulationConfig model, ParameterScope scope, string owner, string key)
+        {
+            const string suffix = ".strategyType";
+            if (scope == ParameterScope.Data || scope == ParameterScope.Network || string.IsNullOrEmpty(key) || !key.EndsWith(suffix, StringComparison.Ordinal)) return false;
+            try { return SettingsPaths.Resolve(SettingsTypeOf(model, scope, owner), key.Substring(0, key.Length - suffix.Length))?.Type == typeof(SamplerSettings); }
+            catch (ArgumentException) { return false; }
+        }
 
         /// <summary>The current text of a text setting (<see cref="IsTextSetting"/>; empty when it is not set).</summary>
         public static string TextSetting(SimulationConfig model, ParameterScope scope, string owner, string key)
@@ -303,6 +372,8 @@ namespace SimuLean.Optimization
                                            ?? throw new ArgumentException($"Parameter: no reaction '{owner}' in the model."));
                 case ParameterScope.Data:
                     throw new ArgumentException("Parameter: a data factor has no catalog keys (data:Table.file / data:Table.sql).");
+                case ParameterScope.Network:
+                    return new NetworkBag(model.Network ?? throw new ArgumentException("Parameter: the model has no transport network."), owner);
                 default:
                     return new SettingsBag(model.Downtimes.Find(d => d.Id == owner)
                                            ?? throw new ArgumentException($"Parameter: no downtime '{owner}' in the model."));
@@ -333,6 +404,11 @@ namespace SimuLean.Optimization
             if (downtime != null) return $" '{name}' is a downtime: write 'downtime:{downtime.Id}.<key>'.";
             var reaction = model.Reactions?.Find(r => string.Equals(r.Id, name, StringComparison.OrdinalIgnoreCase));
             if (reaction != null) return $" '{name}' is a reaction: write 'reaction:{reaction.Id}.<key>'.";
+            // the transport network (its scene object has its own name; a node is named by its id)
+            if (model.Network != null && ((name ?? "").IndexOf("network", StringComparison.OrdinalIgnoreCase) >= 0
+                                          || model.Network.Nodes.Exists(n => n?.Id == name)))
+                return $" The transport network's keys are in the network scope: 'network:{NetworkOwner}.nodeCapacity' (segmentCapacity), " +
+                       "a node's 'network:<node>.capacity', a track's 'network:<From>-<To>.capacity' (length, bidirectional, type).";
             return "";
         }
 
@@ -588,7 +664,21 @@ namespace SimuLean.Optimization
             private readonly Func<IEnumerable<(string, object)>> all;
             public SettingsBag(ElementConfig e) { this.e = e; c = e; all = e.Values; }
             public SettingsBag(DowntimeConfig d) { c = d; all = d.Values; }
-            public SettingsBag(ReactionConfig r) { c = r; all = r.Values; }
+            public SettingsBag(ReactionConfig r) { c = r; all = () => WithoutVisualDurations(r); }
+
+            // a visual action's duration changes only what is drawn: never a study factor (its other fields are structural)
+            private static IEnumerable<(string, object)> WithoutVisualDurations(ReactionConfig r)
+            {
+                var actions = r.Settings?.Actions;
+                foreach (var (k, v) in r.Values())
+                {
+                    if (actions != null && k.StartsWith("actions[", StringComparison.Ordinal) && k.EndsWith("].duration", StringComparison.Ordinal)
+                        && int.TryParse(k.Substring(8, k.Length - 8 - 10), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int i)
+                        && i < actions.Count && actions[i] != null && SimuLean.Signals.ReactionActionKinds.IsVisual(actions[i].Kind))
+                        continue;
+                    yield return (k, v);
+                }
+            }
             private IEnumerable<(string, object)> All => all();
             // an option (an enum setting) reads as its name, as a text choice does; the user properties are also one entry
             // (their records, offered by name: properties.<name>)
@@ -634,8 +724,12 @@ namespace SimuLean.Optimization
                     foreach (var (k, v) in new List<(string, object)>(team.Values()))
                         if (!k.StartsWith("members[", StringComparison.Ordinal)) yield return (k, v is Enum ? v.ToString() : v);
                     // its dispatch rule's parameters
+                    var teamRules = new List<string>();
                     string rule = SimuLean.Rules.ChoiceRules.RuleOf(team);
-                    if (rule != null) team.Rule = SimuLean.Rules.ChoiceRules.Complete(team.Rule, new[] { rule });
+                    if (rule != null) teamRules.Add(rule);
+                    string assignmentRule = SimuLean.Rules.ChoiceRules.AssignmentRuleOf(team);
+                    if (assignmentRule != null) teamRules.Add(assignmentRule);
+                    if (teamRules.Count > 0) team.Rule = SimuLean.Rules.ChoiceRules.Complete(team.Rule, teamRules);
                     if (team.Rule != null && team.Rule.Count > 0) yield return (SimuLean.Rules.ChoiceRules.Key, team.Rule);
                 }
             }
@@ -670,6 +764,79 @@ namespace SimuLean.Optimization
                     copy.Name = NewMemberName(team);
                     team.Members.Add(copy);
                 }
+            }
+        }
+
+        /// <summary>The transport network's keys (<see cref="NetworkOwner"/>: <c>segmentCapacity</c>, <c>nodeCapacity</c>), a
+        /// node's (by id: <c>capacity</c>; its coordinates are the layout, structural) or a track's (by
+        /// <see cref="TrackName"/>: <c>capacity</c>, <c>length</c>, <c>bidirectional</c>, <c>type</c>; its ends structural).</summary>
+        private sealed class NetworkBag : IConfigBag
+        {
+            private readonly NetworkConfig net;
+            private readonly NetworkNodeConfig node;
+            private readonly NetworkTrackConfig track;
+
+            public NetworkBag(NetworkConfig net, string owner)
+            {
+                this.net = net;
+                if (owner == NetworkOwner) return;
+                node = net.Nodes.Find(n => n != null && n.Id == owner);
+                if (node != null) return;
+                var tracks = net.Tracks.FindAll(t => t != null && TrackName(t) == owner);
+                if (tracks.Count > 1) throw new ArgumentException($"Parameter: {tracks.Count} tracks join '{owner}': the network's tracks between two nodes must be one.");
+                track = tracks.Count == 1 ? tracks[0]
+                    : throw new ArgumentException($"Parameter: the transport network has no node or track '{owner}' (its own keys: " +
+                                                  $"network:{NetworkOwner}.<key>; a track: network:<From>-<To>.<key>)." +
+                                                  NameSuggestions.DidYouMean(owner, net.Nodes.Where(n => n?.Id != null).Select(n => n.Id)
+                                                                                     .Concat(net.Tracks.Where(t => t != null).Select(TrackName)).ToList()));
+            }
+
+            public IEnumerable<(string key, object value)> Entries
+            {
+                get
+                {
+                    if (node != null)
+                    {
+                        yield return ("capacity", node.Capacity);
+                        yield return ("x", node.X); yield return ("y", node.Y); yield return ("z", node.Z);
+                    }
+                    else if (track != null)
+                    {
+                        yield return ("capacity", track.Capacity);
+                        yield return ("length", track.Length);
+                        yield return ("bidirectional", track.Bidirectional);
+                        yield return ("type", track.Type.ToString());
+                    }
+                    else
+                    {
+                        yield return ("segmentCapacity", net.SegmentCapacity);
+                        yield return ("nodeCapacity", net.NodeCapacity);
+                    }
+                }
+            }
+
+            public object Get(string key)
+            {
+                foreach (var (k, v) in Entries) if (k == key) return v;
+                return null;
+            }
+
+            public void Set(string key, object value)
+            {
+                int Int() => Convert.ToInt32(value, CultureInfo.InvariantCulture);
+                switch (key)
+                {
+                    case "capacity" when node != null: node.Capacity = Math.Max(0, Int()); return;
+                    case "capacity" when track != null: track.Capacity = Math.Max(0, Int()); return;
+                    case "length" when track != null: track.Length = Convert.ToDouble(value, CultureInfo.InvariantCulture); return;
+                    case "bidirectional" when track != null: track.Bidirectional = Convert.ToBoolean(value, CultureInfo.InvariantCulture); return;
+                    case "type" when track != null:
+                        track.Type = (SimuLean.Transport.TrackType)Enum.Parse(typeof(SimuLean.Transport.TrackType), Convert.ToString(value, CultureInfo.InvariantCulture), true);
+                        return;
+                    case "segmentCapacity" when node == null && track == null: net.SegmentCapacity = Math.Max(1, Int()); return;
+                    case "nodeCapacity" when node == null && track == null: net.NodeCapacity = Math.Max(0, Int()); return;
+                }
+                throw new ArgumentException($"Parameter: the transport network has no setting '{key}' here.");
             }
         }
     }
@@ -728,6 +895,12 @@ namespace SimuLean.Optimization
             if (parts != null && parts.Count == 1) info = parts[0];
             if (info == null)
             {
+                // a name, a reference or a table: deliberately not a factor (the schema says so), not a typo
+                var kind = scope == ParameterScope.Element ? ModelParameterCatalog.KindOf(model.Elements.Find(e => e.Name == owner), key)
+                         : scope == ParameterScope.Network ? ParameterSchema.Network.Find(key)?.Rule.ToString().ToLowerInvariant() : null;
+                if (kind == "structural")
+                    throw new ArgumentException($"'{owner}.{key}' is structural (a name, a reference, a layout value): it cannot be a study " +
+                                                "factor or an optimisation variable. Change it in the scene (simulean_set) and compare the runs.");
                 if (parts != null && parts.Count > 1)
                     throw new ArgumentException($"'{owner}.{key}' is a distribution of {parts.Count} numbers: vary one of them, " +
                                                 string.Join(", ", parts.Select(p => $"{p.Key} ({p.Label})")) + ".");

@@ -26,9 +26,21 @@ namespace SimuLean.Testing
         /// <summary>Statistics the baselines leave out: a queue's stay percentile and a sink's time in system are
         /// summaries of item times the run already records (stays; the creation times the tallies read), and they would
         /// add a key to nearly every baseline without checking any new behaviour of the models; the results tests check
-        /// their values (<c>StandaloneTests/resultstests</c>).</summary>
+        /// their values (<c>StandaloneTests/resultstests</c>). A storage's put-aways, retrievals and occupancy likewise: counts
+        /// of the moves its input / output and content already pin (<c>storagepickingtests</c> checks them).</summary>
         public static readonly ISet<string> NotInBaselines = new HashSet<string>(
-            ResultMetrics.QueueStay.Concat(ResultMetrics.TimeInSystem), StringComparer.Ordinal);
+            ResultMetrics.QueueStay.Concat(ResultMetrics.TimeInSystem).Concat(ResultMetrics.StorageCounters), StringComparer.Ordinal);
+
+        /// <summary>The fleet distances of resources and teams, left out likewise: sums of the moves the members' state times
+        /// already reflect (<c>StandaloneTests/allocationtests</c> checks them). Only for those scopes: a milk run's own
+        /// <c>distance</c> stays in its baseline.</summary>
+        public static readonly ISet<string> NotInResourceBaselines = new HashSet<string>(ResultMetrics.Fleet, StringComparer.Ordinal);
+
+        /// <summary>True when the baselines keep <paramref name="metric"/> of <paramref name="scope"/>.</summary>
+        public static bool InBaseline(ResultScope scope, string metric)
+            => !NotInBaselines.Contains(metric)
+               && !metric.StartsWith(ResultMetrics.LaneEntriesPrefix, StringComparison.Ordinal)   // a bank's per-lane counts
+               && !((scope == ResultScope.Resource || scope == ResultScope.Team) && NotInResourceBaselines.Contains(metric));
 
         /// <summary>Result of one run: per-element metrics, sorted by element id.</summary>
         public sealed class Result
@@ -54,7 +66,7 @@ namespace SimuLean.Testing
             foreach (var o in RunResults.Capture(factory, name).Objects)
             {
                 var m = new SortedDictionary<string, double>(StringComparer.Ordinal);
-                foreach (var kv in o.Metrics) if (!NotInBaselines.Contains(kv.Key)) m[kv.Key] = kv.Value;
+                foreach (var kv in o.Metrics) if (InBaseline(o.Scope, kv.Key)) m[kv.Key] = kv.Value;
                 r.Stats[Key(o)] = m;
             }
             return r;

@@ -52,6 +52,34 @@ namespace SimuLean.Unity.Editor.Tests
             }
         }
 
+        /// <summary>An enabled Recorder turns every Play by hand into a take: the clock slows as it nears Start At, stops
+        /// there and frames are written. A Recorder is placed switched off (a take from the MCP switches it on for its Play).</summary>
+        [Test]
+        public void ARecorderIsPlacedSwitchedOffSoPlayByHandDoesNotRecord()
+        {
+            var go = new GameObject("Recorder");
+            try { Assert.IsFalse(go.AddComponent<SimRecorder>().enabled, "placed off"); }
+            finally { Object.DestroyImmediate(go); }
+        }
+
+        /// <summary>The example scenes ship their Recorder switched off, so playing one by hand runs at the speed asked.</summary>
+        [Test]
+        public void TheExampleScenesKeepTheirRecorderOff()
+        {
+            const string recorderScript = "guid: 73300f25ece34b644b967a05802e6843";   // SimRecorder.cs
+            foreach (var path in System.IO.Directory.GetFiles("Assets/Scenes", "*.unity", System.IO.SearchOption.AllDirectories))
+            {
+                var lines = System.IO.File.ReadAllLines(path);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (!lines[i].Contains(recorderScript)) continue;
+                    for (int j = i - 1; j >= 0 && j > i - 6; j--)
+                        if (lines[j].TrimStart().StartsWith("m_Enabled:"))
+                            Assert.AreEqual("m_Enabled: 0", lines[j].Trim(), $"{path}: its Recorder is enabled (line {j + 1})");
+                }
+            }
+        }
+
         [Test]
         public void TheSpeedFollowsTheCalendarAndSlowsWhileSomeoneWalks()
         {
@@ -229,6 +257,161 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.Greater(Changed(frame, w / 2, 0, w, h / 3), 100, "the clock top right");
             Assert.Greater(Changed(frame, 0, 0, w / 2, h / 3), 100, "the live values top left");
             Assert.AreEqual(0, Changed(frame, 0, h * 2 / 3, w / 2, h), "no title");
+        }
+
+        /// <summary>Captions burnt straight into a frame's native pixels (the take's read-back buffer or texture data) give
+        /// the bytes of the managed path, which copied the frame out and back.</summary>
+        [Test]
+        public void CaptionsBurntIntoNativePixelsMatchTheManagedPath()
+        {
+            const int w = 640, h = 360;
+            var text = new SimRecorder.CaptionText
+            {
+                title = "Assembly · é", subtitle = "Line 2 — the buffer before the press", titleAlpha = 0.63f,
+                clock = "Tue 11 Mar 2025 08:50",
+                lines = new System.Collections.Generic.List<string> { "7 waiting", "12 done", "" },
+            };
+            // one buffer reused frame after frame, as a take does: rows left from an earlier frame must not show through
+            var takeBuffer = new SimRecorder.CaptionBuffer(w, h);
+            int frameNo = 0;
+            foreach (float scale in new[] { 1f, 0.5f, 2.5f, 1f })
+            {
+                frameNo++;
+                var managed = new byte[w * h * 4];
+                // a busy frame, different each time (a fixed hash of the byte's index): blending, not only painting over black
+                for (int i = 0; i < managed.Length; i++) managed[i] = (byte)(((i + frameNo * 7919) * 2654435761u) >> 13);
+                var oneOff = new global::Unity.Collections.NativeArray<byte>(managed, global::Unity.Collections.Allocator.Temp);
+                var reused = new global::Unity.Collections.NativeArray<byte>(managed, global::Unity.Collections.Allocator.Temp);
+                try
+                {
+                    var before = (byte[])managed.Clone();
+                    SimRecorder.BurnCaptions(managed, w, h, text, scale);
+                    SimRecorder.BurnCaptions(oneOff, w, h, text, scale);
+                    SimRecorder.BurnCaptions(reused, w, h, text, scale, takeBuffer);
+                    Assert.AreNotEqual(before, managed, "the captions were drawn");
+                    foreach (var (name, native) in new[] { ("a buffer of its own", oneOff), ("the take's buffer", reused) })
+                    {
+                        var burnt = native.ToArray();
+                        for (int i = 0; i < managed.Length; i++)
+                            if (burnt[i] != managed[i]) Assert.Fail($"frame {frameNo}, {name}, scale {scale}: byte {i} (pixel {i / 4 % w}, row {i / 4 / w}) is {burnt[i]}, the managed path {managed[i]}");
+                    }
+                }
+                finally { oneOff.Dispose(); reused.Dispose(); }
+            }
+        }
+
+        /// <summary>The take's asynchronous read-back (with the MSAA resolve before it) gives the pixels of the synchronous
+        /// <c>ReadPixels</c>, in the same row order (not flipped), with and without anti-aliasing.</summary>
+        [Test]
+        public void TheAsynchronousReadBackGivesTheSynchronousPixels()
+        {
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null || !SystemInfo.supportsAsyncGPUReadback)
+                Assert.Pass("no graphics device or no asynchronous read-back here: the take reads synchronously");
+            // far from any scene content, one cube off the centre (top left of the view): a flipped read would differ
+            var origin = new Vector3(9000f, 9000f, 9000f);
+            var camGo = new GameObject("ReadBackTestCamera") { hideFlags = HideFlags.HideAndDontSave };
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            cube.hideFlags = HideFlags.HideAndDontSave;
+            cube.transform.position = origin + new Vector3(-1.5f, 1f, 6f);
+            const int w = 160, h = 90;
+            try
+            {
+                var cam = camGo.AddComponent<Camera>();
+                cam.enabled = false;
+                cam.transform.position = origin;
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = new Color(0.1f, 0.3f, 0.6f, 1f);
+                cam.nearClipPlane = 0.2f;
+                cam.farClipPlane = 30f;
+                foreach (int msaa in new[] { 1, 4 })
+                {
+                    var rt = new RenderTexture(w, h, 24) { antiAliasing = msaa };
+                    var tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+                    RenderTexture resolved = null;
+                    var buffer = new global::Unity.Collections.NativeArray<byte>(w * h * 4, global::Unity.Collections.Allocator.Persistent);
+                    try
+                    {
+                        cam.targetTexture = rt;
+                        cam.Render();
+                        var prev = RenderTexture.active;
+                        RenderTexture.active = rt;
+                        tex.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+                        RenderTexture.active = prev;
+                        var sync = tex.GetRawTextureData<byte>().ToArray();
+
+                        // as the take does: resolved into its target when multisampled, read as the frame's format
+                        Texture source = rt;
+                        if (msaa > 1)
+                        {
+                            resolved = SimRecorder.ResolveTarget(rt);
+                            rt.ResolveAntiAliasedSurface(resolved);
+                            source = resolved;
+                        }
+                        var request = SimRecorder.RequestFrame(ref buffer, source, tex);
+                        request.WaitForCompletion();
+                        Assert.IsFalse(request.hasError, $"MSAA ×{msaa}: the read-back failed");
+                        var read = buffer.ToArray();
+
+                        int cubePixels = 0, bg0 = sync[0];
+                        for (int i = 0; i < sync.Length; i += 4) if (Mathf.Abs(sync[i] - bg0) > 8) cubePixels++;
+                        Assert.Greater(cubePixels, 50, $"MSAA ×{msaa}: the cube is in the frame");
+                        for (int i = 0; i < sync.Length; i++)
+                            if (read[i] != sync[i]) Assert.Fail($"MSAA ×{msaa}: byte {i} (pixel {i / 4 % w}, row {i / 4 / w}) is {read[i]} read asynchronously, {sync[i]} by ReadPixels");
+                    }
+                    finally
+                    {
+                        cam.targetTexture = null;
+                        buffer.Dispose();
+                        rt.Release();
+                        Object.DestroyImmediate(rt);
+                        if (resolved != null) { resolved.Release(); Object.DestroyImmediate(resolved); }
+                        Object.DestroyImmediate(tex);
+                    }
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(cube);
+                Object.DestroyImmediate(camGo);
+            }
+        }
+
+        [Test]
+        public void TheAntiAliasingRoundsToASupportedSampleCount()
+        {
+            var go = new GameObject("AaDefault");
+            try { Assert.AreEqual(4, go.AddComponent<SimRecorder>().antiAliasing, "4 samples by default, as before the setting"); }
+            finally { Object.DestroyImmediate(go); }
+            Assert.AreEqual(1, SimRecorder.MsaaSamples(0));
+            Assert.AreEqual(1, SimRecorder.MsaaSamples(1));
+            Assert.AreEqual(2, SimRecorder.MsaaSamples(3));
+            Assert.AreEqual(4, SimRecorder.MsaaSamples(7));
+            Assert.AreEqual(8, SimRecorder.MsaaSamples(8));
+        }
+
+        /// <summary>The status of a take answers what its state needs: progress while it records, the video and what a frame
+        /// cost once completed, the reason when it failed.</summary>
+        [Test]
+        public void TheTakeStatusIsCompact()
+        {
+            var going = RecorderSession.Compact(new RecorderSession.TakeStatus
+            {
+                status = "recording", recorder = "Recorder", frames = 150, totalFrames = 600, folder = "x", scene = "s", started = "t",
+            });
+            CollectionAssert.AreEquivalent(new[] { "status", "recorder", "frames", "totalFrames", "percent" }, going.Keys);
+            Assert.AreEqual(25, going["percent"]);
+
+            var done = RecorderSession.Compact(new RecorderSession.TakeStatus
+            {
+                status = "completed", video = "Recordings/a/video.mp4", folder = "Recordings/a", frames = 600, totalFrames = 600, seconds = 20f,
+                msPerFrame = 41.27f, framesPerSecond = 24.2f, timing = "render 9.0, read-back 0.4 (async), captions 0.3, encode 12.1 ms/frame; MSAA ×4",
+            });
+            Assert.AreEqual("Recordings/a/video.mp4", done["video"]);
+            Assert.AreEqual(41.3, (double)done["msPerFrame"], 1e-9);
+            Assert.IsFalse(done.ContainsKey("folder") || done.ContainsKey("totalFrames") || done.ContainsKey("note"), "only what a completed take needs");
+
+            var failed = RecorderSession.Compact(new RecorderSession.TakeStatus { status = "failed", error = "a frame failed", frames = 3, totalFrames = 600 });
+            Assert.AreEqual("a frame failed", failed["error"]);
         }
 
         [Test]

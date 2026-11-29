@@ -24,6 +24,8 @@ static class Program
         Run("Did you mean: closest names by edit distance, case-insensitive", TestSuggestions);
         Run("Study.Check: a valid study has no problem and runs nothing", TestValidStudy);
         Run("Study.Check: unknown target, statistic and state are errors with suggestions (a state typo read 0)", TestMetricProblems);
+        Run("Study.Check: vehicles in traffic stacked on one start node are warned about", TestStackedStartWarning);
+        Run("Validate info: a team on reserved nodes has parking with parkingNodes and returnHome or parkWhenIdle", TestParkingInfo);
         Run("Study.Check: a factor on a key of another distribution is a warning; an unbuildable level an error", TestFactorProblems);
         Run("A metric on a team member says which team to read; scope 'resource' points to the team", TestMemberMetrics);
         Run("A team named like an element (metric or factor) gets the team: path in the error", TestScopePrefixHints);
@@ -122,6 +124,44 @@ static class Program
             .Metric("span", "model.makespan").Metric("wait", "q.stay_avg");
         var check = study.Check();
         Check(check.Ok && check.Warnings.Count == 0, "valid: " + string.Join(" | ", check.Errors.Concat(check.Warnings)));
+    }
+
+    // Vehicles in traffic that all start on one node queue to leave it: the check warns, naming the node and the way out;
+    // members spread over parking nodes are not warned about.
+    static void TestStackedStartWarning()
+    {
+        var check = new Study(ReferenceModels.ResourceAgvTraffic()) { Threads = 1 }.WithRunTime(100).Metric("out", "sink.input").Check();
+        Check(check.Warnings.Any(w => w.Contains("3 members start on node 'A'") && w.Contains("parkingNodes")),
+              "three vehicles stacked on A are warned about: " + string.Join(" | ", check.Warnings));
+        var spread = ReferenceModels.ResourceAgvTraffic();
+        foreach (var (m, n) in spread.ResourceTeams[0].Members.Zip(new[] { "A", "D", "B" }, (m, n) => (m, n))) m.HomeNode = n;
+        check = new Study(spread) { Threads = 1 }.WithRunTime(100).Metric("out", "sink.input").Check();
+        Check(!check.Warnings.Any(w => w.Contains("start on node")), "members with homes of their own: no warning: " + string.Join(" | ", check.Warnings));
+    }
+
+    // A team in traffic on reserved nodes is told it has no parking only when none of its free members drives to one:
+    // parking nodes with returnHome (after each task) or with parkWhenIdle (while idle) are parking.
+    static void TestParkingInfo()
+    {
+        SimulationConfig Model(bool returnHome, bool parkWhenIdle)
+        {
+            var c = ReferenceModels.ResourceAgvTraffic();
+            c.Network.NodeCapacity = 1;
+            var t = c.ResourceTeams[0];
+            t.ParkingNodes = new List<string> { "A", "D", "B" };
+            t.ReturnHome = returnHome;
+            t.ParkWhenIdle = parkWhenIdle;
+            return c;
+        }
+        bool NoParking(SimulationConfig c, out string all)
+        {
+            var check = new Study(c) { Threads = 1 }.WithRunTime(100).Metric("out", "sink.input").Check();
+            all = string.Join(" | ", check.Errors.Concat(check.Info));
+            return check.Info.Any(i => i.Contains("has no parking"));
+        }
+        Check(NoParking(Model(false, false), out string none), "parking nodes nobody drives to: told so: " + none);
+        Check(!NoParking(Model(true, false), out string home), "returnHome to parking nodes: parking: " + home);
+        Check(!NoParking(Model(false, true), out string idle), "parkWhenIdle with parking nodes: parking too: " + idle);
     }
 
     static void TestMetricProblems()
@@ -611,7 +651,7 @@ static class Program
                         else if (ow.Success)
                         {
                             string owner = ow.Groups["owner"].Value, stat = ow.Groups["stat"].Value;
-                            if (owner == "model") { if (!Known(stat, byScope[SimuLean.Results.ResultScope.Model])) problem = $"no model statistic '{stat}'"; }
+                            if (owner == "model") { if (!stat.StartsWith(SimuLean.Results.ResultMetrics.KpiPrefix, StringComparison.Ordinal) && !Known(stat, byScope[SimuLean.Results.ResultScope.Model])) problem = $"no model statistic '{stat}'"; }
                             else if (char.IsUpper(owner[0]) && !Known(stat, elementAll)) problem = $"no element statistic '{stat}'";
                             else if (!char.IsUpper(owner[0])) continue;   // a key path (processBy.priority), not a metric
                         }

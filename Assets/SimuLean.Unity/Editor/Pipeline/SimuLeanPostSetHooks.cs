@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 
 namespace SimuLean.Unity.Editor
@@ -66,6 +67,49 @@ namespace SimuLean.Unity.Editor
             // an inspector edit)
             PostSetHook.Rebuilds<UnityLengthLimitedQueue>((q, e) => e.Path.StartsWith("laneLengths", StringComparison.Ordinal) || e.Path == "laneSpacing",
                                                          (q, e) => q.FitLaneViews()),
+            // a station's look changed (its model, option, turn, hidden parts): the model is rebuilt at once
+            PostSetHook.Rebuilds<StationModel>((sm, e) => StationModel.LookFields.Contains(e.Path.Split('.')[0].Split('[')[0]), (sm, e) =>
+            {
+                sm.Rebuild();
+                e.Rebuilt = "station model";
+            }),
+            // a Delay's derived view or its settings changed (no inspector OnValidate): its path and a transfer's track at once
+            PostSetHook.Rebuilds<UnityDelay>((d, e) => IsDelayViewField(e.Path), AfterDelayViewEdit),
+            // a placed model's hidden parts changed: switched off / on at once
+            PostSetHook.Rebuilds<HiddenModelParts>((hp, e) => true, (hp, e) =>
+            {
+                hp.Apply();
+                e.Rebuilt = "hidden parts";
+            }),
+            // a hidden part name that picks nothing in the model (a misspelt or quoted name hid nothing, silently)
+            PostSetHook.Checks<StationModel>((sm, e) => StationModel.LookFields.Contains(e.Path.Split('.')[0].Split('[')[0]),
+                                             (sm, e) =>
+                                             {
+                                                 AddWarning(e, sm.Instance != null ? ModelParts.UnmatchedWarning(sm.name, sm.Instance, sm.hiddenParts) : null);
+                                                 if (e.Path.Split('.')[0].Split('[')[0] == HiddenPartsKey) AddWarning(e, PiecesUnderStationWarning(sm));
+                                             }),
+            PostSetHook.Checks<HiddenModelParts>((hp, e) => true,
+                                                 (hp, e) => AddWarning(e, ModelParts.UnmatchedWarning(hp.name, hp.transform, hp.hiddenParts))),
+            // a floor zone's size, corners or caption changed: the zone is rebuilt at once
+            PostSetHook.Rebuilds<UnityFloorZone>((zone, e) => true, (zone, e) =>
+            {
+                zone.Rebuild();
+                e.Rebuilt = "floor zone";
+            }),
+            // the network floor markings' sizes, colours or filters changed: rebuilt at once
+            PostSetHook.Rebuilds<UnityNetworkMarkings>((m, e) => true, (m, e) =>
+            {
+                m.Rebuild();
+                e.Rebuilt = "network floor markings";
+            }),
+            // a network's tracks changed (one-way, type, capacity): the markings drawing it follow
+            PostSetHook.Rebuilds<UnityTransportNetwork>((net, e) => true, (net, e) =>
+            {
+                int n = 0;
+                foreach (var m in UnityCompat.FindAll<UnityNetworkMarkings>())
+                    if (m != null && m.isActiveAndEnabled && m.Network == net) { m.Rebuild(); n++; }
+                if (n > 0) e.Rebuilt = "network floor markings";
+            }),
             // a combiner's input order given before its connections: they must not replace it
             PostSetHook.Checks<UnityCombiner>((comb, e) => e.Key == "inputOrder", (comb, e) => comb.NoteInputOrderSet()),
             // a rule parameter list that changes nothing: without its rule, or a name its rule lacks (in a session checked
@@ -81,6 +125,38 @@ namespace SimuLean.Unity.Editor
             PostSetHook.Checks<Component>((c, e) => e.Expression != null && e.Session == null,
                                           (c, e) => e.Warnings.AddRange(LabelWarnings(new[] { e.Owner.name }))),
         };
+
+        // a station's hiddenParts hides parts of its own model only: the pieces placed under it (kit pieces, decoration that
+        // moves with it) which have a part of those names and do not hide it are named, with the command that hides it
+        private static string PiecesUnderStationWarning(StationModel sm)
+        {
+            var names = ModelParts.Names(sm.hiddenParts);
+            if (names.Count == 0) return null;
+            var pieces = new List<string>();
+            // the placed pieces anywhere under it (in a group too), not inside its own model nor a nested element
+            void Visit(Transform parent)
+            {
+                foreach (Transform child in parent)
+                {
+                    if (child == sm.Instance || child.GetComponent<SElement>() != null) continue;
+                    if (!IsPlacedObject(child.gameObject)) { Visit(child); continue; }
+                    var own = child.GetComponent<HiddenModelParts>();
+                    var shown = ModelParts.Names(names.Where(n => own == null || !ModelParts.Names(own.hiddenParts).Contains(n)));
+                    if (shown.Count > 0 && ModelParts.Find(child, shown).Count > 0) pieces.Add(child.name);
+                }
+            }
+            Visit(sm.transform);
+            if (pieces.Count == 0) return null;
+            string list = "[" + string.Join(",", names.Select(n => "\"" + n + "\"")) + "]";
+            return $"'{sm.name}'.hiddenParts hides parts of its own model only; placed under it, {string.Join(", ", pieces.Select(p => "'" + p + "'"))} " +
+                   $"{(pieces.Count == 1 ? "has" : "have")} such parts and keep{(pieces.Count == 1 ? "s" : "")} them: " +
+                   $"simulean_set object=<piece> key=hiddenParts value={list}.";
+        }
+
+        private static void AddWarning(FieldEdit edit, string warning)
+        {
+            if (warning != null) edit.Warnings.Add(warning);
+        }
 
         private static void RunPostSetHooks(FieldEdit edit, bool rebuild)
         {

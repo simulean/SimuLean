@@ -232,6 +232,14 @@ namespace SimuLean.Serialization
                     pattern.AddHoliday(d);
                 }
             foreach (var d in clock.Context.Holidays) pattern.AddHoliday(d);   // the model's working calendar
+            var extra = cfg.Settings?.ExtraWindows;
+            if (extra != null)
+                foreach (var w in extra)
+                {
+                    if (string.IsNullOrWhiteSpace(w)) continue;
+                    try { var (s, e) = WeeklyShiftPattern.ParseExtraWindow(w); pattern.AddWindow(s, e); }
+                    catch (FormatException ex) { throw new FormatException($"Downtime '{cfg.Id}': {ex.Message}", ex); }
+                }
             return new ShiftDowntime(target, pattern, clock);
         }
 
@@ -264,7 +272,7 @@ namespace SimuLean.Serialization
     /// <summary>
     /// The paths of a downtime's settings (<see cref="DowntimeSettings"/>; a key is the field path). Common: <c>stateName</c>, <c>mode</c>, <c>blockInput</c>, <c>blockOutput</c>; MTBF / MTTR:
     /// <c>timeToFailure</c>, <c>timeToRepair</c>, <c>firstFailure</c> (sampler specs), <c>basis</c>, <c>busyStates</c>,
-    /// <c>failureCode</c>; shift: <c>shiftPattern</c>, <c>holidays</c>; periodic: <c>periodicFirst</c>, <c>periodicPeriod</c>,
+    /// <c>failureCode</c>; shift: <c>shiftPattern</c>, <c>holidays</c>, <c>extraWindows</c>; periodic: <c>periodicFirst</c>, <c>periodicPeriod</c>,
     /// <c>periodicDuration</c>, <c>periodicUntil</c>, <c>allowOverlap</c>, <c>periodicCode</c>; timetable: <c>overlap</c>,
     /// <c>rows</c> (the intervals as <c>target|start|duration|state|mode|code|reason</c> records), <c>dataTable</c> and its
     /// column mapping; the repair crew: <c>repairBy.*</c> (<see cref="RepairKeys"/>).
@@ -274,7 +282,7 @@ namespace SimuLean.Serialization
         public const string Enabled = "enabled", State = "stateName", Mode = "mode", BlockInput = "blockInput", BlockOutput = "blockOutput";
         public const string TimeToFailure = "timeToFailure", TimeToRepair = "timeToRepair", FirstFailure = "firstFailure",
                             Basis = "basis", BusyStates = "busyStates", FailureCode = "failureCode";
-        public const string ShiftPattern = "shiftPattern", Holidays = "holidays";
+        public const string ShiftPattern = "shiftPattern", Holidays = "holidays", ExtraWindows = "extraWindows";
         public const string PeriodicFirst = "periodicFirst", PeriodicPeriod = "periodicPeriod", PeriodicDuration = "periodicDuration",
                             PeriodicUntil = "periodicUntil", AllowOverlap = "allowOverlap", PeriodicCode = "periodicCode";
         public const string Overlap = "overlap", Rows = "rows", DataTable = "dataTable";

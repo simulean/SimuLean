@@ -26,8 +26,15 @@ namespace SimuLean.Resources
             public TransportMoves Moves; public Item Item; public Element Destination; public TaskExecutor Executor; public bool Delivered;
             public bool WaitingForOrigin;   // loaded while the origin was stopped: the hand-over waits for its resume
             public Func<Item, Element, bool> Deliver;
+            public bool Keep;            // the carrier stays with the item in the destination (WhenItemLeaves, carried on there)
+            public CarrierHold Hold;     // its hold, once it delivers with Keep (or the hold it carries the item on from)
 
             public void OnAssigned(ResourceRequest r, IReadOnlyList<TaskExecutor> got) => Moves.Start(this, r, got);
+            public void HandOver() => Moves.Loaded(Item, this);
+            public bool HoldReady() => Hold.Ready();
+            public void HoldNext(TaskSequence task) => Hold.RunNext(task);
+            public void CarryOnSteps(TaskSequence task) => Moves.AppendCarryOn(task, this);
+            public void EndHold() => Moves.Transport.Dispatcher.Holds.End(Hold);
             public void LeadIs(TaskExecutor lead) => Executor = lead;
             public void Counted() => Moves.Interruptions++;
             public double LoadTime() => Moves.LoadTime?.Invoke(Item) ?? Executor.LoadTime;
@@ -79,6 +86,19 @@ namespace SimuLean.Resources
         /// <summary>Called when the carrier has loaded the item (before the origin hands it over).</summary>
         public Action<Item> Loading { get; set; }
 
+        /// <summary>When the carrier is released: at the delivery (default) or, <see cref="TransportRelease.WhenItemLeaves"/>,
+        /// kept with the item in a destination that <see cref="CarriesOn"/> (moves of one carrier).</summary>
+        public TransportRelease Release { get; set; }
+
+        /// <summary>True when a destination carries its items on with this team (the direct transport link sets it); null =
+        /// none does, the carrier is always released at the delivery.</summary>
+        public Func<Element, bool> CarriesOn { get; set; }
+
+        private bool Keeps(Element dest) => Release == TransportRelease.WhenItemLeaves && CarriesOn != null && CarriesOn(dest);
+
+        /// <summary>The carrier kept with <paramref name="item"/> while it is in <paramref name="element"/> (null: none).</summary>
+        public CarrierHold HeldIn(Item item, Element element) => Transport.Dispatcher?.Holds.HeldIn(item, element);
+
         public void Reset()
         {
             waiting.Clear(); loadingNow = null;
@@ -96,7 +116,7 @@ namespace SimuLean.Resources
             var request = new ResourceRequest(origin, TaskType.Transport, arrival.OnAssigned, Transport.Requirements);
             request.Priority = Transport.Priority?.Invoke(arrival.Item) ?? 1;
             request.Preempt = Transport.Preempt;
-            request.Location = origin.Location;              // "nearest vehicle" rules measure to the pick-up
+            request.Location = origin.DepartureNodeFor(arrival.Item);   // "nearest vehicle" rules measure to the pick-up
             Transport.Dispatcher.Request(request);
         }
 
@@ -120,7 +140,7 @@ namespace SimuLean.Resources
                 // Out of the queue before delivering: the delivery can notify the destination's input again, which
                 // re-enters here and delivers other waiting carriers; the queue then changes under this index.
                 waiting.RemoveAt(i);
-                if (!a.Deliver(a.Item, a.Destination))
+                if (!DeliverNow(a))
                 {
                     waiting.Insert(Math.Min(i, waiting.Count), a);
                     return false;
@@ -147,21 +167,60 @@ namespace SimuLean.Resources
             };
             lead.Interruption = arrival;
             bool spatial = carrier.Mode == ResourceMode.Spatial;
+            // the pick-up and drop points of this item (an element's location unless it answers per item)
+            string from = spatial ? origin.DepartureNodeFor(item) : null, to = spatial ? dest.ArrivalNodeFor(item) : null;
             if (spatial)
             {
-                if (origin.Location == null || dest.Location == null)
+                if (from == null || to == null)
                     throw new InvalidOperationException($"Transport by '{carrier.Name}' from '{origin.Name}' to '{dest.Name}': " +
                                                         "both elements need a location (network node) for a spatial carrier.");
-                lead.Travel(origin.Location);                // empty, to the pick-up
+                lead.Travel(from);                           // empty, to the pick-up
             }
             lead.Load(item, arrival.LoadTime, arrival.OnLoaded)
                 .HoldUntil(arrival.OriginReady);   // no hold unless the origin is stopped
-            if (TravelTime != null) lead.Travel(arrival.TravelTime, spatial ? dest.Location : null);
-            else if (spatial) lead.Travel(dest.Location);
-            lead.Unload(item, arrival.UnloadTime)
-                .Callback(arrival.TryDeliver)
-                .HoldUntil(arrival.IsDelivered);
+            if (TravelTime != null) lead.Travel(arrival.TravelTime, to);
+            else if (spatial) lead.Travel(to);
+            arrival.Keep = Keeps(dest);
+            AppendDelivery(lead, arrival);
             got[0].Execute(lead);
+        }
+
+        // The end of a move at its destination: unload and deliver (released when the task ends; a hold carried this far
+        // ends with the delivery) or, kept with the item, deliver it with the load still on and hold until the item moves on
+        // (carried on, or left where it is).
+        private static void AppendDelivery(TaskSequence task, Arrival a)
+        {
+            if (!a.Keep) task.Unload(a.Item, a.UnloadTime);
+            task.Callback(a.TryDeliver).HoldUntil(a.IsDelivered);
+            if (a.Keep) task.HoldUntil(a.HoldReady, ResourceStates.HELD).Expand(a.HoldNext);
+            else if (a.Hold != null) task.Callback(a.EndHold);
+        }
+
+        /// <summary>Carries <paramref name="item"/> from the origin to <paramref name="dest"/> with the carrier kept with it
+        /// there (<paramref name="hold"/>) — no request: the carrier takes the item (no load time: it is on it) and
+        /// travels; at <paramref name="dest"/> it is kept again or unloads and is released, by this element's own release.</summary>
+        public void CarryOn(CarrierHold hold, Item item, Element dest, Func<Item, Element, bool> deliver)
+        {
+            var holds = Transport.Dispatcher.Holds;
+            var a = new Arrival { Moves = this, Item = item, Destination = dest, Deliver = deliver, Executor = hold.Carrier, Hold = hold, Alone = true };
+            a.Keep = Keeps(dest);
+            holds.Place(hold, null);         // on its way: the item's exit from here is this move's
+            hold.Then(a.CarryOnSteps);
+        }
+
+        private void AppendCarryOn(TaskSequence task, Arrival a)
+        {
+            Element dest = a.Destination;
+            bool spatial = a.Executor.Mode == ResourceMode.Spatial;
+            // the drop point of this item (the destination's location unless it answers per item)
+            string to = spatial ? dest.ArrivalNodeFor(a.Item) : null;
+            if (spatial && (origin.DepartureNodeFor(a.Item) == null || to == null))
+                throw new InvalidOperationException($"Transport by '{a.Executor.Name}' from '{origin.Name}' to '{dest.Name}': " +
+                                                    "both elements need a location (network node) for a spatial carrier.");
+            task.Callback(a.HandOver).HoldUntil(a.OriginReady);
+            if (TravelTime != null) task.Travel(a.TravelTime, to);
+            else if (spatial) task.Travel(to);
+            AppendDelivery(task, a);
         }
 
         // Several carriers move the item together (CarrierGroup): they gather at the pick-up, then the lead loads, carries
@@ -169,18 +228,22 @@ namespace SimuLean.Resources
         private void StartGroup(Arrival arrival, ResourceRequest request, IReadOnlyList<TaskExecutor> got)
         {
             Item item = arrival.Item; Element dest = arrival.Destination;
+            bool anySpatial = false;
+            foreach (var c in got) anySpatial |= c.Mode == ResourceMode.Spatial;
+            // the pick-up and drop points of this item, asked once for the group
+            string from = origin.DepartureNodeFor(item), to = anySpatial ? dest.ArrivalNodeFor(item) : dest.Location;
             foreach (var c in got)
-                if (c.Mode == ResourceMode.Spatial && (origin.Location == null || dest.Location == null))
+                if (c.Mode == ResourceMode.Spatial && (from == null || to == null))
                     throw new InvalidOperationException($"Transport by '{c.Name}' from '{origin.Name}' to '{dest.Name}': " +
                                                         "both elements need a location (network node) for a spatial carrier.");
             arrival.Alone = false;
-            var group = new CarrierGroup(origin, request, Transport.Dispatcher, Transport.Preemptable, origin.Location,
+            var group = new CarrierGroup(origin, request, Transport.Dispatcher, Transport.Preemptable, from,
                                          "Transport " + item.GetId(), "Help " + item.GetId(), (lead, carrier) =>
                                          {
                                              bool spatial = carrier.Mode == ResourceMode.Spatial;
                                              lead.Load(item, arrival.LoadTime, arrival.OnLoaded).HoldUntil(arrival.OriginReady);
-                                             if (TravelTime != null) lead.Travel(arrival.TravelTime, spatial ? dest.Location : null);
-                                             else if (spatial) lead.Travel(dest.Location);
+                                             if (TravelTime != null) lead.Travel(arrival.TravelTime, spatial ? to : null);
+                                             else if (spatial) lead.Travel(to);
                                              lead.Unload(item, arrival.UnloadTime).Callback(arrival.TryDeliver).HoldUntil(arrival.IsDelivered);
                                          }, arrival.LeadIs, arrival.Counted);
             group.Start(got);
@@ -242,8 +305,27 @@ namespace SimuLean.Resources
 
         private void TryDeliver(Arrival a)
         {
-            if (a.Deliver(a.Item, a.Destination)) { a.Delivered = true; return; }
+            if (DeliverNow(a)) { a.Delivered = true; return; }
             waiting.Add(a);                                   // waits, HELD, until the destination has room
+        }
+
+        // Kept with the item: its hold is placed in the destination before the delivery — the destination may send the item
+        // on (or elsewhere) while it receives it.
+        private bool DeliverNow(Arrival a)
+        {
+            if (!a.Keep) return a.Deliver(a.Item, a.Destination);
+            var holds = Transport.Dispatcher.Holds;
+            bool first = a.Hold == null;
+            if (first) a.Hold = holds.Begin(a.Item, a.Executor);
+            holds.Place(a.Hold, a.Destination);
+            if (a.Deliver(a.Item, a.Destination))
+            {
+                holds.Delivered(a.Hold, origin.GetSimClock().GetSimulationTime());
+                return true;
+            }
+            holds.Place(a.Hold, null);
+            if (first) { holds.Withdraw(a.Hold); a.Hold = null; }
+            return false;
         }
     }
 }

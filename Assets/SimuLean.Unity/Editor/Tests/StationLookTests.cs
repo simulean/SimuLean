@@ -1,4 +1,6 @@
+using System.Collections.Generic;
 using NUnit.Framework;
+using SimuLean.Serialization;
 using UnityEngine;
 
 namespace SimuLean.Unity.Editor.Tests
@@ -111,6 +113,41 @@ namespace SimuLean.Unity.Editor.Tests
                     Assert.Greater(b.position.y, ps.WorkPoint().y, "and above it");
                 }
                 Assert.Less(bins[0].position.x, bins[3].position.x, "left to right as seen from the front");
+            }
+            finally { Object.DestroyImmediate(go); }
+        }
+
+        [Test]
+        public void SeveralOpenOrdersStandOnThePutWallCellsTheEngineGivesThem()
+        {
+            // a put wall: the engine keeps each open order on its cell; the view puts cell k on the model's StockSocket_k
+            var go = new GameObject("PutWall");
+            try
+            {
+                var view = go.AddComponent<UnityPickingStation>();
+                LibraryPresets.AddModel(go, ("PickingStation", "PickingStation/PickingStation.fbx"));
+                var bins = view.Bins();
+                var f = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1), enableLogging: false);
+                var c = new SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 100 };
+                var ps = new ElementConfig("ps", "PickingStation", "ps");
+                ps.Set("sourceContainers", true);
+                ps.Set("openOrders", 12);
+                c.Elements.Add(ps);
+                f.BuildModel(c);
+                var station = (PickingStation)f.GetElement("ps");
+                f.StartModel();
+                var orders = new List<Item>();
+                for (int i = 0; i < 3; i++)
+                {
+                    var order = new Item(0);
+                    order.SetLabelValue("pick_A", 1);   // no source container holds A: the orders stay open
+                    Assert.IsTrue(station.Receive(order), "a free put-wall cell takes the order");
+                    orders.Add(order);
+                }
+                for (int i = 0; i < 3; i++) Assert.AreEqual(i, station.PutWallCell(orders[i]), "the lowest free cell, in arrival order");
+                for (int i = 0; i < 3; i++)
+                    Assert.AreEqual(bins[i].position, view.PutWallPlace(station.PutWallCell(orders[i])), "cell k on StockSocket_k");
+                Assert.Greater(view.PutWallPlace(bins.Count).y, view.WorkPoint().y, "a cell beyond the bins: above the station");
             }
             finally { Object.DestroyImmediate(go); }
         }

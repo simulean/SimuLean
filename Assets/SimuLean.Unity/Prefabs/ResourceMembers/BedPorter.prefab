@@ -49,6 +49,7 @@ MonoBehaviour:
   carryLift: 0.3
   emptyLift: 0.1
   yawOffset: 0
+  keepHeading: 0
   liftStroke: 0.06
   strideLength: 1.4
   legSwing: 28

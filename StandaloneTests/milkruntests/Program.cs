@@ -29,6 +29,8 @@ static class Program
     {
         Run("TaskSequence.Expand inserts steps where it is reached", TestExpand);
         Run("Basic tour: load in turn up to capacity, legs, unload per stop; waiting when nothing is ready", TestBasic);
+        Run("A flow rack passing its bins through is a milk run's origin: the train loads them", TestFlowRackOrigin);
+        Run("A rack delivering to the lane: the train loads each bin at its location, the team only puts away", TestRackLocationsMilkRun);
         Run("The departure wait is its own state (WAITING_DEPARTURE): not busy, the member still reserved", TestDepartureWaitNotBusy);
         Run("Reference model milk_run_two_tours: hand-checked tours A, B, A, B, A, empties, stages, link statistics", TestReference);
         Run("Departure: Schedule (every 50) and All rule", TestScheduleAndAll);
@@ -48,6 +50,7 @@ static class Program
         Run("Named request orders: choices for the optimiser; reference model milk_run_shuttle_line", TestNamedOrders);
         Run("Urgency rule: origin fill / free, calculated request fields, multi-key order (nearest with priority to near-full origins)", TestUrgencyOrder);
         Run("Request fields cannot read other elements (content / free / get) nor origin.NAME; a machine's state is no expression value", TestRequestFieldsReach);
+        Run("Dynamic tours over fixed-tour data (origins in no stop's pick-ups): carriers collected at the depot, the clock never spins", TestDynamicOverFixedTourData);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
@@ -152,6 +155,111 @@ static class Program
         bool threw = false;
         try { task.Process(1); } catch (InvalidOperationException) { threw = true; }
         Check(threw, "no steps added after the start outside an expansion");
+    }
+
+    // A carton flow rack (a storage of FIFO lanes, no transport team) that passes its bins through is the milk run's
+    // origin: 6 bins at 0 into the rack (dwell `dwell`), the train (capacity 3, load 1, unload 2, legs 10 / 12) takes them
+    // to a line side of 10.
+    static SimulationConfig FlowRackOrigin(double dwell)
+    {
+        var c = new SimulationConfig { UseFixedSeed = true, Seed = 7, MaxSimulationTime = 200 };
+        c.Elements.Add(Batches("src", "Bin", (0, 6)));
+        var rack = El("rack", "StorageSystem");
+        rack.SettingsAs<StorageSystemSettings>().Lanes = new List<StorageLaneSettings>
+        {
+            StorageLaneSettings.Of("L1", 0, 0, 0, 4, SimuLean.Storage.AccessDiscipline.Fifo, SimuLean.Storage.SkuConstraint.Mixed, null),
+            StorageLaneSettings.Of("L2", 1, 0, 0, 4, SimuLean.Storage.AccessDiscipline.Fifo, SimuLean.Storage.SkuConstraint.Mixed, null),
+        };
+        rack.Set("releaseAfterDwell", true);
+        rack.Set("minimumDwellTime", dwell);
+        c.Elements.Add(rack);
+        c.Elements.Add(Queue("line", 10));
+        c.Connections.Add(new ConnectionConfig("src", "rack", "General"));
+        var t = new ResourceTeamConfig { Id = "tug", Name = "tug" };
+        t.Members.Add(new ResourceMemberConfig { Name = "Tugger", LoadTime = 1, UnloadTime = 2 });
+        c.ResourceTeams.Add(t);
+        var mr = El("milk", "MilkRun");
+        mr.Set("transportBy.team", "tug");
+        mr.Set("capacity", 3);
+        mr.Set("stops", new List<MilkRunStopSettings> { MilkRunStopSettings.Of("S1", "", null) });
+        mr.Set("flows", new List<MilkRunFlowSettings> { MilkRunFlowSettings.Of("f", "rack", "S1", "line") });
+        mr.Set("legs", new List<MilkRunLegSettings>
+            { MilkRunLegSettings.Of("Depot", "S1", SamplerSettings.Constant(10)), MilkRunLegSettings.Of("S1", "Depot", SamplerSettings.Constant(12)) });
+        c.Elements.Add(mr);
+        return c;
+    }
+
+    static void TestFlowRackOrigin()
+    {
+        foreach (double dwell in new[] { 0.0, 5.0 })
+        {
+            var r = Build(FlowRackOrigin(dwell));
+            var rack = r.El["rack"]; var line = r.El["line"];
+            Check(r.Milk.Delivered == 6 && line.GetQueueLength() == 6,
+                  $"dwell {dwell}: every bin reaches the line side (delivered {r.Milk.Delivered}, line {line.GetQueueLength()}, rack {rack.GetQueueLength()}, tours {r.Milk.Tours})");
+            Check(rack.GetStatsOutputCount() == 6 && line.GetStatsInputCount() == 6, $"dwell {dwell}: link statistics rack out 6, line in 6 ({rack.GetStatsOutputCount()}, {line.GetStatsInputCount()})");
+            Check(r.Milk.Tours == 2, $"dwell {dwell}: two full tours, not one bin per tour ({r.Milk.Tours})");
+        }
+
+        // a train that leaves only with a full load (3): it saw one bin at a time and never left
+        var full = FlowRackOrigin(0);
+        full.Elements.Find(e => e.Id == "milk").Set("flowReadiness", new List<MilkRunReadinessSettings> { MilkRunReadinessSettings.Of("f", 3, false) });
+        var rf = Build(full);
+        Check(rf.Milk.Tours == 2 && rf.Milk.Delivered == 6, $"a full-load departure rule: two tours of 3 ({rf.Milk.Tours} tours, {rf.Milk.Delivered} delivered)");
+
+        // 12 bins into a rack of 8 places, bins moved by an operator to the outbound point: a released bin keeps its lane
+        // place until the train takes it, so the rack never holds more than its places
+        var team = FlowRackOrigin(0);
+        team.Elements[0] = Batches("src", "Bin", (0, 12));
+        team.Elements.Find(e => e.Id == "line").Set("capacity", 12);
+        team.Network = new NetworkConfig();
+        team.Network.Nodes.Add(NetworkNodeConfig.Of("io", 0, 0, 0)); team.Network.Nodes.Add(NetworkNodeConfig.Of("n1", 2, 0, 0)); team.Network.Nodes.Add(NetworkNodeConfig.Of("n2", 4, 0, 0));
+        var op = new ResourceTeamConfig { Id = "op", Name = "op" };
+        op.Members.Add(new ResourceMemberConfig { Name = "Op", LoadTime = 1, UnloadTime = 1 });
+        team.ResourceTeams.Add(op);
+        var rackCfg = team.Elements.Find(e => e.Id == "rack");
+        var lanes = rackCfg.SettingsAs<StorageSystemSettings>().Lanes; lanes[0].Node = "n1"; lanes[1].Node = "n2";
+        rackCfg.Set("location", "io"); rackCfg.Set("transportBy.team", "op");
+        team.Elements.Find(e => e.Id == "milk").Set("flowReadiness", new List<MilkRunReadinessSettings> { MilkRunReadinessSettings.Of("f", 3, false) });
+        team.MaxSimulationTime = 400;
+        int most = 0;
+        var rt = Build(team, x => x.El["rack"].ItemEntered += (e, it) => most = Math.Max(most, e.GetQueueLength()));
+        Check(most <= 8, $"never more than its 8 places ({most})");
+        Check(rt.Milk.Delivered == 12 && rt.Milk.Tours == 4, $"every bin by full tours ({rt.Milk.Delivered} delivered, {rt.Milk.Tours} tours)");
+    }
+
+    // shelving of 8 one-bin locations (each its own point), put away by an operator, passing its bins to a milk run with
+    // deliverToLane: a released bin waits at its location, the train collects it there — the operator never carries a bin
+    // back out to the rack's I/O point, so the rack holds its bins at their locations, never more than its places
+    static void TestRackLocationsMilkRun()
+    {
+        var c = FlowRackOrigin(0);
+        c.Elements[0] = Batches("src", "Bin", (0, 12));
+        c.Elements.Find(e => e.Id == "line").Set("capacity", 12);
+        c.Network = new NetworkConfig();
+        c.Network.Nodes.Add(NetworkNodeConfig.Of("io", 0, 0, 0));
+        var rackCfg = c.Elements.Find(e => e.Id == "rack");
+        var lanes = new List<StorageLaneSettings>();
+        for (int i = 0; i < 8; i++)
+        {
+            lanes.Add(StorageLaneSettings.Of("L" + i, 1 + i, 0, 0, 1, SimuLean.Storage.AccessDiscipline.Direct, SimuLean.Storage.SkuConstraint.Mixed, "n" + i));
+            c.Network.Nodes.Add(NetworkNodeConfig.Of("n" + i, 1 + i, 0, 0));
+        }
+        rackCfg.SettingsAs<StorageSystemSettings>().Lanes = lanes;
+        var op = new ResourceTeamConfig { Id = "op", Name = "op" };
+        op.Members.Add(new ResourceMemberConfig { Name = "Op", LoadTime = 1, UnloadTime = 1 });
+        c.ResourceTeams.Add(op);
+        rackCfg.Set("location", "io"); rackCfg.Set("transportBy.team", "op");
+        rackCfg.Set("putAwayByTransport", true); rackCfg.Set("deliverToLane", true);
+        c.MaxSimulationTime = 400;
+        int most = 0;
+        var r = Build(c, x => x.El["rack"].ItemEntered += (e, it) => most = Math.Max(most, e.GetQueueLength()));
+        var rack = (SimuLean.Storage.StorageSystem)r.El["rack"];
+        Check(r.Milk.Delivered == 12, $"every bin reaches the line side ({r.Milk.Delivered})");
+        Check(most <= 8, $"never more than its 8 locations ({most})");
+        Check(rack.TotalPutaways == 12, $"the operator put every bin away ({rack.TotalPutaways})");
+        Check(r.Factory.Executors.Count(x => x.Name == "Op") == 1 && r.Factory.Executors.First(x => x.Name == "Op").TasksDone == 12,
+              $"the operator's tasks are the 12 put-aways only, no retrieval walks ({r.Factory.Executors.First(x => x.Name == "Op").TasksDone})");
     }
 
     static void TestBasic()
@@ -763,6 +871,73 @@ static class Program
         Check(th1 > 150 && th1 == th2, "deliveries in the hour after the warm-up: " + th1);
         Near(r1.member.GetStateRatio(ResourceStates.HELD), 0, "never HELD at a full feed queue");
         Check(r1.el["Feed"].GetStatsContentMax() <= 5, "feed queue within its capacity");
+    }
+
+    // Runs the model on a worker thread with an event budget: a zero-time loop fails the test instead of hanging the suite.
+    static Run1 BuildGuarded(SimulationConfig c, long maxEvents, int timeoutMs, out string failure)
+    {
+        Run1 result = null, running = null;
+        Exception error = null;
+        double tick = Math.Max(1, c.MaxSimulationTime / 1000);   // the guard's own events stay far below the budget
+        var worker = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                result = Build(c, run =>
+                {
+                    running = run;
+                    IEvent guard = null;
+                    guard = new At(() =>
+                    {
+                        if (run.Clock.EventsExecuted > maxEvents) { run.Clock.Stop(); return; }
+                        run.Clock.ScheduleEvent(guard, tick);
+                    });
+                    run.Clock.ScheduleEvent(guard, 0);   // a loop that moves time is stopped by the budget; one at a single time by the timeout
+                });
+            }
+            catch (Exception ex) { error = ex; }
+        }, 16 * 1024 * 1024) { IsBackground = true };
+        worker.Start();
+        failure = null;
+        if (!worker.Join(timeoutMs))
+        {
+            failure = $"did not return within {timeoutMs} ms (a zero-time loop)";
+            running?.Clock.Stop();   // an event loop ends at its next event: the rest of the suite does not run beside it
+            worker.Join(5000);
+            return null;
+        }
+        if (error != null) { failure = "exception: " + error; return null; }
+        if (result.Clock.IsStopped) failure = $"more than {maxEvents} events (stopped at {result.Clock.StopTime})";
+        return result;
+    }
+
+    static void TestDynamicOverFixedTourData()
+    {
+        // the reference fixed-tour model switched to dynamic tours: its origins are in no stop's pick-ups, so their carriers
+        // are requests at the depot
+        var c = ReferenceModels.MilkRunTwoTours();
+        c.Elements.Find(e => e.Id == "milk").Set("tourMode", "Dynamic");
+        var r = BuildGuarded(c, 200000, 20000, out string failure);
+        Check(failure == null, "reference model with dynamic tours runs to the horizon: " + failure);
+        if (r != null)
+        {
+            Check(r.Clock.GetSimulationTime() == c.MaxSimulationTime, "clock at the horizon " + r.Clock.GetSimulationTime());
+            Check(r.Milk.Delivered > 0, "carriers delivered " + r.Milk.Delivered);
+        }
+
+        // the basic model (plain queues as origins, depot legs only) with dynamic tours
+        var b = Basic();
+        b.Elements.Find(e => e.Id == "milk").Set("tourMode", "Dynamic");
+        var rb = BuildGuarded(b, 200000, 20000, out string failureB);
+        Check(failureB == null, "basic model with dynamic tours runs to the horizon: " + failureB);
+        if (rb != null)
+        {
+            var m = rb.Milk;
+            // lineA holds 2, lineB 5: every B and two A are delivered, two A stay at their origin with no room
+            Check(m.Delivered == 4 && m.DeliveredByFlow["fA"] == 2 && m.DeliveredByFlow["fB"] == 2, $"delivered {m.Delivered}");
+            Check(rb.El["orgA"].GetQueueLength() == 2, "two A wait at the depot for room at lineA");
+            Check(m.CurrentState == MilkRun.WAITING_DEPARTURE, "the train waits for a request, without spinning (" + m.CurrentState + ")");
+        }
     }
 
     static void TestErrors()

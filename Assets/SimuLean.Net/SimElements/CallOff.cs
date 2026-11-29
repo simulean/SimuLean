@@ -116,6 +116,9 @@ namespace SimuLean
 
         internal void Reset() { OrdersEmitted = 0; orderSeq = 0; }
 
+        // Warm-up: the orders counted restart; the order numbers carry on.
+        internal void ResetCount() => OrdersEmitted = 0;
+
         /// <summary>Draws the references and emits the orders for <paramref name="vehicle"/> (none when the family does
         /// not apply). Returns the number of orders.</summary>
         public int Emit(Element owner, Item vehicle, double now)
@@ -197,6 +200,13 @@ namespace SimuLean
         {
             foreach (var kv in ports) if (kv.Key == port) return kv.Value;
             return null;
+        }
+
+        /// <summary>Warm-up: the call-off orders counted restart.</summary>
+        public override void ResetStatistics()
+        {
+            base.ResetStatistics();
+            foreach (var f in families) f.ResetCount();
         }
 
         public override void Start()

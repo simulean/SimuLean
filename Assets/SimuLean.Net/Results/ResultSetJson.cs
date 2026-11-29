@@ -178,7 +178,10 @@ namespace SimuLean.Results
             var tScope = new List<object>(); var tName = new List<object>(); var tState = new List<object>(); var tStart = new List<double>(); var tEnd = new List<double>();
             foreach (var e in r.Timeline) { tScope.Add(e.Scope.ToString()); tName.Add(e.Name); tState.Add(e.State); tStart.Add(e.Start); tEnd.Add(e.End); }
             var jItem = new List<object>(); var jElement = new List<object>(); var jStart = new List<double>(); var jEnd = new List<double>();
-            foreach (var j in r.Jobs) { jItem.Add(j.Item); jElement.Add(j.Element); jStart.Add(j.Start); jEnd.Add(j.End); }
+            var jCrew = new List<object>();
+            foreach (var j in r.Jobs) { jItem.Add(j.Item); jElement.Add(j.Element); jStart.Add(j.Start); jEnd.Add(j.End); jCrew.Add(j.Crew); }
+            var jJobs = new Dictionary<string, object> { ["item"] = jItem, ["element"] = jElement, ["start"] = Doubles(jStart), ["end"] = Doubles(jEnd) };
+            if (r.Jobs.Exists(j => j.Crew.Length > 0)) jJobs["crew"] = jCrew;   // only when someone worked on a stay
             var samples = new Dictionary<string, object>();
             foreach (var kv in r.Samples)
                 samples[kv.Key] = new Dictionary<string, object>
@@ -191,7 +194,7 @@ namespace SimuLean.Results
                 ["endReason"] = info.EndReason, ["deadlocked"] = info.Deadlocked, ["waiting"] = new List<object>(info.Waiting),
             };
             if (info.Warnings.Count > 0) jInfo["warnings"] = new List<object>(info.Warnings);
-            return new Dictionary<string, object>
+            var result = new Dictionary<string, object>
             {
                 ["info"] = jInfo,
                 ["names"] = names,
@@ -208,9 +211,24 @@ namespace SimuLean.Results
                 {
                     ["scope"] = tScope, ["name"] = tName, ["state"] = tState, ["start"] = Doubles(tStart), ["end"] = Doubles(tEnd),
                 },
-                ["jobs"] = new Dictionary<string, object> { ["item"] = jItem, ["element"] = jElement, ["start"] = Doubles(jStart), ["end"] = Doubles(jEnd) },
+                ["jobs"] = jJobs,
                 ["samples"] = samples,
             };
+            if (r.Segments.Count > 0)   // only a model with traffic: the other runs' files keep their shape
+            {
+                var gFrom = new List<object>(); var gTo = new List<object>(); var gCounts = new List<int>();
+                var gWait = new List<double>(); var gOccupancy = new List<double>();
+                foreach (var s in r.Segments)
+                {
+                    gFrom.Add(s.From); gTo.Add(s.To); gCounts.Add(s.Capacity); gCounts.Add(s.Traversals); gCounts.Add(s.Waits);
+                    gWait.Add(s.WaitTotal); gOccupancy.Add(s.OccupancyAvg);
+                }
+                result["segments"] = new Dictionary<string, object>
+                {
+                    ["from"] = gFrom, ["to"] = gTo, ["counts"] = Ints(gCounts), ["waitTotal"] = Doubles(gWait), ["occupancy"] = Doubles(gOccupancy),
+                };
+            }
+            return result;
         }
 
         private static RunResults ResultsOf(Dictionary<string, object> o)
@@ -264,7 +282,21 @@ namespace SimuLean.Results
             {
                 var item = List(jobs, "item"); var element = List(jobs, "element");
                 var start = DoublesOf(jobs, "start"); var end = DoublesOf(jobs, "end");
-                for (int i = 0; i < item.Count; i++) r.Jobs.Add(new JobEntry(Text(item[i]), Text(element[i]), start[i], end[i]));
+                var crew = jobs.ContainsKey("crew") ? List(jobs, "crew") : null;
+                for (int i = 0; i < item.Count; i++)
+                    r.Jobs.Add(new JobEntry(Text(item[i]), Text(element[i]), start[i], end[i], crew != null && i < crew.Count ? Text(crew[i]) : ""));
+            }
+            var segments = Obj(o, "segments");
+            if (segments != null)
+            {
+                var from = List(segments, "from"); var to = List(segments, "to"); var counts = IntsOf(segments, "counts");
+                var wait = DoublesOf(segments, "waitTotal"); var occupancy = DoublesOf(segments, "occupancy");
+                for (int i = 0; i < from.Count; i++)
+                    r.Segments.Add(new SimuLean.Resources.TrafficSegmentStatistics
+                    {
+                        From = Text(from[i]), To = Text(to[i]), Capacity = counts[3 * i], Traversals = counts[3 * i + 1], Waits = counts[3 * i + 2],
+                        WaitTotal = wait[i], OccupancyAvg = occupancy[i],
+                    });
             }
             var samples = Obj(o, "samples");
             if (samples != null)

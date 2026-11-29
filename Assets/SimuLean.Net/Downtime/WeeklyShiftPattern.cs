@@ -15,15 +15,18 @@ namespace SimuLean.Downtime
     }
 
     /// <summary>
-    /// Weekly working-time pattern (plus non-working dates) on the model calendar.
+    /// Weekly working-time pattern (plus non-working dates and dated extra windows) on the model calendar.
     /// Text form, parsed by <see cref="Parse"/>:
     /// <c>"Mon-Fri 06:00-14:00,14:00-22:00; Sat 06:00-14:00"</c> (days: Mon Tue Wed Thu Fri Sat Sun,
     /// ranges with '-', lists with ','; <c>22:00-06:00</c> crosses midnight; <c>00:00-24:00</c> = whole day).
+    /// An extra window (<see cref="AddWindow"/>, text <c>2026-11-14 06:00-14:00</c> by <see cref="ParseExtraWindow"/>) is
+    /// working time on that date on top of the pattern — a Saturday, overtime —, also on a holiday.
     /// </summary>
     public sealed class WeeklyShiftPattern
     {
         private readonly List<ShiftWindow> windows = new List<ShiftWindow>();
         private readonly HashSet<DateTime> holidays = new HashSet<DateTime>();
+        private readonly List<(DateTime start, DateTime end)> extras = new List<(DateTime, DateTime)>();
 
         public IReadOnlyList<ShiftWindow> Windows => windows;
 
@@ -39,6 +42,19 @@ namespace SimuLean.Downtime
         public WeeklyShiftPattern AddHoliday(DateTime date)
         {
             holidays.Add(date.Date);
+            return this;
+        }
+
+        /// <summary>Dated extra working windows (on top of the weekly windows; a holiday does not remove them).</summary>
+        public IReadOnlyList<(DateTime start, DateTime end)> ExtraWindows => extras;
+
+        /// <summary>Adds working time from <paramref name="start"/> to <paramref name="end"/> on those dates (a Saturday
+        /// morning, an evening of overtime): merged with the weekly windows it touches.</summary>
+        public WeeklyShiftPattern AddWindow(DateTime start, DateTime end)
+        {
+            if (end <= start) throw new ArgumentException($"An extra window must end after it starts ({start:yyyy-MM-dd HH:mm} – {end:yyyy-MM-dd HH:mm}).");
+            extras.Add((start, end));
+            extras.Sort((a, b) => a.start.CompareTo(b.start));
             return this;
         }
 
@@ -62,6 +78,8 @@ namespace SimuLean.Downtime
                 if (t >= s && t < e) return e;   // inside: the window's end
                 if (s > t) return s;             // outside: the next start
             }
+            // nothing in the next fortnight: an extra window further on still opens the shift again
+            foreach (var (s, e) in extras) if (s > t) return s;
             return DateTime.MaxValue;
         }
 
@@ -101,6 +119,7 @@ namespace SimuLean.Downtime
                     if (e > from && s < to) raw.Add((s, e));
                 }
             }
+            foreach (var (s, e) in extras) if (e > from && s < to) raw.Add((s, e));
             raw.Sort((a, b) => a.Item1.CompareTo(b.Item1));
 
             foreach (var (s, e) in raw)
@@ -117,6 +136,28 @@ namespace SimuLean.Downtime
         // ── text form ─────────────────────────────────────────────────────────
 
         private static readonly string[] DayNames = { "sun", "mon", "tue", "wed", "thu", "fri", "sat" };
+
+        /// <summary>
+        /// A dated extra window: <c>2026-11-14 06:00-14:00</c> (the date in any form the model calendar reads, then a time
+        /// range; an end at or before the start is on the next day: <c>2026-11-16 22:00-02:00</c>; <c>24:00</c> = midnight).
+        /// Throws <see cref="FormatException"/> on errors.
+        /// </summary>
+        public static (DateTime start, DateTime end) ParseExtraWindow(string text)
+        {
+            string t = (text ?? "").Trim();
+            int space = t.LastIndexOf(' ');
+            if (space <= 0) throw new FormatException($"Extra window '{text}' needs '<date> HH:mm-HH:mm' (e.g. 2026-11-14 06:00-14:00).");
+            string datePart = t.Substring(0, space).Trim(), range = t.Substring(space + 1).Trim();
+            if (!SimuLean.SimCalendar.TryParseDate(datePart, out DateTime day))
+                throw new FormatException($"Extra window '{text}': '{datePart}' is not a date.");
+            int dash = range.IndexOf('-');
+            if (dash < 0) throw new FormatException($"Extra window '{text}': '{range}' needs 'HH:mm-HH:mm'.");
+            TimeSpan s, e;
+            try { s = ParseTime(range.Substring(0, dash)); e = ParseTime(range.Substring(dash + 1)); }
+            catch (FormatException ex) { throw new FormatException($"Extra window '{text}': {ex.Message}", ex); }
+            DateTime start = day.Date + s, end = e > s ? day.Date + e : day.Date.AddDays(1) + e;
+            return (start, end);
+        }
 
         /// <summary>Parses the text form described on the class. Throws <see cref="FormatException"/> on errors.</summary>
         public static WeeklyShiftPattern Parse(string text)

@@ -7,13 +7,13 @@ using UnityEngine.SceneManagement;
 namespace SimuLean.Unity.Editor.Tests
 {
     /// <summary>
-    /// The M/M/1 validation scene (<c>Assets/Scenes/Validation/MM1.unity</c>, <c>docs/guide/validation.md</c>): λ = 0.8,
+    /// The M/M/1 validation scene (<c>Assets/Scenes/Tutorials/01_MM1.unity</c>, <c>docs/guide/validation.md</c>): λ = 0.8,
     /// μ = 1 per minute, so Wq = 4, Lq = 3.2, W = 5 and the utilisation 0.8. Run headless from the scene, the means of a
     /// few replications are within a few percent of the theory.
     /// </summary>
     public class MM1ValidationTests
     {
-        private const string Path = "Assets/Scenes/Validation/MM1.unity";
+        private const string Path = "Assets/Scenes/Tutorials/01_MM1.unity";
 
         [Test]
         public void TheMM1SceneMatchesQueueingTheory()

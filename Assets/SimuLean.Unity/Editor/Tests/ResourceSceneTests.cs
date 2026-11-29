@@ -530,6 +530,184 @@ namespace SimuLean.Unity.Editor.Tests
             }
         }
 
+        // A box drawn by a mesh with no collider (a library model, decoration placed with place_model).
+        private static GameObject ModelBox(GameObject parent, Vector3 centre, Vector3 size, string name = "Box")
+        {
+            var box = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            box.name = name;
+            Object.DestroyImmediate(box.GetComponent<Collider>());
+            box.transform.SetParent(parent.transform);
+            box.transform.position = centre;
+            box.transform.localScale = size;
+            return box;
+        }
+
+        private static bool Blocked(UnityWalkGrid grid, float x, float z)
+        {
+            Vector3 o = grid.Origin;
+            int ix = Mathf.FloorToInt((x - o.x) / grid.cellSize), iz = Mathf.FloorToInt((z - o.z) / grid.cellSize);
+            return grid.rows[iz][ix] == '#';
+        }
+
+        [Test]
+        public void AWalkGridBakedFromTheSceneBlocksTheCellsUnderAModelWithoutColliders()
+        {
+            using (var test = new TestScene("Model"))
+            {
+                var root = test.Root;
+                // 1.8 × 1.8 m, its sides inside cells (no border touched): 4 × 4 cells of 0.5 m
+                ModelBox(root, new Vector3(3f, 0.75f, 0f), new Vector3(1.8f, 1.5f, 1.8f));
+                ModelBox(root, new Vector3(-3f, 0.01f, 0f), new Vector3(4f, 0.02f, 4f), "Marking");   // flat: floor
+                ModelBox(root, new Vector3(0f, 3f, 3f), new Vector3(4f, 0.2f, 1f), "Beam");          // overhead
+                var grid = test.Make<UnityWalkGrid>("Floor");
+                grid.size = new Vector2(12, 12);
+                grid.cellSize = 0.5f;
+                grid.clearance = 0f;
+                Assert.AreEqual(UnityWalkGrid.BakeSource.CollidersAndModels, grid.source, "a new grid bakes from the models too");
+
+                grid.Bake();
+                int blocked = grid.rows.Sum(r => r.Count(c => c == '#'));
+                Assert.AreEqual(16, blocked, "exactly the cells under the model");
+                Assert.IsTrue(Blocked(grid, 3f, 0f) && Blocked(grid, 2.2f, -0.8f), "the model's cells are blocked");
+                Assert.IsFalse(Blocked(grid, -3f, 0f) || Blocked(grid, 0f, 3f), "a floor marking and an overhead beam are walkable");
+
+                grid.source = UnityWalkGrid.BakeSource.Colliders;
+                grid.Bake();
+                Assert.AreEqual(0, grid.rows.Sum(r => r.Count(c => c == '#')), "the colliders alone see nothing");
+            }
+        }
+
+        [Test]
+        public void MembersReachTheirStationInsideAClosedModelOnAGridBakedFromTheScene()
+        {
+            using (var test = new TestScene("Model"))
+            {
+                var root = test.Root;
+                T Make<T>(string n, Vector3 at = default) where T : Component
+                {
+                    var go = new GameObject(n);
+                    go.transform.SetParent(root.transform);
+                    go.transform.position = at;
+                    return go.AddComponent<T>();
+                }
+
+                // An oven drawn by its skin: four 2.2 m walls round a 3 × 3 m inside, a roof above head height (the
+                // largest part: the operator works in front of it); its location node is at its centre, inside.
+                var server = Make<UnityMultiServer>("Oven", new Vector3(0, 0, 3));
+                ModelBox(server.gameObject, new Vector3(0, 1.1f, 1.6f), new Vector3(3.4f, 2.2f, 0.2f), "WallS");
+                ModelBox(server.gameObject, new Vector3(0, 1.1f, 4.4f), new Vector3(3.4f, 2.2f, 0.2f), "WallN");
+                ModelBox(server.gameObject, new Vector3(-1.6f, 1.1f, 3f), new Vector3(0.2f, 2.2f, 3f), "WallW");
+                ModelBox(server.gameObject, new Vector3(1.6f, 1.1f, 3f), new Vector3(0.2f, 2.2f, 3f), "WallE");
+                ModelBox(server.gameObject, new Vector3(0, 2.25f, 3f), new Vector3(3.4f, 0.1f, 3f), "Roof");
+                // a screen with no collider between the members' home and the oven
+                ModelBox(root, new Vector3(0, 1f, -1.2f), new Vector3(6f, 2f, 0.3f), "Screen");
+
+                var grid = Make<UnityWalkGrid>("Floor");
+                grid.size = new Vector2(14, 14);
+                grid.cellSize = 0.5f;
+                var home = Make<UnityTransportNode>("H", new Vector3(0, 0, -4));
+                var spot = Make<UnityTransportNode>("S", new Vector3(0, 0, 3));
+                var team = Make<UnityResourceTeam>("Ops", new Vector3(0, 0, -4));
+                team.AddMembers(1);
+                team.travel = TeamTravel.Grid;
+                team.walkGrid = grid;
+                team.homeNode = home;
+                team.speed = 1;
+
+                var src = Make<UnitySource>("Src", new Vector3(-6, 0, -6));
+                src.mode = SourceMode.InterArrival;
+                src.interArrivalDistribution = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 100f };
+                server.capacity = 1;
+                server.delayStrategy = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 2f };
+                server.location = spot;
+                server.processBy = new ProcessResourceUse { team = team };
+                var sink = Make<UnitySink>("Sink", new Vector3(6, 0, -6));
+                src.nextElements = new List<SElement> { server };
+                server.nextElements = new List<SElement> { sink };
+
+                grid.Bake();
+                Vector3 staff = StationModel.StaffPosition(server, out _);
+                Assert.Less(staff.z, 1.5f, "the operator's place is in front of the oven");
+                Assert.IsFalse(Blocked(grid, staff.x, staff.z), "the operator's place stays walkable");
+                Assert.IsTrue(Blocked(grid, 0f, -1.2f), "the screen blocks");
+                int inside = 0, insideBlocked = 0;
+                for (float x = -1.25f; x <= 1.25f; x += 0.5f)
+                    for (float z = 1.75f; z <= 4.25f; z += 0.5f) { inside++; if (Blocked(grid, x, z)) insideBlocked++; }
+                Assert.Greater(insideBlocked, inside / 2, $"the closed oven is solid ({insideBlocked} of {inside} inside cells)");
+
+                SimulationConfig cfg = SceneExtractor.Extract(root).Config;
+                cfg.MaxSimulationTime = 500;
+                var clock = new SimClock(1);
+                var factory = new HeadlessModelFactory(clock);
+                var elements = factory.BuildModel(cfg);
+                factory.StartModel();
+                clock.AdvanceClock(500);
+                Assert.Greater(factory.Executors.Single().TasksDone, 0, "the member reached its station and worked");
+                Assert.Greater(elements.Values.OfType<Sink>().Single().GetStatsInputCount(), 0, "the items were processed");
+                double walk = elements.Values.Single(e => e is MultiServer).GetTimeInState(ElementState.WAITING_FOR_RESOURCE);
+                Assert.Greater(walk, 7.5, "walked round the screen (straight would be 7)");
+                Assert.Less(walk, 20, "but not absurdly far");
+            }
+        }
+
+        [Test]
+        public void AGridTeamWalksToPointsInFrontOfElementsWithoutALocation()
+        {
+            using (var test = new TestScene("Model"))
+            {
+                var root = test.Root;
+                T Make<T>(string n, Vector3 at = default) where T : Component
+                {
+                    var go = new GameObject(n);
+                    go.transform.SetParent(root.transform);
+                    go.transform.position = at;
+                    return go.AddComponent<T>();
+                }
+
+                // the only team walks on a grid; no Transport Node anywhere: no location, no home node
+                var grid = Make<UnityWalkGrid>("Floor");
+                grid.size = new Vector2(30, 30);
+                var team = Make<UnityResourceTeam>("Ops", new Vector3(0f, 0f, -10f));
+                team.AddMembers(1);
+                team.travel = TeamTravel.Grid;
+                team.walkGrid = grid;
+                team.speed = 2f;
+                var src = Make<UnitySource>("Src", new Vector3(-5f, 0f, 0f));
+                src.mode = SourceMode.InterArrival;
+                src.interArrivalDistribution = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 100f };
+                var server = Make<UnityMultiServer>("Server");
+                server.delayStrategy = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 1f };
+                var sink = Make<UnitySink>("Sink", new Vector3(5f, 0f, 0f));
+                src.nextElements = new List<SElement> { server };
+                server.nextElements = new List<SElement> { sink };
+                server.processBy = new ProcessResourceUse { team = team };
+                grid.Bake();
+
+                var x = SceneExtractor.Extract(root);
+                var cfg = x.Config;
+                var tc = cfg.ResourceTeams.Single();
+                Assert.AreEqual(SimuLean.Serialization.TravelKind.Grid, tc.Travel);
+                Assert.AreEqual(ExtractionRules.AutoHomeId(tc.Id), tc.HomeNode, "no home node: the team's own position");
+                string serverId = x.ElementIds[server];
+                Assert.AreEqual(SceneExtractor.AutoPointPrefix + serverId, cfg.Elements.Single(e => e.Id == serverId).Get<string>("location", ""),
+                                "an element without a location gets the point where a person works at it");
+
+                var clock = new SimClock(1);
+                var factory = new HeadlessModelFactory(clock);
+                factory.BuildModel(cfg);
+                double arrived = double.NaN, done = double.NaN;
+                factory.Find("Server").ItemEntered += (e, item) => { if (double.IsNaN(arrived)) arrived = clock.GetSimulationTime(); };
+                factory.Find("Sink").ItemEntered += (e, item) => { if (double.IsNaN(done)) done = clock.GetSimulationTime(); };
+                factory.StartModel();
+                clock.AdvanceClock(150);
+                var op = factory.Executors.Single();
+                Assert.GreaterOrEqual(op.TasksDone, 1, "the operator processed the first item");
+                Assert.AreEqual(SceneExtractor.AutoPointPrefix + serverId, op.Location, "at the station's point");
+                double walk = Vector3.Distance(team.transform.position, UnityResourceTeam.AutoPoint(server)) / 2.0;
+                Assert.AreEqual(walk + 1.0, done - arrived, 0.3, "the item leaves after the walk on the free grid and the process");
+            }
+        }
+
         [TestCase("Assets/SimuLean.Unity/Editor/Tests/Scenes/Resources_Operators.unity")]
         [TestCase("Assets/SimuLean.Unity/Editor/Tests/Scenes/Resources_OperatorsWalking.unity")]
         [TestCase("Assets/SimuLean.Unity/Editor/Tests/Scenes/Resources_OperatorsWalkingGrid.unity")]

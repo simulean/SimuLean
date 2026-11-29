@@ -55,6 +55,39 @@ namespace SimuLean.Unity.Editor.Tests
             return b.size;
         }
 
+        // A look variant shows the scene's Item Materials entry named <own material>_<variant> (a model's texture set), else
+        // the one named <variant>; an unknown or empty variant puts the own material back. Library CarBody sets.
+        [Test]
+        public void ALookVariantShowsTheMaterialOfItsSetAndAnUnknownOneTheOwn()
+        {
+            const string folder = "Assets/SimuLean.Unity/Art/Models/CarBody/";
+            var own = AssetDatabase.LoadAssetAtPath<Material>(folder + "CarBody.mat");
+            var primer = AssetDatabase.LoadAssetAtPath<Material>(folder + "CarBody_Primer.mat");
+            var red = AssetDatabase.LoadAssetAtPath<Material>(folder + "CarBody_Red.mat");
+            Assert.IsNotNull(own); Assert.IsNotNull(primer); Assert.IsNotNull(red);
+            var tool = new GameObject("Item Materials").AddComponent<ItemMaterials>();
+            created.Add(tool.gameObject);
+            tool.materials.Add(primer); tool.materials.Add(red);
+            tool.enabled = false; tool.enabled = true;   // registered
+            var body = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            created.Add(body);
+            var r = body.GetComponent<Renderer>();
+            r.sharedMaterial = own;
+            var item = new Item(0) { vItem = body };
+            item.SetLook(new ItemLook(null, double.NaN, "Primer"));
+            ItemLooks.Apply(item);
+            Assert.AreEqual(primer, r.sharedMaterial, "Primer: the set's material");
+            item.SetLook(new ItemLook(null, double.NaN, "red"));
+            ItemLooks.Apply(item);
+            Assert.AreEqual(red, r.sharedMaterial, "a variant names its set ignoring case");
+            item.SetLook(new ItemLook(null, double.NaN, "Turquoise"));
+            ItemLooks.Apply(item);
+            Assert.AreEqual(own, r.sharedMaterial, "an unknown variant: the own material");
+            item.SetLook(new ItemLook(null, double.NaN, ""));
+            ItemLooks.Apply(item);
+            Assert.AreEqual(own, r.sharedMaterial, "an empty variant: the own material");
+        }
+
         [Test]
         public void ASubBlockTakesTheModelOfItsKindAndItsSize()
         {

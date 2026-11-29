@@ -49,7 +49,7 @@ namespace SimuLean.Unity
     /// </summary>
     [AddComponentMenu("SimuLean/Call-Off Point")]
     [SimuLeanElement(SimuLeanModules.Assembly, "Call-Off Point", Model = "AssemblyLineKit/WorkstationPost.fbx", Description = "Reporting point: calls off parts for each passing vehicle", Order = 20, Pack = SimuLeanPacks.Manufacturing, Icon = "Assets/SimuLean.Unity/Art/Models/AssemblyLineKit/AndonBoard.fbx")]
-    public class UnityCallOffPoint : SElement, IVElement
+    public class UnityCallOffPoint : SElement, IVElement, IStagePlaces
     {
         [Header("Call-off")]
         [Tooltip("What is called off for each vehicle, one entry per family.")]
@@ -82,14 +82,20 @@ namespace SimuLean.Unity
 
         public override void ClearViews()
         {
-            if (point?.Held?.vItem is GameObject go && go != null) Destroy(go);
+            if (point?.Held?.vItem is GameObject go && go != null) UnityCompat.DestroyObject(go);
+        }
+
+        // the visual stage lets an item go: where an item that comes in stands
+        void IStagePlaces.PlaceItems(Item item)
+        {
+            if (item?.vItem is GameObject go && go != null && !VisualStage.Drives(item, this)) go.transform.position = transform.position;
         }
 
         void IVElement.ReportState(string msg) { }
         object IVElement.GenerateItem(int type) => null;
         void IVElement.LoadItem(Item item)
         {
-            if (item?.vItem is GameObject go && go != null) go.transform.position = transform.position;
+            if (item?.vItem is GameObject go && go != null && !VisualStage.Drives(item, this)) go.transform.position = transform.position;
         }
         void IVElement.UnloadItem(Item item) { }
 

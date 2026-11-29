@@ -104,8 +104,10 @@ namespace SimuLean
         /// <summary>The <see cref="Checks"/> that said no.</summary>
         public long Refused { get; private set; }
 
-        /// <summary>Wake-ups of its admission: a property write its condition reads, or a reaction's Retry, offered its refused
-        /// items again (<see cref="Element.WakeInput"/>).</summary>
+        /// <summary>Wake-ups of its admission (<see cref="Element.WakeInput"/>): a property write its condition reads, an item
+        /// entering or leaving an element whose content it reads, a list it reads changing, or a reaction's Retry, offered its
+        /// refused items again and one was taken — counted only then, not per request (most entries and exits it follows find
+        /// nothing waiting).</summary>
         public long WakeUps { get; private set; }
 
         /// <summary>An admission evaluation.</summary>
