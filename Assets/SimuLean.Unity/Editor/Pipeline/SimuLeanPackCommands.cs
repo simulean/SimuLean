@@ -13,7 +13,7 @@ namespace SimuLean.Unity.Editor
     {
         [CliCommand("simulean_packs", "The content packs (a sector's or a module's models, prefabs and example scenes, installed apart " +
                                       "from SimuLean itself): by default each pack's state — installed, not installed, update available — " +
-                                      "with its version, the size of its download and its example scenes. action=install pack=<name> " +
+                                      "with its version, the size of its download and its example scenes ('needs': the other packs an example takes models from). action=install pack=<name> " +
                                       "downloads the pack's archive from the release of the project's SimuLean version, checks it and " +
                                       "installs it (an update replaces the pack's folder): it answers at once and the install goes on " +
                                       "beside the editor — ask simulean_packs again, its 'install' says running, installed or failed " +
@@ -74,12 +74,22 @@ namespace SimuLean.Unity.Editor
                 else if (s.State != PackState.Installed) row["note"] = $"SimuLean {PackRelease.Version} lists no archive for it (packs are installed from a release)";
                 var scenes = ExampleScenesOf(s.Pack);
                 if (scenes.Count > 0) row["examples"] = scenes;
+                var needs = PackContents.ScenesOf(s.Pack).Select(p => (scene: p, packs: PackContents.PacksOfScene(p).Skip(1).ToList()))
+                    .Where(x => x.packs.Count > 0).ToDictionary(x => System.IO.Path.GetFileNameWithoutExtension(x.scene), x => (object)x.packs);
+                if (needs.Count > 0) row["needs"] = needs;
                 return (object)row;
             }).ToList();
 
-        /// <summary>A pack's example scenes by the classification (the fixture scenes of tests left out), by name.</summary>
+        /// <summary>A pack's example scenes by the classification, by name.</summary>
         internal static List<string> ExampleScenesOf(string pack)
-            => PackContents.ScenesOf(pack).Where(p => !p.Contains("/Scenes/Tests/")).Select(System.IO.Path.GetFileNameWithoutExtension).ToList();
+            => PackContents.ScenesOf(pack).Select(System.IO.Path.GetFileNameWithoutExtension).ToList();
+
+        /// <summary>What to tell an agent of a scene whose models are in packs that are not installed; null when none is.</summary>
+        internal static string MissingPacksWarning(string scene, IReadOnlyList<string> missing)
+            => missing.Count == 0 ? null
+             : $"{scene} takes models from {PackInstaller.NameWithSize(missing)}, not installed: it runs, but its objects are drawn incomplete and " +
+               "the console warns of missing prefabs. " + string.Join(", then ", missing.Select(p => $"simulean_packs action=install pack={p}")) +
+               " (ask the user first: it downloads); the models then appear in the copy too.";
 
         private static string StateName(PackState state)
             => state == PackState.Installed ? "installed" : state == PackState.UpdateAvailable ? "update available" : "not installed";

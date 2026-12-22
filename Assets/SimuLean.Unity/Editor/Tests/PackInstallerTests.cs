@@ -349,6 +349,26 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(PackState.UpdateAvailable, PackInstaller.Status(Pack, project, table, Version).State, "the release changed the pack");
         }
 
+        // a virus scanner or an indexer reads the files just unpacked: Windows then refuses to move their folder
+        [TestCase(true, TestName = "AFolderAnotherProgramIsReadingIsMovedOnceItIsFree")]
+        [TestCase(false, TestName = "AFolderAnotherProgramKeepsReadingIsCopied")]
+        public void AFolderInUseStillReachesItsPlace(bool released)
+        {
+            string from = Path.Combine(root, "unpacked"), to = Path.Combine(root, "placed");
+            Directory.CreateDirectory(Path.Combine(from, "Content"));
+            Directory.CreateDirectory(Path.Combine(from, "Empty"));
+            File.WriteAllText(Path.Combine(from, "Content", "a.txt"), "a");
+            using (var reader = new FileStream(Path.Combine(from, "Content", "a.txt"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                var free = released ? System.Threading.Tasks.Task.Run(() => { System.Threading.Thread.Sleep(300); reader.Dispose(); }) : null;
+                PackArchive.MoveFolder(from, to, released ? 5000 : 300);
+                free?.Wait();
+            }
+            Assert.AreEqual("a", File.ReadAllText(Path.Combine(to, "Content", "a.txt")));
+            Assert.IsTrue(Directory.Exists(Path.Combine(to, "Empty")));
+            if (released) Assert.IsFalse(Directory.Exists(from), "moved, not copied");
+        }
+
         [Test]
         public void AFailedUpdateKeepsThePackThatWasThere()
         {

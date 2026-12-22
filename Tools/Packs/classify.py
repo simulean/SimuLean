@@ -17,11 +17,13 @@ Rules, applied until nothing changes:
   1. A model folder named only by one sector's code (or seeded by Tools/Packs/pack-overrides.json) is that sector's.
   2. A scene is its folder's: the Showcases pack (the heavy examples and, under Scenes/Tests/, the fixture scenes of
      tests) may use every pack; a sector pack's scene only its own models; a scene under Assets/Scenes/ is the core's.
-     A fixture scene never decides a folder's pack.
+     A fixture scene never decides a folder's pack, and no table lists it: it stays in the development tree.
   3. A prefab outside the library that lies in a pack's folder (its Prefabs/, a scene's own folder) is that pack's; one
      in the core goes to the one pack whose folders it references (core when none or several).
   4. Whatever the core uses (by code or by reference) is the core's; whatever two packs use is the core's; a pack's
      asset referenced by another pack is hoisted to the core.
+  5. A scene lists the other packs its content comes from (`requires`: what it references, and what that does), so the
+     editor can offer them before it opens the scene.
 
     python Tools/Packs/classify.py            # report: each pack's folders, assets and size; nothing written
     python Tools/Packs/classify.py --write    # also rewrite PackContents.json and each pack's pack.json
@@ -308,10 +310,28 @@ def misplaced(folders, pack):
     return out
 
 
-def table(folders, pack):
+def requires(scene, refs, pack, owner):
+    """The other packs a scene's content comes from: what it references, and what a pack's file it uses does. A core
+    file is not followed: the registries that name every pack's looks tolerate the missing ones."""
+    seen, todo, out = {scene}, [scene], set()
+    while todo:
+        for r in refs.get(todo.pop(), ()):
+            if r not in seen:
+                seen.add(r)
+                if owner(r) != CORE:
+                    todo.append(r)
+                out.add(owner(r))
+    return sorted(out - {CORE, pack[scene]})
+
+
+def table(folders, pack, refs, owner):
     out = {'folders': [{'folder': f, 'pack': pack[f]} for f in folders if pack[f] != CORE]}
-    assets = sorted((k, v) for k, v in pack.items() if k not in folders and v != CORE)
+    assets = sorted((k, v) for k, v in pack.items() if k not in folders and v != CORE and not k.startswith(TESTS))
     out['assets'] = [{'path': k, 'pack': v} for k, v in assets]
+    for a in out['assets']:
+        needs = requires(a['path'], refs, pack, owner) if a['path'].endswith('.unity') else []
+        if needs:
+            a['requires'] = needs
     out['softReferences'] = sorted(SOFT)
     return out
 
@@ -325,7 +345,7 @@ def manifests(folders, pack):
         if not os.path.isdir(os.path.join(top, p)):
             continue
         home = PACKS_ROOT + p + '/'
-        mine = sorted(k for k, v in pack.items() if v == p and k not in FOLDER_PATH and k.startswith(home))
+        mine = sorted(k for k, v in pack.items() if v == p and k not in FOLDER_PATH and k.startswith(home) and not k.startswith(TESTS))
         m = {'name': p,
              'folders': [f for f in folders if pack[f] == p],
              'prefabs': [k[len(home):] for k in mine if k.endswith('.prefab')],
@@ -362,7 +382,7 @@ def main():
             for o, k in users[:12]:
                 print(f'    {o:<13}{k}')
         return
-    t = table(folders, pack)
+    t = table(folders, pack, refs, owner)
     text = json.dumps(t, indent=2, ensure_ascii=False) + '\n'
     wrong = misplaced(folders, pack)
     for path, lies, belongs in wrong:

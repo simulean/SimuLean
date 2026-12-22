@@ -118,8 +118,9 @@ namespace SimuLean.Unity.Editor
                         modelsFolder = SimuLeanModels.ModelsFolder,
                         open = SceneManager.GetActiveScene().path,
                         models = SimuLeanModels.List().Select(ModelSummary).ToList(),
-                        examples = SimuLeanModels.Examples().Select(e => new
+                        examples = SimuLeanModels.ExamplesWithNotInstalled().Select(e => new
                         {
+                            missingPacks = e.MissingPacks.Count > 0 ? e.MissingPacks : null,
                             name = e.Name, scene = e.ScenePath, category = e.Category, displayName = e.DisplayName, description = e.Description,
                             copies = SimuLeanModels.CopiesOf(e.ScenePath).Select(m => m.Name).ToList(),
                         }).ToList(),
@@ -179,6 +180,7 @@ namespace SimuLean.Unity.Editor
                     var made = SimuLeanModels.CopyExample(e.ScenePath, string.IsNullOrWhiteSpace(name) ? null : name, open, out var own);
                     RecordAgentScene(made.ScenePath);
                     var warnings = new List<string>();
+                    if (MissingPacksWarning(e.Name, e.MissingPacks) is string lacks) warnings.Add(lacks);
                     if (copies.Count > 0)
                         warnings.Add($"There were already copies of {e.Name} ({string.Join(", ", copies)}): open one with action=open instead of copying again.");
                     if (own.Count > 0)
@@ -202,10 +204,15 @@ namespace SimuLean.Unity.Editor
         }
 
         /// <summary>The example named <paramref name="example"/> (its name, any case, or its scene path), or an error listing them.</summary>
-        private static SimuLeanModels.Example ExampleNamed(string example)
+        internal static SimuLeanModels.Example ExampleNamed(string example)
         {
             var examples = SimuLeanModels.Examples();
             string key = (example ?? "").Trim();
+            var away = SimuLeanModels.ExamplesWithNotInstalled().FirstOrDefault(x => !x.InProject
+                && (x.ScenePath == key || string.Equals(x.Name, key, StringComparison.OrdinalIgnoreCase)));
+            if (away != null)
+                throw new ArgumentException($"example: {away.Name} needs {PackInstaller.NameWithSize(away.MissingPacks)}, not installed: " +
+                                            string.Join(", then ", away.MissingPacks.Select(p => $"simulean_packs action=install pack={p}")) + ".");
             return examples.FirstOrDefault(x => x.ScenePath == key)
                    ?? examples.FirstOrDefault(x => string.Equals(x.Name, key, StringComparison.OrdinalIgnoreCase))
                    ?? throw new ArgumentException($"example: no example '{example}' (examples: {string.Join(", ", examples.Select(x => x.Name))}).");

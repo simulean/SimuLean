@@ -151,6 +151,63 @@ namespace SimuLean.Unity
             return new Executor { RunnerPath = path, Note = path == null ? reason : null, JobsFolder = Path.Combine(root, "Library", "SimuLeanRunner", "jobs") };
         }
 
+        /// <summary>What there is of the runner, for a person: see <see cref="State"/>.</summary>
+        public enum RunnerState
+        {
+            /// <summary>Being looked for (a moment, once per editor session).</summary>
+            Checking,
+            /// <summary>There: studies run outside the editor.</summary>
+            Ready,
+            /// <summary>Not there; the release's own can be downloaded.</summary>
+            CanDownload,
+            /// <summary>Not there; it can be built from the project's sources (a .NET SDK).</summary>
+            CanBuild,
+            /// <summary>Being downloaded or built (<see cref="Preparing"/>).</summary>
+            Preparing,
+            /// <summary>Not there and nothing to get it from: studies run in the editor.</summary>
+            None,
+            /// <summary>Switched off in the settings.</summary>
+            Off,
+        }
+
+        private static Task<bool> looking;
+
+        /// <summary>Main thread: the state of this engine version's runner, cheap enough to ask at every repaint. It starts
+        /// no download and no build: the look at the files, which asks the runner its version, is made beside the editor's thread.
+        /// <paramref name="failure"/> = why the last attempt to get it failed (null: none did).</summary>
+        public static RunnerState State(out string failure)
+        {
+            failure = null;
+            var settings = SimuLeanProjectSettings.Load();
+            if (!settings.runOutsideEditor) return RunnerState.Off;
+            string root = ResultsOutput.ProjectRoot;
+            string fp;
+            lock (gate)
+            {
+                failure = downloadFailed ?? unavailable;
+                if (building != null && !building.IsCompleted) return RunnerState.Preparing;
+                if (verifiedPath != null && File.Exists(verifiedPath)) return RunnerState.Ready;
+                if (looking == null) looking = Task.Run(() => Locate(root, out _, look: true) != null);
+                if (!looking.IsCompleted) return RunnerState.Checking;
+                fp = fingerprint;
+            }
+            if (fp == RunnerRelease.EngineFingerprint && Array.IndexOf(RunnerRelease.Rids, Rid) >= 0 && settings.downloadRunner) return RunnerState.CanDownload;
+            return File.Exists(Path.Combine(root, "Tools", "Runner", "simulean.csproj")) ? RunnerState.CanBuild : RunnerState.None;
+        }
+
+        /// <summary>Main thread: starts getting the runner now, on the user's request, instead of at the first study's use;
+        /// an attempt that failed before is made again.</summary>
+        public static void Obtain()
+        {
+            lock (gate)
+            {
+                if (building != null && !building.IsCompleted) return;
+                downloadFailed = unavailable = null;
+                looking = null;
+            }
+            Locate(ResultsOutput.ProjectRoot, out _);
+        }
+
         /// <summary>
         /// Main thread: the runner of this engine version, made sure of — located, or its build started as a study's first
         /// use starts it (the same build) —; the task ends with null when it is ready, or with why there is none (the build
@@ -221,7 +278,8 @@ namespace SimuLean.Unity
             }
         }
 
-        private static string Locate(string root, out string reason)
+        // look: only what is there — nothing is started, deleted or downloaded (any thread)
+        private static string Locate(string root, out string reason, bool look = false)
         {
             reason = null;
             string fp;
@@ -258,8 +316,9 @@ namespace SimuLean.Unity
                     return exe;
                 }
                 reason = engine == null ? "the runner does not answer (" + error + ")" : $"the runner was built from another engine ({engine}, the editor's is {fp})";
-                try { Directory.Delete(Folder(root), true); } catch { /* rebuilt below */ }
+                if (!look) try { Directory.Delete(Folder(root), true); } catch { /* rebuilt below */ }
             }
+            if (look) { reason = reason ?? "no runner for this engine version"; return null; }
             string project = Path.Combine(root, "Tools", "Runner", "simulean.csproj");
             // the release's own engine: its prebuilt runner is downloaded (no SDK needed); a changed engine is built here
             bool download;

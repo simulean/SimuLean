@@ -122,7 +122,7 @@ expected values, its parameters and assumptions.
 The scenes under `Assets/SimuLean.Packs/` come with the **content packs** — the models, prefabs and example scenes of
 a sector (*Automotive*, *Healthcare*, *Shipbuilding*, *Ports*), of the *Continuous* module and the *Showcases* — which
 are not part of this repository's tree: each release attaches them as `SimuLean-<Pack>-<version>.unitypackage`. Install
-one from the SimuLean window (*Library ▸ Pack content ▸ Install*: it downloads the archive of your version, checks it
+one from the SimuLean window (*Library ▸ Pack content ▸ Install*, or *Choose…* to pick showcases: it downloads the archive of your version, checks it
 and imports it), or with `simulean_packs action=install pack=<Pack>`. Everything else — the elements, the presets'
 logic, the tutorials — works without them.
 

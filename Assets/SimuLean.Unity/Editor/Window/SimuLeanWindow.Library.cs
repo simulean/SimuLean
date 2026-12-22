@@ -263,7 +263,12 @@ namespace SimuLean.Unity.Editor
                 GUILayout.Space(14);
                 EditorGUILayout.LabelField(s.Pack, EditorStyles.miniBoldLabel, GUILayout.Width(96));
                 EditorGUILayout.LabelField(s.Label(), EditorStyles.miniLabel, GUILayout.MinWidth(60));
-                if (s.State != PackState.Installed)
+                // the showcases take their models from other packs: they are chosen one by one, with what each needs
+                bool choose = s.Pack == SimuLeanPacks.Showcases && s.State != PackState.UpdateAvailable;
+                if (choose && s.Archive != null && !s.Development
+                    && GUILayout.Button(new GUIContent("Choose…", "Tick the showcases you want to see: the packs they need are installed together."),
+                                        EditorStyles.miniButton, GUILayout.Width(64))) ShowcasePicker.Open();
+                if (s.State != PackState.Installed && !(choose && s.Archive != null))
                 {
                     using (new EditorGUI.DisabledScope(s.Archive == null))
                         if (GUILayout.Button(new GUIContent(s.State == PackState.UpdateAvailable ? "Update" : "Install", s.Archive == null

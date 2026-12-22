@@ -104,6 +104,7 @@ namespace SimuLean.Experimentation.Editor
             EditorGUILayout.LabelField("Status", exp.Status, EditorStyles.wordWrappedLabel);
             if (exp.Results.Count > 0 && !exp.IsRunning && GUILayout.Button(new GUIContent("Results by Scenario", "Mean ± confidence half-width of each metric per scenario.")))
                 ExperimenterWindow.Open(exp, 3);
+            SimuLean.Unity.Editor.RunnerGUI.Line();
 
             serializedObject.ApplyModifiedProperties();
         }

@@ -7,7 +7,7 @@
 > the event or link mechanics, alter the headless/serialization pipeline, or add
 > a subsystem, update the relevant section and the diagrams below.
 
-Last verified against the codebase: **2026-12-22** (shipyard showcase and its models, §4.8).
+Last verified against the codebase: **2026-12-22** (the packs an example needs, the runner's state).
 
 > **Companion documents:** [`project-overview.md`](project-overview.md) (fast orientation),
 > [`api/index.html`](api/index.html) — a generated, searchable API reference for every public type and member of
@@ -3546,8 +3546,7 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   **Zero-time moves drawn along the grid** (view only, **`SceneWalkPaths`**): an item the model moves in no time (no
   walk link) is drawn by `PersonAnimator` round the walls along the scene's baked grid (each straight leg of its way
   replaced by the A* corners, both ends joined to the nearest free cell within 3 cells; the 1.5 s / 40 m caps stay); a
-  scene without a grid keeps the straight line. Tests: EditMode `WalkGridPassageTests`; scene
-  `Assets/SimuLean.Packs/Showcases/Scenes/Tests/PV4_WalkGrid.unity` (two consultation rooms behind kit doors, a team on the grid).
+  scene without a grid keeps the straight line. Tests: EditMode `WalkGridPassageTests`.
 - **Footfall (`WalkGridFootfall`, `WalkGrid.Footfall`).** Each grid counts who walks on it: per **walker** — a team
   whose travel is the grid (kind `team`, its name) or the items that walk by themselves out of an element on it
   (`walkBy.route = Grid`: kind `items`, the element's name) — and per **footfall cell**, a square of whole grid cells of
@@ -5777,7 +5776,11 @@ first use (`dotnet publish`, self-contained); its fingerprint must be the editor
 `Assets/SimuLean.Net`, checked once per session — a stale runner is deleted and rebuilt). The background download or
 build reports itself (`ExternalRunner.Preparing`: what it does, the bytes so far and in all; `TakeOutcome`: how it
 ended, once) and the editor-side `RunnerProgress` shows it as a task of Unity's progress list and its outcome as a Scene
-view notification — never modal: the study that started it is running in the editor. Until then, when switched off
+view notification — never modal: the study that started it is running in the editor. `ExternalRunner.State` says what
+there is (ready, missing and how it can be got, on its way, off) without starting anything — the files are looked at once
+per session, beside the editor's thread — and `Obtain` starts getting it on request: `RunnerGUI.Line`, one line with its
+*Download* / *Build* button at the foot of the Experimenter's and the Optimizer's inspectors and in the Settings tab.
+Until then, when switched off
 (`SimuLeanProjectSettings.runOutsideEditor`, *Run outside the editor*, on by default), in batch mode, during the EditMode
 tests (`ExternalRunner.Suspended`, set by `SimuLeanTestRunner`: their results must not depend on whether the runner is
 built) or when the runner fails, the study runs in the editor, with the reason in the executor's `Note`; every result set
@@ -6340,7 +6343,7 @@ Tabs (Models, Library, Model, Data, Fit, Experiments, Results, Settings — call
   Row* (`WardBedRow`: `HospitalBed` models under a Multi-Server, each with a scene lying place and a staff place — the
   library bed is a carrier with no places); Core *Operator Workstation* (assembly bench, a staff place in front of it)
   and *Inspection Bench* (single packing bench). Healthcare times in hours, Core in seconds of the clock's unit. EditMode
-  `RoomPresetsTests`; test scene `Assets/SimuLean.Packs/Showcases/Scenes/Tests/PV5_RoomPresets.unity`. *Teams*: a
+  `RoomPresetsTests`. *Teams*: a
   `UnityResourceTeam` with its member prefab — Operators, Bed / Stretcher / Wheelchair Porters, AGV Fleet, Forklifts, Pallet Trucks, Robots (Gripper / Vacuum / Welding), and the *Token Pool* (three abstract members, no prefab — a team as a semaphore, Core) — a doctor, nurse or fitter team is an Operators
   team whose member prefab (`Doctor`, `Nurse`, … variants of `Operator`) or `OperatorAppearance.look` gives the role.
   **Member kinds:** every team preset names a kind of `LibraryPresets.MemberKinds` (operator, doctor, nurse,
@@ -6726,13 +6729,12 @@ parameters and `Rebuild()`" contract as `UnityStorageRack`.
   member moving it pushes it (`PushesCarrier`). A person on a carrier takes no seated place (a chair row's: it stands in
   the overflow block, or at a lying or carrier place); with the label the element's own Mount of a carrier is skipped
   for that person (`Mobility.Decides`); Park / Take Off stay the rooms' settings. View only: the label is model data,
-  never written by the view. EditMode `MobilityViewTests`; test scene
-  `Assets/SimuLean.Packs/Showcases/Scenes/Tests/PV3_Mobility.unity`. The people-view check reads the same places: the
+  never written by the view. EditMode `MobilityViewTests`. The people-view check reads the same places: the
   overflow is not counted as off its place, a seated staff place is a seat, a person walking to a lying place is not a
   pose mismatch, a kit strip with places for people (a chair row) is no wall, and a member at a staff place of an
   element it serves is at its place (`ViewStateCheck.Way`) — also when the walk grid blocks it (beside a bay's bed:
   `PeopleViewCheck.AtElement`). View only. EditMode `ServiceRuleTests`, `BaySlotViewTests`, `LyingPatientViewTests`,
-  `IdleStaffAndStandInTests`; test scene `Assets/SimuLean.Packs/Showcases/Scenes/Tests/PV2_ServiceRule.unity`.
+  `IdleStaffAndStandInTests`.
 
 #### 4.7.1 Modular building & overhead-crane kit (`Visuals/Building/`)
 
@@ -7208,7 +7210,7 @@ lie in its content pack (`Assets/SimuLean.Packs/<Pack>/`, below); the paths in t
 - **Content packs** (`Assets/SimuLean.Packs/<Pack>/`): the sector art and the heavy examples lie outside the core's
   folders, one folder per pack — **Automotive**, **Shipbuilding**, **Ports**, **Healthcare**, **Continuous** (each `Art/Models/<Folder>/`,
   its member and item prefabs under `Prefabs/`, its small example under `Scenes/`) and **Showcases** (`Scenes/`: the
-  showcase scenes with their data folders, and under `Scenes/Tests/` the fixture scenes of tests that need a pack). A
+  showcase scenes with their data folders). A
   pack holds content only: its code (presets, views, element types) is the core's, so the project compiles and a model
   built with a pack's elements extracts, builds and runs without the pack. The Continuous pack follows the same rule: the
   module's code — its engine assembly and its Unity wrappers, `Assets/SimuLean.Continuous/` — ships with the core (the
@@ -7221,7 +7223,13 @@ lie in its content pack (`Assets/SimuLean.Packs/<Pack>/`, below); the paths in t
   each pack holds, known to the core without the pack installed: `PackContents`, `LibraryModels.PackOf` /
   `IsInstalled`) and each pack's `pack.json`; its `--check` (in `run-all.ps1`) fails when a file lies outside the folder
   of its pack. `PackContentTests` checks over Unity's dependency graph that no core asset references a pack's and no
-  pack another's (the Showcases scenes may use every pack). An example is a scene under `Assets/Scenes/` or under a
+  pack another's (the Showcases scenes may use every pack). Each scene row of the table also has `requires`: the other
+  packs its content comes from (`PackContents.PacksOfScene`), so the editor knows before opening a scene what it lacks
+  (`SimuLeanModels.Example.MissingPacks`; `ExamplesWithNotInstalled` adds the examples of packs that are not in the
+  project). The Models tab greys such an example and `PackInstaller.OfferForScene` asks, installs and opens it, for the
+  user's copy of an example too; `ShowcasePicker` (*Library ▸ Pack content ▸ Showcases ▸ Choose…*) installs what several
+  ticked showcases need, each pack once (`PackInstaller.InstallAll`: one outcome per pack, one import). The commands say
+  the same (`needs`, `missingPacks`, a warning of `copy_example`). An example is a scene under `Assets/Scenes/` or under a
   pack's `Scenes/` (`SimuLeanModels.ExampleFolders`). A test that needs a pack's content carries
   `[RequiresPack(SimuLeanPacks.X)]` (or calls `RequiresPackAttribute.NeedPackOf(id)` when its cases name models of
   several packs) and is ignored, with that reason, when the pack is not in the project;
@@ -7244,7 +7252,8 @@ lie in its content pack (`Assets/SimuLean.Packs/<Pack>/`, below); the paths in t
   outside it, a `..`, a link, a code file (`.cs`, `.dll`, `.asmdef`…), an asset without `.meta` or a duplicate refuses
   the whole archive. What the reader validated is what is written: into `Temp/SimuLeanPacks/<Pack>/`, then the pack's
   folder is replaced as a whole (an update leaves no file of the old version; a failure restores the old folder), then
-  `AssetDatabase.Refresh`. A failed or offline download, a wrong hash, a missing archive or an archive of another
+  `AssetDatabase.Refresh`. A move that Windows refuses because another program reads a file just unpacked (a virus
+  scanner) is tried again for five seconds, then the folder is copied (`PackArchive.MoveFolder`). A failed or offline download, a wrong hash, a missing archive or an archive of another
   version leaves the project as it was and says why. A pack's state (`PackInstaller.Status`) is decided by its
   content, not by the version: the archive's `pack.json` carries `content`, a hash of the pack's assets (paths, bytes,
   `.meta`) that `build_unitypackage.py` also writes in the table, the same in every release that leaves the pack

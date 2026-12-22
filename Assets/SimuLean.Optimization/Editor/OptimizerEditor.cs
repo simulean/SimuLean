@@ -71,6 +71,7 @@ namespace SimuLean.Optimization.Editor
                 foreach (var m in opt.BestMetrics) EditorGUILayout.LabelField("  " + m, EditorStyles.miniLabel);
             }
             else EditorGUILayout.LabelField("No result yet (results are kept until the editor reloads; the report keeps them).", EditorStyles.wordWrappedMiniLabel);
+            SimuLean.Unity.Editor.RunnerGUI.Line();
             if (opt.IsRunning) Repaint();
 
             serializedObject.ApplyModifiedProperties();

@@ -43,7 +43,7 @@ namespace SimuLean.Unity.Editor
         /// </summary>
         public static List<string> Unpack(string archive, string pack, string staging)
         {
-            if (Directory.Exists(staging)) Directory.Delete(staging, true);
+            if (Directory.Exists(staging)) Patiently(() => Directory.Delete(staging, true));
             string raw = Path.Combine(staging, "raw");
             Directory.CreateDirectory(raw);
             var items = new Dictionary<string, Item>(StringComparer.Ordinal);
@@ -112,14 +112,51 @@ namespace SimuLean.Unity.Editor
                 if (!seen.Add(item.Path)) throw Refused($"'{item.Path}' is listed twice");
                 string target = Path.Combine(staging, "tree", item.Path.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(target));
-                if (item.HasAsset) File.Move(Path.Combine(raw, kv.Key + ".asset"), target);
+                if (item.HasAsset) Patiently(() => File.Move(Path.Combine(raw, kv.Key + ".asset"), target));
                 else Directory.CreateDirectory(target);
-                File.Move(Path.Combine(raw, kv.Key + ".meta"), target + ".meta");
+                Patiently(() => File.Move(Path.Combine(raw, kv.Key + ".meta"), target + ".meta"));
                 paths.Add(item.Path);
             }
             if (!seen.Contains(home)) throw Refused($"it does not hold the {pack} pack's folder");
-            Directory.Delete(raw, true);
+            try { Directory.Delete(raw, true); } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { /* goes with the staging folder */ }
             return paths;
+        }
+
+        /// <summary>Does a move or a deletion that Windows refuses while another program reads one of the files: a virus
+        /// scanner or an indexer opens what was just written, for a moment. Tried again until <paramref name="patience"/>
+        /// (ms) is over; the last refusal is thrown.</summary>
+        internal static void Patiently(Action action, int patience = 5000)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            for (int pause = 50; ; pause = Math.Min(2 * pause, 500))
+            {
+                try { action(); return; }
+                catch (Exception e) when ((e is IOException && !(e is FileNotFoundException) && !(e is DirectoryNotFoundException)
+                                           || e is UnauthorizedAccessException) && clock.ElapsedMilliseconds < patience)
+                {
+                    System.Threading.Thread.Sleep(pause);
+                }
+            }
+        }
+
+        /// <summary>Moves a folder just unpacked to its place, <paramref name="to"/>, which must not exist; when a file in it
+        /// stays in use, copies it instead (reading is allowed; what is left goes with the staging folder).</summary>
+        internal static void MoveFolder(string from, string to, int patience = 5000)
+        {
+            if (Directory.Exists(to)) throw new IOException($"'{to}' exists");
+            try { Patiently(() => Directory.Move(from, to), patience); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                if (!Directory.Exists(from)) throw;
+                CopyFolder(from, to);
+            }
+        }
+
+        static void CopyFolder(string from, string to)
+        {
+            Directory.CreateDirectory(to);
+            foreach (string file in Directory.GetFiles(from)) File.Copy(file, Path.Combine(to, Path.GetFileName(file)), true);
+            foreach (string folder in Directory.GetDirectories(from)) CopyFolder(folder, Path.Combine(to, Path.GetFileName(folder)));
         }
 
         /// <summary>Refuses a path that is not the packs' root, the pack's folder or a plain content path below it.</summary>

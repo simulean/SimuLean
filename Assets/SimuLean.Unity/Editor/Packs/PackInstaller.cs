@@ -117,15 +117,113 @@ namespace SimuLean.Unity.Editor
         public static string Install(string pack, string source = null, Func<string, float, bool> progress = null)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) return "not while the editor is in Play mode";
-            string root = Directory.GetCurrentDirectory();
+            string error = InstallOne(pack, source, progress);
+            if (error == null) ContentCame();
+            return error;
+        }
+
+        static string InstallOne(string pack, string source, Func<string, float, bool> progress)
+        {
             var open = OpenScenesOf(pack);
             if (open.Count > 0) return $"a scene of the pack is open ({string.Join(", ", open)}): close it first";
-            string error = InstallFiles(pack, source, PackRelease.Read(), PackRelease.Version, root, progress);
-            if (error != null) return error;
+            return InstallFiles(pack, source, PackRelease.Read(), PackRelease.Version, Directory.GetCurrentDirectory(), progress);
+        }
+
+        static void ContentCame()
+        {
             AssetDatabase.Refresh();
             LibraryModels.Invalidate();
             PackContents.Invalidate();
-            return null;
+        }
+
+        /// <summary>How the install of one pack of several ended (<see cref="InstallAll"/>): no error = installed.</summary>
+        [Serializable]
+        public sealed class Outcome
+        {
+            public string pack = "";
+            public string error = "";
+            public bool Installed => string.IsNullOrEmpty(error);
+            public string Line => Installed ? $"{pack}: installed" : $"{pack}: not installed — {error}";
+        }
+
+        /// <summary>
+        /// Installs several packs with one progress bar and one import at the end. Each pack stands alone: one that fails
+        /// leaves the others installed; a cancel stops the rest. One outcome per pack, in the order given.
+        /// </summary>
+        public static List<Outcome> InstallAll(IReadOnlyList<string> packs, string source = null)
+        {
+            var done = new List<Outcome>();
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+                return packs.Select(p => new Outcome { pack = p, error = "not while the editor is in Play mode" }).ToList();
+            try
+            {
+                foreach (string pack in packs)
+                {
+                    if (done.Any(o => o.error == "cancelled")) { done.Add(new Outcome { pack = pack, error = "cancelled" }); continue; }
+                    string title = $"SimuLean — {pack} pack" + (packs.Count > 1 ? $" ({done.Count + 1} of {packs.Count})" : "");
+                    string error = InstallOne(pack, source, (label, f) => EditorUtility.DisplayCancelableProgressBar(title, label, f));
+                    done.Add(new Outcome { pack = pack, error = error ?? "" });
+                }
+            }
+            finally { EditorUtility.ClearProgressBar(); }
+            if (done.Any(o => o.Installed)) ContentCame();
+            foreach (var o in done)
+                Debug.Log(o.Installed ? $"[SimuLean] The {o.pack} pack is installed ({PackRelease.Version})."
+                                      : $"[SimuLean] The {o.pack} pack was not installed: {o.error}.");
+            return done;
+        }
+
+        /// <summary>The download of <paramref name="packs"/> in all; 0 when the release lists none of them.</summary>
+        public static long DownloadOf(IEnumerable<string> packs)
+        {
+            var table = PackRelease.Read();
+            return packs.Distinct().Sum(p => PackRelease.Of(table, p, PackRelease.Version)?.size ?? 0L);
+        }
+
+        /// <summary><c>the Shipbuilding pack (51 MB)</c>, <c>the Showcases and Ports packs (61 MB)</c>.</summary>
+        public static string NameWithSize(IReadOnlyList<string> packs)
+        {
+            string names = packs.Count < 2 ? string.Concat(packs)
+                         : string.Join(", ", packs.Take(packs.Count - 1)) + " and " + packs[packs.Count - 1];
+            long size = DownloadOf(packs);
+            return $"the {names} pack{(packs.Count == 1 ? "" : "s")}" + (size > 0 ? $" ({Megabytes(size)})" : "");
+        }
+
+        /// <summary>
+        /// Before a scene that takes models from packs which are not installed is opened: asks, installs them and says what
+        /// failed. True = go on and open it: they are installed or, with <paramref name="canOpenWithout"/>, the user chose
+        /// to open it without them.
+        /// </summary>
+        public static bool OfferForScene(string scene, IReadOnlyList<string> missing, bool canOpenWithout)
+        {
+            if (missing.Count == 0) return true;
+            string title = "SimuLean — " + scene, what = NameWithSize(missing);
+            string verb = missing.Count == 1 ? "is" : "are";
+            var table = PackRelease.Read();
+            bool listed = missing.All(p => PackRelease.Of(table, p, PackRelease.Version) != null);
+            string without = "Without it the model runs, but its objects are drawn incomplete and the Console warns of missing prefabs.";
+            if (!listed)
+            {
+                string no = $"'{scene}' uses {what}, which {verb} not installed, and this SimuLean ({PackRelease.Version}) lists no archive for " +
+                            "it: packs are installed from a release.";
+                if (canOpenWithout) return EditorUtility.DisplayDialog(title, no + "\n\n" + without, "Open without", "Cancel");
+                EditorUtility.DisplayDialog(title, no, "OK");
+                return false;
+            }
+            string ask = $"'{scene}' uses {what}, which {verb} not installed.\n\nDownload from the SimuLean {PackRelease.Version} release, " +
+                         "install and open the scene?";
+            if (canOpenWithout)
+            {
+                int pick = EditorUtility.DisplayDialogComplex(title, ask + "\n\n" + without, "Install and open", "Cancel", "Open without");
+                if (pick == 1) return false;
+                if (pick == 2) return true;
+            }
+            else if (!EditorUtility.DisplayDialog(title, ask, "Install and open", "Cancel")) return false;
+            var failed = InstallAll(missing).Where(o => !o.Installed).ToList();
+            if (failed.Count == 0) return true;
+            if (failed.Any(o => o.error != "cancelled"))
+                EditorUtility.DisplayDialog(title, "Not every pack was installed, so the scene was not opened:\n\n" + string.Join("\n", failed.Select(o => o.Line)), "OK");
+            return false;
         }
 
         /// <summary>The file work of an install, without the asset database: testable against any folder as the project.</summary>
@@ -148,7 +246,7 @@ namespace SimuLean.Unity.Editor
             string work = Path.Combine(projectRoot, "Temp", "SimuLeanPacks", pack);
             try
             {
-                if (Directory.Exists(work)) Directory.Delete(work, true);
+                if (Directory.Exists(work)) PackArchive.Patiently(() => Directory.Delete(work, true));
                 Directory.CreateDirectory(work);
                 string archive = Path.Combine(work, name);
                 string where = Locate(pack, source, version, out string refused);
@@ -384,28 +482,28 @@ namespace SimuLean.Unity.Editor
             {
                 if (had)
                 {
-                    Directory.Move(target, previous);
-                    if (File.Exists(meta)) File.Move(meta, previousMeta);
+                    PackArchive.Patiently(() => Directory.Move(target, previous));
+                    if (File.Exists(meta)) PackArchive.Patiently(() => File.Move(meta, previousMeta));
                 }
-                Directory.Move(staged, target);
-                File.Move(staged + ".meta", meta);
+                PackArchive.MoveFolder(staged, target);
+                PackArchive.Patiently(() => File.Move(staged + ".meta", meta));
             }
             catch
             {
                 // whatever step failed: the previous folder and its .meta go back where they were
                 if (Directory.Exists(previous))
                 {
-                    if (Directory.Exists(target)) Directory.Delete(target, true);
-                    Directory.Move(previous, target);
+                    if (Directory.Exists(target)) PackArchive.Patiently(() => Directory.Delete(target, true));
+                    PackArchive.Patiently(() => Directory.Move(previous, target));
                 }
-                else if (!had && Directory.Exists(target)) Directory.Delete(target, true);
+                else if (!had && Directory.Exists(target)) PackArchive.Patiently(() => Directory.Delete(target, true));
                 if (File.Exists(previousMeta)) { if (File.Exists(meta)) File.Delete(meta); File.Move(previousMeta, meta); }
                 else if (!had && File.Exists(meta)) File.Delete(meta);
                 throw;
             }
             // the packs' own folder keeps its GUID in every project: its .meta comes with the first pack installed
             string rootMeta = packsRoot + ".meta", stagedRootMeta = Path.Combine(tree, LibraryModels.PacksRoot.TrimEnd('/').Replace('/', Path.DirectorySeparatorChar)) + ".meta";
-            if (!File.Exists(rootMeta) && File.Exists(stagedRootMeta)) File.Move(stagedRootMeta, rootMeta);
+            if (!File.Exists(rootMeta) && File.Exists(stagedRootMeta)) PackArchive.Patiently(() => File.Move(stagedRootMeta, rootMeta));
         }
 
         // ── remove ───────────────────────────────────────────────────────────

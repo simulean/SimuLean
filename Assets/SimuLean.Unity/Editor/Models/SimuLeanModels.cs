@@ -86,7 +86,11 @@ namespace SimuLean.Unity.Editor
         {
             public string Name, ScenePath, Category;
             public SimuLeanModelCard Card;
-            public string DisplayName => Card != null && !string.IsNullOrWhiteSpace(Card.displayName) ? Card.displayName : Name;
+            /// <summary>False for an example of a pack that is not installed: named by the classification, no scene yet.</summary>
+            public bool InProject = true;
+            /// <summary>The packs it takes models from that are not installed (its own first): what opening it lacks.</summary>
+            public List<string> MissingPacks = new List<string>();
+            public string DisplayName => Card != null && !string.IsNullOrWhiteSpace(Card.displayName) ? Card.displayName : InProject ? Name : Name.Replace('_', ' ');
             public string Description => Card != null ? Card.description ?? "" : "";
             public string CardPath => ExampleCardPath(ScenePath);
         }
@@ -173,7 +177,28 @@ namespace SimuLean.Unity.Editor
             => string.IsNullOrEmpty(scenePath) ? null
                : AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(Path.GetDirectoryName(scenePath).Replace('\\', '/') + "/" + SimuLeanModelCard.FileName);
 
-        /// <summary>The example scenes (under <see cref="ExampleFolders"/>, the neutral scene left out), by category then name.</summary>
+        /// <summary>The packs a scene takes models from that are not installed; for a model copied from an example, give the
+        /// example's path (<see cref="Model.CopiedFrom"/>).</summary>
+        public static List<string> MissingPacksOf(string examplePath)
+            => PackContents.PacksOfScene(examplePath).Where(p => !LibraryModels.IsInstalled(p)).ToList();
+
+        /// <summary>The examples in the project and, after them in each category, those of the packs that are not installed.</summary>
+        public static List<Example> ExamplesWithNotInstalled()
+        {
+            var here = Examples();
+            var others = PackContents.Read().assets
+                .Where(a => a.path != null && a.path.EndsWith(".unity", StringComparison.Ordinal) && !LibraryModels.IsInstalled(a.pack)
+                            && here.All(e => e.ScenePath != a.path))
+                .Select(a => new Example
+                {
+                    Name = Path.GetFileNameWithoutExtension(a.path), ScenePath = a.path, InProject = false, MissingPacks = MissingPacksOf(a.path),
+                    Category = CategoryOf(Path.GetDirectoryName(a.path).Replace('\\', '/')),
+                });
+            return here.Concat(others).OrderBy(e => CategoryRank(e.Category)).ThenBy(e => e.Category).ThenBy(e => e.Name).ToList();
+        }
+
+        /// <summary>The example scenes in the project (under <see cref="ExampleFolders"/>, the neutral scene left out), by
+        /// category then name.</summary>
         public static List<Example> Examples()
         {
             var list = new List<Example>();
@@ -184,6 +209,7 @@ namespace SimuLean.Unity.Editor
                 string dir = Path.GetDirectoryName(path).Replace('\\', '/');
                 string category = CategoryOf(dir);
                 list.Add(new Example { Name = Path.GetFileNameWithoutExtension(path), ScenePath = path, Category = category,
+                                       MissingPacks = MissingPacksOf(path),
                                        Card = AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(ExampleCardPath(path)) });
             }
             return list.OrderBy(e => CategoryRank(e.Category)).ThenBy(e => e.Category).ThenBy(e => e.Name).ToList();
