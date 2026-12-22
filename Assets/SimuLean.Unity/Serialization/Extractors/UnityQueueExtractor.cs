@@ -26,10 +26,12 @@ namespace SimuLean.Serialization
                 RuleParameterValue.Extract(config, queue.ruleParameters);
             }
             config.Set("gated", queue.gated);
+            if (!string.IsNullOrWhiteSpace(queue.slotLabel)) config.Set("slotLabel", queue.slotLabel.Trim());
             config.Set("groupBySetup", queue.groupBySetup);
             config.Set("groupLimit", queue.groupLimit);
             config.Set("maxWait", string.IsNullOrWhiteSpace(queue.maxWait) ? "0" : queue.maxWait.Trim());   // 0 = none
             config.Set("onTimeout", queue.onTimeout.ToString());
+            RideExtraction.Extract(config.SettingsAs<QueueSettings>(), queue.ridesOn, queue.rideNodes);
         }
 
         /// <summary>The timeout target by its model id (once every element has one).</summary>
@@ -38,6 +40,30 @@ namespace SimuLean.Serialization
             if (!(element is UnityQueue queue) || config == null || string.IsNullOrWhiteSpace(queue.maxWait)
                 || queue.onTimeout == SimuLean.TimeoutAction.KeepWaiting || queue.timeoutTarget == null) return;
             config.Set("timeoutTarget", ids.TryGetValue(queue.timeoutTarget, out string id) ? id : queue.timeoutTarget.name);
+        }
+    }
+
+    /// <summary>The ride of a buffer on a crane (<c>ridesOn</c>, <c>rideNodes</c>): the member's name and the nodes' ids.</summary>
+    internal static class RideExtraction
+    {
+        public static void Extract(QueueSettings s, string ridesOn, List<UnityTransportNode> nodes)
+        {
+            s.RidesOn = Member(ridesOn); s.RideNodes = Nodes(s.RidesOn, nodes);
+        }
+
+        public static void Extract(LengthLimitedQueueSettings s, string ridesOn, List<UnityTransportNode> nodes)
+        {
+            s.RidesOn = Member(ridesOn); s.RideNodes = Nodes(s.RidesOn, nodes);
+        }
+
+        private static string Member(string ridesOn) => string.IsNullOrWhiteSpace(ridesOn) ? null : ridesOn.Trim();
+
+        private static List<string> Nodes(string member, List<UnityTransportNode> nodes)
+        {
+            if (member == null) return null;
+            var ids = new List<string>();
+            if (nodes != null) foreach (var n in nodes) if (n != null) ids.Add(n.NodeId);
+            return ids;
         }
     }
 }

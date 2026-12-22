@@ -37,6 +37,9 @@ its `live` counters) before changing them.
 
 `inputStrategy.strategyType` = `Default`, `SingleLabel` (`inputStrategy.singleLabelName`, `singleLabelValue`),
 `MultiLabel`, `Condition` (`inputStrategy.condition`, an expression: `element.open == 1`, `content('Buffer') < 3`).
+**Merge priority** (any rule): `inputStrategy.priority` = the feeding elements served first (names, highest first), the
+others in turn after them; `inputStrategy.priorityLimit` = items in a row from the inputs ahead before one that waits
+takes the next place (1 = alternate, 0 = strict). A name that does not feed the element fails the build.
 Live counters: `entered` (items that entered — one each), `refused` of `checks` (evaluations of the condition: each offer
 and each check by a sender counts, so an item may be checked several times) and `wakeUps`, e.g.
 `entered 20 · refused 180 of 226 checks · woken 6`.
@@ -89,6 +92,10 @@ the next item only once the last one has moved its own length + `gap` away from 
 a stop of the lane pauses it): an item offered sooner waits upstream, and its sender is blocked meanwhile. So a lane
 accepts at most one item every `(length + gap) ÷ speed` — 0.65 m totes, 0.2 m gap at 0.5 m/s: one every 1.7 s; when
 the sender's `BLOCKED` share grows, the conveyor is the bottleneck (raise `speed` or split the flow).
+**Carriers** (a sorter's trays, a chain conveyor): `entryPitch` (m between carriers, 0 = off) and `entryPhase` (a time a
+carrier is at the entry) — an item enters only as a free carrier passes, one per carrier (the lane holds
+⌈length ÷ pitch⌉), at most one item every `entryPitch ÷ speed`. Lanes of one chain: each `entryPhase` = the first one's +
+the travel between their entries, so items keep their carriers.
 
 ## Reactions (something changes when a signal comes)
 
@@ -97,11 +104,12 @@ the sender's `BLOCKED` share grows, the conveyor is the bottleneck (raise `speed
 | Key | Values |
 |---|---|
 | `sources` | the elements it listens to (names) |
-| `signal` | `ItemEntered`, `ItemExited`, `StateChanged` (`state` filter), `Stopped`, `Resumed`, `ProcessEnded`, `RunStarted`, `Every` (`period`, `firstTime`: -1, the default, = one period after the start; 0 = at the start too), `AtTime` (`atTime`), `WaitTimedOut`; for visual actions above all: `ProcessStarted` (`signal.stay` = the work's duration), `ItemReady` (a Delay's item reached its time), `ItemBlocked` (an item ready but refused, once per item), `Indexed` (a Paced Line, once per vehicle: `signal.pitch`, `signal.stay` = the takt). An entry into a Delay, a Multi-Server, a single-job station or a Paced Line carries `signal.stay` too |
+| `message` | with `signal` = `Message`: the message it listens to (sources / team = whom for; none = every message of that name); `signal.value` is what it carries |
+| `signal` | `ItemEntered`, `ItemExited`, `StateChanged` (`state` filter), `Stopped`, `Resumed`, `ProcessEnded`, `RunStarted`, `Every` (`period`, `firstTime`: -1, the default, = one period after the start; 0 = at the start too), `AtTime` (`atTime`), `AtTimes` (`atTimes`: a list of times, it fires at each in time order — the cut-offs), `WaitTimedOut`; for visual actions above all: `ProcessStarted` (`signal.stay` = the work's duration), `ItemReady` (a Delay's item reached its time), `ItemBlocked` (an item ready but refused, once per item), `Indexed` (a Paced Line, once per vehicle: `signal.pitch`, `signal.stay` = the takt). Of a team's members (`sourceTeam` = the team, beside or instead of `sources`): `Loading` / `Unloading` (a load / unload starts: the item, `signal.stay` = its time), `StateChanged`, `Stopped`, `Resumed`; their visual actions move the member's own parts. An entry into a Delay, a Multi-Server, a single-job station or a Paced Line carries `signal.stay` too. Of a continuous element: `LevelReached`, `Full`, `Empty`, `RateChanged` (on starting, stopping, reaching or leaving its max rate; [continuous.md](continuous.md)) |
 | `condition` | an expression; the actions run only when it holds |
 | `timing` | `NextEvent` (default) or `Immediate` |
 | `reactionEnabled` | on / off (a study factor: `reaction:Open.reactionEnabled=true\|false`) |
-| `actions[i].kind` | `SetItemLabel`, `SetElementProperty`, `Stop`, `Resume`, `PushToList`, `Release`, `Retry`, `SetItemLook`, `SetItemModel`; visual (view only): `MoveItem`, `TurnItem`, `AnimatePart`, `AttachItem`, `DetachItem`, `ShowPart`, `HidePart`, `Effect` |
+| `actions[i].kind` | `SetItemLabel`, `SetElementProperty`, `Stop`, `Resume`, `PushToList`, `Release` (a Queue released on command: `value` = how many, empty = 1; a Stacker: `value` = the position whose stack leaves even partial, empty = every open stack; `timing` `NextEvent` only), `Retry`, `SetItemLook`, `SetItemModel`; coordination: `SendMessage` (`message`, `target` / `team`, `value`), `WaitForSignal` (`waitSignal`, `target` / `team` or `message`, `until` over `item` / `waited` / `signal`, `duration` = timeout), `Hold` (`state`, default `HELD`), `ReleaseHold`; flow ([continuous.md](continuous.md)): `SetRate`, `SetFractions`, `Bypass`; visual (view only): `MoveItem`, `TurnItem`, `AnimatePart`, `AttachItem`, `DetachItem`, `ShowPart`, `HidePart`, `Effect` |
 | `actions[i].…` | `target` (an element; `onTeam` + `team` + `count` for members), `name` (the label or property written — the inspector's *Property*), `value` (an expression), `list`, `state`, `mode`, `duration`, `group`, `onlyIf` (a condition per action), `color` (`#RRGGBB`, `#RRGGBBAA` or a name: `red`) / `scale` (a factor; `SetItemLook`); `model` (a library model, as `simulean_place_model` names it) / `modelMode` (`Replace`, `AddInside`) / `keepScale` (Replace) / `scale` (AddInside; 0 = fitted) (`SetItemModel`); `SetItemLabel` writes on the signal's item (the one that entered, left, ended its process or timed out) |
 
 - **A reaction opens a gate:** an admission `Condition` over a property, and *SetElementProperty* of that property — the

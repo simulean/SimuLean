@@ -34,6 +34,10 @@ namespace SimuLean.Optimization
 
         private readonly Dictionary<string, Entry> entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
         private readonly Dictionary<string, Refinement> refinements = new Dictionary<string, Refinement>(StringComparer.Ordinal);
+        // keys offered only while their LogicWhen holds (the condition and the group type its siblings belong to), and keys
+        // that index the element's outputs (SettingAttribute.OfferOnlyWhen / OutputIndex)
+        private readonly Dictionary<string, (string when, Type group)> offeredWhen = new Dictionary<string, (string, Type)>(StringComparer.Ordinal);
+        private readonly HashSet<string> outputIndexes = new HashSet<string>(StringComparer.Ordinal);
 
         /// <summary>Not parameters: names, references, labels, tables, expressions, coordinates…</summary>
         public ParameterSchema Structural(params string[] keys)
@@ -168,6 +172,8 @@ namespace SimuLean.Optimization
                     }
                     if (a != null && (a.Label != null || !double.IsNaN(a.Min) || !double.IsNaN(a.Max)))
                         s.Describe(path, a.Label, double.IsNaN(a.Min) ? (double?)null : a.Min, double.IsNaN(a.Max) ? (double?)null : a.Max);
+                    if (a != null && a.OfferOnlyWhen && a.LogicWhen != null) s.offeredWhen[path] = (a.LogicWhen, m.Field.DeclaringType);
+                    if (a != null && a.OutputIndex) s.outputIndexes.Add(path);
                 }
                 if (typeof(SimuLean.Serialization.ElementSettings).IsAssignableFrom(settingsType) && !settingsType.IsAbstract)
                     ((SimuLean.Serialization.ElementSettings)Activator.CreateInstance(settingsType)).Refine(s);
@@ -207,15 +213,49 @@ namespace SimuLean.Optimization
                 if (src == null) continue;
                 foreach (var kv in src.entries) s.entries[kv.Key] = kv.Value;
                 foreach (var kv in src.refinements) s.refinements[kv.Key] = kv.Value;
+                foreach (var kv in src.offeredWhen) s.offeredWhen[kv.Key] = kv.Value;
+                s.outputIndexes.UnionWith(src.outputIndexes);
             }
             return s;
         }
+
+        /// <summary>The condition under which <paramref name="key"/> is offered (its <c>LogicWhen</c>, and the group type its
+        /// siblings belong to), or null when it is always offered.</summary>
+        internal (string when, Type group)? OfferedWhen(string key)
+            => offeredWhen.TryGetValue(key, out var w) || offeredWhen.TryGetValue(Pattern(key), out w) ? w : ((string, Type)?)null;
+
+        /// <summary>True when <paramref name="key"/> is the index of one of the element's outputs.</summary>
+        internal bool IsOutputIndex(string key) => outputIndexes.Contains(key) || outputIndexes.Contains(Pattern(key));
+
+        /// <summary>The entry declared under exactly this key (no pattern), or null.</summary>
+        internal Entry Declared(string key) => entries.TryGetValue(key, out var e) ? e : null;
 
         internal Entry Find(string key) => entries.TryGetValue(key, out var e) || entries.TryGetValue(Pattern(key), out e) ? e : null;
 
         /// <summary>A path with its list indexes removed (<c>tasks[2].duration</c> → <c>tasks[].duration</c>): how a schema
         /// declares the settings of a list of records once for every record.</summary>
-        public static string Pattern(string key) => System.Text.RegularExpressions.Regex.Replace(key ?? "", @"\[\d+\]", "[]");
+        public static string Pattern(string key)
+        {
+            // read by hand, not by a Regex: every key of an element asks for it several times each time a factor is
+            // resolved, and a source with a rate table has thousands of keys
+            if (key == null) return "";
+            int open = key.IndexOf('[');
+            if (open < 0) return key;
+            var sb = new System.Text.StringBuilder(key.Length);
+            int from = 0;   // what is not copied yet
+            while (open >= 0)
+            {
+                int end = open + 1;
+                while (end < key.Length && char.IsDigit(key[end])) end++;
+                if (end > open + 1 && end < key.Length && key[end] == ']')
+                {
+                    sb.Append(key, from, open + 1 - from);
+                    from = end;
+                }
+                open = key.IndexOf('[', open + 1);
+            }
+            return from == 0 ? key : sb.Append(key, from, key.Length - from).ToString();
+        }
 
         /// <summary>Every key the schema decides, in declaration order: its rule (<c>structural</c>, <c>choice</c>,
         /// <c>sampler</c>, <c>numberList</c>, <c>numbers</c>, <c>properties</c>, <c>file</c>, or <c>number</c> for a key
@@ -246,7 +286,7 @@ namespace SimuLean.Optimization
         public static readonly string[] SamplerTypes =
         {
             "Constant", "Uniform", "Normal", "Exponential", "ExponentialMean", "Triangular", "Gamma", "Weibull", "LogNormal", "Beta",
-            "ChiSquare", "StudentT", "FDistribution", "Poisson", "Binomial", "DiscreteUniform",
+            "ChiSquare", "StudentT", "FDistribution", "Poisson", "Binomial", "DiscreteUniform", "Discrete",
         };
 
         /// <summary>The settings every element may have (routing, admission, resources, location…): the schema of
@@ -270,6 +310,16 @@ namespace SimuLean.Optimization
         /// structural.</summary>
         public static ParameterSchema Reaction => Of(typeof(SimuLean.Serialization.ReactionSettings));
 
+        private static ParameterSchema list;
+
+        /// <summary>The parameters of a list (<see cref="SimuLean.Serialization.ListConfig"/>, the <c>list:</c> scope): its
+        /// default order, a field or expression (<c>orderBy</c>; empty = push order) and its direction.</summary>
+        public static ParameterSchema List
+            => list ?? (list = new ParameterSchema()
+                   .Expression("orderBy")
+                   .Describe("orderBy", "Default order: a field or expression (empty = push order, first in first out; pushTime descending = last in first out)")
+                   .Describe("descending", "The default order descending"));
+
         private static ParameterSchema network;
 
         /// <summary>The parameters of the transport network (<see cref="SimuLean.Serialization.NetworkConfig"/>, the
@@ -277,10 +327,11 @@ namespace SimuLean.Optimization
         /// direction and type; a node's coordinates are the layout (structural: moved in the scene).</summary>
         public static ParameterSchema Network
             => network ?? (network = new ParameterSchema()
-                   .Structural("x", "y", "z")
+                   .Structural("x", "y", "z", "nodes")
                    .Choice<SimuLean.Transport.TrackType>("type")
                    .Describe("segmentCapacity", "Vehicles a track holds at once (traffic)", min: 1)
                    .Describe("nodeCapacity", "Vehicles on a node at once (traffic; 0 = nodes not reserved)", min: 0)
+                   .Describe("trafficPatience", "How long a vehicle standing with no end in sight is waited for (traffic, avoiding teams; 0 = for good)", min: 0)
                    .Describe("capacity", "Vehicles at once (traffic; 0 = the network's)", min: 0)
                    .Describe("length", "Track length (< 0 = the straight distance)"));
     }

@@ -11,12 +11,21 @@ namespace SimuLean.Unity.Editor
     /// The SimuLean Connect tool (Scene view Tools overlay, <b>Shift+C</b>): one way to wire every connection of a
     /// model. While it is active it owns the clicks of the Scene view (no Unity selection fights it):
     /// <list type="bullet">
-    /// <item>drag from one object to another to connect them — the kind is inferred (element → element flow, element →
-    /// list push, list → element pull or combiner input, element ↔ team process / transport resources, element ↔ node
-    /// location, node → node track — <b>Shift</b> for one-way —, team ↔ node home node, downtime ↔ element); a menu
-    /// asks when more than one kind fits;</item>
+    /// <item>drag from one object to another — or click one, then the other — to connect them. The kind is inferred
+    /// (element → element flow, element → list push, list → element pull or combiner input, element ↔ team process /
+    /// transport resources, element ↔ node location, node → node track — <b>Shift</b> for one-way —, team ↔ node home
+    /// node, downtime ↔ element); a menu asks when more than one kind fits;</item>
+    /// <item>aiming is forgiving: an object is picked anywhere in its on-screen bounds plus a margin (a marker within a
+    /// minimum size, and first when it overlaps a meshed object; otherwise the nearest centre wins), and while
+    /// connecting the line snaps to the nearest valid target within <see cref="ConnectAiming.MagnetPixels"/> — releasing
+    /// or clicking there connects to it; invalid objects never attract (rules in <see cref="ConnectAiming"/>);</item>
+    /// <item>a click (no drag) on an object selects it for the inspector <i>and</i> arms it as the source: the line
+    /// follows the cursor until a click on another object connects (same options / menu as a drop). A click on the
+    /// armed object again, on empty space, on an object that cannot connect, or <b>Esc</b> disarms;</item>
     /// <item>click a line to select it, <b>Delete</b> removes it; right-click a line for delete / reverse / owner;</item>
-    /// <item>click an object to select it (for the inspector); <b>Esc</b> cancels, a second Esc leaves the tool.</item>
+    /// <item>"Connect in order" (overlay, <c>Tools ▸ SimuLean</c>) chains the selected elements along the line's main axis (X or Z)
+    /// (<see cref="ConnectInOrder"/>);</item>
+    /// <item><b>Esc</b> cancels; a second Esc, Shift+C or the overlay's Done leaves the tool.</item>
     /// </list>
     /// The edits are the inspector fields (Undo-recorded); the overlay filters what is drawn and shows the legend.
     /// </summary>
@@ -26,17 +35,26 @@ namespace SimuLean.Unity.Editor
         private static GUIContent icon;
 
         private readonly List<Component> endpoints = new List<Component>();
+        private readonly List<AimRect> rects = new List<AimRect>();
         private readonly List<Connection> shown = new List<Connection>();
         private readonly HashSet<Component> validTargets = new HashSet<Component>();
 
-        private Component hoverEndpoint, dragSource;
+        private Component hoverEndpoint;   // under the cursor (pick area)
+        private Component pressed;         // the object a drag may start from
+        private Component armed;           // the source of a click-click connection
+        private Component aimTarget;          // where a connection being made would land (magnet or hover)
         private int hoverConnection = -1;
         private Connection? selected;
         private bool dragging;
         private Vector2 mouseDownPos;
 
+        private Component Source => dragging ? pressed : armed;
+        private bool Connecting => Source != null;
+
         /// <summary>The last hint for the overlay (what a drop would do, or why it cannot).</summary>
         internal static string Status = "";
+
+        private const string IdleHint = "Drag from one object to another, or click one then the other, to connect them.";
 
         public override GUIContent toolbarIcon
         {
@@ -66,49 +84,51 @@ namespace SimuLean.Unity.Editor
         [Shortcut("SimuLean/Connect Tool", typeof(SceneView), KeyCode.C, ShortcutModifiers.Shift)]
         public static void Toggle()
         {
-            if (ToolManager.activeToolType == typeof(SimuLeanConnectTool)) ToolManager.RestorePreviousPersistentTool();
+            if (ToolManager.activeToolType == typeof(SimuLeanConnectTool)) SimuLeanPlaceTool.ReturnFromMode();
             else ToolManager.SetActiveTool<SimuLeanConnectTool>();
         }
 
         public override void OnActivated()
         {
-            Status = "Drag from one object to another to connect them.";
+            Status = IdleHint;
             selected = null;
             SceneView.RepaintAll();
         }
 
         public override void OnWillBeDeactivated()
         {
-            dragging = false; dragSource = null; selected = null;
+            ResetConnecting();
+            selected = null;
             Status = "";
             SceneView.RepaintAll();
         }
 
         public override void OnToolGUI(EditorWindow window)
         {
-            if (!(window is SceneView)) return;
+            if (!(window is SceneView view)) return;
             Event evt = Event.current;
             int id = GUIUtility.GetControlID(FocusType.Passive);
 
             if (evt.type == EventType.Layout)
             {
                 HandleUtility.AddDefaultControl(id);   // own the clicks: no rectangle / object selection
-                Refresh();
+                Refresh(view.camera);
             }
 
             switch (evt.type)
             {
                 case EventType.MouseMove:
                     UpdateHover(evt.mousePosition);
+                    if (armed != null) Status = DropHint(evt.shift);
                     window.Repaint();
                     break;
 
                 case EventType.MouseDown when evt.button == 0 && !evt.alt:
                     UpdateHover(evt.mousePosition);
                     mouseDownPos = evt.mousePosition;
-                    if (hoverEndpoint != null)
+                    if (armed != null || hoverEndpoint != null)
                     {
-                        dragSource = hoverEndpoint;
+                        pressed = armed != null ? null : hoverEndpoint;
                         dragging = false;
                         GUIUtility.hotControl = id;
                     }
@@ -117,19 +137,19 @@ namespace SimuLean.Unity.Editor
                         selected = hoverConnection >= 0 ? shown[hoverConnection] : (Connection?)null;
                         Status = selected.HasValue
                             ? $"Selected: {Describe(selected.Value)} — Delete removes it, right-click for more."
-                            : "Drag from one object to another to connect them.";
+                            : IdleHint;
                     }
                     evt.Use();
                     break;
 
-                case EventType.MouseDrag when GUIUtility.hotControl == id && dragSource != null:
-                    if (!dragging && Vector2.Distance(evt.mousePosition, mouseDownPos) > 4f)
+                case EventType.MouseDrag when GUIUtility.hotControl == id:
+                    if (armed == null && pressed != null && !dragging && Vector2.Distance(evt.mousePosition, mouseDownPos) > 4f)
                     {
                         dragging = true;
                         selected = null;
-                        CollectTargets();
+                        CollectTargets(pressed);
                     }
-                    if (dragging)
+                    if (Connecting)
                     {
                         UpdateHover(evt.mousePosition);
                         Status = DropHint(evt.shift);
@@ -140,11 +160,18 @@ namespace SimuLean.Unity.Editor
 
                 case EventType.MouseUp when GUIUtility.hotControl == id:
                     GUIUtility.hotControl = 0;
-                    if (dragging) Drop(evt.mousePosition, evt.shift);
-                    else if (dragSource != null) Selection.activeGameObject = dragSource.gameObject;
+                    UpdateHover(evt.mousePosition);
+                    if (dragging)
+                    {
+                        var from = pressed;
+                        var to = aimTarget;
+                        ResetConnecting();
+                        Connect(from, to, evt.shift);
+                    }
+                    else if (armed != null) SecondClick(evt.mousePosition, evt.shift);
+                    else if (pressed != null) Arm(pressed);
+                    pressed = null;
                     dragging = false;
-                    dragSource = null;
-                    validTargets.Clear();
                     evt.Use();
                     window.Repaint();
                     break;
@@ -166,12 +193,14 @@ namespace SimuLean.Unity.Editor
                     }
                     else if (evt.keyCode == KeyCode.Escape)
                     {
-                        if (dragging || selected.HasValue)
+                        if (Connecting || pressed != null || selected.HasValue)
                         {
-                            dragging = false; dragSource = null; selected = null; validTargets.Clear();
+                            ResetConnecting();
+                            selected = null;
                             GUIUtility.hotControl = 0;
+                            Status = IdleHint;
                         }
-                        else ToolManager.RestorePreviousPersistentTool();
+                        else SimuLeanPlaceTool.ReturnFromMode();
                         evt.Use();
                     }
                     break;
@@ -184,10 +213,11 @@ namespace SimuLean.Unity.Editor
 
         // ── state ────────────────────────────────────────────────────────────
 
-        private void Refresh()
+        private void Refresh(Camera cam)
         {
             endpoints.Clear();
             endpoints.AddRange(ConnectionModel.Endpoints());
+            ConnectionDrawing.ScreenRects(endpoints, cam, rects);
             shown.Clear();
             foreach (var c in ConnectionModel.All())
                 if (ConnectionModel.IsGroupShown(ConnectionModel.GroupOf(c.Kind))) shown.Add(c);
@@ -197,49 +227,98 @@ namespace SimuLean.Unity.Editor
                 foreach (var c in shown) if (c.Same(selected.Value)) still = c;
                 selected = still;
             }
+            if ((armed != null || dragging) && Source == null) ResetConnecting();   // the source was deleted (Undo, hierarchy)
         }
 
         private void UpdateHover(Vector2 mouse)
         {
-            hoverEndpoint = ConnectionDrawing.PickEndpoint(mouse, endpoints);
-            hoverConnection = dragging || hoverEndpoint != null ? -1 : ConnectionDrawing.PickConnection(mouse, shown);
+            if (rects.Count != endpoints.Count) ConnectionDrawing.ScreenRects(endpoints, Camera.current, rects);
+            int hover = ConnectAiming.Pick(mouse, rects);
+            hoverEndpoint = hover >= 0 ? endpoints[hover] : null;
+            if (Connecting)
+            {
+                int t = ConnectAiming.DropTarget(mouse, rects, i => validTargets.Contains(endpoints[i]), endpoints.IndexOf(Source));
+                aimTarget = t >= 0 ? endpoints[t] : null;
+            }
+            else aimTarget = null;
+            hoverConnection = Connecting || hoverEndpoint != null ? -1 : ConnectionDrawing.PickConnection(mouse, shown);
             if (hoverConnection >= shown.Count) hoverConnection = -1;
         }
 
-        private void CollectTargets()
+        private void CollectTargets(Component source)
         {
             validTargets.Clear();
             foreach (var e in endpoints)
-                if (ConnectionModel.OptionsFor(dragSource, e, false, out _).Count > 0) validTargets.Add(e);
+                if (e != null && ConnectionModel.OptionsFor(source, e, false, out _).Count > 0) validTargets.Add(e);
+        }
+
+        private void ResetConnecting()
+        {
+            dragging = false;
+            pressed = null;
+            armed = null;
+            aimTarget = null;
+            validTargets.Clear();
+        }
+
+        // a click (no drag) on an object: it is selected for the inspector and armed as the source
+        private void Arm(Component source)
+        {
+            Selection.activeGameObject = source.gameObject;
+            selected = null;
+            armed = source;
+            CollectTargets(source);
+            aimTarget = null;
+            Status = DropHint(false);
+        }
+
+        // the click after arming: on the armed object again or where nothing is in reach it disarms, otherwise it
+        // connects (or says why it cannot, and disarms)
+        private void SecondClick(Vector2 mouse, bool oneWay)
+        {
+            var from = armed;
+            int on = ConnectAiming.Pick(mouse, rects);
+            var to = on >= 0 && endpoints[on] == from ? from : aimTarget;
+            ResetConnecting();
+            if (to == from || to == null)
+            {
+                Status = IdleHint;
+                return;
+            }
+            Connect(from, to, oneWay);
         }
 
         private string DropHint(bool oneWay)
         {
-            if (hoverEndpoint == null || hoverEndpoint == dragSource)
-                return $"From '{dragSource.name}' ({ConnectionModel.Kind(dragSource)}): drop on a highlighted object.";
-            var options = ConnectionModel.OptionsFor(dragSource, hoverEndpoint, oneWay, out string why);
+            var source = Source;
+            if (source == null) return IdleHint;
+            string verb = dragging ? "Release" : "Click";
+            if (aimTarget == null)
+                return dragging
+                    ? $"From '{source.name}' ({ConnectionModel.Kind(source)}): drop on or near a highlighted object."
+                    : $"'{source.name}' ({ConnectionModel.Kind(source)}) armed: click a highlighted object to connect it — click it again, empty space or Esc to cancel.";
+            var options = ConnectionModel.OptionsFor(source, aimTarget, oneWay, out string why);
             if (options.Count == 0) return why;
-            if (options.Count == 1) return $"Release: {options[0].Label} — '{dragSource.name}' → '{hoverEndpoint.name}'.";
-            return $"Release to choose: {string.Join(" / ", options.ConvertAll(o => o.Label))}.";
+            if (options.Count == 1) return $"{verb}: {options[0].Label} — '{source.name}' → '{aimTarget.name}'.";
+            return $"{verb} to choose: {string.Join(" / ", options.ConvertAll(o => o.Label))}.";
         }
 
         // ── edits ────────────────────────────────────────────────────────────
 
-        private void Drop(Vector2 mouse, bool oneWay)
+        private void Connect(Component from, Component to, bool oneWay)
         {
-            var target = ConnectionDrawing.PickEndpoint(mouse, endpoints);
-            var options = ConnectionModel.OptionsFor(dragSource, target, oneWay, out string why);
+            var options = ConnectionModel.OptionsFor(from, to, oneWay, out string why);
             if (options.Count == 0)
             {
                 Status = why;
                 SceneView.lastActiveSceneView?.ShowNotification(new GUIContent(why), 2.0);
                 return;
             }
-            string from = dragSource.name, to = target.name;
+            string fromName = from.name, toName = to.name;
             if (options.Count == 1)
             {
                 options[0].Apply();
-                Status = $"Connected: {options[0].Label} — '{from}' → '{to}'.";
+                Status = $"Connected: {options[0].Label} — '{fromName}' → '{toName}'.";
                 return;
             }
             var menu = new GenericMenu();
@@ -249,7 +328,7 @@ namespace SimuLean.Unity.Editor
                 menu.AddItem(new GUIContent(option.Label), false, () =>
                 {
                     option.Apply();
-                    Status = $"Connected: {option.Label} — '{from}' → '{to}'.";
+                    Status = $"Connected: {option.Label} — '{fromName}' → '{toName}'.";
                 });
             }
             menu.ShowAsContext();
@@ -287,20 +366,20 @@ namespace SimuLean.Unity.Editor
             for (int i = 0; i < shown.Count; i++)
                 ConnectionDrawing.Draw(shown[i], i == hoverConnection, selected.HasValue && shown[i].Same(selected.Value));
 
+            var source = Source;
             foreach (var e in endpoints)
                 if (e != null && ConnectionModel.NeedsHandle(e))
-                    ConnectionDrawing.DrawHandle(e, ConnectionModel.HandleColor(e), e == hoverEndpoint || e == dragSource);
+                    ConnectionDrawing.DrawHandle(e, ConnectionModel.HandleColor(e), e == hoverEndpoint || e == source || e == aimTarget);
 
-            if (dragging)
+            if (source != null)
             {
-                foreach (var t in validTargets) if (t != null) ConnectionDrawing.Ring(t, new Color(0.3f, 1f, 0.3f, 0.8f));
-                ConnectionDrawing.Ring(dragSource, Color.yellow, 1.2f);
-                Vector3 from = ConnectionDrawing.Anchor(dragSource);
-                Vector3 to = hoverEndpoint != null && hoverEndpoint != dragSource
-                    ? ConnectionDrawing.Anchor(hoverEndpoint)
-                    : MouseOnPlane(mouse, from.y);
-                bool ok = hoverEndpoint != null && validTargets.Contains(hoverEndpoint);
-                Handles.color = hoverEndpoint == null || hoverEndpoint == dragSource ? Color.yellow : ok ? Color.green : Color.red;
+                foreach (var t in validTargets) if (t != null) ConnectionDrawing.Ring(t, new Color(0.3f, 1f, 0.3f, 0.6f));
+                ConnectionDrawing.Ring(source, Color.yellow, 1.2f);
+                bool ok = aimTarget != null && validTargets.Contains(aimTarget);
+                if (aimTarget != null) ConnectionDrawing.Ring(aimTarget, ok ? Color.green : Color.red, 1.35f, 5f);
+                Vector3 from = ConnectionDrawing.Anchor(source);
+                Vector3 to = aimTarget != null ? ConnectionDrawing.Anchor(aimTarget) : MouseOnPlane(mouse, from.y);
+                Handles.color = aimTarget == null ? Color.yellow : ok ? Color.green : Color.red;
                 Handles.DrawAAPolyLine(4f, from, to);
             }
             else if (hoverEndpoint != null)
@@ -345,9 +424,21 @@ namespace SimuLean.Unity.Editor
             }
             GUILayout.Space(4);
             var wrap = new GUIStyle(EditorStyles.wordWrappedMiniLabel);
+            int selectedElements = ConnectInOrder.SelectedElements().Count;
+            using (new EditorGUI.DisabledScope(selectedElements < 2))
+            {
+                if (GUILayout.Button(new GUIContent(selectedElements >= 2 ? $"Connect {selectedElements} in order" : "Connect in order",
+                        "Chains the selected elements with flow connections, ordered along the line's main axis (X or Z, whichever " +
+                        "they spread over most). Select 2 or more.")))
+                    ConnectInOrder.ConnectSelection();
+            }
+            GUILayout.Space(4);
             GUILayout.Label(SimuLeanConnectTool.Status, wrap, GUILayout.Width(220));
-            GUILayout.Label("Drag: connect (Shift: one-way track) · click line + Delete: remove · right-click line: menu · Esc: leave",
+            GUILayout.Label("Drag, or click one object then another: connect — the line snaps to the nearest highlighted object " +
+                            "(Shift: one-way track) · a click also selects; click it again, empty space or Esc: cancel · " +
+                            "click line + Delete: remove · right-click line: menu · Esc: leave",
                             wrap, GUILayout.Width(220));
+            if (GUILayout.Button("Done")) SimuLeanPlaceTool.ReturnFromMode();
         }
     }
 }

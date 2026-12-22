@@ -29,6 +29,26 @@ MonoBehaviour:
     male: {fileID: 919132149155446097, guid: 9bf93117094dd19429ec40c8d55f6b36, type: 3}
     female: {fileID: 919132149155446097, guid: 3be1e37c2b1079249bdfaedcd235dd33, type: 3}
     helmet: 0
+  - name: Paramedic
+    male: {fileID: 919132149155446097, guid: 17cdd2c91087a1046ba58778357115e1, type: 3}
+    female: {fileID: 919132149155446097, guid: 20ac9f99787e02948b09fcfe5374dba7, type: 3}
+    helmet: 0
+  - name: ScrubsGreen
+    male: {fileID: 919132149155446097, guid: d11dca805c081a74388ef95e8f249832, type: 3}
+    female: {fileID: 919132149155446097, guid: 721ca0ca1d3f12f4184f8aced87d0da5, type: 3}
+    helmet: 0
+  - name: ScrubsBlue
+    male: {fileID: 919132149155446097, guid: 6086fb7b9a4204e4685615fb5974d00d, type: 3}
+    female: {fileID: 919132149155446097, guid: 53b925c8c8437b943ac5a05c60c50346, type: 3}
+    helmet: 0
+  - name: ScrubsMaroon
+    male: {fileID: 919132149155446097, guid: 7ec7c27cf24c3694da23b1bf13849e42, type: 3}
+    female: {fileID: 919132149155446097, guid: fb3168b5e402c8b4a9891bd46fcabc06, type: 3}
+    helmet: 0
+  - name: Cleaner
+    male: {fileID: 919132149155446097, guid: 2d8a0bd8eee3b11439420a5711c6d242, type: 3}
+    female: {fileID: 919132149155446097, guid: 84539f8167538124eb5ce7a9ec7cd17a, type: 3}
+    helmet: 0
   - name: Fitter
     male: {fileID: -927199367670048503, guid: 17f1dabd98a1428d886f8db2f6f6b3d0, type: 3}
     female: {fileID: -927199367670048503, guid: d3f28ebc96a549949eb659a8b9b38f76, type: 3}

@@ -110,7 +110,7 @@ Tools/FloorPlan/       CAD drawing (DWG/DXF) -> floor-plan texture for FloorPlan
   full / round-robin / label index / key; capacity by count and optional height label) and
   releases each stack as one compound item (`subItems`); its statistics stay Link-driven through
   the opt-in `ElementStatsCollector.CountSubItemsOnExit`. Unity: `UnityStacker` (+ menu
-  *GameObject → SimuLean → Stacking*), animated by `GantryStackerView` with the `GantryStacker`
+  *GameObject → SimuLean → Stations*), animated by `GantryStackerView` with the `GantryStacker`
   model; `SimVisualDetail` switches machine animations Auto / Detailed / Fast by sim speed.
 - **Optional Unity tools:** paced / maximum-speed mode of `UnitySimClock`,
   `SimCameraController`, `SimHud`, `ElementInspector`, `FloorPlanUnderlay`,

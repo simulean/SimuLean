@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using SimuLean.Resources;
 using R = SimuLean.Serialization.SettingRole;
 using L = SimuLean.Serialization.LogicSite;
@@ -118,6 +119,7 @@ namespace SimuLean.Serialization
             ["Stacker"] = typeof(StackerSettings),
             ["MultiServer"] = typeof(MultiServerSettings),
             ["Delay"] = typeof(DelaySettings),
+            ["Transfer"] = typeof(TransferSettings),
             ["Agenda"] = typeof(AgendaSettings),
             ["Combiner"] = typeof(CombinerSettings),
             ["Sink"] = typeof(SinkSettings),
@@ -136,9 +138,10 @@ namespace SimuLean.Serialization
             ["ErectionDock"] = typeof(ErectionDockSettings),
         };
 
-        /// <summary>The settings class of an element type, null for a type the engine does not know.</summary>
+        /// <summary>The settings class of an element type (the core's or an engine module's), null for a type the engine does
+        /// not know.</summary>
         public static Type TypeFor(string typeName)
-            => typeName != null && types.TryGetValue(typeName, out var t) ? t : null;
+            => typeName == null ? null : types.TryGetValue(typeName, out var t) ? t : EngineModules.SettingsTypeFor(typeName);
 
         /// <summary>New, empty settings of an element type (null for a type the engine does not know).</summary>
         public static ElementSettings For(string typeName)
@@ -147,8 +150,11 @@ namespace SimuLean.Serialization
             return t == null ? null : (ElementSettings)Activator.CreateInstance(t);
         }
 
-        /// <summary>Every element type name with typed settings.</summary>
-        public static IEnumerable<string> TypeNames => types.Keys;
+        /// <summary>Every element type name with typed settings: the core's, then the engine modules'.</summary>
+        public static IEnumerable<string> TypeNames => types.Keys.Concat(EngineModules.TypeNames);
+
+        /// <summary>The core's element type names (the ones a module cannot redeclare).</summary>
+        internal static IEnumerable<string> CoreTypeNames => types.Keys;
     }
 
     /// <summary>The groups of shared settings (on <see cref="ElementSettings"/>) an element type may have:
@@ -171,7 +177,7 @@ namespace SimuLean.Serialization
         Process = 32,
         /// <summary><c>setup</c>: a setup before its process.</summary>
         Setup = 64,
-        /// <summary><c>reserveExit</c>: a job starts only when a place downstream is reserved (job stations).</summary>
+        /// <summary><c>reserveExit</c>: a job starts only when a place downstream is reserved (job stations, the Delay; a storage's retrieval).</summary>
         ReserveExit = 128,
         /// <summary>An element items flow through: routing, admission, transport, walking, pull.</summary>
         Flow = Routing | Admission | Transport | Walk | Pull,
@@ -291,6 +297,10 @@ namespace SimuLean.Serialization
         public int? ChiSquareDf, StudentTDf, FDistD1, FDistD2, BinomialN, DiscreteUniformMin, DiscreteUniformMax;
         /// <summary>Student t: clamp the draws to non-negative values.</summary>
         public bool? StudentTClamp;
+        /// <summary>A Discrete distribution's values (any numbers), each drawn with its weight.</summary>
+        [Setting("Discrete values")] public double[] DiscreteValues;
+        /// <summary>A Discrete distribution's weights, one per value (observed frequencies or shares; empty = equal).</summary>
+        [Setting("Discrete weights", Min = 0, Logic = L.None)] public double[] DiscreteWeights;
         /// <summary>An Expression distribution's formula.</summary>
         [Setting(Role = R.Expression, Logic = L.None)] public string Expression;
 
@@ -334,6 +344,24 @@ namespace SimuLean.Serialization
         /// it scores each output, the highest wins, ties by connection order (<see cref="WhenBestFull"/> as for
         /// BestScore).</summary>
         [Setting(Role = R.Rule, Logic = L.Routing, Form = F.Rule, LogicWhen = "strategyType=Rule")] public string Rule;
+        /// <summary>TowardDestination: the item label naming the element the item is going to; it goes to the output on the
+        /// shortest route there over the connections (conveyor lanes count their length).</summary>
+        [Setting(Role = R.Structural, Logic = L.Routing, Form = F.Label, LogicDefault = TowardDestinationStrategy.DefaultLabel,
+                 LogicWhen = "strategyType=TowardDestination")]
+        public string DestinationLabel = TowardDestinationStrategy.DefaultLabel;
+        /// <summary>TowardDestination: metres added to an output's route per item already on it (0 = distance only).</summary>
+        [Setting("Load weight (metres per item on an output)", Units = "m", Min = 0, Logic = L.Routing, LogicWhen = "strategyType=TowardDestination",
+                 OfferOnlyWhen = true)]
+        public double LoadWeight;
+        /// <summary>TowardDestination: only the outputs that can take the item now are candidates, and the fallback output
+        /// when none on a route can (off: the item waits for the best output).</summary>
+        [Setting("Only outputs with room now", Logic = L.Routing, LogicWhen = "strategyType=TowardDestination", OfferOnlyWhen = true)]
+        public bool RequireRoom;
+        /// <summary>TowardDestination: the output (0-based, connection order) taken when no output on a route can be used —
+        /// a recirculation; −1 = none.</summary>
+        [Setting("Fallback output (−1 = none)", Integer = true, Min = -1, Logic = L.Routing, LogicDefaultValue = "-1",
+                 LogicWhen = "strategyType=TowardDestination", OfferOnlyWhen = true, OutputIndex = true)]
+        public int FallbackOutput = -1;
     }
 
     /// <summary>The admission of an element (its field <c>inputStrategy</c>).</summary>
@@ -348,6 +376,12 @@ namespace SimuLean.Serialization
         [Setting(Role = R.Structural, Logic = L.Admission, LogicWhen = "strategyType=MultiLabel")] public List<LabelValueSettings> MultiLabelPairs;
         /// <summary>Condition: the expression an item must meet.</summary>
         [Setting(Role = R.Structural, Logic = L.Admission, Form = F.Expression, Context = "admission", LogicWhen = "strategyType=Condition")] public string Condition;
+        /// <summary>Merge priority: the origins (element names) offered a freed place first, highest first; the others come
+        /// after them in the input's own turn. Empty = none.</summary>
+        [Setting(Role = R.Structural, Logic = L.Admission)] public List<string> Priority;
+        /// <summary>Merge priority: after this many items in a row from origins ahead of one that waits, the waiting one takes
+        /// the next place (0 = strict priority).</summary>
+        [Setting("Priority: items in a row before a waiting input's turn (0 = strict)", Min = 0, Logic = L.Admission)] public int PriorityLimit;
     }
 
     /// <summary>A station's process resources (its field <c>processBy</c>).</summary>
@@ -485,6 +519,10 @@ namespace SimuLean.Serialization
         [Setting(Role = R.Structural, Logic = L.Resources, LogicWhen = "when!=None")] public string Matrix;
         /// <summary>Setup crew stays for the process.</summary>
         [Setting("Setup crew stays for the process", Logic = L.Resources, LogicWhen = "when!=None")] public bool KeepForProcess;
+        /// <summary>The setup runs after the item leaves its slot (a turnover), not before the next item (EachItem only).</summary>
+        [Setting("Setup after the item leaves", Logic = L.Resources, LogicWhen = "when=EachItem")] public bool After;
+        /// <summary>With <c>after</c>: an item with a place reserved here may come once no more than this time of the turn is left.</summary>
+        [Setting("Ready ahead of the turn's end", Units = "time", Min = 0, Logic = L.Resources, LogicWhen = "after=true")] public double ReadyAhead;
         /// <summary>The setup crew.</summary>
         public SetupCrewSettings SetupBy;
     }
@@ -594,6 +632,13 @@ namespace SimuLean.Serialization
         [Setting(Role = R.Choice, Options = typeof(TimeoutAction), Logic = L.Wait, LogicDefaultValue = "KeepWaiting", LogicWhen = "maxWait!=|0")] public string OnTimeout;
         /// <summary>Reroute on a timeout: the element the item goes to (a Queue's GiveUp leaves by it too).</summary>
         [Setting(Role = R.Structural, Logic = L.Wait, LogicWhen = "maxWait!=|0;onTimeout=Reroute|GiveUp")] public string TimeoutTarget;
+        /// <summary>The item label naming the work node that is the item's place here (empty = none).</summary>
+        [Setting(Role = R.Structural, Logic = L.Placement, Form = F.Label)] public string SlotLabel;
+        /// <summary>The team member it rides on (a crane's platform: carriers drop and take its items at the place of
+        /// <see cref="RideNodes"/> nearest to that member); empty = it stays at its location.</summary>
+        [Setting(Role = R.Structural)] public string RidesOn;
+        /// <summary>The places it can be at while it rides (network nodes, e.g. one per bay along the crane's rail).</summary>
+        [Setting(Role = R.Structural)] public List<string> RideNodes;
     }
 
     /// <summary>The settings of a length-limited queue (<see cref="LengthLimitedQueue"/>): lanes filled by the items' length.</summary>
@@ -617,6 +662,49 @@ namespace SimuLean.Serialization
         /// <summary>With a speed: an item standing in the accumulation rolls up at the speed when the one ahead leaves (off:
         /// it is at its new place at once).</summary>
         [Setting("Accumulated items move up at the speed")] public bool MoveUpAtSpeed;
+        /// <summary>With a speed: the place of the item leaving at the front counts as free for an item on its way here (an
+        /// upstream Transfer or reserving station sets off while it runs off; the hand-over still waits for the room).</summary>
+        [Setting("Count the leaving front item's place for an item on its way")] public bool AdmitWhileLeaving;
+        /// <summary>A slot lane (no speed): items stand in fixed slots of the default item length + the gap and stay where
+        /// they are set until they leave; nothing moves up.</summary>
+        [Setting("Slot lane (items stay where set)")] public bool SlotLane;
+        /// <summary>With <see cref="SlotLane"/>: how a carrier reaches the slots — from the tail through the empty part, or
+        /// sideways from a walkway (<see cref="SlotLaneAccess"/>).</summary>
+        [Setting(Logic = L.Placement, LogicDefaultValue = "Tail", LogicWhen = "slotLane=true")] public SlotLaneAccess SlotAccess = SlotLaneAccess.Tail;
+        /// <summary>With <see cref="SlotLane"/>: the location of each slot, lane by lane, head first, one per slot (a spatial
+        /// carrier drops and collects each item at its slot). Absent = the element's own location.</summary>
+        [Setting(Role = R.Structural)] public List<string> SlotNodes;
+        /// <summary>The distance between two carriers passing the entry (0 = none): with a speed, an item enters only when a
+        /// free carrier is at the entry, one per carrier (a sorter's trays, a chain conveyor's carriers).</summary>
+        [Setting("Carrier pitch at the entry (0 = no carriers)", Units = "m", Min = 0)] public double EntryPitch;
+        /// <summary>A time when a carrier is at the entry: carriers pass at phase + k × pitch ÷ speed.</summary>
+        [Setting("Time a carrier is at the entry (phase)", Units = "time")] public double EntryPhase;
+        /// <summary>The team member it rides on (a crane's platform: carriers drop and take its items at the place of
+        /// <see cref="RideNodes"/> nearest to that member); empty = it stays at its location.</summary>
+        [Setting(Role = R.Structural)] public string RidesOn;
+        /// <summary>The places it can be at while it rides (network nodes, e.g. one per bay along the crane's rail).</summary>
+        [Setting(Role = R.Structural)] public List<string> RideNodes;
+        /// <summary>Photo-eyes on its lanes (<c>sensors[i]</c>): points that signal when an item's front reaches them, when its
+        /// back has passed and when one stays blocked (absent = none: the lane computes and schedules nothing for them).</summary>
+        public List<LaneSensorSettings> Sensors;
+    }
+
+    /// <summary>A photo-eye on a lane (<c>sensors[i]</c>): its name, where it is and its jam time.</summary>
+    [Serializable]
+    public sealed class LaneSensorSettings : SettingsGroup
+    {
+        /// <summary>Its name, unique on the lane (a reaction's <c>sensor</c>, <c>eye('Lane', 'name')</c>).</summary>
+        [Setting(Role = R.Structural)] public string Name;
+        /// <summary>Distance from the lane's entry.</summary>
+        [Setting("Sensor distance from the entry", Units = "m", Min = 0)] public double Distance;
+        /// <summary>The parallel lane it watches (0 = the first).</summary>
+        [Setting(Role = R.Structural)] public int Lane;
+        /// <summary>Blocked this long without a break signals a jam (0 = no jam signal).</summary>
+        [Setting("Sensor jam time (0 = none)", Units = "time", Min = 0)] public double JamTime;
+
+        /// <summary>A record of the given values.</summary>
+        public static LaneSensorSettings Of(string name, double distance, int lane = 0, double jamTime = 0)
+            => new LaneSensorSettings { Name = name, Distance = distance, Lane = lane, JamTime = jamTime };
     }
 
     /// <summary>The settings of a stacker (<see cref="Stacker"/>): it builds stacks (pallets, wagons…) at its positions and
@@ -664,20 +752,50 @@ namespace SimuLean.Serialization
         [Setting(Logic = L.Order)] public OfferOrder OfferOrder = OfferOrder.FIFO;
         /// <summary>Items looked at.</summary>
         [Setting("Items looked at", Min = 0, Logic = L.Order, LogicWhen = "offerOrder=AnyAccepted")] public int OfferScan;
+        /// <summary>The item label naming the work node that is the item's place here (empty = none).</summary>
+        [Setting(Role = R.Structural, Logic = L.Placement, Form = F.Label)] public string SlotLabel;
 
         /// <summary>A job that gives up may send its item to the timeout target: Reroute is the Multi-Server's only.</summary>
         protected internal override void Refine(ISettingsSchema schema)
             => schema.Choice<TimeoutAction>("processBy.onTimeout");
     }
 
-    /// <summary>The settings of a delay: every item waits its service time, all at once; an optional capacity bounds it.</summary>
-    [Serializable]
+    /// <summary>The settings of a delay: every item waits its service time, all at once; an optional capacity bounds it; with
+    /// <c>reserveExit</c> an item's delay starts only once a place at its next destination is reserved.</summary>
+    [Serializable, SettingGroupsOf(SettingGroups.Flow | SettingGroups.ReserveExit)]
     public sealed class DelaySettings : ElementSettings
     {
         /// <summary>Service time.</summary>
         [Setting("Service time")] public SamplerSettings DelayStrategy;
         /// <summary>Items held at once (in their delay or waiting to leave); 0 = no limit (default).</summary>
         [Setting("Capacity (items at once, 0 = no limit)", Min = 0)] public int Capacity;
+        /// <summary>The item label naming the work node that is the item's place here (empty = none).</summary>
+        [Setting(Role = R.Structural, Logic = L.Placement, Form = F.Label)] public string SlotLabel;
+    }
+
+    /// <summary>The settings of a conveyor junction module (<see cref="Transfer"/>): its speed, lift and the legs and headings
+    /// of its inputs (in the order of the connections into it) and outputs (connection order). In a scene the legs and
+    /// headings come from the module's generated body; headless they default to a 0.80 m module crossed straight.</summary>
+    [Serializable, SettingGroupsOf(SettingGroups.Routing | SettingGroups.Admission)]
+    public sealed class TransferSettings : ElementSettings
+    {
+        /// <summary>Speed along the legs.</summary>
+        [Setting("Speed along the legs", Units = "m/time", Min = 0.000001)] public double Speed = 1.0;
+        /// <summary>The lift's time, drawn when the heading changes by <see cref="LiftAngle"/> or more (absent = 0.82).</summary>
+        [Setting("Lift time")] public SamplerSettings LiftTime;
+        /// <summary>The heading change from which an item lifts.</summary>
+        [Setting("Lift from a heading change of", Units = "degrees", Min = 0, Max = 180)] public double LiftAngle = Transfer.DefaultLiftAngle;
+        /// <summary>Each input's leg from its edge to the centre, input order (absent = 0.4 each).</summary>
+        [Setting("Input legs", Units = "m", Min = 0)] public double[] InputLegs;
+        /// <summary>Each output's leg from the centre to its edge, connection order (absent = 0.4 each).</summary>
+        [Setting("Output legs", Units = "m", Min = 0)] public double[] OutputLegs;
+        /// <summary>Each input's heading of travel in the module's frame (absent = 0: no lift).</summary>
+        [Setting("Input headings", Units = "degrees")] public double[] InputHeadings;
+        /// <summary>Each output's heading of travel in the module's frame (absent = 0).</summary>
+        [Setting("Output headings", Units = "degrees")] public double[] OutputHeadings;
+        /// <summary>The feeders' ids in input order (the order of <see cref="InputLegs"/> and <see cref="InputHeadings"/>; a
+        /// scene writes its input ports' order). Absent = the order of the connections into it.</summary>
+        [Setting(Role = R.Structural, Logic = L.None)] public List<string> Inputs;
     }
 
     /// <summary>The settings of an agenda (healthcare): appointments booked into the sessions of its templates.</summary>
@@ -722,6 +840,17 @@ namespace SimuLean.Serialization
         [Setting(Role = R.Structural, Logic = L.None)] public List<string> UpdateLabels;
         /// <summary>Height label.</summary>
         [Setting(Role = R.Structural)] public string HeightLabel = SimuLean.Storage.StorageSystem.DefaultHeightLabel;
+        /// <summary>Decanting: each component's units are added to the main item's stock label <c>&lt;stockLabelPrefix&gt;&lt;SKU&gt;</c>
+        /// when the process ends (<see cref="Combiner.StockFromComponents"/>).</summary>
+        [Setting("Components become stock labels of the main item", Logic = L.None)] public bool StockFromComponents;
+        /// <summary>Each component label the main item lacks is copied onto it (the first component wins).</summary>
+        [Setting("Copy the components' labels to the main item", Logic = L.None)] public bool CopyComponentLabels;
+        /// <summary>The component's label naming its SKU (absent = its type); default "sku".</summary>
+        [Setting(Role = R.Structural)] public string StockSkuLabel = PickFace.SkuLabel;
+        /// <summary>The component's numeric label holding its units (absent = 1); default "units".</summary>
+        [Setting(Role = R.Structural)] public string StockUnitsLabel = Combiner.DefaultStockUnitsLabel;
+        /// <summary>The prefix of the main item's stock labels; default "stock_".</summary>
+        [Setting(Role = R.Structural)] public string StockLabelPrefix = PickingStation.DefaultStockLabelPrefix;
         /// <summary>What a component input accepts: Default / SingleLabel / MultiLabel.</summary>
         [Setting(Role = R.Choice, Choices = new[] { "Default", "SingleLabel", "MultiLabel", "Custom" }, Logic = L.Admission)] public string PullModeType = "Default";
         /// <summary>The single label name and single label value.</summary>
@@ -732,6 +861,8 @@ namespace SimuLean.Serialization
         [Setting(Role = R.Structural, Logic = L.None)] public List<string> InputOrder;
         /// <summary>Service time.</summary>
         [Setting("Service time")] public SamplerSettings DelayStrategy;
+        /// <summary>The item label naming the work node that is the main item's place here (empty = none).</summary>
+        [Setting(Role = R.Structural, Logic = L.Placement, Form = F.Label)] public string SlotLabel;
     }
 
     /// <summary>The settings of a sink: the items that end here.</summary>
@@ -757,6 +888,9 @@ namespace SimuLean.Serialization
         [Setting("Process time")] public SamplerSettings ProcessTime;
         /// <summary>Split quantity.</summary>
         [Setting("Split quantity")] public SamplerSettings SplitQuantity;
+        /// <summary>The location of each of its places (a transfer lane's truck places side by side): an item keeps the place
+        /// it arrived at, and a spatial carrier collects its pieces there. Absent = the separator's own location.</summary>
+        [Setting(Role = R.Structural)] public List<string> SlotNodes;
     }
 
     /// <summary>The settings of a line-side unpacker (<see cref="LineSideUnpacker"/>): it holds carriers at the line and hands
@@ -823,7 +957,8 @@ namespace SimuLean.Serialization
     {
         /// <summary>The SKUs it replenishes (<c>skus[i]</c>).</summary>
         public List<ReplenisherSkuSettings> Skus = new List<ReplenisherSkuSettings>();
-        /// <summary>The storages whose retrievals count as consumption (element names; empty = those it delivers to).</summary>
+        /// <summary>The storages whose retrievals (a load each) and the picking stations whose picks (a stock unit per piece)
+        /// count as consumption (element names; empty = the storages it delivers to).</summary>
         [Setting(Role = R.Structural)] public List<string> Observe;
         /// <summary>The unit loads per truck.</summary>
         [Setting("Unit loads per truck", Min = 1)] public int TruckloadSize = 1;
@@ -840,6 +975,14 @@ namespace SimuLean.Serialization
         [Setting("Load length (m)", Units = "m", Min = 0)] public double? ModelLength;
         /// <summary>The height of the load floor of its items' model (m).</summary>
         [Setting(Units = "m", Min = 0)] public double? ModelLoadFloor;
+        /// <summary>The size of the pieces' 3D model (m; absent = no model): given to pieces without size labels.</summary>
+        [Setting("Piece width (m)", Units = "m", Min = 0)] public double? PieceModelWidth;
+        /// <summary>Piece height (m).</summary>
+        [Setting("Piece height (m)", Units = "m", Min = 0)] public double? PieceModelHeight;
+        /// <summary>Piece length (m).</summary>
+        [Setting("Piece length (m)", Units = "m", Min = 0)] public double? PieceModelLength;
+        /// <summary>The height of the load floor of the pieces' model (m).</summary>
+        [Setting(Units = "m", Min = 0)] public double? PieceModelLoadFloor;
     }
 
     /// <summary>A SKU of a replenisher (<c>skus[i]</c>).</summary>
@@ -852,6 +995,14 @@ namespace SimuLean.Serialization
         [Setting("Pieces per load", Min = 0)] public int PiecesPerLoad = 1;
         /// <summary>The loads in stock at the start.</summary>
         [Setting("Initial loads", Min = 0)] public int InitialLoads;
+        /// <summary>Stock units per piece, written on each piece as its label <c>units</c> (0 = no label: a piece is one
+        /// unit).</summary>
+        [Setting("Stock units per piece", Min = 0)] public int UnitsPerPiece;
+        /// <summary>Loads are requested when the inventory position (stock units on hand + on order) falls to this; -1 =
+        /// base stock (each load's worth consumed is requested again).</summary>
+        [Setting("Reorder point (stock units on hand + on order; -1 = base stock)", Min = -1, Logic = L.Replenishment)] public int ReorderPoint = -1;
+        /// <summary>Loads on order at the start (the pipeline: ordered at time 0).</summary>
+        [Setting("Loads on order at the start", Min = 0, Logic = L.None)] public int InitialOnOrder;
     }
 
     /// <summary>The settings of a milk run (<see cref="SimuLean.Resources.MilkRun"/>): a train of its Transport team
@@ -902,6 +1053,9 @@ namespace SimuLean.Serialization
         [Setting("Load time-out (dynamic)", Units = "time", Min = 0, Logic = L.Dispatch, LogicWhen = "tourMode=Dynamic")] public double LoadTimeout;
         /// <summary>Fill time-out (fill then deliver; 0 = deliver at once, < 0 = until full).</summary>
         [Setting("Fill time-out (fill then deliver; 0 = deliver at once, < 0 = until full)", Units = "time", Logic = L.Dispatch, LogicWhen = "tourMode=Dynamic;policy=FillThenDeliver")] public double FillTimeout;
+        /// <summary>Dynamic tours: once loaded, a train takes more only from the same origin for the same destination (a lift
+        /// carrying the totes of one level per trip).</summary>
+        [Setting("One origin and destination per trip", Logic = L.Dispatch, LogicWhen = "tourMode=Dynamic")] public bool OneStopPerTrip;
         /// <summary>The carriers a train takes (0 = no limit).</summary>
         [Setting("Train capacity (carriers, 0 = no limit)", Min = 0)] public int Capacity;
         /// <summary>Trains; default 1.</summary>
@@ -1262,12 +1416,19 @@ namespace SimuLean.Serialization
     }
 
     /// <summary>The settings of a storage (<see cref="SimuLean.Storage.StorageSystem"/>): lanes of positions, slotting
-    /// policies, physical dimensions, put-away by its transport team, pass-through release.</summary>
-    [Serializable]
+    /// policies, physical dimensions, put-away by its transport team, pass-through release; with <c>reserveExit</c> a
+    /// retrieval starts only with a place reserved where its routing sends it, and is carried there.</summary>
+    [Serializable, SettingGroupsOf(SettingGroups.Flow | SettingGroups.ReserveExit)]
     public sealed class StorageSystemSettings : ElementSettings
     {
         /// <summary>Its lanes (<c>lanes[i]</c>).</summary>
         public List<StorageLaneSettings> Lanes;
+        /// <summary>Lanes laid out as grids (<c>laneGrids[i]</c>): a block of stacks, a ship's bays and rows — one record for
+        /// hundreds of lanes, added after <see cref="Lanes"/>.</summary>
+        public List<StorageLaneGridSettings> LaneGrids;
+        /// <summary>Every lane without a node gets a point of the model at its own position (<c>lane:&lt;storage&gt;:&lt;lane&gt;</c>),
+        /// so its moves by a team travelling by axes or in straight lines go to the lane — no node per lane to place.</summary>
+        [Setting(Role = R.Structural)] public bool LanePoints;
         /// <summary>Its reference point (distances of ClosestSpot).</summary>
         [Setting(Role = R.Structural)] public double RefX, RefY, RefZ;
         /// <summary>Loads are checked against each lane's slot room by their size labels.</summary>
@@ -1286,6 +1447,13 @@ namespace SimuLean.Serialization
         [Setting(Role = R.Expression, Logic = L.Placement, Context = "storageScore", LogicWhen = "locationPolicy=Score")] public string PlacementScore;
         /// <summary>A programmatic retrieval takes the matching load whose lane scores highest (empty = the stock's order).</summary>
         [Setting(Role = R.Expression, Logic = L.Placement, Context = "storageScore")] public string RetrievalScore;
+        /// <summary>A lane is a candidate for a load (its put-away, a blocker re-homed) only when this holds (not 0):
+        /// <c>lane.level == item.level</c> keeps loads on their level. Empty = every lane that can take it.</summary>
+        [Setting(Role = R.Expression, Logic = L.Placement, Context = "storageScore")] public string PlacementFilter;
+        /// <summary>Lane fields written on a load as labels when it is placed in a lane (<c>level</c>, a lane property such as
+        /// <c>aisle</c>): its later routing and the placement filter read them. Not a name the load has itself (<c>id</c>,
+        /// <c>type</c>, a size or the sequence label).</summary>
+        [Setting(Role = R.Structural, Logic = L.None)] public List<string> LaneLabels;
         /// <summary>A pull of its published stock takes, among the loads matching the puller's query, the one whose lane
         /// scores highest by <see cref="RetrievalScore"/> measured from the puller's location (ties: the query's or the
         /// list's order). Off: the list's order chooses.</summary>
@@ -1298,10 +1466,45 @@ namespace SimuLean.Serialization
         [Setting(Logic = L.Placement)] public bool DeliverToLane;
         /// <summary>The loads waiting at the inbound point (put-away by transport).</summary>
         [Setting("Loads waiting at the inbound point", Min = 1)] public int InboundCapacity = 1;
+        /// <summary>The inbound capacity counts at each I/O node (a level's in-buffer waits for its own shuttle only).</summary>
+        [Setting("Inbound capacity per I/O node")] public bool InboundPerIoNode;
         /// <summary>The minimum time a load stays before it is released (pass-through).</summary>
         [Setting("Minimum dwell time before a load is released (pass-through)", Units = "time", Min = 0)] public double MinimumDwellTime;
         /// <summary>DedicatedBySku: the lane of each SKU (<c>dedicatedSkuMappings[i]</c>).</summary>
         [Setting(Logic = L.Placement)] public List<SkuLaneSettings> DedicatedSkuMappings;
+        /// <summary>The data table of its stock at time 0 (empty = it starts empty): one row per load, in the lane its
+        /// <see cref="ContentsLaneColumn"/> names, stacked by <see cref="ContentsPositionColumn"/>; the other columns are labels.
+        /// A study varies it with files as levels (<c>Owner.contentsFrom=A.csv|B.csv</c>: each file becomes the run's table).</summary>
+        [Setting(Role = R.File)] public string ContentsFrom;
+        /// <summary>The columns of the contents table giving a load's lane id, its position in the lane (1 = stored first:
+        /// the bottom tier, the far end of a Lifo lane; absent column = the row order), its item type and its label records
+        /// (<c>name=value; name=value</c>; absent column = none).</summary>
+        [Setting(Role = R.Structural)] public string ContentsLaneColumn = SimuLean.Storage.StorageContents.DefaultLaneColumn,
+                                                      ContentsPositionColumn = SimuLean.Storage.StorageContents.DefaultPositionColumn,
+                                                      ContentsTypeColumn = SimuLean.Storage.StorageContents.DefaultTypeColumn,
+                                                      ContentsLabelsColumn = SimuLean.Storage.StorageContents.DefaultLabelsColumn;
+        /// <summary>Its work sequence: the data table of its steps (columns <c>member</c>, <c>kind</c> = retrieve | store |
+        /// relocate | pause, <c>seq</c>, <c>id</c>, <c>lane</c>, <c>time</c>), each member of its transport team working its
+        /// own steps in order; empty = none.</summary>
+        [Setting(Role = R.Structural, Logic = L.Order)] public string WorkSequence;
+        /// <summary>The load label a step's <c>id</c> names.</summary>
+        [Setting(Role = R.Structural)] public string SequenceLabel = SimuLean.Storage.StorageSystem.DefaultSequenceLabel;
+        /// <summary>Dual cycling: after a retrieve a member takes a store whose load is there, so its trip back is loaded.</summary>
+        [Setting(Logic = L.Order, LogicWhen = "workSequence!=")] public bool DualCycle;
+        /// <summary>A member whose next sequence step must wait before it starts waits where that step starts: it travels
+        /// there empty at once, then waits (STARVED_VEHICLE). Off: it waits where it is.</summary>
+        [Setting("Approach the next step while waiting", Logic = L.Resources, LogicWhen = "workSequence!=")] public bool ApproachBeforeStart;
+        /// <summary>Each member's next store loads asked for ahead from <see cref="LookAheadFrom"/> (0 = none).</summary>
+        [Setting("Store loads asked for ahead per member", Min = 0)] public int LookAhead;
+        /// <summary>The storages a look-ahead retrieves the store loads from (names).</summary>
+        [Setting(Role = R.Structural)] public List<string> LookAheadFrom;
+        /// <summary>A list (id or name) its stock is advertised in while its output stays a connection: what a pull or a
+        /// call takes is retrieved and delivered through the output, its caller named in <see cref="CallerLabel"/>; empty =
+        /// none (a storage that pushes to a list publishes through that instead).</summary>
+        [Setting(Role = R.Structural, Logic = L.None)] public string PublishTo;
+        /// <summary>The load label that receives the name of the element that pulled or called it (<see cref="PublishTo"/>);
+        /// empty = none.</summary>
+        [Setting(Role = R.Structural, Logic = L.None)] public string CallerLabel = SimuLean.Storage.StorageSystem.DefaultCallerLabel;
     }
 
     /// <summary>A SKU's dedicated lane (<c>dedicatedSkuMappings[i]</c>).</summary>
@@ -1328,6 +1531,40 @@ namespace SimuLean.Serialization
         public static StorageIoNodeSettings Of(string node, string side = null) => new StorageIoNodeSettings { Node = node, Side = side };
     }
 
+    /// <summary>A grid of lanes of a storage (<c>laneGrids[i]</c>): <see cref="CountX"/> × <see cref="CountZ"/> lanes from the
+    /// first lane's position (<see cref="X"/>, <see cref="Y"/>, <see cref="Z"/>), <see cref="PitchX"/> / <see cref="PitchZ"/>
+    /// apart along the grid's own axes — the model's X and Z turned by <see cref="Yaw"/> degrees about the vertical (as a scene
+    /// object's yaw). Lane ids from <see cref="Pattern"/>: <c>{x}</c> / <c>{z}</c> = the lane's 1-based column / row, <c>{x:2}</c>
+    /// zero-padded to 2 digits (e.g. <c>B{z:2}R{x:2}D</c>).</summary>
+    [Serializable]
+    public sealed class StorageLaneGridSettings : SettingsGroup
+    {
+        /// <summary>The lane id pattern (default <c>{x}_{z}</c>; ids must be unique in the storage).</summary>
+        [Setting(Role = R.Structural, Logic = L.None)] public string Pattern = "{x}_{z}";
+        /// <summary>The first lane's position (m).</summary>
+        [Setting(Role = R.Structural)] public double X, Y, Z;
+        /// <summary>Lanes along the grid's x and z.</summary>
+        [Setting(Role = R.Structural)] public int CountX = 1, CountZ = 1;
+        /// <summary>Distance between neighbouring lanes along x and z (m).</summary>
+        [Setting(Role = R.Structural)] public double PitchX, PitchZ;
+        /// <summary>Levels of lanes stacked up the grid (a multi-level rack; <c>{y}</c> in the pattern when more than one).</summary>
+        [Setting(Role = R.Structural)] public int CountY = 1;
+        /// <summary>Height between neighbouring levels (m).</summary>
+        [Setting(Role = R.Structural)] public double PitchY;
+        /// <summary>The level of the grid's first lanes (<c>lane.level</c>; the next ones count up).</summary>
+        [Setting(Role = R.Structural)] public int Level = 1;
+        /// <summary>Named values every lane of the grid takes (<c>aisle=2, side=L</c>; read as <c>lane.aisle</c>).</summary>
+        [Setting(Role = R.Structural)] public string Properties;
+        /// <summary>The grid's turn about the vertical, in degrees (0 = along the model's X and Z).</summary>
+        [Setting(Role = R.Structural)] public double Yaw;
+        /// <summary>The loads each lane holds.</summary>
+        [Setting("Lane capacity", Min = 1)] public int Capacity = 1;
+        /// <summary>Which load can be taken out (Direct = any; Fifo / Lifo = a lane's first / last in).</summary>
+        [Setting(Logic = L.Placement)] public SimuLean.Storage.AccessDiscipline Access = SimuLean.Storage.AccessDiscipline.Direct;
+        /// <summary>Whether a lane mixes SKUs.</summary>
+        [Setting(Logic = L.Placement)] public SimuLean.Storage.SkuConstraint Sku = SimuLean.Storage.SkuConstraint.Mixed;
+    }
+
     /// <summary>A lane of a storage (<c>lanes[i]</c>).</summary>
     [Serializable]
     public sealed class StorageLaneSettings : SettingsGroup
@@ -1344,6 +1581,10 @@ namespace SimuLean.Serialization
         [Setting(Logic = L.Placement)] public SimuLean.Storage.SkuConstraint Sku = SimuLean.Storage.SkuConstraint.Mixed;
         /// <summary>Its network node (absent = none).</summary>
         [Setting(Role = R.Structural)] public string Node;
+        /// <summary>Its level in a multi-level rack (<c>lane.level</c>; 0 = none).</summary>
+        [Setting(Role = R.Structural)] public int Level;
+        /// <summary>Its named values (<c>aisle=2, side=L</c>; read as <c>lane.aisle</c>).</summary>
+        [Setting(Role = R.Structural)] public string Properties;
         /// <summary>The clear room of one position, across, high and along the lane (0 = no limit; physical dimensions).</summary>
         [Setting("Slot width", Units = "m", Min = 0)] public double SlotWidth;
         /// <summary>Slot height (m).</summary>
@@ -1371,6 +1612,10 @@ namespace SimuLean.Serialization
         [Setting("Stock buffer capacity", Min = -1)] public int StockCapacity = -1;
         /// <summary>Send what is left in a container back by the returns port; default true.</summary>
         public bool ReturnLeftovers = true;
+        /// <summary>The routing of the returns port among its returns destinations (its <c>ReturnsOutput</c> connections, in
+        /// connection order; absent = the first that can take the container), as an element's <c>outputStrategy</c>: a source
+        /// container goes back by the routing its own content decides (<c>item.content</c>), with no router element after it.</summary>
+        public OutputStrategySettings ReturnsStrategy;
         /// <summary>Read the pick list from the container's labels; default true.</summary>
         [Setting(Role = R.Structural, Logic = L.None)] public bool UseContainerLabels = true;
         /// <summary>The pick list table and its order-key column.</summary>
@@ -1403,6 +1648,24 @@ namespace SimuLean.Serialization
         [Setting(Logic = L.Order, LogicDefault = "OldestOrder", LogicWhen = "openOrders!=|1",
                  Description = "Which open order a line is picked for next: the oldest, or the one nearest completion.")]
         public OpenOrderRule OpenOrderRule = OpenOrderRule.OldestOrder;
+        /// <summary>The order label naming its cell 0..openOrders-1 (several open orders); empty = the lowest free cell.</summary>
+        [Setting(Role = R.Structural, Logic = L.Placement, Form = F.Label, LogicWhen = "openOrders!=|1",
+                 Description = "The order label that names its cell (0, 1…): an order enters only while that cell is free. Empty = the lowest free cell.")]
+        public string CellLabel = "";
+        /// <summary>Several open orders: the element downstream (the queue complete orders wait in) until whose exit a complete
+        /// order keeps its cell, counted among the open orders; empty = the cell frees as the order leaves the station.</summary>
+        [Setting(Role = R.Structural, Logic = L.None, LogicWhen = "openOrders!=|1",
+                 Description = "Several open orders: the element downstream (the queue complete orders wait in for a packer) until whose exit a complete order keeps its cell and counts as open. Empty = the cell frees as the order leaves.")]
+        public string HoldCellUntil = "";
+        /// <summary>A source's stock of SKU X also counts its sub-items of type X (moved whole into the order first).</summary>
+        [Setting("Source stock counts its sub-items", Logic = L.None,
+                 Description = "A source container's stock of a SKU also counts the pieces it carries of that type (a batch tote); a line moves them into the order first.")]
+        public bool SubItemStock;
+        /// <summary>Each order line (its turn and pick; source-container mode) takes the station's process resources
+        /// (<c>processBy</c>): asked when the line can start, held for it, released when it ends.</summary>
+        [Setting("Order lines take the process resources", Logic = L.Resources, LogicWhen = "sourceContainers=true",
+                 Description = "Source containers: each order line (its turn and pick) asks the station's process resources (processBy), holds them for the line and releases them after it; the order's own process asks them as always. Off = only the order's process takes them.")]
+        public bool LineResources;
         /// <summary>The list its containers are published to (a storage's stock list).</summary>
         [Setting(Role = R.Structural, Logic = L.None)] public string CallFrom;
         /// <summary>The element the called containers are delivered to (its first approach cell; it pulls from

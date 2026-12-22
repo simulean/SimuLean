@@ -1,0 +1,42 @@
+{
+  "name": "Bottle",
+  "description": "A plain 1 L bottle (assets/bottle.py): round white body with a label band and a screw cap, the item a filler fills and a packer puts into a tote (12 as 4 x 3 in SmallLoadCarrier_400x300x147). Round, so no front; pivot bottom centre; kit frame like the load units (turn 180).",
+  "turn": 180,
+  "size": [
+    0.0861,
+    0.225,
+    0.0861
+  ],
+  "size_tolerance": 0.003,
+  "base": 0.0,
+  "sockets": {
+    "TopSocket": [
+      0.0,
+      0.225,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      900,
+      120,
+      40
+    ],
+    "renderers": [
+      1,
+      1,
+      1
+    ]
+  },
+  "values": {
+    "height": [
+      0.225,
+      0.002
+    ],
+    "diameter": [
+      0.085,
+      0.002
+    ]
+  }
+}

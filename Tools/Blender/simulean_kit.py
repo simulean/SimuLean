@@ -1090,14 +1090,19 @@ def _face_texel_scales(ob):
     return face_scale[loop_face]
 
 
-def atlas_unwrap(objs, angle=55.0, margin=0.0035, weights=None, default_weight=1.0, project=True):
+def atlas_unwrap(objs, angle=55.0, margin=0.0035, weights=None, default_weight=1.0, project=True,
+                 margin_method='SCALED'):
     """One shared UV atlas across all objects (multi-object edit mode).
     weights: {object_name: texel-density factor} (e.g. 0.7 for dark, rarely seen
     parts) - applied before packing so important surfaces get more pixels.
     Objects not listed get `default_weight`.  Face weights set with texel_weight() /
     Part(texel=...) multiply in, per UV island: they survive join().
     project=False keeps the active UV map's islands (e.g. an imported character's
-    hand-made UVs) and only scales and packs them into the atlas."""
+    hand-made UVs) and only scales and packs them into the atlas.
+    margin_method: how pack_islands reads `margin`.  'SCALED' (Blender's default, kept for the shipped models)
+    scales it with the islands before packing, so the gap in texels depends on the model; 'FRACTION' makes it the
+    gap in UV units, known in advance, so the bake's bleed can stay below half of it:
+    bake_texture_set(margin=int(margin * bake_size / 2))."""
     select_only(objs)
     for o in objs:
         if not o.data.uv_layers:
@@ -1128,6 +1133,8 @@ def atlas_unwrap(objs, angle=55.0, margin=0.0035, weights=None, default_weight=1
     bpy.ops.mesh.select_all(action='SELECT')
     bpy.ops.uv.select_all(action='SELECT')
     for kw in (dict(rotate=True, rotate_method='AXIS_ALIGNED', scale=True, margin=margin,
+                    shape_method='CONCAVE', margin_method=margin_method),
+               dict(rotate=True, rotate_method='AXIS_ALIGNED', scale=True, margin=margin,
                     shape_method='CONCAVE'),
                dict(rotate=True, scale=True, margin=margin)):
         try:
@@ -1221,11 +1228,37 @@ def downsample(arr, factor):
     return arr.reshape(h // factor, factor, w // factor, factor, c).mean(axis=(1, 3))
 
 
+def png_filter_rows(data):
+    """PNG scanlines of `data` (H, W, C) uint8, each with the filter (none, sub, up, average, Paeth) whose
+    residuals are smallest - the encoder heuristic of libpng; the residuals then deflate to far less than the
+    unfiltered bytes."""
+    h, w, c = data.shape
+    x = data.reshape(h, w * c).astype(np.int16)
+    a = np.zeros_like(x); a[:, c:] = x[:, :-c]                  # left
+    b = np.zeros_like(x); b[1:] = x[:-1]                         # up
+    d = np.zeros_like(x); d[1:, c:] = x[:-1, :-c]                # upper left
+    p = a + b - d
+    pa, pb, pc = np.abs(p - a), np.abs(p - b), np.abs(p - d)
+    paeth = np.where((pa <= pb) & (pa <= pc), a, np.where(pb <= pc, b, d))
+    res = np.stack([x, x - a, x - b, x - (a + b) // 2, x - paeth]).astype(np.uint8)    # mod 256
+    best = np.abs(res.view(np.int8).astype(np.int32)).sum(axis=2).argmin(axis=0)
+    rows = res[best, np.arange(h)]
+    return np.concatenate([best.astype(np.uint8)[:, None], rows], axis=1)
+
+
 def write_png(path, arr, channels):
-    """arr float [0..1] (H,W,4) bottom-up (Blender order). Writes 8-bit PNG."""
+    """arr float [0..1] (H,W,4) bottom-up (Blender order). Writes 8-bit PNG.
+    The occlusion map is written grey and the metallic-smoothness map with G and B at 0, whatever the caller
+    passes: Unity samples only those channels (G of the occlusion; R and A of the metallic map), and the lean
+    files are a fraction of the size (see texture_diet.py, which applies the same to existing maps)."""
+    if path.endswith('_Occlusion.png'):
+        arr, channels = arr[..., 1:2], 1
+    elif path.endswith('_MetallicSmoothness.png') and channels == 4:
+        arr = arr.copy()
+        arr[..., 1:3] = 0.0
     data = np.clip(arr[::-1, :, :channels] * 255.0 + 0.5, 0, 255).astype(np.uint8)
     h, w = data.shape[:2]
-    raw = np.concatenate([np.zeros((h, 1), np.uint8), data.reshape(h, w * channels)], axis=1)
+    raw = png_filter_rows(data)
     ctype = {1: 0, 3: 2, 4: 6}[channels]
 
     def chunk(tag, payload):
@@ -1234,7 +1267,7 @@ def write_png(path, arr, channels):
 
     png = b'\x89PNG\r\n\x1a\n'
     png += chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, ctype, 0, 0, 0))
-    png += chunk(b'IDAT', zlib.compress(raw.tobytes(), 7))
+    png += chunk(b'IDAT', zlib.compress(raw.tobytes(), 9))
     png += chunk(b'IEND', b'')
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, 'wb') as f:
@@ -1349,7 +1382,7 @@ def bake_texture_set(objs, out_dir, prefix, bake_size=4096, save_size=2048,
                      samples_color=48, samples_ao=256, margin=16, alpha=False, fill=True, atlas=None):
     """Bake the full PBR set for `objs` and write Unity-ready PNGs:
         <prefix>_Albedo.png             sRGB RGB
-        <prefix>_MetallicSmoothness.png  linear RGBA  (R = metallic, A = smoothness)
+        <prefix>_MetallicSmoothness.png  linear RGBA  (R = metallic, A = smoothness, G = B = 0)
         <prefix>_Normal.png             linear RGB   (OpenGL / Unity convention)
         <prefix>_Occlusion.png          linear gray
         <prefix>_Emission.png           sRGB RGB
@@ -1867,7 +1900,7 @@ def render_layout_sheet(texts, rect, ppm, path=None, font_path=None, quads=(), a
 
 def export_fbx(root, path, turn=0.0):
     """Export `root` and its descendants for Unity (scale 1, Y-up, +Z forward,
-    identity local rotations on every node).
+    identity local rotations on every node but the place nodes place_turns.py turns about the vertical).
 
     `turn` (degrees about the vertical, authored Rz) turns the whole asset rigidly at export, nodes and meshes
     alike, so every node keeps an identity rotation.  The library's model frame (2026-11-02): a station or element
@@ -1899,6 +1932,14 @@ def export_fbx(root, path, turn=0.0):
         restore_names(renamed)
         raise
     saved = {o.name: (o.matrix_basis.copy(), o.matrix_parent_inverse.copy()) for o in [root] + kids}
+    # the place nodes the places convention turns (place_turns.py): authored Rz = -(Unity yaw); restored after export
+    from place_turns import PLACE_TURNS
+    for o in kids:
+        yaw = PLACE_TURNS.get(os.path.splitext(os.path.basename(path))[0], {}).get(o.name)
+        if yaw is not None:
+            loc = o.matrix_basis.to_translation()
+            o.matrix_basis = Matrix.Translation(loc) @ Matrix.Rotation(math.radians(-yaw), 4, 'Z')
+    bpy.context.view_layer.update()
     meshes = {o.data for o in kids if o.type == 'MESH'}     # each mesh once, even if shared
     for o in kids:
         local = o.matrix_parent_inverse @ o.matrix_basis

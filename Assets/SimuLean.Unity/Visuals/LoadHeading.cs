@@ -169,6 +169,15 @@ namespace SimuLean.Unity
             if (go != null) table.Remove(go);
         }
 
+        /// <summary>Of a place's two headings along its axis (<paramref name="placeRotation"/> and the same turned 180° about
+        /// the vertical), the one nearer <paramref name="current"/>: a load set on a socket, or lifted off a deck onto it, keeps
+        /// the end it leads with instead of turning round in the air (a box's footprint is the same either way).</summary>
+        public static Quaternion NearerEnd(Quaternion placeRotation, Quaternion current)
+        {
+            Quaternion turned = Quaternion.Euler(0f, 180f, 0f) * placeRotation;
+            return Quaternion.Angle(turned, current) < Quaternion.Angle(placeRotation, current) ? turned : placeRotation;
+        }
+
         /// <summary>The rotation a place gives <paramref name="go"/> where it would give <paramref name="placeRotation"/>: the
         /// place's, with its yaw replaced by the item's own heading when it has one.</summary>
         public static Quaternion InPlace(GameObject go, Quaternion placeRotation)

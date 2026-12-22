@@ -157,6 +157,20 @@ namespace SimuLean.Transport
             return r != null ? r.Distance : double.PositiveInfinity;
         }
 
+        /// <summary>
+        /// The shortest-path distance read off the origin's shortest-path tree (searched once per origin and set of track
+        /// types, as for <see cref="GetRoute"/>), without building the route: for callers that ask the distance from one
+        /// origin to many nodes. <see cref="double.PositiveInfinity"/> if unreachable.
+        /// </summary>
+        public double GetTreeDistance(string fromId, string toId, TrackType[] allowedTypes = null)
+        {
+            if (!nodes.ContainsKey(fromId))
+                throw new ArgumentException($"Unknown node '{fromId}'.");
+            if (!nodes.ContainsKey(toId))
+                throw new ArgumentException($"Unknown node '{toId}'.");
+            return TreeOf(fromId, allowedTypes, ModeKeyCached(allowedTypes)).Dist[indexOf[toId]];
+        }
+
         /// <summary>The node closest (euclidean) to a coordinate, or null on an empty network.
         /// Deterministic: ties broken by node-id ordinal.</summary>
         public TransportNode GetClosestNode(double x, double y, double z)
@@ -243,9 +257,7 @@ namespace SimuLean.Transport
 
         private RouteResult Route(string fromId, string toId, TrackType[] allowedTypes, string modeKey)
         {
-            if (ids == null) BuildIndex();
-            if (!trees.TryGetValue((fromId, modeKey), out var tree))
-                trees[(fromId, modeKey)] = tree = Search(indexOf[fromId], allowedTypes);
+            var tree = TreeOf(fromId, allowedTypes, modeKey);
             int to = indexOf[toId], from = indexOf[fromId];
             if (double.IsPositiveInfinity(tree.Dist[to])) return null;   // unreachable
             var path = new List<TransportNode>();
@@ -256,6 +268,15 @@ namespace SimuLean.Transport
             }
             path.Reverse();
             return new RouteResult(path, tree.Dist[to]);
+        }
+
+        // the shortest-path tree from an origin, searched at the first ask
+        private Tree TreeOf(string fromId, TrackType[] allowedTypes, string modeKey)
+        {
+            if (ids == null) BuildIndex();
+            if (!trees.TryGetValue((fromId, modeKey), out var tree))
+                trees[(fromId, modeKey)] = tree = Search(indexOf[fromId], allowedTypes);
+            return tree;
         }
 
         // Dijkstra from one origin over the whole network. The next node settled is the unsettled one of least distance,

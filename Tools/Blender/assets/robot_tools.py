@@ -41,6 +41,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 import simulean_kit as K                    # noqa: E402
@@ -49,7 +50,7 @@ import simulean_modular as KM               # noqa: E402
 from simulean_kit import Part, finish       # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'RobotTools')
+OUT_DIR = library_dir('RobotTools')
 BUILD_DIR = os.path.join(KIT, 'build')
 PREFIX = 'RobotTools'
 

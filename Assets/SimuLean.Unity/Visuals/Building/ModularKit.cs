@@ -12,7 +12,7 @@ namespace SimuLean.Unity
     /// Base class of the parametric kit assemblers (<see cref="UnityModularWall"/>,
     /// <see cref="UnitySteelColumn"/>, <see cref="UnityModularStrip"/>,
     /// <see cref="UnityOverheadCrane"/>). They instantiate pieces of the script-built
-    /// kits in <c>Art/Models/IndustrialBuilding</c> and <c>Art/Models/OverheadCrane</c>
+    /// kits in the library's <c>IndustrialBuilding</c> and <c>OverheadCrane</c> folders
     /// under a child named <c>Generated</c>, which <see cref="Rebuild"/> replaces.
     ///
     /// <para><b>Never scale these objects</b> — set their size parameters and rebuild.
@@ -77,7 +77,6 @@ namespace SimuLean.Unity
     /// <summary>Shared placement, strip and mesh-combine helpers for the modular kits.</summary>
     public static class ModularKit
     {
-        public const string ModelsRoot = "Assets/SimuLean.Unity/Art/Models/";
         public const string BuildingKit = "IndustrialBuilding";
         public const string CraneKit = "OverheadCrane";
         public const string GeneratedName = "Generated";
@@ -91,11 +90,11 @@ namespace SimuLean.Unity
 
         // ------------------------------------------------------------------ kit lookup
 
-        /// <summary>The kit piece prefab <c>Art/Models/&lt;kit&gt;/&lt;piece&gt;.fbx</c> (editor only; null in players).</summary>
+        /// <summary>The kit piece prefab, library id <c>&lt;kit&gt;/&lt;piece&gt;.fbx</c> (editor only; null in players).</summary>
         public static GameObject Load(string kit, string piece)
         {
 #if UNITY_EDITOR
-            return UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>($"{ModelsRoot}{kit}/{piece}.fbx");
+            return LibraryModels.Load($"{kit}/{piece}.fbx");
 #else
             return null;
 #endif
@@ -194,18 +193,26 @@ namespace SimuLean.Unity
         /// segment. Caps keep their size and extend towards −Z from their joint.
         /// Mirrors <c>simulean_modular.strip</c> used by the Blender previews.
         /// </summary>
+        /// <summary>Where a strip's segments go: <paramref name="n"/> of them from <paramref name="a0"/>, each
+        /// <paramref name="segmentLength"/> × <paramref name="k"/> long (<see cref="Strip"/>).</summary>
+        public static void StripLayout(float length, GameObject cap, GameObject endCap, float segmentLength,
+                                       out float capLen, out float endLen, out float a0, out int n, out float k)
+        {
+            capLen = cap ? LocalBounds(cap).size.z : 0f;
+            endLen = endCap ? LocalBounds(endCap).size.z : capLen;
+            float run = cap ? length - capLen - endLen : length;
+            run = Mathf.Max(run, 0.1f * segmentLength);
+            n = Mathf.Max(1, Mathf.RoundToInt(run / segmentLength));
+            k = run / (n * segmentLength);
+            a0 = cap ? capLen : 0f;
+        }
+
         public static List<GameObject> Strip(Transform parent, Vector3 origin, float length, GameObject segment,
                                              GameObject cap = null, GameObject endCap = null,
                                              GameObject center = null, float segmentLength = 2f)
         {
             var list = new List<GameObject>();
-            float capLen = cap ? LocalBounds(cap).size.z : 0f;
-            float endLen = endCap ? LocalBounds(endCap).size.z : capLen;
-            float run = cap ? length - capLen - endLen : length;
-            run = Mathf.Max(run, 0.1f * segmentLength);
-            int n = Mathf.Max(1, Mathf.RoundToInt(run / segmentLength));
-            float k = run / (n * segmentLength);
-            float a0 = cap ? capLen : 0f;
+            StripLayout(length, cap, endCap, segmentLength, out float capLen, out float endLen, out float a0, out int n, out float k);
             for (int j = 0; j < n; j++)
             {
                 var prefab = center != null && j == n / 2 ? center : segment;

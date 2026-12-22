@@ -1,5 +1,5 @@
-// Components without a suite of their own: LengthLimitedQueue,
-// the gated ItemsQueue (the former GateQueue), WeeklyShiftPattern + ShiftDowntime, ResultTable + ProjectDatabase; PeriodicDowntime; TopPacking.
+// Components without a suite of their own: LengthLimitedQueue (slot lanes in SlotLaneTests.cs),
+// the gated ItemsQueue (the former GateQueue), WeeklyShiftPattern + ShiftDowntime, ResultTable + ProjectDatabase; PeriodicDowntime; TopPacking; destination routing (TowardDestinationTests.cs).
 // Run: dotnet run  (from StandaloneTests/componenttests)
 using System;
 using System.Collections.Generic;
@@ -11,7 +11,7 @@ using SimuLean.Data;
 using SimuLean.Downtime;
 using SimuLean.Serialization;
 
-static class Program
+static partial class Program
 {
     static int passed, failed;
 
@@ -35,6 +35,49 @@ static class Program
         Run("LengthLimitedQueue: accumulated items roll up at the speed when the one ahead leaves (MoveUpAtSpeed)", TestAccumulatedItemsRollUpAtTheSpeed);
         Run("LengthLimitedQueue: a last item rolling up keeps the entry covered until it is its length + gap past it", TestARollingLastItemKeepsTheEntryCovered);
         Run("LengthLimitedQueue: an item still travelling that caught up with the one ahead rolls on from there when it leaves", TestACaughtUpTravellingItemRollsOnFromItsPlace);
+        Run("Slot lane: items stay where set; from the tail the next one goes behind the rearmost; the oldest lane head leaves", TestSlotLaneItemsStayWhereSetAndTheTailFillsBehindTheRearmost);
+        Run("Slot lane: sideways, an item takes the free slot nearest the head, and the oldest leaves first", TestSlotLaneSidewaysTakesTheFreeSlotNearestTheHead);
+        Run("Slot lane: from the tail, carriers keep their slots but each pallet goes right behind the rearmost when it comes", TestSlotLaneTailFillsFromTheHeadWhateverOrderTheCarriersCome);
+        Run("Slot lane: off by default, never with a speed; the builder reads its keys, refuses a speed and a wrong node count", TestSlotLaneDefaultsAndBuild);
+        Run("Slot lane: trucks set each pallet down at its slot's node and collect the head at its own", TestSlotLaneCarriersDropAndCollectAtTheSlotNodes);
+        Run("LengthLimitedQueue: with a carrier pitch an item enters only as a free carrier passes the entry, one per carrier", TestItemsEnterOnlyOnPassingCarriers);
+        Run("LengthLimitedQueue: two carrier lanes of one chain hand items on at the carrier they ride, none waits", TestCarrierLanesOfOneChainHandOnAligned);
+        Run("LengthLimitedQueue: a carrier lane holds one item per carrier on it, ⌈length ÷ pitch⌉, whatever the item lengths", TestCarrierLaneHoldsOneItemPerCarrier);
+        Run("LengthLimitedQueue: a carrier pitch needs a speed (the build fails naming the lane)", TestCarrierPitchNeedsASpeed);
+        Run("Destination routing: on a grid, each item to the output on the shortest route to its label's element; the logic sentence", TestTowardDestinationGrid);
+        Run("Destination routing: on a ring with requireRoom a full spur sends items round; waiting instead; no route takes the fallback; a fallback past the outputs fails", TestTowardDestinationRingWithFallback);
+        Run("Destination routing: the load weight adds metres per item on an output; ties by connection order", TestTowardDestinationLoadWeight);
+        Run("Destination routing: a destination no output reaches warns once (run time and build), the item waits; no label; a fallback", TestTowardDestinationMissingPathWarns);
+        Run("Destination routing: deterministic, and draws no random number", TestTowardDestinationDeterministic);
+        Run("Destination routing: an exit reserved before the job never sends an item off its route (both variants route by rule)", TestTowardDestinationReservedExit);
+        Run("Destination routing: routes of equal length go by fewer hand-overs, so a zero-length rework loop is not taken", TestTowardDestinationZeroLengthTies);
+        Run("Destination routing: a combiner through its component inputs, a separator's outbound port, a milk run's flows", TestTowardDestinationPortsAndMilkRuns);
+        Run("Destination routing: a milk run carries a load only toward its destination, waiting for room there", TestTowardDestinationMilkRun);
+        Run("Destination routing: the catalog offers its keys only on such routings, the fallback output bounded by the outputs", TestTowardDestinationCatalog);
+        Run("Input priority: a freed place goes to the input served first while it has items, then to the others", TestStrictInputPriority);
+        Run("Input priority: after the limit of items in a row, the input that waits takes the next place (1 = alternate)", TestInputPriorityLimitAvoidsStarvation);
+        Run("Input priority: a waiting input that stops loses its turn, so the others go on (the run ends)", TestInputPriorityTurnOfAStoppedInput);
+        Run("Input priority: a side input onto a carrier lane takes only the carriers the line leaves free", TestCarrierLaneMergeServesTheLineFirst);
+        Run("Input priority: the build sets it from inputStrategy.priority and refuses a name that does not feed the element", TestInputPriorityFromConfig);
+        Run("Transfer: the time of a pass is set by its input and output (through 0.8, sideways 1.5)", TestTransferPairTimes);
+        Run("Transfer: an item lifts only when its heading changes by the lift angle or more", TestTransferLiftOnlyFromTheLiftAngle);
+        Run("Transfer: the route is chosen at entry and kept; the item waits in the module for its place; one item at a time", TestTransferRouteChosenAtEntryAndKept);
+        Run("Transfer: an Immediate stop pauses a leg", TestTransferStopPausesALeg);
+        Run("Transfer: the merge priority and its limit order its inputs", TestTransferInputPriority);
+        Run("Transfer: an admission reads the sender (origin.name)", TestTransferAdmissionReadsTheOrigin);
+        Run("Transfer: the build reads legs, headings and the lift time, and refuses a speed of 0", TestTransferFromConfig);
+        Run("Transfer: destination routing counts the pair's legs through it (input leg + output leg)", TestTransferRouteLengthIsThePairsLegs);
+        Run("Transfer: input legs follow the order of the connections into it, not of the links (a feeder connected elsewhere first)", TestTransferInputOrderIsTheConnectionsOrder);
+        Run("Transfer: listed inputs (a scene's input ports) set the input order; a feeder not listed fails the build", TestTransferListedInputsSetTheInputOrder);
+        Run("Transfer: back to back, its headway is its legs when the lane has room (the out-leg overlaps the entry clearance)", TestTransferHeadwayIsItsLegsWhenTheLaneHasRoom);
+        Run("Transfer: an item waits at the centre while the lane has no place, and runs its out-leg once it has", TestTransferWaitsAtItsCentreForAFullLane);
+        Run("Transfer: the hand-over waits for a stopped lane and its entry", TestTransferHandOverWaitsForAStoppedLane);
+        Run("Lane admitWhileLeaving: a one-tote zone between Transfers passes totes at the modules' time (blocked without it)", TestLaneAdmitWhileLeavingBetweenTransfers);
+        Run("Lane admitWhileLeaving: a stopped zone holds the tote set off, never two, order kept", TestLaneAdmitWhileLeavingWaitsForAStoppedLane);
+        Run("Lane admitWhileLeaving: an item entering now does not take a place reserved for another on the leaving item's credit", TestLaneAdmitWhileLeavingKeepsAReservedPlaceFromAnItemEnteringNow);
+        Run("Lane admitWhileLeaving: a front item refused at the end is not credited (choosing ahead takes a free output)", TestLaneAdmitWhileLeavingCreditsNoRefusedFrontItem);
+        Run("Fulfilment centre: a tote past a full source leg is counted where it passes the divert and carries its laps", TestFulfilmentCentreCountsTheLapsOfATotePastAFullSourceLeg);
+        Run("Transfer: a lane after it holds as many short items as behind a plain element (room by length, not default-length places)", TestTransferReservesALaneByLength);
         Run("Statistics: a compound's sub-items counted on entry (opt-in), so they can leave one by one", TestSubItemsOnEntry);
         Run("Gated queue: holds items until released; spare releases are credits", TestGateQueue);
         Run("WeeklyShiftPattern: parse, working time, next change, merged and overnight windows, holidays", TestShiftPattern);
@@ -283,6 +326,204 @@ static class Program
         var (drawn, exit) = Run(true);
         Check(Math.Abs(drawn - 4.5) < 1e-6, $"on: half a time unit after the first left, the second is 4.5 m from the exit (rolling from 5): {drawn}");
         Check(Math.Abs(exit - 17) < 1e-6, $"on: it leaves once it has rolled the 5 m to the exit (17): {exit}");
+    }
+
+    static string Times(IEnumerable<double> times) => string.Join(",", times.Select(x => x.ToString("0.###", CultureInfo.InvariantCulture)));
+
+    static ScheduleSource Arrivals(SimClock clock, params string[] times)
+        => new ScheduleSource("Src", clock, new Dictionary<string, List<string>>
+        {
+            ["Time"] = times.ToList(), ["Name"] = times.Select(_ => "P").ToList(), ["Q"] = times.Select(_ => "1").ToList(),
+        });
+
+    static void TestItemsEnterOnlyOnPassingCarriers()
+    {
+        // a 2 m lane at 1 m per time unit, carriers 0.5 m apart, one at the entry at 0.2: carriers pass at 0.2, 0.7, 1.2, 1.7…
+        // Three items at 0 take the next three carriers; a fourth at 0.9 waits behind the third and takes the one at 1.7.
+        var clock = new SimClock(1);
+        var src = Arrivals(clock, "0", "0", "0", "0.9");
+        var lane = new LengthLimitedQueue("Carriers", clock, 2.0) { Speed = 1, EntryPitch = 0.5, EntryPhase = 0.2, Gap = 0.2, DefaultItemLength = 0.1 };
+        var sink = new Sink("Sink", clock);
+        GeneralLink.CreateLink(src, new List<Element> { lane });
+        GeneralLink.CreateLink(lane, new List<Element> { sink });
+        var entries = new List<double>(); var exits = new List<double>();
+        lane.ItemEntered += (e, it) => entries.Add(clock.GetSimulationTime());
+        lane.ItemExited += (e, it) => exits.Add(clock.GetSimulationTime());
+        src.Start(); lane.Start(); sink.Start();
+        clock.AdvanceClock(10);
+        Check(Times(entries) == "0.2,0.7,1.2,1.7", "each item enters as a carrier passes, one per carrier: " + Times(entries));
+        Check(Times(exits) == "2.2,2.7,3.2,3.7", "and reaches the end length ÷ speed later, still a carrier apart: " + Times(exits));
+        Near(lane.CarrierInterval, 0.5, "the carriers pass every pitch ÷ speed");
+        Check(lane.CarriersOn(0) == 4, "2 m at a 0.5 m pitch: four carriers on the lane");
+    }
+
+    static void TestCarrierLanesOfOneChainHandOnAligned()
+    {
+        // lane A (1 m, phase 0.1) and lane B after it on the same chain (phase 0.1 + 1 m ÷ 1 m/s): an item reaches B's entry
+        // exactly as its carrier does, so it never waits and the items keep their carriers: B's entries are A's exits.
+        var clock = new SimClock(1);
+        var src = Arrivals(clock, "0", "0", "0", "2.05");
+        var a = new LengthLimitedQueue("A", clock, 1.0) { Speed = 1, EntryPitch = 0.7, EntryPhase = 0.1 };
+        var b = new LengthLimitedQueue("B", clock, 1.5) { Speed = 1, EntryPitch = 0.7, EntryPhase = 1.1 };
+        var sink = new Sink("Sink", clock);
+        GeneralLink.CreateLink(src, new List<Element> { a });
+        GeneralLink.CreateLink(a, new List<Element> { b });
+        GeneralLink.CreateLink(b, new List<Element> { sink });
+        var aOut = new List<double>(); var bIn = new List<double>(); var bOut = new List<double>();
+        a.ItemExited += (e, it) => aOut.Add(clock.GetSimulationTime());
+        b.ItemEntered += (e, it) => bIn.Add(clock.GetSimulationTime());
+        b.ItemExited += (e, it) => bOut.Add(clock.GetSimulationTime());
+        src.Start(); a.Start(); b.Start(); sink.Start();
+        clock.AdvanceClock(20);
+        Check(Times(aOut) == "1.1,1.8,2.5,3.2", "A: carriers at 0.1, 0.8, 1.5 and (after 2.05) 2.2, one second to its end: " + Times(aOut));
+        Check(Times(bIn) == Times(aOut), "B takes each item the moment A hands it on (its carrier): " + Times(bIn));
+        Check(Times(bOut) == "2.6,3.3,4,4.7", "and 1.5 later it leaves B: " + Times(bOut));
+    }
+
+    static void TestCarrierLaneHoldsOneItemPerCarrier()
+    {
+        // 1.2 m at a 0.7 m pitch: two carriers on the lane (one at the entry, one 0.7 m on), whatever the items' lengths and
+        // the gap; the end closed, a third item waits
+        var clock = new SimClock(1);
+        var src = Arrivals(clock, "0", "0", "0");
+        var lane = new LengthLimitedQueue("Junction", clock, 1.2) { Speed = 1, EntryPitch = 0.7, DefaultItemLength = 1.0, Gap = 0.5 };
+        var gate = new ItemsQueue(10, "Gate", clock) { Gated = true };
+        GeneralLink.CreateLink(src, new List<Element> { lane });
+        GeneralLink.CreateLink(lane, new List<Element> { gate });
+        src.Start(); lane.Start(); gate.Start();
+        gate.SetCapacity(0);
+        Check(lane.CarriersOn(0) == 2 && lane.GetFreeCapacity() == 2, $"two carriers, two free places ({lane.CarriersOn(0)}, {lane.GetFreeCapacity()})");
+        clock.AdvanceClock(10);
+        Check(lane.GetQueueLength() == 2, $"two items on the lane, one per carrier, though 1 + 0.5 + 1 > 1.2 ({lane.GetQueueLength()})");
+        Check(lane.GetFreeCapacity() == 0, "no carrier free");
+    }
+
+    static void TestCarrierPitchNeedsASpeed()
+    {
+        var config = new ElementConfig("Lane", "LengthLimitedQueue", "Lane");
+        var s = config.SettingsAs<LengthLimitedQueueSettings>();
+        s.LaneLengths = new[] { 2.0 }; s.EntryPitch = 0.7;
+        try { LengthLimitedQueueBuilder.Build(config, new SimClock(1), null); Check(false, "a pitch with no speed must fail"); }
+        catch (FormatException e) { Check(e.Message.Contains("'Lane'") && e.Message.Contains("speed"), "fails naming the lane and the speed: " + e.Message); }
+        s.Speed = 1.5; s.EntryPhase = 0.3;
+        var lane = LengthLimitedQueueBuilder.Build(config, new SimClock(1), null);
+        Check(lane.EntryPitch == 0.7 && lane.EntryPhase == 0.3, "with a speed the pitch and the phase are built");
+    }
+
+    // Two sources of five items each at 0 (named A and B) feed a one-place station of 1 per item: the order the station
+    // takes them in.
+    static string MergeOrder(string[] priority, int limit, Action<SimClock, Element> withB = null)
+    {
+        var clock = new SimClock(1);
+        ScheduleSource Five(string n) => new ScheduleSource(n, clock, new Dictionary<string, List<string>>
+        {
+            ["Time"] = Enumerable.Repeat("0", 5).ToList(), ["Name"] = Enumerable.Repeat(n, 5).ToList(), ["Q"] = Enumerable.Repeat("1", 5).ToList(),
+        });
+        var a = Five("A"); var b = Five("B");
+        var station = new Delay(new ConstantRandomProcess(1), "Station", clock, capacity: 1);
+        var sink = new Sink("Sink", clock);
+        GeneralLink.CreateLink(a, new List<Element> { station });
+        GeneralLink.CreateLink(b, new List<Element> { station });
+        GeneralLink.CreateLink(station, new List<Element> { sink });
+        if (priority != null) station.SetInputPriority(priority, limit);
+        withB?.Invoke(clock, b);
+        var order = new System.Text.StringBuilder();
+        station.ItemEntered += (e, it) => order.Append(it.Name);
+        a.Start(); b.Start(); station.Start(); sink.Start();
+        clock.AdvanceClock(100);
+        return order.ToString();
+    }
+
+    static void TestStrictInputPriority()
+    {
+        string none = MergeOrder(null, 0);
+        Check(none.Length == 10 && none != "AAAAABBBBB" && none != "BBBBBAAAAA", "without priority the two inputs take turns: " + none);
+        Check(MergeOrder(new[] { "A" }, 0) == "AAAAABBBBB", "A served first: all of A, then B: " + MergeOrder(new[] { "A" }, 0));
+        Check(MergeOrder(new[] { "B" }, 0) == "BBBBBAAAAA" || MergeOrder(new[] { "B" }, 0) == "ABBBBBAAAA",
+              "B served first from the first freed place: " + MergeOrder(new[] { "B" }, 0));
+    }
+
+    static void TestInputPriorityLimitAvoidsStarvation()
+    {
+        // A's first item enters before B waits, so the run of A counts from its second item.
+        Check(MergeOrder(new[] { "A" }, 1) == "AABABABABB", "limit 1: they alternate while both wait: " + MergeOrder(new[] { "A" }, 1));
+        Check(MergeOrder(new[] { "A" }, 2) == "AAABAABBBB", "limit 2: two of A, then B: " + MergeOrder(new[] { "A" }, 2));
+    }
+
+    static void TestInputPriorityTurnOfAStoppedInput()
+    {
+        // B waits and its turn comes at 2, but B's output is stopped from 1.5 to 50: A goes on, then B from 50.
+        string order = MergeOrder(new[] { "A" }, 1, (clock, b) =>
+        {
+            StopToken stop = null;
+            clock.ScheduleEvent(new ActionEvent(() => stop = b.Stop(new StopRequest { BlockInput = false, BlockOutput = true })), 1.5);
+            clock.ScheduleEvent(new ActionEvent(() => b.Resume(stop)), 50);
+        });
+        Check(order == "AAAAABBBBB", "A takes the places while B is stopped, then B: " + order);
+    }
+
+    static void TestCarrierLaneMergeServesTheLineFirst()
+    {
+        // A carrier lane (1.4 m, 1 m/s, carriers 0.7 m apart from 0) fed by the line (an upstream carrier lane of the same
+        // chain, 1.4 m: its items arrive at a carrier) and a side input (a queue holding three items from 0). The line
+        // brings items on the carriers at 1.4, 2.1 and 2.8 (in at 0, 0.7, 1.4). With the line served first the side items
+        // take only the carriers the line leaves free; they never displace a line item from its carrier.
+        (string lineIn, string sideIn) Run(bool priority)
+        {
+            var clock = new SimClock(1);
+            var line = new ScheduleSource("Line", clock, new Dictionary<string, List<string>>
+            { ["Time"] = new List<string> { "0", "0", "0" }, ["Name"] = new List<string> { "L", "L", "L" }, ["Q"] = new List<string> { "1", "1", "1" } });
+            var side = new ScheduleSource("Side", clock, new Dictionary<string, List<string>>
+            { ["Time"] = new List<string> { "1.2", "1.2", "1.2" }, ["Name"] = new List<string> { "S", "S", "S" }, ["Q"] = new List<string> { "1", "1", "1" } });
+            var up = new LengthLimitedQueue("Up", clock, 1.4) { Speed = 1, EntryPitch = 0.7 };
+            var merge = new LengthLimitedQueue("Merge", clock, 1.4) { Speed = 1, EntryPitch = 0.7 };
+            var sink = new Sink("Sink", clock);
+            GeneralLink.CreateLink(line, new List<Element> { up });
+            GeneralLink.CreateLink(up, new List<Element> { merge });
+            GeneralLink.CreateLink(side, new List<Element> { merge });
+            GeneralLink.CreateLink(merge, new List<Element> { sink });
+            if (priority) merge.SetInputPriority(new[] { "Up" });
+            var l = new List<double>(); var s = new List<double>();
+            merge.ItemEntered += (e, it) => (it.Name == "L" ? l : s).Add(clock.GetSimulationTime());
+            line.Start(); side.Start(); up.Start(); merge.Start(); sink.Start();
+            clock.AdvanceClock(20);
+            return (Times(l), Times(s));
+        }
+        var (lineIn, sideIn) = Run(true);
+        Check(lineIn == "1.4,2.1,2.8", "the line's items keep their carriers: " + lineIn);
+        Check(sideIn == "3.5,4.2,4.9", "the side waits for the carriers the line leaves free: " + sideIn);
+    }
+
+    static void TestInputPriorityFromConfig()
+    {
+        SimulationConfig Model(string first)
+        {
+            var c = new SimulationConfig { Seed = 1 };
+            foreach (string n in new[] { "A", "B", "Other" })
+            {
+                var src = new ElementConfig(n, "Source", n);
+                src.Set("mode", "InterArrival"); src.Set("interArrivalDistribution.strategyType", "Constant"); src.Set("interArrivalDistribution.constantValue", 1.0);
+                c.Elements.Add(src);
+            }
+            var st = new ElementConfig("Station", "Delay", "Station");
+            st.Set("delayStrategy.strategyType", "Constant"); st.Set("delayStrategy.constantValue", 2.0); st.Set("capacity", 1);
+            st.Set("inputStrategy.priority", new List<string> { first }); st.Set("inputStrategy.priorityLimit", 3);
+            c.Elements.Add(st);
+            c.Elements.Add(new ElementConfig("Sink", "Sink", "Sink"));
+            c.Elements.Add(new ElementConfig("OtherSink", "Sink", "OtherSink"));
+            c.Connections.Add(new ConnectionConfig("A", "Station"));
+            c.Connections.Add(new ConnectionConfig("B", "Station"));
+            c.Connections.Add(new ConnectionConfig("Other", "OtherSink"));
+            c.Connections.Add(new ConnectionConfig("Station", "Sink"));
+            return c;
+        }
+        var f = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1));
+        f.BuildModel(Model("B"));
+        var station = f.GetElement("Station");
+        Check(station.InputPriority != null && station.InputPriority.Count == 1 && station.InputPriority[0] == "B" && station.InputPriorityLimit == 3,
+              "the station serves B first, limit 3");
+        try { new SimuLean.Headless.HeadlessModelFactory(new SimClock(1)).BuildModel(Model("Other")); Check(false, "a priority naming an element that does not feed it must fail"); }
+        catch (FormatException e) { Check(e.Message.Contains("'Station'") && e.Message.Contains("'Other'"), "fails naming the element and the name: " + e.Message); }
     }
 
     static void TestConveyor()

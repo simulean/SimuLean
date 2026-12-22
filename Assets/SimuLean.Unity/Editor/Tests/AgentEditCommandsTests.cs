@@ -83,7 +83,9 @@ namespace SimuLean.Unity.Editor.Tests
         {
             var whole = J(SimuLeanCommands.Types("", pack: "all"));
             int entries = ((JArray)whole["types"]).Count;
-            Assert.IsNull(whole["note"], "pack=all fits: " + SimuLeanCommands.AnswerSize(whole));
+            // pack=all over the limit comes in pages: each fits, names the next page, and the pages list every entry whole
+            var seen = ListingPages("all", entries);
+            Assert.AreEqual(entries, seen.Count, "every entry listed whole on some page");
             int saved = SimuLeanCommands.MaxAnswer;
             try
             {
@@ -101,7 +103,7 @@ namespace SimuLean.Unity.Editor.Tests
 
             // what an agent's tool reads whole: the default list, pack=all and every page of each type alone with detail=full
             Assert.LessOrEqual(SimuLeanCommands.AnswerSize(J(SimuLeanCommands.Types())), SimuLeanCommands.MaxAnswer, "the default list");
-            Assert.LessOrEqual(SimuLeanCommands.AnswerSize(whole), SimuLeanCommands.MaxAnswer, "pack=all");
+            Assert.LessOrEqual(SimuLeanCommands.AnswerSize(whole), SimuLeanCommands.MaxAnswer, "pack=all, its first page");
             var paged = new List<string>();
             foreach (string n in whole["types"].Select(t => (string)t["name"]).Distinct())
             {
@@ -120,6 +122,29 @@ namespace SimuLean.Unity.Editor.Tests
                 Assert.Greater(pages.Count, 1, "a type answer over the limit comes in pages");
             }
             finally { SimuLeanCommands.MaxAnswer = saved; }
+        }
+
+        // the pages of a pack listing from offset 0, following each page's next: each fits the limit, lists at least one
+        // entry whole, and the pages together list every one of the entries whole, once
+        private static List<string> ListingPages(string pack, int entries)
+        {
+            var whole = new List<string>();
+            int offset = 0;
+            for (int page = 0; page < entries; page++)
+            {
+                var answer = J(SimuLeanCommands.Types("", pack: pack, offset: offset));
+                Assert.LessOrEqual(SimuLeanCommands.AnswerSize(answer), SimuLeanCommands.MaxAnswer, $"page from {offset} fits");
+                var rows = ((JArray)answer["types"]).Where(t => t["description"] != null || t["component"] != null).Select(t => (string)t["name"]).ToList();
+                Assert.Greater(rows.Count, 0, $"page from {offset} lists an entry whole");
+                whole.AddRange(rows);
+                if (answer["next"] == null) return whole;
+                StringAssert.StartsWith($"simulean_types pack={pack} offset=", (string)answer["next"]);
+                int next = int.Parse(((string)answer["next"]).Substring($"simulean_types pack={pack} offset=".Length));
+                Assert.AreEqual(offset + rows.Count, next, "the next page starts at the first entry given by name");
+                offset = next;
+            }
+            Assert.Fail("the pages never end");
+            return whole;
         }
 
         // every page of a type's answer (offset 0 to the last next): each fits the limit (or is one part alone), names the

@@ -29,12 +29,12 @@ supply duct (0.9 x 0.6, at x -1.40), the return duct (d 0.56, at x +1.40) and, o
 a riser to each burner.
 
 Node contract (what a view or a visual reaction finds by name; flow along local +Z, the kit frame):
-    EntrySocket / ExitSocket   on Oven_Entry / Oven_Exit: where the skid line meets the oven (roller top)
+    Way_In / Way_Out   on Oven_Entry / Oven_Exit: where the skid line meets the oven (roller top)
     Path_1 .. Path_n           per piece, in order along its run; joined in piece order (entry, modules, a turn,
                                modules ..., exit) they follow a U-turn (a Delay's pathFromSockets sorts them along
                                its entry -> exit line instead: right for a straight oven only)
     Table                      the turn's turntable deck (pivot at its centre, turns about local Y)
-    WorkSocket                 the turn's deck centre at roller top, under Table
+    Place_Occupant_Stand_0                 the turn's deck centre at roller top, under Table
     Roof                       the roof and its plant, a part of its own on every piece (hiddenParts "Roof")
 
 Oven_Module_6m       tiling SEGMENT along local +Z over [0, 6] m.  Nodes SkidSocket and Path_1 (0, 0.50, 3.0): a
@@ -50,10 +50,10 @@ Oven_Module_6m_Window
 Oven_Entry           CAP over [-3, 0]: the air-seal vestibule.  End wall with a body-shaped opening (2.16 m wide
                      up to 1.75 m, closing to 1.50 m at 2.50 m: a 1.80 m body on a skid passes with ~0.1 m to
                      spare), an air-knife frame round it inside, the air-seal fan unit and an exhaust stack on the
-                     roof, the roller bed through it.  Node EntrySocket (0, 0.50, -3.0): roller top at the outer
+                     roof, the roller bed through it.  Node Way_In (0, 0.50, -3.0): roller top at the outer
                      end (a RollerBed_6m outside ends here).
 Oven_Exit            CAP over [0, +3] (at the end of the run, unturned): the same vestibule mirrored.  Node
-                     ExitSocket (0, 0.50, 3.0).
+                     Way_Out (0, 0.50, 3.0).
 Oven_Turn            FIXED: a turning chamber, 6.20 x 6.20 m outside (x -3.10 .. +3.10, z 0 .. 6.20), that turns the
                      run 90 deg to the right: the run comes in along +Z through the opening in its -Z wall (the
                      joint with a module's end at z = 0) and leaves along +X through the opening in its +X wall
@@ -61,7 +61,7 @@ Oven_Turn            FIXED: a turning chamber, 6.20 x 6.20 m outside (x -3.10 ..
                      fixed base and support rail, and the node Table (pivot (0, 0, 3.10)): the 5.4 m roller deck,
                      rest pose with its rails along local Z (in line with the incoming run), turned 90 deg about
                      local Y to send the skid out along +X.  Nodes Path_1 (0, 0.50, 3.10) under the root (the
-                     corner of the oven's path) and WorkSocket (0, 0.50, 3.10) under Table.  Roof: the roof, the
+                     corner of the oven's path) and Place_Occupant_Stand_0 (0, 0.50, 3.10) under Table.  Roof: the roof, the
                      roof ducts carried on from the incoming module (with end caps) and a heater box.
                      A U-turn is two turns: the second one 6.20 m along +X from the first, turned Euler(0, 90, 0)
                      (its local +Z along the first one's +X), at (3.10, 0, 3.10) from the first one's origin; the
@@ -89,6 +89,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 from mathutils import Matrix                # noqa: E402
@@ -101,7 +102,7 @@ import paint_shop_parts as PS               # noqa: E402
 from paint_shop_parts import bx             # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'CuringOven')
+OUT_DIR = library_dir('CuringOven')
 BUILD_DIR = os.path.join(KIT, 'build')
 PREVIEW_DIR = os.path.join(KIT, 'previews')
 PREFIX = 'CuringOven'
@@ -549,8 +550,8 @@ def build_turn():
         mk('OT_Heater', lambda p: heater(p, 1), 0.004, 0.45, (0.6, 0.3)),
     ]
     return KM.Piece('Oven_Turn', 'fixed', {None: parts, 'Table': table, 'Roof': top}, levels=3, lod=dict(LODS),
-                    pivots={'Table': (0, TC, 0)}, parents={'WorkSocket': 'Table'},
-                    sockets={'Path_1': (0, TC, TOP), 'WorkSocket': (0, TC, TOP)},
+                    pivots={'Table': (0, TC, 0)}, parents={'Place_Occupant_Stand_0': 'Table'},
+                    sockets={'Path_1': (0, TC, TOP), 'Place_Occupant_Stand_0': (0, TC, TOP)},
                     ghosts=[('Oven_Module_6m', (0, -SEG, 0))])
 
 
@@ -558,7 +559,7 @@ def build_kit():
     build_materials()
     return [build_module('Oven_Module_6m', 'OM', False), build_module('Oven_Module_6m_Door', 'OD', True),
             build_module('Oven_Module_6m_Window', 'OW', False, True),
-            build_vestibule('Oven_Entry', -1, 'OE', 'EntrySocket'), build_vestibule('Oven_Exit', 1, 'OX', 'ExitSocket'),
+            build_vestibule('Oven_Entry', -1, 'OE', 'Way_In'), build_vestibule('Oven_Exit', 1, 'OX', 'Way_Out'),
             build_turn()]
 
 

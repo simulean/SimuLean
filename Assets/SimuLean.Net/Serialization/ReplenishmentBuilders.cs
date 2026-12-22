@@ -67,8 +67,9 @@ namespace SimuLean.Serialization
 
         /// <summary>
         /// SKU rows from a table (e.g. a CSV / Excel file read by the Unity layer): columns <c>sku</c>,
-        /// <c>piecesPerLoad</c>, <c>initialLoads</c> (case-insensitive; the last two optional: 1 and 0). A count that is not
-        /// an integer fails, naming it.
+        /// <c>piecesPerLoad</c>, <c>initialLoads</c>, <c>unitsPerPiece</c>, <c>reorderPoint</c>, <c>initialOnOrder</c>
+        /// (case-insensitive; all but <c>sku</c> optional: 1, 0, 0, -1 = base stock, 0). A count that is not an integer
+        /// fails, naming it.
         /// </summary>
         public static List<ReplenisherSkuSettings> SkusFromTable(Dictionary<string, List<string>> table, string owner)
         {
@@ -88,12 +89,15 @@ namespace SimuLean.Serialization
             }
             var sku = Col("sku") ?? throw new FormatException($"Replenisher '{owner}': the SKU table has no 'sku' column.");
             var pieces = Col("piecesPerLoad"); var initial = Col("initialLoads");
+            var units = Col("unitsPerPiece"); var rop = Col("reorderPoint"); var onOrder = Col("initialOnOrder");
             for (int i = 0; i < sku.Count; i++)
             {
                 if (string.IsNullOrWhiteSpace(sku[i])) continue;
                 result.Add(new ReplenisherSkuSettings
                 {
                     Sku = sku[i].Trim(), PiecesPerLoad = Count(pieces, i, 1, "piecesPerLoad"), InitialLoads = Count(initial, i, 0, "initialLoads"),
+                    UnitsPerPiece = Count(units, i, 0, "unitsPerPiece"), ReorderPoint = Count(rop, i, -1, "reorderPoint"),
+                    InitialOnOrder = Count(onOrder, i, 0, "initialOnOrder"),
                 });
             }
             return result;
@@ -108,18 +112,23 @@ namespace SimuLean.Serialization
                 LoadType = s.LoadType ?? "",
                 PieceType = s.PieceType ?? "",
                 LoadModelSize = DecodeModelSize(c, ""),
+                PieceModelSize = DecodeModelSize(c, PieceSizePrefix),
             };
             foreach (var spec in s.Skus ?? new List<ReplenisherSkuSettings>())
             {
                 if (spec == null || string.IsNullOrWhiteSpace(spec.Sku)) continue;
-                r.AddSku(spec.Sku.Trim(), spec.PiecesPerLoad, spec.InitialLoads);
+                var sku = r.AddSku(spec.Sku.Trim(), spec.PiecesPerLoad, spec.InitialLoads);
+                sku.UnitsPerPiece = Math.Max(0, spec.UnitsPerPiece);
+                sku.ReorderPoint = Math.Max(-1, spec.ReorderPoint);
+                sku.InitialOnOrder = Math.Max(0, spec.InitialOnOrder);
             }
             if (s.LeadTime != null) r.LeadTime = ElementBuildHelpers.SamplerOf(s.LeadTime, clock, c.Name, "leadTime", "leadTime");
             if (!string.IsNullOrWhiteSpace(s.UnloadingWindows)) r.UnloadingWindows = WeeklyShiftPattern.Parse(s.UnloadingWindows);
             return r;
         }
 
-        /// <summary>After the links: the storages it observes and where the initial stock goes (by element name).</summary>
+        /// <summary>After the links: the storages and picking stations it observes and where the initial stock goes (by
+        /// element name).</summary>
         public static void WireReplenisher(BaseStockReplenisher r, ElementConfig c, IReadOnlyDictionary<string, Element> created)
         {
             var s = c.SettingsAs<ReplenisherSettings>();
@@ -133,8 +142,16 @@ namespace SimuLean.Serialization
             foreach (string name in s.Observe ?? new List<string>())
             {
                 if (string.IsNullOrWhiteSpace(name)) continue;
-                if (!(ByName(name.Trim()) is StorageSystem st)) throw new FormatException($"Replenisher '{c.Name}': '{name}' is not a storage.");
-                r.Observe(st); any = true;
+                switch (ByName(name.Trim()))
+                {
+                    case StorageSystem st: r.Observe(st); break;
+                    case PickingStation ps when ps.SourceContainers: r.Observe(ps); break;
+                    case PickingStation _:   // its picks are reported per line of a source container only
+                        throw new FormatException($"Replenisher '{c.Name}': picking station '{name}' does not pick from source containers " +
+                                                  "(sourceContainers): its picks cannot be counted as consumption.");
+                    default: throw new FormatException($"Replenisher '{c.Name}': '{name}' is neither a storage nor a picking station.");
+                }
+                any = true;
             }
             if (!any)   // default: the storages it delivers to
             {

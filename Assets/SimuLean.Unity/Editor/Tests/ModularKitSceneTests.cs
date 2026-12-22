@@ -66,5 +66,36 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsTrue(back.HasGenerated, "rebuilt when the scene is opened");
             Assert.IsFalse(opened.isDirty, "opening it does not mark it modified");
         }
+
+        [Test]
+        public void AnOpenDoorStaysOpenWhenTheSceneIsOpenedAgain()
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            var go = new GameObject("Wall");
+            UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(go, scene);
+            var wall = go.AddComponent<UnityModularWall>();
+            wall.length = 12f;
+            wall.openings.Add(new UnityModularWall.Opening { cell = 1, open = 1f });
+            wall.openings.Add(new UnityModularWall.Opening { cell = 4 });
+            wall.Rebuild();
+            Assume.That(wall.HasGenerated, "the kit's pieces are in the project");
+            Assert.IsTrue(wall.Doors[0].IsOpen, "built open");
+            Assert.IsTrue(wall.Doors[1].IsClosed, "the other one closed");
+            string path = Temp + "/DoorWall.unity";
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
+
+            EditorSceneManager.CloseScene(scene, true);
+            var opened = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+            UnityModularWall back = null;
+            foreach (var root in opened.GetRootGameObjects()) back = back ?? root.GetComponentInChildren<UnityModularWall>();
+            Assert.IsNotNull(back);
+            var doors = back.Doors;
+            Assert.AreEqual(2, doors.Length);
+            Assert.IsTrue(doors[0].IsOpen, "still open: its state is kept with the opening, not with the rebuilt door");
+            Transform leaf = doors[0].transform.Find("Leaf"), shut = doors[1].transform.Find("Leaf");
+            if (leaf != null && shut != null)
+                Assert.AreEqual(shut.localPosition.y + UnityIndustrialDoor.SectionalTravel, leaf.localPosition.y, 0.01f, "its leaf raised");
+            Assert.IsTrue(doors[1].IsClosed);
+        }
     }
 }

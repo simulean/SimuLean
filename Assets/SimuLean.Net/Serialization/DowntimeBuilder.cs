@@ -23,8 +23,9 @@ namespace SimuLean.Serialization
             return result;
         }
 
-        /// <summary>Builds one generator per resolvable target of <paramref name="cfg"/>. A target is an element or a
-        /// resource team each member gets its own generator, its random streams keyed by the member's name); with a
+        /// <summary>Builds one generator per resolvable target of <paramref name="cfg"/>. A target is an element, a
+        /// resource team (each member gets its own generator, its random streams keyed by the member's name) or a group of a
+        /// team's members, <c>Team[condition]</c> (<see cref="TrySplitMemberGroup"/>); with a
         /// <see cref=""repairBy.team""/> each generator gets its repair crew (<paramref name="teams"/>).</summary>
         public static List<DowntimeGenerator> Build(DowntimeConfig cfg,
             IReadOnlyDictionary<string, Element> elementsById, SimClock clock,
@@ -36,17 +37,92 @@ namespace SimuLean.Serialization
             if (cfg.Kind == "Shift" && s.RepairBy != null && ResourceBuild.IsActive(s.RepairBy.Team, s.RepairBy.Requirements))
                 throw new FormatException($"Downtime '{cfg.Id}': a shift calendar has no repair crew (repair by is for failures, timetables and periodic stops).");
 
+            // a member reached through a group and another target (its team, a group that overlaps) would get two
+            // generators of one downtime: its stops would be counted twice
+            var stopped = new Dictionary<Element, string>();
+            void Add(string targetId, Element target, bool group)
+            {
+                if (stopped.TryGetValue(target, out string first) && (group || first != targetId && TrySplitMemberGroup(first, out _, out _)))
+                    throw new FormatException($"Downtime '{cfg.Id}': member '{target.Name}' is a target twice (through '{first}' and " +
+                                              $"'{targetId}'); give each member one target of a downtime (groups of a team must not overlap).");
+                stopped[target] = targetId;
+                result.Add(BuildOne(cfg, targetId, target, clock, teams));
+            }
+
             foreach (string targetId in cfg.TargetIds)
             {
                 if (targetId != null && elementsById.TryGetValue(targetId, out Element element) && element != null)
                     result.Add(BuildOne(cfg, targetId, element, clock, teams));
                 else if (targetId != null && teams != null && teams.TryGetValue(targetId, out var team) && team != null)
-                    foreach (var member in team.Members) result.Add(BuildOne(cfg, targetId, member, clock, teams));
+                    foreach (var member in team.Members) Add(targetId, member, false);
+                else if (TrySplitMemberGroup(targetId, out string teamId, out string condition))
+                    foreach (var member in MemberGroup(cfg, targetId, teamId, condition, elementsById, teams)) Add(targetId, member, true);
                 else
                     throw new FormatException($"Downtime '{cfg.Id}': target '{targetId}' is neither an element nor a resource team of the model.");
             }
             return result;
         }
+
+        /// <summary>
+        /// A target that names a group of a team's members: <c>Team[condition]</c> — the team's id or name, then a member
+        /// condition in brackets written as a requirement's (<c>Nurses[shift == day]</c>, <c>Doctors[grade == 'senior'; site == 2]</c>).
+        /// Each member the condition accepts gets its own generator, as with the whole team; the others are not stopped. Why: a
+        /// roster puts groups of one team on different shifts, and a team per shift would split the pool its requests draw from.
+        /// False when <paramref name="target"/> is not written that way.
+        /// </summary>
+        public static bool TrySplitMemberGroup(string target, out string team, out string condition)
+        {
+            team = condition = null;
+            if (string.IsNullOrEmpty(target)) return false;
+            string t = target.Trim();
+            int open = t.IndexOf('[');
+            if (open <= 0 || t[t.Length - 1] != ']') return false;
+            team = t.Substring(0, open).Trim();
+            condition = t.Substring(open + 1, t.Length - open - 2).Trim();
+            return team.Length > 0;
+        }
+
+        /// <summary>The target <c>team[condition]</c> written as the downtime keeps it.</summary>
+        public static string MemberGroupTarget(string team, string condition) => team + "[" + (condition ?? "").Trim() + "]";
+
+        // The members of a team target's group, checked as a requirement's member conditions are: a field no member has, an
+        // expression, an order or a condition that matches no member fail the build, naming the downtime (a stop that never
+        // happens is silent otherwise).
+        private static List<SimuLean.Resources.TaskExecutor> MemberGroup(DowntimeConfig cfg, string targetId, string teamId, string condition,
+            IReadOnlyDictionary<string, Element> elementsById, IReadOnlyDictionary<string, SimuLean.Resources.ResourceDispatcher> teams)
+        {
+            string owner = $"Downtime '{cfg.Id}', target '{targetId}'";
+            if (teams == null || !teams.TryGetValue(teamId, out var team) || team == null)
+                throw new FormatException(elementsById.ContainsKey(teamId)
+                    ? $"{owner}: '{teamId}' is an element; only a resource team's members are chosen by a condition (Team[condition])."
+                    : $"{owner}: '{teamId}' is not a resource team of the model.");
+            if (condition.Length == 0)
+                throw new FormatException($"{owner}: the brackets hold no condition; name the whole team ('{teamId}') or a condition " +
+                                          "on its members' properties (e.g. shift == day).");
+            SimuLean.Collections.ListQuerySpec spec;
+            try { spec = SimuLean.Collections.ListQuerySpec.Decode(condition); }
+            catch (FormatException e) { throw new FormatException($"{owner}: {e.Message}", e); }
+            if (spec.OrderKeys().Count > 0)
+                throw new FormatException($"{owner}: a group of members is chosen by conditions only, not by an order ('|'); " +
+                                          "conditions are separated by ';'.");
+            // the group is chosen once, at build: a member's live fields (its utilisation, location, idle time…) have no value
+            // yet, so only its name and its properties choose it
+            var fields = ResourceBuild.MemberFieldNames(team).FindAll(f => !IsLive(f));
+            foreach (var c in spec.conditions)
+                if (c != null && IsLive(c.field))
+                    throw new FormatException($"{owner}: '{c.field}' changes during the run, but a group of members is chosen once, at the " +
+                                              $"build; choose it by the members' name or properties ({string.Join(", ", fields)}).");
+            SimuLean.Collections.ListFields.Check(spec, condition, fields, SimuLean.Collections.ListFields.MemberRoots, false, owner);
+            var members = team.MembersWhere(spec.ToQuery());
+            if (members.Count == 0)
+                throw new FormatException($"{owner}: no member of team '{team.Name}' meets '{condition}', so the downtime would stop " +
+                                          "nothing; check the members' properties (members[i].properties).");
+            return members;
+        }
+
+        // a member's list field that changes during the run (every built-in one but its name)
+        private static bool IsLive(string field)
+            => field != "name" && System.Linq.Enumerable.Contains(SimuLean.Collections.ListFields.Member, field);
 
         private static DowntimeGenerator BuildOne(DowntimeConfig cfg, string targetId, Element target, SimClock clock,
                                                   IReadOnlyDictionary<string, SimuLean.Resources.ResourceDispatcher> teams)

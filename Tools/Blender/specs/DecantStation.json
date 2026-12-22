@@ -1,0 +1,24 @@
+{
+  "name": "DecantStation",
+  "description": "Decant station derived from the UnpackingStation, 2.7 x 1.4: front row (local z -0.25) holds the case bed (Place_Occupant_Stand_0, rollers 0.75, local x -0.7) and the tote fill place (ToteSocket, 0.85, local x +0.4) with the fill pre-place at +1.2; the two tote legs leave the front row toward local +Z (yaw 0 in the scene: legs run world +Z to the decant lane D-X). Station frame: flow local +X, front (operator) local -Z; origin on the floor at the footprint centre. The pallet place beside it is a lift table set in a pit, top flush with the floor (0.0) when lowered, so the pallet truck sets the pallet down with its forks at 0.085. The tote legs and their front-row places (fill place, pre-place) are the scene's conveyors; the model keeps their corridors (local x 0.02-0.78 and 0.82-1.58, from z -0.63 backwards, below 1.40) free: case bed, waste cage, rear frame with the light bar and the put display over the fill place, terminal, the pre-place guard with the stack light. Exported turned 180 like every station script (front on Unity -Z).",
+  "turn": 180,
+  "size": [2.7, 1.6, 1.4],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "Place_Occupant_Stand_0": [-0.7, 0.75, -0.25],
+    "ToteSocket": [0.4, 0.85, -0.25],
+    "PreTote": [1.2, 0.85, -0.25],
+    "Place_Staff_Work_0": [-0.15, 0.0, -0.85]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [7000, 2800, 500],
+    "renderers": [5, 5, 5]
+  },
+  "values": {
+    "length": [2.7, 0.01],
+    "depth": [1.4, 0.01],
+    "leg_pitch": [0.8, 0.001]
+  }
+}

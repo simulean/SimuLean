@@ -21,6 +21,11 @@ namespace SimuLean.Serialization
             config.Set("updateRequirements", combiner.updateRequirements);
             config.Set("heightLabel", combiner.heightLabel ?? "");
             config.Set("partsPerLayer", Mathf.Max(0, combiner.partsPerLayer));
+            config.Set("stockFromComponents", combiner.stockFromComponents);
+            config.Set("copyComponentLabels", combiner.copyComponentLabels);
+            config.Set("stockSkuLabel", combiner.stockSkuLabel ?? "");
+            config.Set("stockUnitsLabel", combiner.stockUnitsLabel ?? "");
+            config.Set("stockLabelPrefix", combiner.stockLabelPrefix ?? "");
 
             if (combiner.updateLabels != null)
                 config.Set("updateLabels", new List<string>(combiner.updateLabels));
@@ -43,6 +48,7 @@ namespace SimuLean.Serialization
                 ExtractorHelpers.ExtractRandomProcessConfig(combiner.delayStrategy, config, "delayStrategy");
             combiner.setup?.Export(config);   // its setup (also the rule None); the crew's team in SceneExtractor
             config.Set("reserveExit", combiner.reserveExit);   // (also at its default)
+            if (!string.IsNullOrWhiteSpace(combiner.slotLabel)) config.Set("slotLabel", combiner.slotLabel.Trim());
 
 
             // Inputs are ordinary nextElements connections; their order is exported by the extractor

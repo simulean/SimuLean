@@ -300,6 +300,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsNull(answer["problems"], "no problem left: " + answer);
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void EachRoleGetsItsPacksDecorationOnlyInItsSector()
         {
@@ -308,7 +309,7 @@ namespace SimuLean.Unity.Editor.Tests
                   Add("UnityStorageRack", "RRack", 6, 12), Add("CNC Machine", "RCnc", 30, 0),
                   Connect("RSrc", "RQ"), Connect("RQ", "RSrv"), Connect("RSrv", "RSink"));
             Go("RRack").GetComponent<UnityStorageRack>().Rebuild();
-            Go("RSrc").GetComponent<UnitySource>().itemPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(LibraryPresets.Items + "Patient.prefab");
+            Go("RSrc").GetComponent<UnitySource>().itemPrefab = LibraryModels.Load(LibraryPresets.Items + "Patient.prefab");
             SimuLeanCommands.AddTeam("RStaff", 1, "", Away.x + 12f, 0f, Away.z - 4f, Root, "nurse");
             SimuLeanCommands.Set("RSrv", "processBy.team", "RStaff");
             SimuLeanCommands.AddTeam("RCrew", 1, "", Away.x + 30f, 0f, Away.z - 5f, Root, "operator");
@@ -331,13 +332,14 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsEmpty(Problems(LayoutCheck.ProblemKind.DecorInElement, LayoutCheck.ProblemKind.DecorOverlap), "clear of the elements and of each other");
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void TheSectorOfAnElementComesFromItsModelItsPeopleOrItsItems()
         {
             Floor();
             Build(Add("UnitySource", "SSrc", 0, 0), Add("UnityQueue", "SQ", 6, 0), Add("CNC Machine", "SCnc", 12, 0), Add("UnityMultiServer", "SSrv", 20, 0),
                   Connect("SSrc", "SQ"));
-            Go("SSrc").GetComponent<UnitySource>().itemPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(LibraryPresets.Items + "Patient.prefab");
+            Go("SSrc").GetComponent<UnitySource>().itemPrefab = LibraryModels.Load(LibraryPresets.Items + "Patient.prefab");
             SimuLeanCommands.AddTeam("SNurses", 1, "", Away.x + 20f, 0f, Away.z - 4f, Root, "nurse");
             SimuLeanCommands.Set("SSrv", "processBy.team", "SNurses");
             LayoutCheck.Of();   // the teams' previews
@@ -349,6 +351,10 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsNull(SceneDress.PackOf(Go("SSrc").GetComponent<SElement>(), feeds, folders), "a plain source says no sector");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
+        [RequiresPack(SimuLeanPacks.Healthcare)]
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
+        [RequiresPack(SimuLeanPacks.Ports)]
         [Test]
         public void EveryPackRuleNamesARoleALibraryModelAndAPlace()
         {
@@ -359,7 +365,7 @@ namespace SimuLean.Unity.Editor.Tests
             {
                 var d = r.Data;
                 CollectionAssert.Contains(roles, d.Role, $"{r.DeclaredOn.Name}: role '{d.Role}'");
-                Assert.IsNotNull(SimuLeanCommands.ModelAsset(d.Asset), $"{r.DeclaredOn.Name}: model '{d.Asset}'");
+                Assert.IsNotNull(LibraryModels.Load(d.Asset), $"{r.DeclaredOn.Name}: model '{d.Asset}'");
                 Assert.IsTrue(d.Pack == SimuLeanPacks.Core || SimuLeanPacks.Optional.Contains(d.Pack), $"pack '{d.Pack}'");
                 var side = LayoutArrange.ParseSide(d.Side);
                 Assert.DoesNotThrow(() => LayoutArrange.ParseAlign(d.Align, side));

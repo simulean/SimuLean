@@ -1,0 +1,100 @@
+{
+  "name": "Container20",
+  "description": "20 ft (1CC). ISO 668 dry-box container (item, vehicle frame: length along Unity Z, blind front end on +Z, door end on -Z, +X its right), pivot = bottom centre (Base). Top corner sockets = centres of the top corner-casting apertures (ISO 1161 pitch 2.259 m across); SpreaderSocket / TopSocket = top centre, where a spreader locks on and the next box stacks. Colour variants are texture sets on the same mesh.",
+  "turn": 0,
+  "size": [
+    2.438,
+    2.591,
+    6.058
+  ],
+  "size_tolerance": 0.01,
+  "base": 0.0,
+  "sockets": {
+    "Base": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "SpreaderSocket": [
+      0.0,
+      2.591,
+      0.0
+    ],
+    "TopSocket": [
+      0.0,
+      2.591,
+      0.0
+    ],
+    "TopCorner_FL": [
+      -1.1295,
+      2.591,
+      2.9265
+    ],
+    "TopCorner_FR": [
+      1.1295,
+      2.591,
+      2.9265
+    ],
+    "TopCorner_RL": [
+      -1.1295,
+      2.591,
+      -2.9265
+    ],
+    "TopCorner_RR": [
+      1.1295,
+      2.591,
+      -2.9265
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      1500,
+      300,
+      24
+    ],
+    "renderers": [
+      1,
+      1,
+      1
+    ]
+  },
+  "values": {
+    "length": [
+      6.058,
+      0.003
+    ],
+    "width": [
+      2.438,
+      0.003
+    ],
+    "height": [
+      2.591,
+      0.003
+    ],
+    "corner_casting_length": [
+      0.178,
+      0.002
+    ],
+    "corner_casting_width": [
+      0.162,
+      0.002
+    ],
+    "corner_casting_height": [
+      0.118,
+      0.002
+    ],
+    "corner_pitch_x": [
+      2.259,
+      0.002
+    ],
+    "corner_pitch_z": [
+      5.853,
+      0.002
+    ],
+    "forklift_pockets": [
+      1,
+      0
+    ]
+  }
+}

@@ -30,6 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 import simulean_kit as K                    # noqa: E402
@@ -38,7 +39,7 @@ import simulean_modular as KM               # noqa: E402
 import hospital_parts as HP                 # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'WaitingChairs')
+OUT_DIR = library_dir('WaitingChairs')
 BUILD_DIR = os.path.join(KIT, 'build')
 PREFIX = 'WaitingChairs'
 
@@ -98,7 +99,7 @@ def build_row():
         seat(p, PERIOD / 2)
     body = mk('SR_Body', f)
     return KM.Piece('Seat_Row', 'segment', [body], levels=2, lod={'SR_Body': (1.0,)},
-                    sockets={'Seat': (0.03, PERIOD / 2, SEAT_Z)},
+                    sockets={'Place_Occupant_Sit_0': (0.03, PERIOD / 2, SEAT_Z)},
                     ghosts=[('Seat_Row', (0, PERIOD, 0)), ('Seat_Row', (0, -PERIOD, 0))])
 
 

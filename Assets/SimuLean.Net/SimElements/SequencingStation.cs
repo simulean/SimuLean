@@ -601,7 +601,8 @@ namespace SimuLean
             });
         }
 
-        private static void CopyLabelsKeeping(Item from, Item to)
+        // also the Combiner's CopyComponentLabels
+        internal static void CopyLabelsKeeping(Item from, Item to)
         {
             if (from == null || !from.HasProperties) return;
             var names = new List<string>(from.Properties.Names);

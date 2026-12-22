@@ -24,7 +24,7 @@ Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD
     '- Tilt                 cradle, pivot (0, 0.90, 0): rotate about local X (-90 .. +90 deg; + tips the table
         |                   top towards the front)
         '- Turntable        faceplate, pivot (0, 0.62, 0): rotate about local Y (endless)
-            '- WorkSocket   the faceplate top (0, 0.67, 0): the part is clamped here
+            '- Place_Occupant_Stand_0   the faceplate top (0, 0.67, 0): the part is clamped here
 """
 
 import os
@@ -37,6 +37,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 import simulean_kit as K                    # noqa: E402
@@ -45,7 +46,7 @@ from simulean_kit import Part, finish       # noqa: E402
 import station_parts as SP                  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'WeldPositioner')
+OUT_DIR = library_dir('WeldPositioner')
 BUILD_DIR = os.path.join(KIT, 'build')
 
 TILT_Z = 0.90                    # tilt axis height
@@ -133,7 +134,7 @@ def build_positioner():
 LOD_PLAN = {'Body': (0.4, 0.15), 'Tilt': (0.4, 0.15), 'Turntable': (0.4, 0.15)}
 TEXEL_WEIGHTS = {'Turntable': 1.3, 'Tilt': 1.0}
 NODES = {'Body': ((0, 0, 0), 'WeldPositioner'), 'Tilt': ((0, 0, TILT_Z), 'WeldPositioner'),
-         'Turntable': ((0, 0, TABLE_Z0), 'Tilt'), 'WorkSocket': ((0, 0, TABLE_Z1), 'Turntable')}
+         'Turntable': ((0, 0, TABLE_Z0), 'Tilt'), 'Place_Occupant_Stand_0': ((0, 0, TABLE_Z1), 'Turntable')}
 
 
 def build_lods(parts, movers):
@@ -150,8 +151,8 @@ def build_lods(parts, movers):
 def rig(lods):
     nodes = {'WeldPositioner': K.empty('WeldPositioner', (0, 0, 0), size=0.4, display='ARROWS')}
     for name, (pivot, _) in NODES.items():
-        nodes[name] = K.empty(name, pivot, size=0.12 if name != 'WorkSocket' else 0.2,
-                              display='CUBE' if name == 'WorkSocket' else 'PLAIN_AXES')
+        nodes[name] = K.empty(name, pivot, size=0.12 if name != 'Place_Occupant_Stand_0' else 0.2,
+                              display='CUBE' if name == 'Place_Occupant_Stand_0' else 'PLAIN_AXES')
     bpy.context.view_layer.update()
     for name, meshes in lods.items():
         for mesh in meshes:

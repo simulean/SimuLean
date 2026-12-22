@@ -97,7 +97,7 @@ namespace SimuLean.Unity
     /// (their +Z along the travel).
     /// </summary>
     [AddComponentMenu("SimuLean/Paced Line")]
-    [SimuLeanElement(SimuLeanModules.Assembly, "Paced Line", Description = "Indexing assembly line: takt, stations fed at line side, starvation", Order = 22, Pack = SimuLeanPacks.Manufacturing, Icon = "Assets/SimuLean.Unity/Art/Models/AssemblyLineKit/SlatConveyor_6m.fbx")]
+    [SimuLeanElement(SimuLeanModules.Assembly, "Paced Line", Description = "Indexing assembly line: takt, stations fed at line side, starvation", Order = 22, Pack = SimuLeanPacks.Manufacturing, Icon = "AssemblyLineKit/SlatConveyor_6m.fbx")]
     public class UnityPacedLine : SElement, IVElement, IViewState, IStagePlaces, IItemEnds
     {
         [Header("Line")]
@@ -111,6 +111,7 @@ namespace SimuLean.Unity
         public bool componentsToVehicle = true;
 
         [Header("Stations")]
+        [Tooltip("The stations along the line: each at a position, with its feeders, the parts it fits and the label they must match.")]
         public List<LineStationDef> stations = new List<LineStationDef>();
 
         [Header("View (local frame)")]
@@ -273,11 +274,11 @@ namespace SimuLean.Unity
         public Vector3 PitchWorld(int i) => PitchPose(i, out _);
 
         /// <summary>Where a vehicle's bottom is on the first pitch, where the line takes it in (a transfer into the line ends
-        /// here, unless the line has an <c>EntrySocket</c>).</summary>
+        /// here, unless the line has an <c>Way_In</c>).</summary>
         public Vector3 TakeWorld() => BottomAt(0);
 
         /// <summary>Where a vehicle's bottom is on the last pitch, where it leaves the line (a transfer from the line starts
-        /// here, unless the line has an <c>ExitSocket</c>).</summary>
+        /// here, unless the line has an <c>Way_Out</c>).</summary>
         public Vector3 ReleaseWorld() => BottomAt(Mathf.Max(2, positions) - 1);
 
         /// <summary>The bottom of a vehicle standing on pitch <paramref name="i"/>: its pitch pose (the vehicle's pivot, at its
@@ -297,7 +298,7 @@ namespace SimuLean.Unity
             foreach (var t in carrier.GetComponentsInChildren<Transform>(true))
             {
                 if (t.name == ItemCarrier.HangSocket) return p;
-                if (seat == null && System.Array.IndexOf(ItemCarrier.SeatSockets, t.name) >= 0) seat = t;
+                if (seat == null && t.name == ItemCarrier.SeatSocket) seat = t;
             }
             if (seat == null) return p;
             float above = carrier.transform.InverseTransformPoint(seat.position).y;

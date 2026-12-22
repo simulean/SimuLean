@@ -1,0 +1,22 @@
+{
+  "name": "LevelBuffer",
+  "description": "Level buffer conveyor between a lift and the aisle, one per level and side: two tote places at 0.75 on rollers driven along local +X (in-buffers yaw 90: world -Z; out-buffers yaw -90). Mounted in the rack structure of the lift zone at each level height (0.80 + 0.45 (n - 1)). Origin at the downstream place on the roller top.",
+  "turn": 180,
+  "size": [1.6, 0.12, 0.76],
+  "size_tolerance": 0.01,
+  "base": -0.12,
+  "sockets": {
+    "Place_1": [-0.75, 0.0, 0.0],
+    "Place_2": [0.0, 0.0, 0.0]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [800, 300, 80],
+    "renderers": [1, 1, 1]
+  },
+  "values": {
+    "length": [1.6, 0.005],
+    "places": [2, 0],
+    "place_pitch": [0.75, 0.001]
+  }
+}

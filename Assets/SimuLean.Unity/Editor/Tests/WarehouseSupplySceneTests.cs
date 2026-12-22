@@ -79,6 +79,71 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void ReplenisherDrawsEachLoadWithItsPiecesInLayersTheNextToLeaveOnTop()
+        {
+            var go = new GameObject("Trucks");
+            GameObject loadGo = null;
+            try
+            {
+                var repl = go.AddComponent<UnityBaseStockReplenisher>();
+                repl.drawPieces = true;
+                repl.loadSize = new Vector3(1.2f, 0.15f, 0.8f);   // a pallet; cases 0.3 × 0.25 × 0.4: 8 per layer
+                var engine = new BaseStockReplenisher("Trucks", new SimClock(1), repl);
+                var spec = engine.AddSku("A", 10);
+                repl.Bind(engine);
+                var load = engine.CreateLoad(spec);
+                loadGo = load.vItem as GameObject;
+                Assert.IsNotNull(loadGo, "the load is drawn");
+                Assert.AreEqual(10, load.subItems.Count);
+                foreach (var p in load.subItems)
+                {
+                    var pgo = p.vItem as GameObject;
+                    Assert.IsNotNull(pgo, "every piece is drawn");
+                    Assert.AreSame(loadGo.transform, pgo.transform.parent, "a piece travels with its load");
+                    Assert.GreaterOrEqual(pgo.transform.localPosition.y, 0.149f, "on the pallet's top");
+                }
+                float Y(int i) => ((GameObject)load.subItems[i].vItem).transform.localPosition.y;
+                Assert.Greater(Y(0), Y(9), "the next piece to leave (first) is on the upper layer");
+                Assert.AreEqual(Y(2), Y(9), 1e-4f, "eight per layer: pieces 2 to 9 on the lower one");
+            }
+            finally
+            {
+                if (loadGo != null) Object.DestroyImmediate(loadGo);
+                Object.DestroyImmediate(go);
+            }
+        }
+
+        [Test]
+        public void ReplenisherSkuRowsCarryTheReorderPolicyAndPickStationsAreObserved()
+        {
+            var go = new GameObject("Trucks");
+            var picker = new GameObject("Picker");
+            try
+            {
+                var repl = go.AddComponent<UnityBaseStockReplenisher>();
+                repl.skus = new List<ReplenishmentSkuRow>
+                {
+                    new ReplenishmentSkuRow { sku = "A", piecesPerLoad = 24, unitsPerPiece = 12, useReorderPoint = true, reorderPoint = 300, initialOnOrder = 2 },
+                    new ReplenishmentSkuRow { sku = "B", reorderPoint = 50 },   // without Use Reorder Point: base stock
+                };
+                repl.observePicks = new List<UnityPickingStation> { picker.AddComponent<UnityPickingStation>() };
+                var config = new ElementConfig("Trucks", "BaseStockReplenisher", "Trucks");
+                repl.Fill(config);
+                var s = config.SettingsAs<ReplenisherSettings>();
+                Assert.AreEqual(300, s.Skus[0].ReorderPoint);
+                Assert.AreEqual(12, s.Skus[0].UnitsPerPiece);
+                Assert.AreEqual(2, s.Skus[0].InitialOnOrder);
+                Assert.AreEqual(-1, s.Skus[1].ReorderPoint, "base stock unless Use Reorder Point");
+                CollectionAssert.Contains(s.Observe, "Picker", "the picking station is observed");
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+                Object.DestroyImmediate(picker);
+            }
+        }
+
+        [Test]
         public void ReplenisherReadsItsSkuTableFromAFileOutsideTheProject()
         {
             string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "simulean_sku_table_test.csv");

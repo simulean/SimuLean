@@ -25,10 +25,10 @@ Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD
     |- Curtain              pleated curtain, pivot at its right end (1.44, 0, 1.20): scale local X 1 (closed)
     |                       .. 0.15 (drawn to the right)
     |- Beacon / Lamp_*      status indicator on the fascia
-    |- PatientSocket        on the couch, hips (-0.95, 0.72, -0.10): a lying patient (head towards -Z)
-    |- StaffSocket          the doctor's chair (0.75, 0, -0.30)
-    |- VisitorSocket        the patient / companion chair (0.10, 0, -0.75)
-    '- EntrySocket          in front of the bay, on the corridor (0, 0, 1.60)
+    |- Place_Occupant_Lie_0        on the couch, hips (-0.95, 0.72, -0.10): a lying patient (head towards -Z)
+    |- Place_Staff_Sit_0          the doctor's chair (0.75, 0, -0.30)
+    |- Place_Companion_Sit_0        the patient / companion chair (0.10, 0, -0.75)
+    '- Way_In          in front of the bay, on the corridor (0, 0, 1.60)
 """
 
 import os
@@ -187,10 +187,10 @@ TEXEL_WEIGHTS = {'Body': 1.0, 'Curtain': 0.8, 'Beacon': 1.5}
 NODES = {'Body': ((0, 0, 0), 'ConsultationBox'),
          'Curtain': ((HX - WALL_T, -HY + 0.10, 0), 'ConsultationBox'),
          **SP.beacon_nodes(STATUS, 'ConsultationBox'),
-         'PatientSocket': ((COUCH_X, 0.10, COUCH_Z + 0.02), 'ConsultationBox'),
-         'StaffSocket': ((0.75, 0.30, 0), 'ConsultationBox'),
-         'VisitorSocket': ((0.10, 0.75, 0), 'ConsultationBox'),
-         'EntrySocket': ((0, -1.60, 0), 'ConsultationBox')}
+         'Place_Occupant_Lie_0': ((COUCH_X, 0.10, COUCH_Z + 0.02), 'ConsultationBox'),
+         'Place_Staff_Sit_0': ((0.75, 0.30, 0), 'ConsultationBox'),
+         'Place_Companion_Sit_0': ((0.10, 0.75, 0), 'ConsultationBox'),
+         'Way_In': ((0, -1.60, 0), 'ConsultationBox')}
 
 
 def build_preview():

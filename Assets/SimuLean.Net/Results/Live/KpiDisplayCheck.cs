@@ -82,12 +82,26 @@ namespace SimuLean.Results.Live
                 }
                 case ResultScope.Traffic:
                     if (model.Space?.Traffic == null) return $"'{name}': the model has no traffic control (a team with traffic on a network).";
+                    if (ResultMetrics.IsZone(m))
+                    {
+                        // a traffic zone's statistic: zone:<id>:<statistic>
+                        string rest = m.Substring(ResultMetrics.ZonePrefix.Length);
+                        int colon = rest.LastIndexOf(':');
+                        string zone = colon > 0 ? rest.Substring(0, colon) : rest, stat = colon > 0 ? rest.Substring(colon + 1) : "";
+                        if (!model.Space.Traffic.ZoneIds.Contains(zone))
+                            return $"'{name}': the network has no traffic zone '{zone}' (zones: {string.Join(", ", model.Space.Traffic.ZoneIds)}).";
+                        return ResultMetrics.ZoneStatistics.Contains(stat) ? null
+                            : $"'{name}': a traffic zone has no statistic '{stat}' (one of {string.Join(", ", ResultMetrics.ZoneStatistics)}).";
+                    }
                     return ResultMetrics.Traffic.Contains(m) || m == ResultMetrics.IdlePasses || m == ResultMetrics.UncertifiedEntries || m == ResultMetrics.WaitMax
                         ? null : $"'{name}': the traffic has no statistic '{m}' (one of {string.Join(", ", ResultMetrics.Traffic)}, {ResultMetrics.IdlePasses}, {ResultMetrics.UncertifiedEntries}, {ResultMetrics.WaitMax}).";
                 case ResultScope.Reaction:
                 {
                     // as a study metric names it (reaction:Id.fired): by its id or its name
-                    if (!model.ReactionsById.Any(kv => kv.Key == path.Target || kv.Value.Name == path.Target)) return $"'{name}': no reaction '{path.Target}'.";
+                    var reaction = model.ReactionsById.FirstOrDefault(kv => kv.Key == path.Target || kv.Value.Name == path.Target).Value;
+                    if (reaction == null) return $"'{name}': no reaction '{path.Target}'.";
+                    if ((m == ResultMetrics.Waiting || m == ResultMetrics.TimedOut) && !reaction.Waits)
+                        return $"'{name}': reaction '{path.Target}' has no Wait For Signal action, so no '{m}'.";
                     return ResultMetrics.Reaction.Contains(m)
                         ? null : $"'{name}': a reaction has no statistic '{m}' (one of {string.Join(", ", ResultMetrics.Reaction)}).";
                 }

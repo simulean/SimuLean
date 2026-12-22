@@ -20,6 +20,7 @@ import argparse
 
 import bpy
 import simulean_kit as K
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 from simulean_kit import Part, finish
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -173,13 +174,16 @@ def rig(lods, root_name, nodes_plan):
 
 
 def station_main(name, build, lod_plan, nodes_plan, weights=None, turn=0.0, proxies=None, proxy_reach=0.04,
-                 preview=None):
+                 preview=None, uv_margin=None):
     """The command line of a station script: build() -> objects named after their nodes; bake one atlas,
     LODs, rig, export Assets/SimuLean.Unity/Art/Models/<name>/<name>.fbx (turned by `turn`, see STATION_TURN) and
     Tools/Blender/build/<name>.blend.
     proxies      optional callable -> {(node, level): object}: hand-made far LODs (lod_plan rule 'proxy'), with
                  their own islands in the atlas, baked from the node's LOD0 (transfer_to_proxies)
     proxy_reach  how far (m) the proxy bake looks inwards for the LOD0 surface: a number or {node: number}
+    uv_margin    None: the atlas margin 0.003 as Blender scales it (the shipped stations).  A number: the island gap
+                 in UV units (atlas_unwrap margin_method 'FRACTION'), the bake's bleed kept below half of it - a
+                 long model of many small islands (a 14.5 m vehicle) gets more texels.
     preview      optional callable(lods) -> dict for --look: values={key: measured} for the spec check,
                  reference / extras for the contact sheet (simulean_look.contact_sheet), info=[lines]
     Flags: --bake, --save, --quick, --cpu, and (simulean_look) --look, --baked, --out DIR, --no-render."""
@@ -194,7 +198,7 @@ def station_main(name, build, lod_plan, nodes_plan, weights=None, turn=0.0, prox
     if args.quick:
         args.bake, args.save = 1024, 1024
     t0 = time.time()
-    out_dir = args.out or os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', name)
+    out_dir = args.out or library_dir(name)
     build_dir = args.out or BUILD_DIR
     scene = K.reset_scene()
     K.setup_cycles_gpu(scene, backends=('CUDA', 'OPTIX', 'HIP', 'ONEAPI', 'METAL'))
@@ -219,7 +223,8 @@ def station_main(name, build, lod_plan, nodes_plan, weights=None, turn=0.0, prox
             sys.exit(1)
         return
     os.makedirs(out_dir, exist_ok=True)
-    K.atlas_unwrap(everything + pobjs, margin=0.003, weights=weights or {})
+    K.atlas_unwrap(everything + pobjs, margin=uv_margin or 0.003, weights=weights or {},
+                   margin_method='FRACTION' if uv_margin else 'SCALED')
     scene.world = bpy.data.worlds.new('BakeWorld')
     try:
         scene.world.light_settings.distance = 0.3
@@ -227,7 +232,8 @@ def station_main(name, build, lod_plan, nodes_plan, weights=None, turn=0.0, prox
         pass
     for o in pobjs:                                   # the proxies must not shade LOD0's occlusion
         o.hide_render = True
-    paths = K.bake_texture_set(everything, out_dir, name, args.bake, args.save, atlas=everything + pobjs)
+    bleed = {'margin': max(1, int(uv_margin * args.bake / 2))} if uv_margin else {}
+    paths = K.bake_texture_set(everything, out_dir, name, args.bake, args.save, atlas=everything + pobjs, **bleed)
     for o in pobjs:
         o.hide_render = False
     if pmap:
@@ -237,7 +243,7 @@ def station_main(name, build, lod_plan, nodes_plan, weights=None, turn=0.0, prox
                 (paths['metallic'], 'rgba', (0, 0, 0, 0.3)), (paths['normal'], 'normal', (0.5, 0.5, 1.0, 1)),
                 (paths['occlusion'], 'rgb', (0.6, 0.6, 0.6, 1))]
         K.transfer_to_proxies([(p, [by_name[n]], reach(n)) for (n, _), p in pmap.items()], maps,
-                              margin=max(1, int(0.003 * args.save / 2)), atlas=everything + pobjs)
+                              margin=max(1, int((uv_margin or 0.003) * args.save / 2)), atlas=everything + pobjs)
     K.assign_single_material(everything + pobjs, K.make_runtime_material(name, paths))
     lods = build_lods(everything, lod_plan, pmap)
     print(f'[{name}] triangles per LOD (renderers):')

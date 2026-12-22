@@ -4,7 +4,7 @@
 > command; `--check` fails when this file is not current). How to use them together: [workflow.md](workflow.md);
 > what their errors mean: [errors.md](errors.md).
 
-41 commands. Every answer is a JSON object with the command's fields plus `errors` and `warnings` (what was
+43 commands. Every answer is a JSON object with the command's fields plus `errors` and `warnings` (what was
 logged while it ran). Objects are named by their GameObject name (unique) or their hierarchy path. String
 arguments that take a list accept the shorthand shown or JSON.
 
@@ -19,8 +19,8 @@ List the SimuLean element types and tools that can be placed (the Library's entr
 | `type` | string | — | A Library name, component type or engine type, in any case, with or without spaces / hyphens (e.g. 'Multi-Server', 'MultiServer', 'UnityMultiServer'); several comma-separated ('Queue,Sink'); empty = all. |
 | `detail` | string | `"compact"` | Fields shown: compact (default: the type's own fields, shared groups left out unless changed, a distribution as one text) or full (every field); full or fields= also give the inspector's tooltip of each field without a help note, under tips. |
 | `fields` | string | — | Only the fields and catalog keys under these paths, comma-separated (e.g. 'processBy,outputStrategy'). |
-| `pack` | string | — | Without 'type': the entries listed — empty = the Core pack's (decoration left out) plus one line per other pack; a pack (Core, Manufacturing, Warehousing, Automotive, Healthcare, Shipbuilding), a group (Flow, Presets, Resources, Transport…) or a module (Storage, Processors…); all = every entry. |
-| `offset` | int | `0` | One type's answer over ~40 KB comes in pages (each field, tip, catalog key… is one part): the first part of a page, from 0; the page's next gives it. |
+| `pack` | string | — | Without 'type': the entries listed — empty = the Core pack's (decoration left out) plus one line per other pack; a pack (Core, Continuous, Manufacturing, Intralogistics, Automotive, Healthcare, Shipbuilding, Ports), a group (Flow, Presets, Resources, Transport…), a module (Storage, Processors…) or a role (Stations, Templates, Visuals…); all = every entry. |
+| `offset` | int | `0` | One type's answer over ~40 KB comes in pages (each field, tip, catalog key… is one part): the first part of a page, from 0; the page's next gives it. A pack listing over the limit too: the first entry listed whole, its next gives it. |
 
 ### `simulean_params`
 
@@ -34,24 +34,24 @@ An element's (or tool's) fields with their values — the keys simulean_set writ
 
 ### `simulean_model`
 
-The scene's model in one compact answer, as a run builds it: the clock (time unit, horizon, warm-up, end condition, seed), every element (type, next elements in order, parameters under the keys a study varies), the other connections, teams (members, labels, parameters), lists, downtimes, reactions, data tables and the transport network (nodes with their positions and the elements there, tracks with their lengths, the teams on it) — all by name; each team and downtime with its metrics (the study metric path, the statistic names, a downtime's per-target paths downtime:Id@<target> with a team target's members by name); info = the model card (what the model represents, its KPIs, parameters worth varying, assumptions) when the scene has one. section=logic answers instead every decision as one plain sentence (routing, admission, release order, a team's request order and member choice, list queries and orders, waits, reactions; a setting its strategy does not use is left out, a default is marked) with its raw settings, what it reads and writes, and which property writes wake an admission; in Play also its run-time counters (live: items per output and the last choice with the item's labels, entries / refused checks of an admission, wake-ups, releases, requests served, a reaction's fires, a rule's calls). section=layout answers instead where everything stands: a summary line (counts, the model's extent, the floor) and the problems (overlapping footprints, gaps narrower than an aisle, flow running against +X, a flow line crossing an element, objects off the floor or outside the building, floating, decoration inside an element); the rows only when asked (fields=, objects= or detail=full): one per object (type, at [x, z], rotY, footprint [length along its own X, depth along its own Z, height], 3D model, stage along the flow; teams with members and home; a storage's lanes), the transport nodes short, the decoration with detail=full or objects=. section=view (in Play, also paused) answers what the run's views show now: a summary line (the time, items held and drawn, teams) and the problems (items not drawn, outside their element, floating, inside each other, piled above their station; members off their way or inside an element; a load drawn away from its carrier, a train's coupled trailers counted as carried; a part fitted to an item poking out of it); rows with objects= or detail=full (per element its content, items drawn, how high they pile, its view's layout, each item's place, heading, look — model, material, tint, variant —, carrier and fitted parts; per team each member's state, place, way and load); section=layout is refused in Play (the views' own objects carry no mark). An answer over ~40 KB comes a page at a time: page says what it holds, every section's parts and next, the offset of the rest. Read-only.
+The scene's model in one compact answer, as a run builds it: the clock (time unit, horizon, warm-up, end condition, seed), every element (type, next elements in order, parameters under the keys a study varies), the other connections, teams (members, labels, parameters), lists, downtimes, reactions, data tables and the transport network (nodes with their positions and the elements there, tracks with their lengths, the teams on it) — all by name; each team and downtime with its metrics (the study metric path, the statistic names, a downtime's per-target paths downtime:Id@<target> with a team target's members by name); info = the model card (what the model represents, its KPIs, parameters worth varying, assumptions) when the scene has one. section=logic answers instead every decision as one plain sentence (routing, admission, release order, a team's request order and member choice, list queries and orders, waits, reactions; a setting its strategy does not use is left out, a default is marked) with its raw settings, what it reads and writes, and which property writes wake an admission; in Play also its run-time counters (live: items per output and the last choice with the item's labels, entries / refused checks of an admission, wake-ups, releases, requests served, a reaction's fires, a rule's calls). section=layout answers instead where everything stands: a summary line (counts, the model's extent, the floor) and the problems (overlapping footprints, gaps narrower than an aisle, flow running against +X, a flow line crossing an element, objects off the floor or outside the building, floating, decoration inside an element); the rows only when asked (fields=, objects= or detail=full): one per object (type, at [x, z], rotY, footprint [length along its own X, depth along its own Z, height], 3D model, stage along the flow; teams with members and home; a storage's lanes), the transport nodes short, the decoration with detail=full or objects=. section=view (in Play, also paused) answers what the run's views show now: a summary line (the time, items held and drawn, teams) and the problems (items not drawn, outside their element, floating, inside each other, piled above their station; members off their way or inside an element; a load drawn away from its carrier, a train's coupled trailers counted as carried; a part fitted to an item poking out of it); rows with objects= or detail=full (per element its content, items drawn, how high they pile, its view's layout, each item's place, heading, look — model, material, tint, variant —, carrier and fitted parts; per team each member's state, place, way and load); section=layout is refused in Play (the views' own objects carry no mark). section=conveyors answers the conveyors (lanes drawn by their own bed, Transfers): a summary and the problems at their joints (every lane meeting the next one or its Transfer port end to end, within 1 cm and 2°), each with its fix (simulean_connect lays the missing Transfer or closes the joint); rows with objects= or detail=full. An answer over ~40 KB comes a page at a time: page says what it holds, every section's parts and next, the offset of the rest. Read-only.
 
 | Argument | Type | Default | |
 |---|---|---|---|
 | `object` | string | — | Only this element / team / list / downtime / reaction / table, or the transport network (network, its name or one of its nodes) (empty = the whole model). |
 | `parameters` | bool | `true` | Include the parameters (false = the structure only: smaller). |
 | `root` | string | — | Model root GameObject (empty = the scene's model). |
-| `section` | string | `"model"` | What to answer: model (the default: structure and parameters), logic (the decisions: one sentence each with its settings, what it reads / writes, the admission wake-ups and notes) layout (where each object stands, its footprint and 3D model, and the layout's problems) or view (in Play: what the run's views show now and their problems). |
+| `section` | string | `"model"` | What to answer: model (the default: structure and parameters), logic (the decisions: one sentence each with its settings, what it reads / writes, the admission wake-ups and notes) layout (where each object stands, its footprint and 3D model, and the layout's problems), view (in Play: what the run's views show now and their problems) or conveyors (each conveyor's ends, lengths and shape, and where conveyors meet badly: gaps, overlaps, offsets, height steps, a heading change or a side joint without a Transfer, a lane off its Transfer port, conveyors running through each other, a lane longer or shorter than drawn — each problem with the command that clears it). |
 | `detail` | string | `"compact"` | compact (default: empty texts and the scene's automatic points left out, a long or generated list such as a rack's lanes summarised per field) or full (every value; layout: every problem with its kind and severity, every node, the decoration, a storage's lanes). |
 | `offset` | int | `0` | The first part of a page of an answer over ~40 KB (from 0; each element, team, list… is one part): the page's next gives it. |
-| `objects` | string | — | section=layout: only these objects 'A;B' (their rows, decoration and nodes too, network = every transport node; and the problems naming them); section=view: these elements / teams (their rows and problems). |
+| `objects` | string | — | section=layout: only these objects 'A;B' (their rows, decoration and nodes too, network = every transport node; and the problems naming them); section=view: these elements / teams (their rows and problems); section=conveyors: these conveyors (their rows and problems). |
 | `fields` | string | — | section=layout: the rows, with these fields 'at,footprint' (type, at, y, rotY, footprint, model, stage, members, home, lanes; all = every field; the name is always given). Without it, objects= or detail=full the answer is the summary and the problems. |
 | `problems` | string | — | section=layout / view: only = the summary and every problem, never rows; none = no problems, the rows (every field unless fields=); empty = the problems (the first 30), and the rows when asked. |
 | `aisle` | float | `1f` | section=layout: the narrowest clear gap (m) between two elements the flow does not link that is not a problem (1 m: a person with a trolley; 3 for forklifts; 0 = no gap check). |
 
 ### `simulean_validate`
 
-Check the scene's model without running it: extract it, build it (each scenario of the optional study: factors / metrics as simulean_run_headless) and resolve the metrics. Answers ok plus the errors and warnings a run would meet (extractor, build, study), with "did you mean"; a choice rule without a Why, or used where the primitive it equals would do, is a warning; objects of the scene whose prefab asset no longer exists or with a missing script are warned by name (and GUID).
+Check the scene's model without running it: extract it, build it (each scenario of the optional study: factors / metrics as simulean_run_headless) and resolve the metrics. Answers ok plus the errors and warnings a run would meet (extractor, build, study), with "did you mean"; a choice rule without a Why, or used where the primitive it equals would do, is a warning; objects of the scene whose prefab asset no longer exists or with a missing script are warned by name (and GUID); the clock's levers and scenarios are checked and the model is built with each scenario.
 
 | Argument | Type | Default | |
 |---|---|---|---|
@@ -69,6 +69,7 @@ Check the scene's model without running it: extract it, build it (each scenario 
 | `horizon` | double | `-1` | Horizon the run would use, echoed in settings (-1 = the model's). |
 | `replications` | int | `1` | Replications the run would use, echoed in settings (a scenario's own replications win). |
 | `seed` | int | `1` | First seed the run would use, echoed in settings. |
+| `design` | string | — | How the scenarios are picked from the factors: full (the default, every combination); fractional[:III\|IV\|V] a two-level fractional factorial for screening (two levels per factor; the smallest design of that resolution, IV by default); lhs:n a Latin hypercube of n scenarios over each factor's range min\|max (integers when both bounds are). The settings name the design. |
 | `maxScenarios` | int | `0` | Scenarios the study may have (0 = the project's limit, by default 10,000): a larger study is refused before anything is enumerated, with its count and what multiplies it. Raise it on purpose only. |
 | `maxRuns` | int | `0` | Runs (scenarios x replications) the study may have (0 = the project's limit, by default 100,000); a search: its candidates x replications. Raise it on purpose only. |
 
@@ -95,26 +96,31 @@ Place a Library entry (element, tool or preset) in the open scene, as the SimuLe
 | `y` | float | `0` | World Y. |
 | `z` | float | `0` | World Z. |
 | `parent` | string | — | Parent GameObject (name or path); empty = its hierarchy group. |
-| `itemView` | string | — | A Delay's drawing (view only, results unchanged): Conveyor — its items travel along a path through its own model (kit pieces' Path_n in piece order, then conveyor.waypoints), turning on its turntables; empty = its layout. Changed later with simulean_set key=itemView. |
+| `itemView` | string | — | A Delay's drawing (view only, results unchanged): Conveyor — its items travel along a path through its own model (its pieces' Path_n in piece order, then conveyor.waypoints), turning on its turntables; empty = its layout. Changed later with simulean_set key=itemView. |
+| `route` | string | — | A conveyor lane (type=Conveyor) along this centre line 'x,z;x,z;…' (world metres, on the floor at y; x / z are not used): one lane whose bed is shaped by it — a straight per segment and an arc at each point that turns (radius 1.8 lane widths, at least 0.8 m) —, roller top 0.85 m, the lane's exit at the last point and its length the centre line's. |
+| `laneWidth` | float | `0` | With route: the lane's width in metres (0 = 0.76, a carton lane; 0.56 a tote lane). |
 
 ### `simulean_set`
 
-Set a field of an element or tool (simulean_params lists them): a name or path such as 'capacity', 'delayStrategy.constantValue', 'processBy.team' (object fields take a GameObject name, or an asset path such as 'Assets/…/Doctor.prefab'), 'mode' (enums by name), lists comma-separated; a list item's field as 'actions[0].kind' (an index past the end adds items), or items by id or pattern in place of the index: 'lanes[B0_S0_L0].node', 'lanes[B0_*].node' (* any text, ? one character, \| alternatives; answers matched / items); an element's user property as 'properties.NAME' (created when missing; a number, or else a text). An expression field is checked as it is set: a text that does not parse, or reads a root / function its place does not serve, is refused; an element it names that the scene does not have is a warning. Undoable.
+Set a field of an element or tool (simulean_params lists them): a name or path such as 'capacity', 'delayStrategy.constantValue', 'processBy.team' (object fields take a GameObject name, or an asset path such as 'Assets/…/Doctor.prefab'), 'mode' (enums by name), lists comma-separated; a list item's field as 'actions[0].kind' (an index past the end adds items), or items by id or pattern in place of the index: 'lanes[B0_S0_L0].node', 'lanes[B0_*].node' (* any text, ? one character, \| alternatives; answers matched / items), or by a field: 'edges[nodeA=In 1a.*].capacity' (an object field by its name; & between terms that must all hold); an element's user property as 'properties.NAME' (created when missing; a number, or else a text). remove=true takes items out of a list instead (no value): the key's last index chooses them — 'edges[3]', 'zones[Bridge*]', 'edges[nodeA=In 1a.*\|nodeB=In 1a.*]' — and the answer lists them (removed, items, left); a match of nothing is refused. An expression field is checked as it is set: a text that does not parse, or reads a root / function its place does not serve, is refused; an element it names that the scene does not have is a warning. Undoable.
 
 | Argument | Type | Default | |
 |---|---|---|---|
 | `object` | string | required | The element or tool (GameObject name or hierarchy path). |
 | `key` | string | required | Field name or path. |
-| `value` | string | required | The value as text (required); "" clears the field: an empty text or list, no object reference. |
+| `value` | string | required | The value as text (required unless remove); "" clears the field: an empty text or list, no object reference. |
+| `remove` | bool | `false` | true = take the list items the key's last index chooses out of the list (an index, an id or pattern, or field=pattern); no value. |
 
 ### `simulean_connect`
 
-Connect two elements: 'to' is added to the Next Elements of 'from' (item flow). Two transport nodes: a two-way track of their network (paths of walking items and vehicles). Undoable.
+Connect two elements: 'to' is added to the Next Elements of 'from' (item flow). Two transport nodes: a two-way track of their network (paths of walking items and vehicles). Two generated conveyors (Conveyor lanes drawn by their own rollers, straight or shaped, and Transfers) are joined where they meet (piece=): in line, a gap or overlap up to 3 m is closed by the lane before and a side offset up to 0.1 m by moving the lane after onto the line; a heading change end to end gets a corner Transfer where the centre lines meet, both lanes trimmed to its ports (piece=curve: an arc at the start of 'to' instead); 'from' ending on the side of 'to' splits 'to' there around a side Transfer, a merge ('to' keeps its name upstream, its downstream part is '<to> 2'); 'to' starting on the side of 'from' splits 'from' around a side Transfer, a divert (route it by the Transfer's outputStrategy); a lane to or from a Transfer gets a port on a free side of it. Each lane's length becomes its drawn centre line (the answer's lanes: before → after). Planned before anything changes: a joint that cannot be laid refuses the connect with the reason; connecting again lays nothing more. Other elements are connected only. Between two flow elements of the Continuous module the connection carries material (a pipe, drawn from the outlet to the inlet), else items; ends that do not fit are refused with the reason (items reach a flow only through a Flow Discharge, a flow becomes items through a Flow Batcher or Filler). Undoable.
 
 | Argument | Type | Default | |
 |---|---|---|---|
 | `from` | string | required | Upstream element (name or path). |
 | `to` | string | required | Downstream element (name or path). |
+| `piece` | string | `"auto"` | Two conveyors: auto (default: the joint they need — a hand-over in line, a corner Transfer, a side Transfer, a port — or refused with the reason), none (connect only), curve (an arc at the start of 'to' instead of a corner Transfer) or transfer (a Transfer where one goes). An angled inlet is a side Transfer (merge is no longer a piece). |
+| `laneWidth` | float | `0` | With a joint: the width in metres the lanes it joins are set to first; 0 = as they are. |
 
 ### `simulean_disconnect`
 
@@ -142,11 +148,11 @@ Place a resource team (operators, cranes, vehicles…) with n members. Pass its 
 
 ### `simulean_load_table`
 
-Give a Schedule Source its arrivals (columns Time, Name, Q, labels), a RateTable Source its periods (columns Start, Rate, Name, labels: a table with Start and Rate and no Time puts the source in RateTable mode), or a station with a setup its setup matrix (columns from, to, time), from a table file (CSV, .data or Excel): a Data Table named after the source / '<station> setup matrix' reads the file (created or reused) and is loaded; with readAtRun the runs read the file as it is when they start.
+Give a Schedule Source its arrivals (columns Time, Name, Q, labels), a RateTable Source its periods (columns Start, Rate, Name, labels: a table with Start and Rate and no Time puts the source in RateTable mode), or a station with a setup its setup matrix (columns from, to, time), from a table file (CSV, .data or Excel): a Data Table named after the source / '<station> setup matrix' reads the file (created or reused) and is loaded; or a Storage its stock at time 0 (columns lane, position, type, labels: one row per load; Data Table '<storage> contents', checked against its lanes); with readAtRun the runs read the file as it is when they start.
 
 | Argument | Type | Default | |
 |---|---|---|---|
-| `object` | string | required | The Source, or a station with a setup (name or path). |
+| `object` | string | required | The Source, a station with a setup, or a Storage (name or path). |
 | `file` | string | required | Table file: absolute, or relative to the project or to Assets/ — keep it in the model's folder (Assets/SimuLeanModels/<Model>/file.csv; a bare name is not looked up there). Read into the scene, not copied. |
 | `sheet` | string | — | Excel sheet (empty = the first). |
 | `readAtRun` | bool | `false` | Read the file at each run start (else the loaded copy). |
@@ -192,7 +198,7 @@ Place a 3D model of the library (decoration: furniture, beds, walls…) in the o
 
 ### `simulean_remove`
 
-Delete a SimuLean object (element, team, list, data table, reaction, tool…) with what it contains; every reference to it in other objects (Next Elements, processBy.team, pushToList, dataTable, reaction / downtime targets…) is cleared and listed, and texts that still name it are warned. Decoration — a placed library model, a marker, an instance of a project prefab (a placeholder), an instance whose prefab is missing (by its plain name) in the active scene — is removed as it is; never an asset, a part of a prefab instance or an object of another scene. objects='A;B' removes several; missing=true removes the instances whose prefab is missing (of the names given, else all of the active scene's). One undo step.
+Delete a SimuLean object (element, team, list, data table, reaction, tool…) with what it contains; every reference to it in other objects (Next Elements, processBy.team, pushToList, dataTable, reaction / downtime targets…) is cleared and listed (a transport node's tracks are removed with it), and texts that still name it are warned. Decoration — a placed library model, a marker, an instance of a project prefab (a placeholder), an instance whose prefab is missing (by its plain name) in the active scene — is removed as it is; never an asset, a part of a prefab instance or an object of another scene. objects='A;B' removes several; missing=true removes the instances whose prefab is missing (of the names given, else all of the active scene's). One undo step.
 
 | Argument | Type | Default | |
 |---|---|---|---|
@@ -238,7 +244,7 @@ Move an element, a team or a tool on the floor with what it holds (a rack its la
 
 ### `simulean_apply`
 
-Run a list of edits in one call, all or nothing (one undo step). Every operation is tried: on errors nothing is changed and the answer names every bad operation (a later one may fail because of an earlier one). validateOnly=true checks the list the same way and changes nothing. JSON array of {"op": …}: add (type name x y z parent), set (object key value), connect / disconnect (from to), reorder (object next), remove (object), rename (object newName), move (object x z, or object near side gap align: as simulean_move, beside another object without coordinates; rotY turns it), add_team (name members travel kind x y z parent; without x / y / z it is placed once the whole list is applied, in front of the model, so it does not stand on an element the list adds later), invoke (object action; not run by validateOnly), repeat (group count offset names connectFrom connectTo).
+Run a list of edits in one call, all or nothing (one undo step). Every operation is tried: on errors nothing is changed and the answer names every bad operation (a later one may fail because of an earlier one). validateOnly=true checks the list the same way and changes nothing. JSON array of {"op": …}: add (type name x y z parent), set (object key value; or object key remove=true: list items taken out, as simulean_set), connect / disconnect (from to), reorder (object next), remove (object), rename (object newName), move (object x z, or object near side gap align: as simulean_move, beside another object without coordinates; rotY turns it), add_team (name members travel kind x y z parent; without x / y / z it is placed once the whole list is applied, in front of the model, so it does not stand on an element the list adds later), invoke (object action; not run by validateOnly), repeat (group count offset names connectFrom connectTo).
 
 | Argument | Type | Default | |
 |---|---|---|---|
@@ -282,7 +288,7 @@ Run the scene's model headless (the scene is not changed) and return per scenari
 | `factors` | string | — | Catalog overrides 'path=value;…' (e.g. 'Buffer.capacity=4;team:Crew.members[skill=weld]=3'); a value list 'path=1\|2\|4' makes one scenario per level. Or JSON: {"Buffer.capacity": [2, 4], "Src.tableSource": "sql: SELECT a; b"} (values may then hold ; = \|). |
 | `metrics` | string | — | Named metrics 'name=path;…' (e.g. 'span=model.makespan;out=Sink.input'), or JSON {"span": "model.makespan", "out": "Sink.input"}. |
 | `root` | string | — | Model root GameObject (empty = the scene's model). |
-| `detail` | string | — | 'metrics' = the named metrics per scenario to 6 significant digits, the model block when a run stalled (the default when metrics are given: small enough for an agent's context); 'full' = every digit, the model block, every element's and resource's KPIs and perRun (each run's end reason and metric values). |
+| `detail` | string | — | 'metrics' = the named metrics per scenario to 6 significant digits, the model block when a run stalled (the default when metrics are given: small enough for an agent's context); 'full' = every digit, the model block, every element's and resource's KPIs (an element's tallies too, under their metric names) and perRun (each run's end reason and metric values). |
 | `scenarios` | string | — | Explicit scenarios instead of factors (JSON): [{"name": "A", "Buf.capacity": 2, "replications": 5}, ...] - every scenario gives every factor. |
 | `where` | string | — | Keep only the combinations of the factors for which this holds, e.g. 'B1_capacity + B2_capacity <= 10' (a factor path with every character that is not a letter or digit as _). |
 | `derived` | string | — | Metrics computed per replication from the others and the study's factors (named as in where: B1.capacity -> B1_capacity), 'name=expression;...' (e.g. 'days=floor(span/24)', 'profit=10*out-100*B1_capacity'); reported as mean +- half-width like them. |
@@ -297,6 +303,7 @@ Run the scene's model headless (the scene is not changed) and return per scenari
 | `top` | int | `0` | A page of the answer: how many scenarios it gives (0 = 25); an answer over ~40 KB gives a table of the first ones and the arguments of its pages. |
 | `sort` | string | — | A page's order: a metric (ascending), -metric or 'metric desc' descending (empty = the plan's order; a large answer's table: the first metric). |
 | `offset` | int | `0` | A page's first scenario, from 0 (the answer's page.next gives the next page). |
+| `design` | string | — | How the scenarios are picked from the factors: full (the default, every combination); fractional[:III\|IV\|V] a two-level fractional factorial for screening (two levels per factor; the smallest design of that resolution, IV by default); lhs:n a Latin hypercube of n scenarios over each factor's range min\|max (integers when both bounds are). The settings name the design. |
 | `maxScenarios` | int | `0` | Scenarios the study may have (0 = the project's limit, by default 10,000): a larger study is refused before anything is enumerated, with its count and what multiplies it. Raise it on purpose only. |
 | `maxRuns` | int | `0` | Runs (scenarios x replications) the study may have (0 = the project's limit, by default 100,000); a search: its candidates x replications. Raise it on purpose only. |
 
@@ -324,6 +331,7 @@ Start simulean_run_headless in the background (same arguments) and return at onc
 | `noProgress` | double | `-1` | End condition: stop a run when no item has moved for this time while items wait (end reason NoProgress: a stall beside a periodic signal or reaction; 0 = off, -1 = the model's). |
 | `compareTo` | string | — | A scenario (its name or its 1-based position) the others are compared with: each other scenario gets paired = per metric the mean difference to it over the runs of the same seed and its half-width (common random numbers: far tighter than comparing two means). |
 | `experimenter` | string | — | Run a scene Experimenter's study (its factors, scenarios, metrics and settings); horizon, replications other than 1, seed other than 1 and the metrics given here override / are added. |
+| `design` | string | — | How the scenarios are picked from the factors: full (the default, every combination); fractional[:III\|IV\|V] a two-level fractional factorial for screening (two levels per factor; the smallest design of that resolution, IV by default); lhs:n a Latin hypercube of n scenarios over each factor's range min\|max (integers when both bounds are). The settings name the design. |
 | `maxScenarios` | int | `0` | Scenarios the study may have (0 = the project's limit, by default 10,000): a larger study is refused before anything is enumerated, with its count and what multiplies it. Raise it on purpose only. |
 | `maxRuns` | int | `0` | Runs (scenarios x replications) the study may have (0 = the project's limit, by default 100,000); a search: its candidates x replications. Raise it on purpose only. |
 
@@ -444,7 +452,7 @@ Fit distributions to data and rank them (Anderson-Darling or Kolmogorov-Smirnov)
 
 ### `simulean_capture`
 
-Render a PNG of the scene: the named objects (empty = the whole model: its elements, transport nodes, teams' members, lists, downtimes and reactions — not the floor or decoration) seen from an elevation and azimuth at the distance that fits them, or a shot of the scene's Recorder (shot=all: one contact sheet, a labelled thumbnail per shot at its start). The connections are drawn as coloured bands with arrows (flow, lists and the network's tracks by default) and an object without a mesh as a labelled disc. Returns the problems the visibility check finds (if any), the file's path, what was framed and drawn, and the camera used. A fitted framing (no distance) whose camera stands in a wall or a machine, or behind a wall that hides the objects, is taken from higher up or wider instead (reframed says what and why; distance= keeps a pose as asked). check=true renders nothing: what the framing shows, as text. The scene is not changed. at=<model time or date>: the picture (or with check=true the check of what the run's views show: items not drawn, outside their element, floating, inside each other, piled above their station; members off their way or inside an element; loads away from their carrier — a train's trailers coupled one behind the other are carried —; a part fitted to an item poking out of it) at that moment of the run — it enters Play if needed and returns at once; until= checks the views every 'every' up to that time, also between samples (an item leaving before one that came in earlier, items standing still while their pace moves them on), and answers each problem with when it was first seen, and the frame rate over the span (frames: average and worst frame time, members and items drawn). Then simulean_capture wait=50 for the answer; cancel=true stops it.
+Render a PNG of the scene: the named objects (empty = the whole model: its elements, transport nodes, teams' members, lists, downtimes and reactions — not the floor or decoration) seen from an elevation and azimuth at the distance that fits them, or a shot of the scene's Recorder (shot=all: one contact sheet, a labelled thumbnail per shot at its start). The connections are drawn as coloured bands with arrows (flow, lists and the network's tracks by default) and an object without a mesh as a labelled disc. Returns the problems the visibility check finds (if any), the file's path, what was framed and drawn, and the camera used. A fitted framing (no distance) whose camera stands in a wall or a machine, or behind a wall that hides the objects, is taken from higher up or wider instead (reframed says what and why; distance= keeps a pose as asked). check=true renders nothing: what the framing shows, as text. The scene is not changed. at=<model time or date>: the picture (or with check=true the check of what the run's views show: items not drawn, outside their element, floating, inside each other, piled above their station; members off their way or inside an element; loads away from their carrier — a train's trailers coupled one behind the other are carried —; a part fitted to an item poking out of it) at that moment of the run — it enters Play if needed and returns at once; until= checks the views every 'every' up to that time, also between samples (an item leaving before one that came in earlier, items standing still while their pace moves them on), and answers each problem with when it was first seen, and the frame rate over the span (frames: average and worst frame time, members and items drawn). When the run draws people, 'people' counts per element / team and overall: in an obstacle (walk grid, else walls), piles (at rest closer than 0.4 m), items stacked without a carrier, off their element's places and overflow, pose mismatches, jumps between frames, items at a stand-in model. Then simulean_capture wait=50 for the answer; cancel=true stops it.
 
 | Argument | Type | Default | |
 |---|---|---|---|
@@ -462,12 +470,14 @@ Render a PNG of the scene: the named objects (empty = the whole model: its eleme
 | `check` | bool | `false` | Render nothing: the visibility check of the framing — each target in the frame or not, hidden or not (and by what), the camera below the floor or inside an object; only the problems. |
 | `detail` | string | — | check: full = every target's frame (whole / part / out), share of the picture and rays blocked; with at=, every view problem with its kind and severity and the rows of the check. |
 | `at` | string | — | A model time (a number in the model's time unit, which the answer names) or a calendar date (2026-03-02 08:00): the picture, or with check=true the view check, at that moment of the run. Enters Play when the editor is not in it and returns at once: read the answer with wait=. objects= frames those objects (a picture) or limits the check. |
-| `until` | string | — | With at=: check the views from at to this model time or date (no picture), every 'every'; each problem answered with when it was first seen and in how many samples; 'frames' gives the frame rate meanwhile (frames, average and worst frame time, the most members and items drawn, the Game view's size). |
+| `until` | string | — | With at=: check the views from at to this model time or date (no picture), every 'every'; each problem answered with when it was first seen and in how many samples; 'frames' gives the frame rate meanwhile (frames, average and worst frame time, the most members and items drawn, the Game view's size); 'people' the people figures summed over the samples (detail=full: every element and team). |
 | `every` | double | `0` | With until=: the model time between two samples (0 = the span in 20 steps; at most 200 samples). |
 | `exitPlay` | bool | `true` | With at=: leave Play when the job is done, if it entered Play (false = the run stays paused at the moment, for simulean_model section=view, until cancel=true). |
 | `wait` | double | `-1` | The at= job's answer: seconds to wait for it (0 = its status now; at most 55); with at= the call waits this long after starting it. -1 = no job status (a capture now). |
 | `cancel` | bool | `false` | Stop the at= job (and leave Play if it entered it). |
 | `view` | string | — | A camera view of simulean_view instead (its name): its framing, checked for the view's own objects (or objects=). |
+| `screen` | bool | `false` | The Game view as the user sees it in Play — the runtime HUD, the badges and every screen overlay (a camera picture has none of them): the run under way, or paused at a moment by at=… exitPlay=false first. width / height / size scale it; not with at= in the same call. |
+| `views` | string | — | Optional views switched for this picture only, put back after it: 'Footfall Map' shown, '-Element Label' (or 'Name=off') hidden, separated by ';' — a view by its Library name or component type. A view that draws only in a run (a heat map) needs at=. |
 
 ### `simulean_view`
 
@@ -509,6 +519,7 @@ Add or change shots of the scene's Recorder (one is placed when there is none): 
 | `glide` | string | — | true = glide from the previous shot, false = cut. |
 | `glideSeconds` | string | — | Seconds of the glide (0 = the whole shot). |
 | `fov` | string | — | Field of view (0 = the recorder's). |
+| `clockSpeed` | string | — | The clock's speed while the shot lasts, in model time units per second of video (0 = the take's speed or its Speed Profile's). |
 | `title` | string | — | Caption title (placeholders {content:Element}, {input:Element}, {output:Element}, {time}, {shot}). |
 | `subtitle` | string | — | Caption subtitle. |
 | `hud` | string | — | The shot's HUD: a preset (Standard, Minimal, Analyst, Presentation; empty = the Recorder's) or none (a clean picture). |
@@ -588,7 +599,7 @@ A model's card: what the model represents, the KPIs that matter, the parameters 
 
 ### `simulean_hud`
 
-The scene's runtime HUD. No argument = what it shows: preset, model kind (auto: read from the model in Play), panels on / off, pinned KPIs and elements, theme, state dots, the bottleneck mark, the clock's KPI display records and the problems (a pin or a record naming what the model does not have); in Play also live: each KPI tile's current value, text, target and status (Good, Warn, Bad). preset (Standard, Minimal, Analyst, Presentation), kind (Auto, Basic, Manufacturing, Logistics, Service), panels 'flow=off;teams=on' (topBar, kpiStrip, flow, queues, teams, downtime, legend, charts, names, connections), pins 'oee;Exit.output' (the KPI strip's tiles, in that order; 'element:Name' pins an element), display 'oee: label=OEE format=P1 target=0.85;…' (the KPI display records, replaced; append=true adds), theme (Dark, Light), badges (None, Stations, All), bottleneck (Auto, On, Off). Undoable as one step.
+The scene's runtime HUD. No argument = what it shows: preset, model kind (auto: read from the model in Play), panels on / off, pinned KPIs and elements, theme, state dots, the bottleneck mark, the clock's KPI display records and the problems (a pin or a record naming what the model does not have); in Play also live: each KPI tile's current value, text, target and status (Good, Warn, Bad). preset (Standard, Minimal, Analyst, Presentation), kind (Auto, Basic, Manufacturing, Logistics, Service), panels 'flow=off;teams=on' (topBar, kpiStrip, flow, queues, teams, downtime, legend, charts, names, connections), pins 'oee;Exit.output' (the KPI strip's tiles, in that order; 'element:Name' pins an element), display 'oee: label=OEE format=P1 target=0.85;…' (the KPI display records, replaced; append=true adds), theme (Dark, Light), badges (None, Stations, All), bottleneck (Auto, On, Off); levers 'path: label=… min=… max=…;…' (the parameters the runtime interface lets its user change), scenarios (a JSON array of the study's scenario objects plus title, description, base), replications (a comparison's starting replications) — the answer checks each lever and scenario against the model and counts the comparison's runs. Undoable as one step.
 
 | Argument | Type | Default | |
 |---|---|---|---|
@@ -597,10 +608,23 @@ The scene's runtime HUD. No argument = what it shows: preset, model kind (auto: 
 | `panels` | string | — | Panels on / off: 'flow=off;teams=on' (topBar, kpiStrip, flow, queues, teams, downtime, legend, charts, names, connections). |
 | `pins` | string | — | KPI names or metric paths the KPI strip shows, in that order ('oee;Exit.output'; none = chosen automatically); 'element:Name' pins an element; '-' clears. |
 | `display` | string | — | KPI display records 'name: key=value …' separated by ';' (replace the clock's list; with append=true, add). |
-| `append` | bool | `false` | With display: add the records instead of replacing the list. |
+| `append` | bool | `false` | With display, levers or scenarios: add the records instead of replacing the list (a lever of the same path, a scenario of the same name is replaced). |
 | `theme` | string | — | Dark or Light. |
 | `badges` | string | — | State dots over the model: None, Stations or All. |
 | `bottleneck` | string | — | Mark the likely bottleneck: Auto (Manufacturing models), On, Off. |
+| `levers` | string | — | Lever records separated by ';': 'path: label="…" unit=… min=… max=… step=… group=…' (a number), 'path: options=a\|b' (a choice), 'data:Table.from: options=Table\|Table_B' (a data set), 'data:Table: load=true' (a table the user may replace); path = a study factor path. Replaces the list (append=true adds); '-' clears. |
+| `scenarios` | string | — | The model's named scenarios, a JSON array: [{"name": "winter", "title": "Winter peak", "description": "one line", "base": false, "data:Arrivals.from": "Arrivals_Winter", "team:Nurses.members": 9}] (every other key a factor path and its value, as simulean_run_headless scenarios). Replaces the list (append=true adds or replaces by name); '-' clears. |
+| `replications` | int | `-1` | Replications a comparison of scenarios starts with (0 = 10, at most 100; -1 = unchanged). |
+
+### `simulean_hud_interact`
+
+The runtime HUD in Play, driven as a user drives it (simulean_hud configures it): action=state (default) answers what it shows — the workspace, the open menu, the selection and what the inspector drawer shows; select object=… selects it as a click does (an element, a team member by name, item@Element: the first item inside it; the drawer opens on it); menu name=views\|customize\|kpis\|run\|seed\|help opens that top-bar menu; workspace name=run\|data; close closes the menus and the selection. See it with simulean_capture screen=true. Needs Play (simulean_capture at=… exitPlay=false pauses the run at a moment).
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `action` | string | `"state"` | state (default) \| select \| menu \| workspace \| close. |
+| `object` | string | — | select: the object (a name or path; a team member by its name, e.g. 'Robots 3'; item@Element = the first item inside that element). |
+| `name` | string | — | menu: views, customize, kpis, run, seed or help; workspace: run or data. |
 
 ### `simulean_models`
 
@@ -618,6 +642,16 @@ The project's models (one folder each under the models folder: scene, model card
 | `seed` | int | `-1` | new: a fixed model seed (the clock's seed mode Fixed with this seed: every run of the scene is reproducible; -1 = a new seed each run, the default). |
 | `warmup` | double | `-1` | new: the warm-up in the model's time unit (statistics are reset then; -1 = none). |
 | `maintain` | bool | `false` | open with example=: open the example scene itself, to maintain it (its changes are the repository's example: save writes them in place). Default false: an example is copied (copy_example), never opened. |
+
+### `simulean_packs`
+
+The content packs (a sector's or a module's models, prefabs and example scenes, installed apart from SimuLean itself): by default each pack's state — installed, not installed, update available — with its version, the size of its download and its example scenes. action=install pack=<name> downloads the pack's archive from the release of the project's SimuLean version, checks it and installs it (an update replaces the pack's folder): it answers at once and the install goes on beside the editor — ask simulean_packs again, its 'install' says running, installed or failed and why; action=remove pack=<name> moves its folder to the system's bin. A pack that is not installed still lists its entries in simulean_types; its presets are refused by simulean_add_element until it is installed.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `action` | string | — | list (default), install or remove. |
+| `pack` | string | — | With install / remove: the pack (Continuous, Automotive, Healthcare, Shipbuilding, Ports, Showcases). |
+| `path` | string | — | With install: a folder (or a file:// / http(s):// address) that holds the release's archives, or one archive file downloaded by hand, instead of the release on the web; it is checked the same way. |
 
 ### `simulean_reorder`
 

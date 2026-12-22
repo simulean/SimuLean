@@ -47,6 +47,59 @@ namespace SimuLean.Resources
         public double OccupancyAvg;
     }
 
+    /// <summary>What closes a <see cref="LevelCrossing"/> — a member of a rail team whose legs come over it: told when a
+    /// crossing it asked to close is clear of vehicles.</summary>
+    public interface ICrossingUser
+    {
+        void CrossingClear(LevelCrossing crossing);
+
+        /// <summary>The crossings it waits for to clear before it can move on (added to <paramref name="into"/>): true when it
+        /// waits for some — it will not move by itself until the vehicles on them have gone; false when it is not waiting
+        /// for a crossing (it stands at work or moves: it will open what it closes by itself).</summary>
+        bool AwaitsCrossings(List<LevelCrossing> into);
+    }
+
+    /// <summary>
+    /// <b>A level crossing</b>: a node of the vehicles' network where their lanes cross a rail (a quay crane's land rail, a
+    /// yard gantry's, a railway). Something on the rail that comes over the node — a crane's leg — <b>closes</b> it
+    /// (<see cref="TrafficControl.Close"/>): no vehicle enters it while it is closed, and the vehicles that would wait in
+    /// <see cref="ResourceStates.CROSSING_WAIT"/>. A rail user may close it only when no vehicle holds it; asking while one
+    /// does lowers the barrier (no vehicle enters any more) and the user is told when the last one has cleared it
+    /// (<see cref="ICrossingUser.CrossingClear"/>). It opens when its last user leaves it (<see cref="TrafficControl.Open"/>).
+    /// <para>The node is reserved by the traffic (its own capacity, else the network's, else 1), and a vehicle never stops
+    /// on it: it enters a crossing only with the way past it reserved up to where its body and gap are clear of it (keep
+    /// clear), so the rail waits only for vehicles driving off.</para>
+    /// </summary>
+    public sealed class LevelCrossing
+    {
+        internal LevelCrossing(TrafficControl traffic, string node) { Traffic = traffic; Node = node; }
+
+        /// <summary>The traffic it belongs to.</summary>
+        public TrafficControl Traffic { get; }
+
+        /// <summary>Its node of the network.</summary>
+        public string Node { get; }
+
+        // the rail users closing it, those waiting for it to clear (the barrier is down), the vehicles waiting for it to open
+        internal readonly List<ICrossingUser> Closers = new List<ICrossingUser>();
+        internal readonly List<ICrossingUser> Pending = new List<ICrossingUser>();
+        internal readonly List<TrafficMover> Waiting = new List<TrafficMover>();
+        internal TrafficControl.NodeSpot Spot;
+        internal bool ClearScheduled;
+
+        /// <summary>No vehicle may enter it: a rail user closes it or waits for it to clear.</summary>
+        public bool IsClosed => Closers.Count > 0 || Pending.Count > 0;
+
+        /// <summary>The user closes it now (not only waits for it to clear).</summary>
+        public bool IsClosedBy(ICrossingUser user) => Closers.Contains(user);
+
+        /// <summary>Vehicles holding it now (driving across it, or with their body over it).</summary>
+        public int Vehicles => Spot != null ? Spot.Holders.Count : 0;
+
+        /// <summary>Vehicles waiting for it to open now.</summary>
+        public int VehiclesWaiting => Waiting.Count;
+    }
+
     /// <summary>
     /// Traffic on a <see cref="TransportNetwork"/>, shared by every team travelling on it under traffic control; one per
     /// model run (<see cref="Reset"/> at start).
@@ -87,6 +140,18 @@ namespace SimuLean.Resources
     /// standing one's possible ways out include the one it takes.) What it does not promise: that every entry can be
     /// certified — where a standing vehicle goes next is not known until it has its route, and the schedules tried are
     /// four, not all.</para>
+    /// <para><b>Bodies</b> (<see cref="SetBody"/>; on reserved nodes). A vehicle with a length and a gap holds, besides its
+    /// node, every node behind it within its reach (length + gap) and gives each up as its tail clears it. The look-ahead
+    /// plays the bodies too (and a standing vehicle's free way out of a short spur). The guarantee above holds as it is:
+    /// a vehicle in a wait cycle stands, so does its body, and what it needs is held — point or body — by the next one.</para>
+    /// <para><b>Level crossings</b> (<see cref="DeclareCrossing"/>, <see cref="LevelCrossing"/>). A rail user closes a
+    /// crossing (<see cref="Close"/>; vehicles wait in <see cref="ResourceStates.CROSSING_WAIT"/>) only when no vehicle
+    /// holds it; a vehicle enters one only with the way past it reserved to where its body is clear (keep clear), so the
+    /// rail waits only for vehicles driving off and no wait cycle runs through a crossing.</para>
+    /// <para><b>Zones</b> (<see cref="DeclareZone"/>). A group of nodes holding at most a number of working vehicles, one
+    /// resource for the avoidance; the guarantee above holds with them. A two-way track inside a zone of capacity 1 is no
+    /// head-on risk. A zone needs a place to wait off the through lane: queued on a node the vehicle inside needs to come
+    /// out, the vehicles wait in cycles the look-ahead cannot see coming.</para>
     /// <para>Its counters are statistics: the warm-up discards them (<see cref="ResetStatistics"/>), like the elements'.</para>
     /// </summary>
     public sealed class TrafficControl : IWarmupStatistics
@@ -121,6 +186,8 @@ namespace SimuLean.Resources
         private long version;
         private int reinsertAt = -1;
         private bool releasing, stuckCheckPending;
+        // the look-ahead of a floor with no body and no crossing: one node per step, as many vehicles as a node holds
+        private bool plain;
         // The moves in progress (a finished one leaves).
         private readonly HashSet<TrafficMover> movers = new HashSet<TrafficMover>();
         // vehicles held back by the look-ahead (Avoid), in arrival order: tried again whenever something moves
@@ -128,9 +195,18 @@ namespace SimuLean.Resources
         private Dictionary<(string, string), int> trackCapacity;
         // a node → the neighbours a vehicle can drive to from it, and those it can come from
         private Dictionary<string, List<string>> waysOut, waysIn;
+        private Dictionary<(string, string), double> wayLength;
         private bool retrying, retryAgain;
         private SimClock clock;
         private double statsFrom;
+        // the level crossings by node (declared at build, kept over runs) and the vehicles' reach (length + gap) by member
+        private readonly Dictionary<string, LevelCrossing> crossings = new Dictionary<string, LevelCrossing>(StringComparer.Ordinal);
+        private readonly Dictionary<TaskExecutor, double> reaches = new Dictionary<TaskExecutor, double>();
+        // the nodes a body covers (the avoidance check's buffer)
+        private readonly List<NodeSpot> bodyBuffer = new List<NodeSpot>(), freePath = new List<NodeSpot>();
+        private readonly List<double> bodyClear = new List<double>();
+        private readonly List<int> triedFrom = new List<int>();
+        internal const double Eps = 1e-9;
 
         public TrafficControl(int segmentCapacity = 1) : this(null, segmentCapacity) { }
 
@@ -152,8 +228,561 @@ namespace SimuLean.Resources
         /// <summary>Vehicles on a node at once (0 = nodes are not reserved, but for those with a capacity of their own).</summary>
         public int NodeCapacity { get; }
 
-        /// <summary>True when some node is reserved (see <see cref="NodeCapacity"/>).</summary>
-        public bool ReservesNodes { get; }
+        /// <summary>True when some node is reserved (see <see cref="NodeCapacity"/>; a level crossing is).</summary>
+        public bool ReservesNodes { get; private set; }
+
+        // ── traffic zones ────────────────────────────────────────────────────
+
+        private readonly List<ZoneSpot> zones = new List<ZoneSpot>();
+
+        /// <summary>Declares a traffic zone (at build, before the run): its nodes hold at most <paramref name="capacity"/>
+        /// vehicles at once — a vehicle enters only when there is room, and holds the zone until its tail has left the last
+        /// of its nodes. The nodes are reserved from now on. Ids are unique; a node may be in several zones.</summary>
+        public void DeclareZone(string id, IEnumerable<string> nodeIds, int capacity)
+        {
+            if (string.IsNullOrWhiteSpace(id)) throw new ArgumentException("A traffic zone needs an id.");
+            if (capacity < 1) throw new ArgumentException($"Traffic zone '{id}': its capacity must be 1 or more (got {capacity}).");
+            if (zones.Exists(z => z.Id == id)) throw new ArgumentException($"Traffic zone '{id}' is declared twice.");
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var n in nodeIds ?? new string[0])
+            {
+                if (string.IsNullOrWhiteSpace(n)) continue;
+                if (network != null && network.GetNode(n.Trim()) == null)
+                    throw new ArgumentException($"Traffic zone '{id}': '{n.Trim()}' is not a node of the network.");
+                set.Add(n.Trim());
+            }
+            if (set.Count == 0) throw new ArgumentException($"Traffic zone '{id}' has no nodes.");
+            zones.Add(new ZoneSpot { Id = id, Index = zones.Count, NodeIds = set, Capacity = capacity });
+            ReservesNodes = true;
+            nodes.Clear(); paths.Clear(); pathsByIds.Clear();
+        }
+
+        /// <summary>The ids of the traffic zones, in the order declared.</summary>
+        public IEnumerable<string> ZoneIds { get { foreach (var z in zones) yield return z.Id; } }
+
+        /// <summary>Vehicles in a zone now.</summary>
+        public int ZoneOccupancy(string id) { var z = zones.Find(x => x.Id == id); return z != null ? z.Holders.Count : 0; }
+
+        /// <summary>The statistics of each zone since the start or the warm-up, up to <paramref name="now"/>: vehicles that
+        /// entered, waits at its edge, time waited, the time-weighted mean and the most vehicles in it at once.</summary>
+        public List<(string id, int capacity, int entries, int waits, double waitTotal, double occupancyAvg, int occupancyMax)> ZoneStatistics(double now)
+        {
+            var list = new List<(string, int, int, int, double, double, int)>();
+            double observed = now - statsFrom;
+            foreach (var z in zones)
+            {
+                double area = z.Area + z.Holders.Count * Math.Max(0, now - z.Last);
+                list.Add((z.Id, z.Capacity, z.Entries, z.Waits, z.WaitTotal, observed > 0 ? area / observed : 0, z.MaxIn));
+            }
+            return list;
+        }
+
+        // a vehicle came onto a node of zones: it is in each it was not in yet
+        private void EnterZones(NodeSpot n, TrafficAgent a)
+        {
+            if (n.Zones == null) return;
+            if (a.ZoneHeld == null || a.ZoneHeld.Length < zones.Count) Array.Resize(ref a.ZoneHeld, zones.Count);
+            foreach (var z in n.Zones)
+                if (a.ZoneHeld[z.Index]++ == 0 && !z.Holders.Contains(a))
+                {
+                    AccountZone(z);
+                    z.Holders.Add(a);
+                    z.Entries++;
+                    if (z.Holders.Count > z.MaxIn) z.MaxIn = z.Holders.Count;
+                }
+        }
+
+        // a vehicle gave a node of zones up: it leaves each of which it holds no node any more
+        private void LeaveZones(NodeSpot n, TrafficAgent a)
+        {
+            if (n.Zones == null || a.ZoneHeld == null) return;
+            foreach (var z in n.Zones)
+            {
+                if (a.ZoneHeld[z.Index] <= 0 || --a.ZoneHeld[z.Index] > 0) continue;
+                AccountZone(z);
+                Leave(z, a);
+            }
+        }
+
+        private void AccountZone(ZoneSpot z)
+        {
+            double now = Now;
+            z.Area += z.Holders.Count * (now - z.Last);
+            z.Last = now;
+        }
+
+        // the first zone of m's step (its nodes after the one it stands on, up to `to`) that has no room for it (it is not
+        // in it, and it is full of vehicles not all idle)
+        private ZoneSpot ZoneBlock(TrafficMover m, int to)
+        {
+            var a = m.Agent;
+            for (int k = m.Index + 1; k <= to; k++)
+            {
+                var n = m.Path.Nodes[k];
+                if (n?.Zones == null) continue;
+                foreach (var z in n.Zones)
+                    if (!HasRoom(z, a) && !OnlyIdleIn(z)) return z;
+            }
+            return null;
+        }
+
+        // A zone in which only idle vehicles are: those at its edge drive in past them.
+        private void PassIdle(ZoneSpot z)
+        {
+            if (z.Waiting.Count == 0 || !OnlyIdleIn(z)) return;
+            foreach (var w in z.Waiting.ToArray())
+            {
+                if (w.WaitingOn != z || !OnlyIdleIn(z)) continue;
+                z.Waiting.Remove(w);
+                w.WaitingOn = null;
+                if (Acquire(w)) w.Entered();
+            }
+        }
+
+        private static bool OnlyIdleIn(ZoneSpot z)
+        {
+            if (z.Holders.Count == 0) return false;
+            foreach (var h in z.Holders) if (!h.IsIdle) return false;
+            return true;
+        }
+
+        // m waits at a zone's edge: queued for it (oldest first), its wait counted on the zone
+        private void QueueForZone(TrafficMover m, ZoneSpot z)
+        {
+            m.WaitingOn = z;
+            if (m.Avoids) WatchPatience(m);
+            if (trialStep) { z.Waiting.Add(m); return; }   // (a way only tried: its wait is not counted)
+            int at = z.Waiting.Count;
+            if (m.WasHeldBack) { at = 0; while (at < z.Waiting.Count && z.Waiting[at].WasHeldBack) at++; }
+            z.Waiting.Insert(at, m);
+            if (m.ZoneWaitOn != z) { CloseZoneWait(m); m.ZoneWaitOn = z; m.ZoneWaitSince = Now; z.Waits++; }
+        }
+
+        // a step on another way, only tried (re-routing, re-targeting): a zone it would queue for counts no wait
+        private bool trialStep;
+
+        // its wait at a zone's edge is over (it went in, queues elsewhere, or its move ended): the time counts on the zone
+        internal void CloseZoneWait(TrafficMover m)
+        {
+            var z = m.ZoneWaitOn;
+            if (z == null || m.WaitingOn == z) return;
+            z.WaitTotal += Math.Max(0, Now - m.ZoneWaitSince);
+            m.ZoneWaitOn = null;
+        }
+
+        // ── level crossings ──────────────────────────────────────────────────
+
+        /// <summary>Declares <paramref name="node"/> a level crossing (once; the same one again for the same node): the node
+        /// is reserved from now on. At build, before the run starts.</summary>
+        public LevelCrossing DeclareCrossing(string node)
+        {
+            if (string.IsNullOrWhiteSpace(node)) throw new ArgumentException("A level crossing needs a node of the network.", nameof(node));
+            if (network != null && network.GetNode(node) == null)
+                throw new ArgumentException($"Level crossing '{node}' is not a node of the network.", nameof(node));
+            if (crossings.TryGetValue(node, out var c)) return c;
+            crossings[node] = c = new LevelCrossing(this, node);
+            ReservesNodes = true;
+            nodes.Remove(node);            // (resolved again as a crossing)
+            paths.Clear(); pathsByIds.Clear();
+            return c;
+        }
+
+        /// <summary>The level crossings declared, in no particular order.</summary>
+        public IEnumerable<LevelCrossing> Crossings => crossings.Values;
+
+        /// <summary>The level crossing at a node (null: none).</summary>
+        public LevelCrossing CrossingAt(string node) => node != null && crossings.TryGetValue(node, out var c) ? c : null;
+
+        /// <summary><paramref name="user"/> closes the crossing: true when it is closed now (no vehicle holds it); false when
+        /// vehicles still do — the barrier is down (no vehicle enters any more) and the user is told when it is clear.</summary>
+        public bool Close(LevelCrossing crossing, ICrossingUser user)
+        {
+            if (crossing == null || user == null) return true;
+            if (crossing.Closers.Contains(user)) return true;
+            bool was = crossing.IsClosed;
+            bool closed = true;
+            if (crossing.Vehicles == 0)
+            {
+                crossing.Pending.Remove(user);
+                crossing.Closers.Add(user);
+            }
+            else
+            {
+                if (!crossing.Pending.Contains(user)) crossing.Pending.Add(user);
+                closed = false;
+            }
+            if (!was) CrossingsChanged();
+            return closed;
+        }
+
+        /// <summary><paramref name="user"/> leaves the crossing (or no longer waits for it): when nobody closes it any more,
+        /// the vehicles waiting for it go, in the order they came.</summary>
+        public void Open(LevelCrossing crossing, ICrossingUser user)
+        {
+            if (crossing == null) return;
+            bool was = crossing.IsClosed;
+            crossing.Closers.Remove(user);
+            crossing.Pending.Remove(user);
+            if (!was || crossing.IsClosed) return;
+            CrossingsChanged();
+            var waiting = crossing.Waiting.ToArray();
+            crossing.Waiting.Clear();
+            foreach (var m in waiting)
+            {
+                if (m.AtCrossing != crossing) continue;
+                m.AtCrossing = null;
+                if (Acquire(m)) m.Entered();
+            }
+            version++;
+            Changed();
+        }
+
+        // ── re-routing around closed crossings ──────────────────────────────
+
+        // counts the crossings' changes (one closed or opened): a vehicle re-plans once per change and node
+        private long crossingVersion;
+        private bool rerouteCheckPending;
+
+        /// <summary>Re-routes made (a vehicle took another way around a closed crossing), since the start or the warm-up.</summary>
+        public int Reroutes { get; private set; }
+
+        // A crossing closed or opened: the waiting vehicles of re-routing teams look again, once the events of this instant
+        // are over (a way may have opened, or another closed).
+        private void CrossingsChanged()
+        {
+            crossingVersion++;
+            if (rerouteCheckPending || clock == null) return;
+            foreach (var a in fleet)
+                if (a.Mover != null && a.Mover.Reroutes && a.Mover.IsWaiting && !a.Mover.Refused)
+                {
+                    rerouteCheckPending = true;
+                    clock.ScheduleEvent(new RerouteCheck(this), 0);
+                    return;
+                }
+        }
+
+        private sealed class RerouteCheck : IEvent
+        {
+            private readonly TrafficControl traffic;
+            public RerouteCheck(TrafficControl traffic) { this.traffic = traffic; }
+            public void Execute() { traffic.rerouteCheckPending = false; traffic.RetryAtCrossings(); }
+        }
+
+        // The vehicles of re-routing teams waiting at a closed crossing ask again (a re-route, or the crossing open now); those
+        // queued at a branch whose route meets a closed crossing take another way when they can go on it now, else keep
+        // their place in the queue. In the fleet's order (a run repeats itself).
+        private void RetryAtCrossings()
+        {
+            var atCrossing = new List<TrafficMover>();
+            foreach (var c in crossings.Values) foreach (var m in c.Waiting) if (m.Reroutes) atCrossing.Add(m);
+            foreach (var m in atCrossing) RetryAtCrossing(m);
+            foreach (var a in fleet.ToArray())
+            {
+                var m = a.Mover;
+                if (m == null || !m.Reroutes || m.WaitingOn == null || m.Refused || !AnyClosed() || !RerouteDue(m)) continue;
+                var spot = m.WaitingOn;
+                int at = spot.Waiting.IndexOf(m);
+                spot.Waiting.Remove(m);
+                m.WaitingOn = null;
+                if (TryReroute(m)) { m.Entered(); continue; }
+                m.WaitingOn = spot;
+                spot.Waiting.Insert(Math.Max(0, Math.Min(at, spot.Waiting.Count)), m);
+            }
+        }
+
+        /// <summary>A vehicle waiting at a closed crossing asks again (a re-routing team's retry): it goes, re-routed or not, or
+        /// waits again.</summary>
+        internal void RetryAtCrossing(TrafficMover m)
+        {
+            if (m.AtCrossing == null) return;
+            m.AtCrossing.Waiting.Remove(m);
+            m.AtCrossing = null;
+            if (Acquire(m)) m.Entered();
+        }
+
+        private bool AnyClosed()
+        {
+            foreach (var c in crossings.Values) if (c.IsClosed) return true;
+            return false;
+        }
+
+        // closed to this vehicle: it does not hold it already
+        private static bool ClosedFor(LevelCrossing c, TrafficAgent a) => c != null && c.IsClosed && !(c.Spot != null && c.Spot.Holders.Contains(a));
+
+        // Should m look for another way now? Its next step meets a closed crossing, or it stands at a branch (several ways
+        // out) and its route meets one further on — once per node and change of the crossings.
+        private bool RerouteDue(TrafficMover m)
+        {
+            if (m.RerouteVersion == crossingVersion && m.RerouteIndex == m.Index) return false;
+            if (m.EndIndex < m.Path.Ids.Count - 1) return false;   // a move cut short: it ends at its next node
+            int end = m.EndIndex;
+            bool meets = false;
+            for (int k = m.Index + 1; k <= end && !meets; k++) meets = ClosedFor(CrossingAt(m.Path.Ids[k]), m.Agent);
+            if (!meets) return false;
+            var here = NodeOf(m.Path.Ids[m.Index]);
+            bool branch = network != null && (here == null ? WaysFrom(m.Path.Ids[m.Index]) > 1 : OutsOf(here).Length > 1);
+            bool blocked = ClosedCrossing(m, StepTarget(m)) != null;
+            if (!branch && !blocked) return false;
+            m.RerouteVersion = crossingVersion;
+            m.RerouteIndex = m.Index;
+            return true;
+        }
+
+        private int WaysFrom(string id)
+        {
+            EnsureWays();
+            return waysOut.TryGetValue(id, out var to) ? to.Count : 0;
+        }
+
+        // m takes the shortest way from its node to its destination that passes no closed crossing — kept only if it makes
+        // its first step on it now (an entry like any other: certified for an avoiding team); else it keeps its route.
+        private bool TryReroute(TrafficMover m)
+        {
+            var path = m.Path;
+            string here = path.Ids[m.Index], dest = path.Ids[path.Ids.Count - 1];
+            var way = RouteAvoidingClosed(here, dest, m.Agent);
+            if (way == null) return false;
+            var ids = new List<string>(m.Index + way.Count);
+            for (int i = 0; i < m.Index; i++) ids.Add(path.Ids[i]);
+            ids.AddRange(way);
+            // the way it already has: nothing to change
+            if (ids.Count == path.Ids.Count)
+            {
+                bool same = true;
+                for (int i = 0; i < ids.Count && same; i++) same = ids[i] == path.Ids[i];
+                if (same) return false;
+            }
+            var newPath = BuildPath(ids, m.Model.Network, cache: false);
+            bool heldBack = m.WasHeldBack;
+            int backoff = m.Backoff;
+            double distance = m.LegDistance;
+            m.SwapPath(newPath);
+            bool wasTrial = trialStep;
+            trialStep = true;
+            bool got;
+            try { got = AcquireStep(m); }
+            finally { trialStep = wasTrial; }
+            if (got)
+            {
+                Reroutes++;
+                m.Rerouted();
+                return true;
+            }
+            StopWaiting(m);   // (queued or held back on the new way: it keeps its own)
+            m.WasHeldBack = heldBack;
+            m.Backoff = backoff;
+            m.SwapPath(path, distance);
+            return false;
+        }
+
+        // The shortest way from `from` to `to` over the vehicles' tracks (one-way ones one way) that passes no crossing closed
+        // to the vehicle (null: none). Ties go to the node met first (a run repeats itself).
+        private List<string> RouteAvoidingClosed(string from, string to, TrafficAgent a)
+        {
+            EnsureWays();
+            var dist = new Dictionary<string, double>(StringComparer.Ordinal) { [from] = 0 };
+            var prev = new Dictionary<string, string>(StringComparer.Ordinal);
+            var done = new HashSet<string>(StringComparer.Ordinal);
+            var open = new SortedSet<(double d, long seq, string id)>();
+            long seq = 0;
+            open.Add((0, seq++, from));
+            while (open.Count > 0)
+            {
+                var cur = open.Min;
+                open.Remove(cur);
+                if (!done.Add(cur.id)) continue;
+                if (cur.id == to) break;
+                if (!waysOut.TryGetValue(cur.id, out var next)) continue;
+                foreach (var n in next)
+                {
+                    if (done.Contains(n) || ClosedFor(CrossingAt(n), a)) continue;
+                    double d = cur.d + wayLength[(cur.id, n)];
+                    if (dist.TryGetValue(n, out double old) && old <= d) continue;
+                    dist[n] = d;
+                    prev[n] = cur.id;
+                    open.Add((d, seq++, n));
+                }
+            }
+            if (!done.Contains(to)) return null;
+            var way = new List<string>();
+            for (string s = to; s != null; s = s == from ? null : prev[s]) way.Add(s);
+            way.Reverse();
+            return way;
+        }
+
+        // The last vehicle left a crossing whose barrier is down: the users waiting for it close it and are told — once the
+        // events of this instant are over.
+        private void CrossingFreed(LevelCrossing c)
+        {
+            if (c.Pending.Count == 0 || c.ClearScheduled || clock == null) return;
+            c.ClearScheduled = true;
+            clock.ScheduleEvent(new CrossingClearEvent(c), 0);
+        }
+
+        private sealed class CrossingClearEvent : IEvent
+        {
+            private readonly LevelCrossing c;
+            public CrossingClearEvent(LevelCrossing c) { this.c = c; }
+            public void Execute()
+            {
+                c.ClearScheduled = false;
+                if (c.Pending.Count == 0 || c.Vehicles > 0) return;
+                var users = c.Pending.ToArray();
+                c.Pending.Clear();
+                c.Closers.AddRange(users);
+                foreach (var u in users) u.CrossingClear(c);
+            }
+        }
+
+        // the first crossing among the nodes of m's step (after the node it stands on, up to `to`) that is closed to it
+        private static NodeSpot ClosedCrossing(TrafficMover m, int to)
+        {
+            for (int k = m.Index + 1; k <= to; k++)
+            {
+                var n = m.Path.Nodes[k];
+                if (n?.Crossing != null && n.Crossing.IsClosed && !n.Holders.Contains(m.Agent)) return n;
+            }
+            return null;
+        }
+
+        // m waits for a closed crossing to open (never let through by force, never driven past)
+        private void WaitAtCrossing(TrafficMover m, NodeSpot n)
+        {
+            m.AtCrossing = n.Crossing;
+            if (!n.Crossing.Waiting.Contains(m)) n.Crossing.Waiting.Add(m);
+            if (m.Reroutes && m.Model.RerouteRetry > 0 && clock != null) clock.ScheduleEvent(new RerouteRetry(this, m, m.WaitSerial), m.Model.RerouteRetry);
+        }
+
+        // A re-routing vehicle still waiting at a closed crossing after its retry time looks for another way again.
+        private sealed class RerouteRetry : IEvent
+        {
+            private readonly TrafficControl traffic; private readonly TrafficMover m; private readonly int wait;
+            public RerouteRetry(TrafficControl traffic, TrafficMover m, int wait) { this.traffic = traffic; this.m = m; this.wait = wait; }
+            public void Execute()
+            {
+                if (m.AtCrossing == null || m.WaitSerial != wait || traffic.retrying) return;
+                m.RerouteVersion = -1;
+                traffic.RetryAtCrossing(m);
+            }
+        }
+
+        // ── vehicle bodies ───────────────────────────────────────────────────
+
+        /// <summary>A member's body: its <paramref name="length"/> behind its point and the <paramref name="gap"/> it keeps to
+        /// the vehicle behind (in the network's distance units; 0 and 0: a point, the default). A vehicle with a body holds,
+        /// besides the node it stands on or drives to, every node behind it within its length plus the gap, and gives each up
+        /// as its tail (and the gap) clears it. Only where nodes are reserved.</summary>
+        public void SetBody(TaskExecutor member, double length, double gap)
+        {
+            if (member == null) return;
+            if (double.IsNaN(length) || length < 0 || double.IsInfinity(length)) throw new ArgumentException($"Vehicle '{member.Name}': its length must be 0 or more.");
+            if (double.IsNaN(gap) || gap < 0 || double.IsInfinity(gap)) throw new ArgumentException($"Vehicle '{member.Name}': its gap must be 0 or more.");
+            double reach = length + gap;
+            if (reach > 0) reaches[member] = reach; else reaches.Remove(member);
+            if (agents.TryGetValue(member, out var a)) a.Reach = reach;
+        }
+
+        /// <summary>How far behind its point a vehicle holds the nodes it passed (its length plus its gap; 0: a point).</summary>
+        public double ReachOf(TaskExecutor member) => member != null && reaches.TryGetValue(member, out double r) ? r : 0;
+
+        /// <summary>The nodes a vehicle holds now: the one it stands on or drives to, those its body covers, those reserved
+        /// ahead of it across a crossing (ids; empty where nodes are not reserved).</summary>
+        public List<string> NodesHeldBy(TaskExecutor member)
+        {
+            var list = new List<string>();
+            if (member == null || !agents.TryGetValue(member, out _)) return list;
+            foreach (var n in nodes.Values)
+                if (n != null && n.Holders.Exists(h => h.Executor == member)) list.Add(n.Id);
+            list.Sort(string.CompareOrdinal);
+            return list;
+        }
+
+        // The node a vehicle drove off stays held until its tail and gap clear it (at `clearAt` on its odometer).
+        internal void Behind(TrafficAgent a, NodeSpot node, double clearAt) => a.Tail.Add(new TailSpot { Node = node, ClearAt = clearAt });
+
+        // The vehicle's body has cleared the nodes behind it up to `odometer`: it gives them up.
+        internal void ReleaseTail(TrafficAgent a, double odometer)
+        {
+            List<NodeSpot> gone = null;
+            for (int i = 0; i < a.Tail.Count;)
+            {
+                var e = a.Tail[i];
+                if (e.ClearAt > odometer) { i++; continue; }
+                a.Tail.RemoveAt(i);
+                (gone ?? (gone = new List<NodeSpot>())).Add(e.Node);
+            }
+            if (gone == null) return;
+            foreach (var n in gone)
+                if (n != a.Node && !a.Tail.Exists(t => t.Node == n) && !(a.Mover != null && a.Mover.HoldsAhead(n))) Leave(n, a);
+        }
+
+        // every node the body covers is given up (the vehicle was put somewhere else)
+        private void DropTail(TrafficAgent a)
+        {
+            if (a.Tail.Count == 0) return;
+            var tail = a.Tail.ToArray();
+            a.Tail.Clear();
+            foreach (var e in tail) if (e.Node != a.Node && !(a.Mover != null && a.Mover.HoldsAhead(e.Node))) Leave(e.Node, a);
+        }
+
+        /// <summary>
+        /// The node a step of m reaches — the next one; or, when the step enters a level crossing or the body still covers
+        /// one, the first node past every crossing on the way where its body and gap are clear of them (keep clear: it never
+        /// stops on a crossing), or the end of its move.
+        /// </summary>
+        internal int StepTarget(TrafficMover m)
+        {
+            if (crossings.Count == 0 && zones.Count == 0) return m.Index + 1;
+            var a = m.Agent;
+            return Target(a, m.Path, m.Index, m.EndIndex, a.Odo, ClearOf(a, m.Path, m.Index, m.Index, a.Odo), false);
+        }
+
+        // The odometer reading by which the body, its point at node `at` of the path (its odometer `baseOdo` at node `from`),
+        // is clear of every crossing it covers (−∞: it covers none).
+        private static double ClearOf(TrafficAgent a, TrafficPath p, int at, int from, double baseOdo)
+        {
+            double need = double.NegativeInfinity;
+            p.NeedCum();
+            double odoAt = baseOdo + p.Cum[at] - p.Cum[from];
+            if (p.Nodes[at]?.Crossing != null) need = odoAt + a.Reach;
+            for (int j = from; j < at; j++)
+                if (p.Nodes[j]?.Crossing != null) need = Math.Max(need, baseOdo + p.Cum[j] - p.Cum[from] + a.Reach);
+            foreach (var e in a.Tail) if (e.Node.Crossing != null) need = Math.Max(need, e.ClearAt);
+            return need;
+        }
+
+        // The first node after `at` (odometer `odoAt` there) that is no crossing and lies at or beyond `need`, the crossings
+        // passed on the way adding their own clearance; the end of the move at the latest.
+        // A vehicle with a body coming into a traffic zone goes in until its tail has cleared the node it came from (its body
+        // inside the zone, nothing left behind on the way in), or as deep as the zone goes on its route (play: in the play).
+        private int Target(TrafficAgent a, TrafficPath p, int at, int end, double odoAt, double need, bool play)
+        {
+            p.NeedCum();
+            ZoneSpot entering = null;
+            if (zones.Count > 0 && a.Reach > 0 && at + 1 <= end && p.Nodes[at + 1]?.Zones != null)
+                foreach (var z in p.Nodes[at + 1].Zones) if (!IsIn(a, z, play)) { entering = z; break; }
+            double zoneNeed = entering != null ? odoAt + a.Reach : double.NegativeInfinity;
+            for (int k = at + 1; k < end; k++)
+            {
+                double odo = odoAt + p.Cum[k] - p.Cum[at];
+                if (p.Nodes[k]?.Crossing != null) { need = Math.Max(need, odo + a.Reach); continue; }
+                if (entering != null && k > at + 1 && Array.IndexOf(p.Nodes[k]?.Zones ?? NoZones, entering) < 0)
+                {
+                    // out of the zone again before the body was all in (a zone shorter than the vehicle): it drives through
+                    entering = null; zoneNeed = double.NegativeInfinity;
+                }
+                double needNow = Math.Max(need, zoneNeed);
+                if (double.IsNegativeInfinity(needNow) || odo >= needNow - Eps) return k;
+            }
+            return Math.Max(at + 1, end);
+        }
+
+        private static readonly ZoneSpot[] NoZones = new ZoneSpot[0];
+
+        // a is in the zone (holds a node of it), now or in the play
+        private static bool IsIn(TrafficAgent a, ZoneSpot z, bool play)
+            => play ? a.PlayZone != null && a.PlayZone[z.Index] > 0
+                    : a.ZoneHeld != null && z.Index < a.ZoneHeld.Length && a.ZoneHeld[z.Index] > 0;
 
         /// <summary>Times a vehicle had to wait for a track or a node (waits of zero length — one freed at that same
         /// instant — not counted), and the total time waited.</summary>
@@ -223,10 +852,30 @@ namespace SimuLean.Resources
             // and how many of them take a place (an idle one is driven past)
             public int PlayStamp, PlayCount;
             public readonly List<TrafficAgent> Playing = new List<TrafficAgent>();
-            // the ways out of it: the track and the node at its end (null until asked for; a node not reserved is null)
+            // the ways out of it: the track and the node at its end (null until asked for; a node not reserved is null), and
+            // the length of each (the shortest track of the vehicles' type)
             public (Segment seg, NodeSpot node)[] Outs;
+            public double[] OutLengths;
             // a dead end: one neighbour, the way in and the way out (known with Outs)
             public bool DeadEnd;
+            // the level crossing at it (null: none), the traffic zones it is in (null: none)
+            public LevelCrossing Crossing;
+            public ZoneSpot[] Zones;
+        }
+
+        /// <summary>A traffic zone: a group of nodes holding at most <see cref="Spot.Capacity"/> vehicles; a vehicle is in it
+        /// while any node it holds (its point or its body) is one of them.</summary>
+        internal sealed class ZoneSpot : Spot
+        {
+            public string Id;
+            public int Index;
+            public HashSet<string> NodeIds;
+            // statistics: vehicles that came in, waits at its edge and their time, the time-weighted mean of the vehicles in it
+            public int Entries, Waits, MaxIn;
+            public double WaitTotal, Area, Last;
+            // the state the look-ahead plays (valid while PlayStamp is the check's): the vehicles in it, those taking a place
+            public int PlayStamp, PlayCount;
+            public readonly List<TrafficAgent> Playing = new List<TrafficAgent>();
         }
 
         private sealed class ReferenceComparer : IEqualityComparer<IReadOnlyList<string>>
@@ -272,8 +921,12 @@ namespace SimuLean.Resources
             if (!ReservesNodes || id == null) return null;
             if (nodes.TryGetValue(id, out var n)) return n;
             var node = network?.GetNode(id);
-            int capacity = node != null && node.Capacity > 0 ? node.Capacity : NodeCapacity;
-            n = capacity > 0 ? new NodeSpot { Id = id, Capacity = capacity } : null;
+            crossings.TryGetValue(id, out var crossing);
+            List<ZoneSpot> inZones = null;
+            foreach (var z in zones) if (z.NodeIds.Contains(id)) (inZones ?? (inZones = new List<ZoneSpot>())).Add(z);
+            int capacity = node != null && node.Capacity > 0 ? node.Capacity : NodeCapacity > 0 ? NodeCapacity : crossing != null || inZones != null ? 1 : 0;
+            n = capacity > 0 ? new NodeSpot { Id = id, Capacity = capacity, Crossing = crossing, Zones = inZones?.ToArray() } : null;
+            if (crossing != null) crossing.Spot = n;
             nodes[id] = n;
             return n;
         }
@@ -285,12 +938,26 @@ namespace SimuLean.Resources
         {
             if (n.Outs != null) return n.Outs;
             if (network == null) return n.Outs = NoWays;
+            EnsureWays();
+            if (!waysOut.TryGetValue(n.Id, out var to)) return n.Outs = NoWays;
+            var outs = new (Segment, NodeSpot)[to.Count];
+            n.OutLengths = new double[to.Count];
+            for (int i = 0; i < outs.Length; i++) { outs[i] = (SegmentOf(n.Id, to[i]), NodeOf(to[i])); n.OutLengths[i] = wayLength[(n.Id, to[i])]; }
+            n.DeadEnd = to.Count == 1 && (!waysIn.TryGetValue(n.Id, out var from) || from.TrueForAll(f => f == to[0]));
+            return n.Outs = outs;
+        }
+
+        // the ways a vehicle can drive between two nodes (over the vehicles' tracks), with their lengths, built once
+        private void EnsureWays()
+        {
             if (waysOut == null)
             {
                 waysOut = new Dictionary<string, List<string>>(StringComparer.Ordinal);
                 waysIn = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-                void Way(string from, string to)
+                wayLength = new Dictionary<(string, string), double>();
+                void Way(string from, string to, double length)
                 {
+                    if (!wayLength.TryGetValue((from, to), out double l) || length < l) wayLength[(from, to)] = length;
                     if (!waysOut.TryGetValue(from, out var list)) waysOut[from] = list = new List<string>();
                     if (!list.Contains(to)) list.Add(to);
                     if (!waysIn.TryGetValue(to, out list)) waysIn[to] = list = new List<string>();
@@ -299,15 +966,10 @@ namespace SimuLean.Resources
                 foreach (var t in network.Tracks)
                 {
                     if (t.Type != TrackType.TravelPath) continue;
-                    Way(t.FromId, t.ToId);
-                    if (t.Bidirectional) Way(t.ToId, t.FromId);
+                    Way(t.FromId, t.ToId, t.Length);
+                    if (t.Bidirectional) Way(t.ToId, t.FromId, t.Length);
                 }
             }
-            if (!waysOut.TryGetValue(n.Id, out var to)) return n.Outs = NoWays;
-            var outs = new (Segment, NodeSpot)[to.Count];
-            for (int i = 0; i < outs.Length; i++) outs[i] = (SegmentOf(n.Id, to[i]), NodeOf(to[i]));
-            n.DeadEnd = to.Count == 1 && (!waysIn.TryGetValue(n.Id, out var from) || from.TrueForAll(f => f == to[0]));
-            return n.Outs = outs;
         }
 
         // A dead end: a node with one neighbour, its way in and its way out (a spur).
@@ -350,6 +1012,16 @@ namespace SimuLean.Resources
             public double[] Lengths;
             public double[] DirX, DirZ;    // a track's heading on the floor (NaN: straight up or down); null until asked for
             public double[] TurnDegrees;   // [i]: at Ids[i], between the tracks before and after it (0 at the first node)
+            public double[] Cum;           // [i]: the length from Ids[0] to Ids[i]; null until asked for (bodies, crossings)
+
+            /// <summary>Works out the lengths from the route's start (once).</summary>
+            public void NeedCum()
+            {
+                if (Cum != null) return;
+                var cum = new double[Ids.Count];
+                for (int i = 1; i < cum.Length; i++) cum[i] = cum[i - 1] + Lengths[i - 1];
+                Cum = cum;
+            }
 
             /// <summary>Works out the headings and turns (once), from the nodes' coordinates.</summary>
             public void NeedHeadings(TransportNetwork network)
@@ -386,7 +1058,9 @@ namespace SimuLean.Resources
             return Build(ids, travel);
         }
 
-        private TrafficPath Build(IReadOnlyList<string> ids, NetworkTravel travel)
+        private TrafficPath Build(IReadOnlyList<string> ids, NetworkTravel travel) => BuildPath(ids, travel, cache: true);
+
+        private TrafficPath BuildPath(IReadOnlyList<string> ids, NetworkTravel travel, bool cache)
         {
             int n = ids.Count, tracks = Math.Max(0, n - 1);
             var p = new TrafficPath { Ids = ids, Segments = new Segment[tracks], Nodes = new NodeSpot[n], Lengths = new double[tracks] };
@@ -398,7 +1072,7 @@ namespace SimuLean.Resources
                 // two nodes gave a shorter segment than the planned leg)
                 p.Lengths[i] = travel.Distance(ids[i], ids[i + 1]);
             }
-            pathsByIds[ids] = p;
+            if (cache) pathsByIds[ids] = p;
             return p;
         }
 
@@ -425,7 +1099,7 @@ namespace SimuLean.Resources
         internal TrafficAgent AgentOf(TaskExecutor executor)
         {
             if (agents.TryGetValue(executor, out var a)) return a;
-            agents[executor] = a = new TrafficAgent(executor) { Free = executor.CurrentTask == null, Still = executor.CurrentTask == null };
+            agents[executor] = a = new TrafficAgent(executor) { Free = executor.CurrentTask == null, Still = executor.CurrentTask == null, Reach = ReachOf(executor) };
             fleet.Add(a);
             if (clock == null) clock = executor.GetSimClock();
             // an idle vehicle on a node lets the others by, and its way out is no longer a known next step
@@ -442,8 +1116,9 @@ namespace SimuLean.Resources
             a.Node = node;
             a.Still = false;   // (it is no longer where it stood idle)
             Touch(a);
-            if (node != null && !node.Holders.Contains(a)) node.Holders.Add(a);
+            if (node != null && !node.Holders.Contains(a)) { node.Holders.Add(a); EnterZones(node, a); }
             if (old != null) Leave(old, a);
+            DropTail(a);   // (its body is where it stands now)
         }
 
         internal void Register(TrafficMover m) { movers.Add(m); Touch(m.Agent); }
@@ -471,6 +1146,7 @@ namespace SimuLean.Resources
             if (spot == null || spot.Holders.Contains(a)) return;
             Account(spot);
             spot.Holders.Add(a);
+            if (spot is NodeSpot n && n.Zones != null) EnterZones(n, a);
             Touch(a);
         }
 
@@ -483,6 +1159,174 @@ namespace SimuLean.Resources
         /// false when it waits — in the queue of the track / node that is full, or held back by its team's avoidance.
         /// </summary>
         internal bool Acquire(TrafficMover m)
+        {
+            if (m.ReservedTo > m.Index) return true;   // a step across a crossing: the way is its own already
+            CloseZoneWait(m);
+            if (m.PendingTarget != null && TryRetarget(m)) return true;
+            return AcquireBody(m);
+        }
+
+        private bool AcquireBody(TrafficMover m)
+        {
+            if (crossings.Count == 0 && zones.Count == 0) { m.StepTo = m.Index + 1; return AcquireNext(m); }
+            bool got = AcquireStep(m);
+            if (!got) m.Rewait();
+            return got;
+        }
+
+        // ── following a riding element ───────────────────────────────────────
+
+        /// <summary>Moves sent on their way to another place (the riding element they were bound for moved), since the start
+        /// or the warm-up.</summary>
+        public int Retargets { get; private set; }
+
+        // m's destination is now m.PendingTarget: it takes the shortest way there from its node (through no closed
+        // crossing) — kept only if it makes its first step on it at once, as a re-route (a certified entry for an avoiding
+        // team); else it keeps its way for now and tries again at its next node or when it asks again.
+        private bool TryRetarget(TrafficMover m)
+        {
+            string target = m.PendingTarget;
+            var path = m.Path;
+            if (m.EndIndex < path.Ids.Count - 1 || path.Ids[path.Ids.Count - 1] == target) { m.PendingTarget = null; return false; }
+            var way = RouteAvoidingClosed(path.Ids[m.Index], target, m.Agent);
+            if (way == null) return false;   // no way there now: it tries again at its next node
+            if (way.Count < 2) { m.PendingTarget = null; return false; }   // it stands there: it drives on from where it arrives
+            var ids = new List<string>(m.Index + way.Count);
+            for (int i = 0; i < m.Index; i++) ids.Add(path.Ids[i]);
+            ids.AddRange(way);
+            var newPath = BuildPath(ids, m.Model.Network, cache: false);
+            bool heldBack = m.WasHeldBack;
+            int backoff = m.Backoff;
+            double distance = m.LegDistance;
+            string to = m.LegTo;
+            m.PendingTarget = null;
+            m.SwapPath(newPath);
+            m.LegTo = target;
+            bool wasTrial = trialStep;
+            trialStep = true;
+            bool got;
+            try { got = AcquireBody(m); }
+            finally { trialStep = wasTrial; }
+            if (got)
+            {
+                Retargets++;
+                m.Retargeted();
+                return true;
+            }
+            StopWaiting(m);   // (queued or held back on the new way: it keeps its own for now)
+            m.WasHeldBack = heldBack;
+            m.Backoff = backoff;
+            m.SwapPath(path, distance);
+            m.LegTo = to;
+            m.PendingTarget = target;
+            return false;
+        }
+
+        // A waiting vehicle given another destination looks at once (moving, it does at its next node).
+        internal void RetargetWaiting(TrafficMover m)
+        {
+            if (!m.IsWaiting) return;
+            if (m.AtCrossing != null) { RetryAtCrossing(m); return; }
+            if (m.Refused)
+            {
+                int i = refused.IndexOf(m);
+                if (retrying || i < 0) { m.RetryAt = 0; return; }
+                retrying = true;
+                try { AskAgain(i); }
+                finally { retrying = false; }
+                Changed();
+                return;
+            }
+            var spot = m.WaitingOn;
+            if (spot == null) return;
+            int at = spot.Waiting.IndexOf(m);
+            spot.Waiting.Remove(m);
+            m.WaitingOn = null;
+            if (TryRetarget(m)) { m.Entered(); Changed(); return; }
+            m.WaitingOn = spot;
+            spot.Waiting.Insert(Math.Max(0, Math.Min(at, spot.Waiting.Count)), m);
+        }
+
+        // A step where crossings may be: a closed one on the way stops it; one entered (or one its body covers) makes it
+        // reserve the way past them at once.
+        private bool AcquireStep(TrafficMover m)
+        {
+            if (m.Reroutes && AnyClosed() && RerouteDue(m) && TryReroute(m)) return true;
+            int to = StepTarget(m);
+            m.StepTo = to;
+            var closed = ClosedCrossing(m, to);
+            if (closed != null) { WaitAtCrossing(m, closed); return false; }
+            m.AtCrossing = null;
+            if (zones.Count > 0)
+            {
+                // a zone of the step without room: a full spot like a track or a node (a cycle through it is resolved)
+                var zone = ZoneBlock(m, to);
+                if (zone != null)
+                {
+                    if (ClosesCycle(m, zone, null))
+                    {
+                        DeadlocksResolved++;
+                        if (to <= m.Index + 1) { Hold(m.Segment, m.Agent); Hold(m.NextNode, m.Agent); m.ReservedTo = -1; }
+                        else HoldThrough(m, to);
+                        return true;
+                    }
+                    QueueForZone(m, zone);
+                    return false;
+                }
+            }
+            if (to <= m.Index + 1) return AcquireNext(m);
+            var a = m.Agent;
+            Spot first = null;
+            for (int k = m.Index; k < to && first == null; k++)
+            {
+                var seg = m.Path.Segments[k];
+                if (!HasRoom(seg, a)) { first = seg; break; }
+                var node = m.Path.Nodes[k + 1];
+                if (!HasRoom(node, a) && !OnlyIdle(node)) first = node;
+            }
+            if (first == null)
+            {
+                if (m.Avoids && !releasing && !SafeEntry(m))
+                {
+                    HoldBack(m);
+                    return false;
+                }
+                HoldThrough(m, to);
+                return true;
+            }
+            if (ClosesCycle(m, first, null))
+            {
+                DeadlocksResolved++;
+                HoldThrough(m, to);
+                return true;
+            }
+            m.WaitingOn = first;
+            if (m.Avoids) WatchPatience(m);
+            int at = first.Waiting.Count;
+            if (m.WasHeldBack) { at = 0; while (at < first.Waiting.Count && first.Waiting[at].WasHeldBack) at++; }
+            first.Waiting.Insert(at, m);
+            return false;
+        }
+
+        // m holds every track and node of its step up to `to` (driving past idle vehicles where only such stand).
+        private void HoldThrough(TrafficMover m, int to)
+        {
+            var a = m.Agent;
+            for (int k = m.Index; k < to; k++)
+            {
+                var node = m.Path.Nodes[k + 1];
+                if (!HasRoom(node, a) && OnlyIdle(node))
+                {
+                    IdlePasses++;
+                    foreach (var h in node.Holders) h.Still = true;
+                }
+                Hold(m.Path.Segments[k], a); Hold(node, a);
+            }
+            m.ReservedTo = to;
+        }
+
+        // The next track and the node at its end.
+        private bool AcquireNext(TrafficMover m)
         {
             var a = m.Agent;
             Segment seg = m.Segment;
@@ -558,6 +1402,8 @@ namespace SimuLean.Resources
         {
             m.WaitingOn?.Waiting.Remove(m);
             m.WaitingOn = null;
+            m.AtCrossing?.Waiting.Remove(m);
+            m.AtCrossing = null;
             if (m.Refused) { refused.Remove(m); m.Refused = false; }
         }
 
@@ -565,8 +1411,9 @@ namespace SimuLean.Resources
         {
             if (spot == null) return;
             Account(spot);
-            spot.Holders.Remove(a);
+            bool held = spot.Holders.Remove(a);
             Touch(a);
+            if (held && spot is NodeSpot zoned && zoned.Zones != null) LeaveZones(zoned, a);
             Offer(spot);
             while (spot.Waiting.Count > 0 && spot.Holders.Count < spot.Capacity)
             {
@@ -575,7 +1422,12 @@ namespace SimuLean.Resources
                 next.WaitingOn = null;
                 if (Acquire(next)) next.Entered();   // else it waits for the other of its track and node, or is held back
             }
-            if (spot is NodeSpot node) PassIdle(node);   // still full, but of idle vehicles only
+            if (spot is ZoneSpot zone) PassIdle(zone);   // still full, but of idle vehicles only
+            if (spot is NodeSpot node)
+            {
+                PassIdle(node);   // still full, but of idle vehicles only
+                if (node.Crossing != null && node.Holders.Count == 0) CrossingFreed(node.Crossing);
+            }
             Changed();
         }
 
@@ -706,12 +1558,14 @@ namespace SimuLean.Resources
         {
             if (retrying) { WatchPatience(m, look); return; }
             if (m.Refused) Unstick();
-            else if (m.WaitingOn != null && OnlyStanding(m.WaitingOn) && Stuck(m))
+            else if (m.WaitingOn != null && OnlyStanding(m.WaitingOn) && Stuck(m)
+                     && (crossings.Count == 0 || ClosedCrossing(m, m.StepTo) == null))
             {
                 m.WaitingOn.Waiting.Remove(m);
                 m.WaitingOn = null;
                 DeadlocksResolved++;
-                Hold(m.Segment, m.Agent); Hold(m.NextNode, m.Agent);
+                if (crossings.Count > 0 && m.StepTo > m.Index + 1) HoldThrough(m, m.StepTo);
+                else { Hold(m.Segment, m.Agent); Hold(m.NextNode, m.Agent); }
                 m.Entered();
                 return;
             }
@@ -734,8 +1588,7 @@ namespace SimuLean.Resources
             if (m.Refused) { foreach (var a in m.Knot) if (a != m.Agent) stack.Push(a); }
             else
             {
-                if (IsFullFor(m.Segment, m.Agent)) Push(m.Segment, m.Agent);
-                if (IsFullFor(m.NextNode, m.Agent)) Push(m.NextNode, m.Agent);
+                PushStep(m, m.Agent, m.Agent);
                 if (stack.Count == 0) return false;   // room now: its turn comes
             }
             bool stuck = true;
@@ -753,9 +1606,9 @@ namespace SimuLean.Resources
                 }
                 if (!w.IsWaiting) { stuck = false; continue; }
                 if (w.Refused) { foreach (var k in w.Knot) if (k != m.Agent) stack.Push(k); continue; }
-                if (!IsFullFor(w.Segment, a) && !IsFullFor(w.NextNode, a)) { stuck = false; continue; }
-                if (IsFullFor(w.Segment, a)) Push(w.Segment, m.Agent);
-                if (IsFullFor(w.NextNode, a)) Push(w.NextNode, m.Agent);
+                // at a closed crossing: the rail opens it by itself, unless what closes it waits for vehicles in turn
+                if (w.AtCrossing != null) { if (!PushRailWaits(w.AtCrossing, m.Agent)) stuck = false; continue; }
+                if (!PushStep(w, a, m.Agent)) { stuck = false; continue; }
             }
             seen.Clear();
             stack.Clear();
@@ -844,6 +1697,8 @@ namespace SimuLean.Resources
             if (a.IsIdle) a.Still = true;
             Touch(a);
             if (a.Node != null) PassIdle(a.Node);
+            if (a.Tail.Count > 0) foreach (var t in a.Tail.ToArray()) PassIdle(t.Node);   // (and those under its body)
+            foreach (var z in zones) if (z.Holders.Contains(a)) PassIdle(z);
             Changed();
         }
 
@@ -866,12 +1721,56 @@ namespace SimuLean.Resources
                 if (w == null || !w.IsWaiting) continue;
                 // (one held back queues for nothing: it asks again by itself, and goes in when nothing else can move)
                 if (w.Refused) continue;
-                if (IsFullFor(w.Segment, h)) Push(w.Segment, null);
-                if (IsFullFor(w.NextNode, h)) Push(w.NextNode, null);
+                // one at a closed crossing waits for the rail, and through it for the vehicles the rail waits for
+                if (w.AtCrossing != null) { PushRailWaits(w.AtCrossing, null); continue; }
+                PushStep(w, h, null);
             }
             seen.Clear();
             stack.Clear();
             return found;
+        }
+
+        // The holders of the full tracks and nodes of the step w waits to make — its next track and node, or every one of a
+        // step across a crossing (it may queue for a node past the crossing) — go on the search stack: false when none is
+        // full for a (its turn comes).
+        private bool PushStep(TrafficMover w, TrafficAgent a, TrafficAgent but)
+        {
+            int to = Math.Min(Math.Max(w.StepTo, w.Index + 1), w.Path.Segments.Length);
+            bool any = false;
+            for (int k = w.Index; k < to; k++)
+            {
+                var seg = w.Path.Segments[k];
+                var node = w.Path.Nodes[k + 1];
+                if (IsFullFor(seg, a)) { any = true; Push(seg, but); }
+                if (IsFullFor(node, a)) { any = true; Push(node, but); }
+                if (node?.Zones != null)
+                    foreach (var z in node.Zones) if (IsFullFor(z, a)) { any = true; Push(z, but); }
+            }
+            return any;
+        }
+
+        // The vehicles a closed crossing waits for: the holders of the crossings its rail users wait to clear before they move
+        // (a crane whose move waits for a vehicle's body on another crossing). True when every user waits so and some vehicle
+        // was pushed; false when a user will move by itself (at work, moving, standing free).
+        private readonly List<LevelCrossing> railAwaits = new List<LevelCrossing>();
+        private bool PushRailWaits(LevelCrossing c, TrafficAgent but)
+        {
+            bool any = false;
+            foreach (var u in AllUsers(c))
+            {
+                railAwaits.Clear();
+                if (!u.AwaitsCrossings(railAwaits)) return false;
+                foreach (var w in railAwaits)
+                    if (w.Spot != null && w.Spot.Holders.Count > 0) { any = true; Push(w.Spot, but); }
+            }
+            return any;
+        }
+
+        private static List<ICrossingUser> AllUsers(LevelCrossing c)
+        {
+            var list = new List<ICrossingUser>(c.Closers);
+            foreach (var u in c.Pending) if (!list.Contains(u)) list.Add(u);
+            return list;
         }
 
         private void Push(Spot spot, TrafficAgent but)
@@ -895,6 +1794,7 @@ namespace SimuLean.Resources
         private bool SafeEntry(TrafficMover m)
         {
             if (!ReservesNodes) return true;   // nothing a vehicle keeps while it waits is known here
+            plain = crossings.Count == 0 && reaches.Count == 0 && zones.Count == 0;
             knot.Clear();
             knotRecorded = true;
             Set(m);
@@ -940,8 +1840,8 @@ namespace SimuLean.Resources
             return false;
         }
 
-        // The state to play forward: every vehicle on the node it stands on or drives to (m: on the node it asks for), the
-        // moving ones with the rest of their route.
+        // The state to play forward: every vehicle on the node it stands on or drives to (m: on the node its step reaches),
+        // its body on the nodes behind it, the moving ones with the rest of their route.
         private void Set(TrafficMover m)
         {
             playStamp++;
@@ -951,6 +1851,8 @@ namespace SimuLean.Resources
                 var w = a.Mover;
                 a.PlayPath = null;
                 a.PlayHead = null;
+                if (!plain) a.PlayWaitsFor.Clear();
+                if (zones.Count > 0) { if (a.PlayZone == null || a.PlayZone.Length < zones.Count) a.PlayZone = new int[zones.Count]; else Array.Clear(a.PlayZone, 0, a.PlayZone.Length); }
                 a.PlayNode = a.Node;
                 a.PlayIdle = w == null && a.IsIdle;
                 if (a.PlayIdle) a.Still = true;   // entries are certified on its standing idle: it is driven past until it moves
@@ -958,14 +1860,18 @@ namespace SimuLean.Resources
                 if (w != null && w.Path != null && w.Path.Nodes.Length > 0)
                 {
                     int end = w.EndIndex;
-                    int at = Math.Min(end, w.AtNode && w != m ? w.Index : w.Index + 1);
+                    // (one reserved across a crossing drives to the end of it without waiting)
+                    int at = w == m ? w.StepTo : w.AtNode ? w.Index : w.Index + 1;
+                    at = Math.Min(end, Math.Max(at, w.ReservedTo));
                     a.PlayPath = w.Path;
                     a.PlayAt = at;
                     a.PlayEnd = end;
                     a.PlayNode = w.Path.Nodes[at];
+                    a.PlayBase = Math.Min(w.OdoIndex, at);
+                    a.PlayBaseOdo = a.Odo;
                 }
-                if (a.PlayNode == null && a.PlayPath == null) continue;   // on no reserved node, going nowhere
-                Put(a.PlayNode, a);
+                if (a.PlayNode == null && a.PlayPath == null && a.Tail.Count == 0) continue;   // on no reserved node, going nowhere
+                PutAll(a);
                 playing.Add(a);
             }
         }
@@ -976,12 +1882,117 @@ namespace SimuLean.Resources
             if (node.PlayStamp != playStamp) { node.PlayStamp = playStamp; node.PlayCount = 0; node.Playing.Clear(); }
             node.Playing.Add(a);
             if (!a.PlayIdle) node.PlayCount++;
+            if (node.Zones != null)
+                foreach (var z in node.Zones)
+                {
+                    if (a.PlayZone[z.Index]++ > 0) continue;   // in it already
+                    if (z.PlayStamp != playStamp) { z.PlayStamp = playStamp; z.PlayCount = 0; z.Playing.Clear(); }
+                    z.Playing.Add(a);
+                    if (!a.PlayIdle) z.PlayCount++;
+                }
         }
 
         private void Take(NodeSpot node, TrafficAgent a)
         {
             if (node == null || node.PlayStamp != playStamp) return;
-            if (node.Playing.Remove(a) && !a.PlayIdle) node.PlayCount--;
+            if (!node.Playing.Remove(a)) return;
+            if (!a.PlayIdle) node.PlayCount--;
+            if (node.Zones != null)
+                foreach (var z in node.Zones)
+                {
+                    if (a.PlayZone[z.Index] <= 0 || --a.PlayZone[z.Index] > 0 || z.PlayStamp != playStamp) continue;
+                    if (z.Playing.Remove(a) && !a.PlayIdle) z.PlayCount--;
+                }
+        }
+
+        // a can come into the zone in the play: it is in it already, or there is room
+        private bool ZoneRoomFor(ZoneSpot z, TrafficAgent a)
+            => z.PlayStamp != playStamp || a.PlayZone[z.Index] > 0 || z.PlayCount < z.Capacity;
+
+        // the zone keeps a out in the play: a is not in it and as many vehicles are in it as it holds (an idle one counts)
+        private bool ZoneTakenFor(ZoneSpot z, TrafficAgent a)
+            => z.PlayStamp == playStamp && a.PlayZone[z.Index] == 0 && z.Playing.Count >= z.Capacity;
+
+        // the vehicle on its node in the play, and its body on the nodes behind it
+        private void PutAll(TrafficAgent a)
+        {
+            Put(a.PlayNode, a);
+            if (plain || !(a.Reach > 0)) return;
+            BodyAt(a, a.PlayAt, bodyBuffer);
+            foreach (var n in bodyBuffer) Put(n, a);
+        }
+
+        private void TakeAll(TrafficAgent a)
+        {
+            Take(a.PlayNode, a);
+            if (plain || !(a.Reach > 0)) return;
+            BodyAt(a, a.PlayAt, bodyBuffer);
+            foreach (var n in bodyBuffer) Take(n, a);
+        }
+
+        // The nodes a's body covers behind its point, at node `at` of its route in the play (or where it stands), each once
+        // and its own node left out: those of the route it passed within its reach, and those it held before. Standing (in
+        // the play), less what its free run clears.
+        private void BodyAt(TrafficAgent a, int at, List<NodeSpot> into)
+        {
+            into.Clear();
+            bodyClear.Clear();
+            var p = a.PlayPath;
+            NodeSpot front = p != null ? p.Nodes[at] : a.PlayNode;
+            double odo = a.Odo;
+            if (p != null)
+            {
+                p.NeedCum();
+                odo = a.PlayBaseOdo + p.Cum[at] - p.Cum[a.PlayBase];
+                for (int j = at - 1; j >= a.PlayBase; j--)
+                {
+                    if (p.Cum[at] - p.Cum[j] >= a.Reach - Eps) break;
+                    var n = p.Nodes[j];
+                    if (n != null && n != front && !into.Contains(n)) { into.Add(n); bodyClear.Add(odo - (p.Cum[at] - p.Cum[j]) + a.Reach); }
+                }
+            }
+            foreach (var e in a.Tail)
+            {
+                if (!(e.ClearAt > odo + Eps) || e.Node == front) continue;
+                int k = into.IndexOf(e.Node);
+                if (k < 0) { into.Add(e.Node); bodyClear.Add(e.ClearAt); }
+                else if (e.ClearAt > bodyClear[k]) bodyClear[k] = e.ClearAt;
+            }
+            if (p == null || at >= a.PlayEnd) FreeRun(front, odo, into);
+        }
+
+        // A vehicle standing on `front` whose only way out leads onto a node its own body covers (out of a spur shorter than
+        // it) gets there without waiting for anyone, whenever it leaves, and its body clears behind it on the way: what it
+        // can keep while it waits for something is only what the body still covers there, and the nodes of that way.
+        private void FreeRun(NodeSpot front, double odo, List<NodeSpot> body)
+        {
+            if (front == null || body.Count == 0) return;
+            double run = 0;
+            var at = front;
+            freePath.Clear();
+            while (freePath.Count < 8 && Exit(at, out _, out var next) && next != null && next != front && body.Contains(next) && !freePath.Contains(next))
+            {
+                run += at.OutLengths[0];
+                freePath.Add(next);
+                at = next;
+            }
+            if (freePath.Count == 0) return;
+            for (int i = body.Count - 1; i >= 0; i--)
+                if (!freePath.Contains(body[i]) && !(bodyClear[i] > odo + run + Eps)) { body.RemoveAt(i); bodyClear.RemoveAt(i); }
+        }
+
+        // a can drive onto the node: there is room besides a itself (idle ones on it are driven past), and it is no
+        // crossing closed to it
+        private bool RoomFor(NodeSpot node, TrafficAgent a)
+        {
+            if (plain) return Room(node);
+            if (node == null) return true;
+            if (node.Crossing != null && node.Crossing.IsClosed && !node.Holders.Contains(a)) return false;
+            if (node.Zones != null) foreach (var z in node.Zones) if (!ZoneRoomFor(z, a)) return false;
+            if (node.PlayStamp != playStamp) return true;
+            int count = node.PlayCount;
+            if (a.Reach > 0 && !a.PlayIdle && node.Playing.Contains(a)) count--;   // (its own body is no obstacle)
+            return count < node.Capacity;
         }
 
         // a vehicle can drive onto the node (idle ones on it are driven past)
@@ -990,23 +2001,84 @@ namespace SimuLean.Resources
         // as many vehicles stand on it as it holds (an idle one counts)
         private bool Taken(NodeSpot node) => node != null && node.PlayStamp == playStamp && node.Playing.Count >= node.Capacity;
 
-        // a step tried in the play is taken back (one that stood still stands still again)
-        private void Back(TrafficAgent a, bool still)
+        // Where a's next step in the play ends: the next node, or past a crossing (keep clear).
+        private int PlayTarget(TrafficAgent a, int at)
         {
-            Step(a, a.PlayAt - 1);
+            if (crossings.Count == 0 && zones.Count == 0) return at + 1;
+            var p = a.PlayPath;
+            p.NeedCum();
+            double odo = a.PlayBaseOdo + p.Cum[at] - p.Cum[a.PlayBase];
+            return Target(a, p, at, a.PlayEnd, odo, ClearOf(a, p, at, a.PlayBase, a.PlayBaseOdo), true);
+        }
+
+        // a can make its next step in the play (to `to`): every node of it has room for a
+        private bool CanStep(TrafficAgent a, out int to)
+        {
+            if (plain) { to = a.PlayAt + 1; return Room(a.PlayPath.Nodes[to]); }
+            to = PlayTarget(a, a.PlayAt);
+            for (int k = a.PlayAt + 1; k <= to; k++) if (!RoomFor(a.PlayPath.Nodes[k], a)) return false;
+            return !playThrough || ThroughZones(a, to);
+        }
+
+        // The careful play lets a vehicle into a zone only when it can drive on through it (or to the end of its move inside
+        // it): one that went in and stood there waiting for the node past it would keep the whole zone, and the vehicles
+        // queued for the zone with it — a wait the greedy schedules then cannot order.
+        private bool playThrough;
+        private bool ThroughZones(TrafficAgent a, int to)
+        {
+            var p = a.PlayPath;
+            for (int k = a.PlayAt + 1; k <= to; k++)
+            {
+                var zs = p.Nodes[k]?.Zones;
+                if (zs == null) continue;
+                foreach (var z in zs)
+                {
+                    if (IsIn(a, z, true) || Array.IndexOf(p.Nodes[to]?.Zones ?? NoZones, z) < 0) continue;
+                    for (int j = to + 1; j <= a.PlayEnd; j++)
+                    {
+                        var n = p.Nodes[j];
+                        if (!RoomFor(n, a)) return false;
+                        if (n == null || n.Zones == null || Array.IndexOf(n.Zones, z) < 0) break;   // out of it
+                    }
+                }
+            }
+            return true;
+        }
+
+        // the first node of a's next step without room for it
+        private NodeSpot Block(TrafficAgent a)
+        {
+            int to = PlayTarget(a, a.PlayAt);
+            for (int k = a.PlayAt + 1; k <= to; k++) if (!RoomFor(a.PlayPath.Nodes[k], a)) return a.PlayPath.Nodes[k];
+            return null;
+        }
+
+        // a step tried in the play is taken back (one that stood still stands still again)
+        private void Back(TrafficAgent a, int from, bool still)
+        {
+            Step(a, from);
             if (!still) return;
-            Take(a.PlayNode, a);
+            TakeAll(a);
             a.PlayIdle = true;
-            Put(a.PlayNode, a);
+            PutAll(a);
         }
 
         private void Step(TrafficAgent a, int to)
         {
-            Take(a.PlayNode, a);
-            a.PlayIdle = false;   // (one that stood still takes its place once it moves)
+            if (plain)
+            {
+                Take(a.PlayNode, a);
+                a.PlayIdle = false;   // (one that stood still takes its place once it moves)
+                a.PlayAt = to;
+                a.PlayNode = a.PlayPath.Nodes[to];
+                Put(a.PlayNode, a);
+                return;
+            }
+            TakeAll(a);
+            a.PlayIdle = false;
             a.PlayAt = to;
             a.PlayNode = a.PlayPath.Nodes[to];
-            Put(a.PlayNode, a);
+            PutAll(a);
         }
 
         // Plays the state forward — each moving vehicle, in the fleet's order and again while any moved, as far along its
@@ -1017,6 +2089,7 @@ namespace SimuLean.Resources
             int count = playing.Count;
             bool recorded = knotRecorded;
             knotRecorded = false;
+            playThrough = careful && zones.Count > 0;
             bool moved;
             do
             {
@@ -1024,18 +2097,21 @@ namespace SimuLean.Resources
                 for (int i = 0; i < count; i++)
                 {
                     var a = playing[order == 0 ? i : count - 1 - i];
-                    while (a.PlayMoves && Room(a.PlayPath.Nodes[a.PlayAt + 1]))
+                    int to = 0;
+                    while (a.PlayMoves && (plain ? Room(a.PlayPath.Nodes[to = a.PlayAt + 1]) : CanStep(a, out to)))
                     {
                         bool still = a.PlayIdle;
-                        Step(a, a.PlayAt + 1);
+                        int from = a.PlayAt;
+                        Step(a, to);
                         a.PlayHead = null;
-                        if (Knots(a)) { Back(a, still); break; }
-                        if (careful && !Drains(a)) { Back(a, still); a.PlayHead = drainHead; break; }
+                        if (Knots(a)) { Back(a, from, still); break; }
+                        if (careful && !Drains(a)) { Back(a, from, still); a.PlayHead = drainHead; break; }
                         moved = true;
                     }
                 }
             }
             while (moved);
+            playThrough = false;
             knotRecorded = recorded;
             graphStamp++;
             trail.Clear();
@@ -1054,31 +2130,47 @@ namespace SimuLean.Resources
             return LeadsTo(u, u, null, false);
         }
 
-        // Can the queue u stands in move on? Its head — the first vehicle ahead with room in front — is tried one node on,
+        // Can the queue u stands in move on? Its head — the first vehicle ahead with room in front — is tried one step on,
         // and again while that leaves it behind another queue (a bounded number of times): false when such a step closes
         // a cycle, i.e. u would wait behind a vehicle that cannot take the room in front of it (two rings sharing the
         // free node, each full of vehicles bound for the other).
         private bool Drains(TrafficAgent u)
         {
             tried.Clear();
+            if (!plain) u.PlayWaitsFor.Clear();
+            triedFrom.Clear();
             bool drains = true, behindStander = false;
             var a = u;
             for (int n = 0; n < 8; n++)
             {
                 int guard = playing.Count;
-                while (a != null && a.PlayMoves && !Room(a.PlayPath.Nodes[a.PlayAt + 1]) && guard-- > 0)
+                while (a != null && a.PlayMoves && !CanStep(a, out _) && guard-- > 0)
                 {
                     TrafficAgent ahead = null;
-                    foreach (var g in a.PlayPath.Nodes[a.PlayAt + 1].Playing) if (g != a && !g.PlayIdle) { ahead = g; break; }
+                    var block = plain ? a.PlayPath.Nodes[a.PlayAt + 1] : Block(a);
+                    if (block != null && block.PlayStamp == playStamp)
+                        foreach (var g in block.Playing) if (g != a && !g.PlayIdle) { ahead = g; break; }
                     a = ahead;
                 }
                 if (a == null || guard < 0 || !a.PlayMoves) break;
-                Step(a, a.PlayAt + 1);
+                int from = a.PlayAt;
+                Step(a, plain ? from + 1 : PlayTarget(a, from));
                 tried.Add(a);
-                if (Knots(a)) { drains = false; behindStander = knotHasStander; drainHead = a.PlayMoves ? a.PlayPath.Nodes[a.PlayAt + 1] : null; break; }
-                if (!a.PlayMoves || Room(a.PlayPath.Nodes[a.PlayAt + 1])) break;
+                triedFrom.Add(from);
+                if (Knots(a))
+                {
+                    drains = false; behindStander = knotHasStander; drainHead = a.PlayMoves ? a.PlayPath.Nodes[a.PlayAt + 1] : null;
+                    // with bodies, the vehicles that knot would hold may wait for u where it stays: u waits for them
+                    if (reaches.Count > 0)
+                    {
+                        u.PlayWaitsFor.Clear();
+                        foreach (var g in playing) if (g != u && g.Mark == markStamp) u.PlayWaitsFor.Add(g);
+                    }
+                    break;
+                }
+                if (!a.PlayMoves || CanStep(a, out _)) break;
             }
-            for (int i = tried.Count - 1; i >= 0; i--) Step(tried[i], tried[i].PlayAt - 1);
+            for (int i = tried.Count - 1; i >= 0; i--) Step(tried[i], triedFrom[i]);
             // Behind a standing vehicle the queue waits for that one to go — unless u, where it is, would be in its way:
             // with every vehicle of the queue taken to need what comes after the room in front of it, u waits for itself.
             if (behindStander)
@@ -1093,30 +2185,70 @@ namespace SimuLean.Resources
         // One of the vehicles a waits for is the target, or waits for it in turn. (from: the vehicle the search came by.)
         private bool LeadsTo(TrafficAgent a, TrafficAgent target, TrafficAgent from, bool atRest)
         {
-            NodeSpot one = null;
-            NodeSpot[] many = Needs(a, atRest, ref one);
-            int count = many != null ? many.Length : one != null ? 1 : 0;
-            for (int i = 0; i < count; i++)
+            if (plain)
             {
-                var node = many != null ? many[i] : one;
-                if (node == a.PlayNode || !Taken(node)) continue;
-                foreach (var g in node.Playing)
+                NodeSpot one = null;
+                NodeSpot[] many = NeedsPlain(a, atRest, ref one);
+                int count = many != null ? many.Length : one != null ? 1 : 0;
+                for (int i = 0; i < count; i++)
                 {
-                    if (g == a || (g.PlayIdle && g.PlayMoves)) continue;   // (one still standing where it idled is driven past)
-                    bool hit = g == target;
-                    if (!hit && g.Mark != markStamp) { g.Mark = markStamp; hit = LeadsTo(g, target, a, atRest); }
-                    if (!hit) continue;
-                    if (!a.PlayMoves && !a.PlayIdle) knotHasStander = true;
-                    if (knotRecorded) knot.Add(a);
-                    return true;
+                    var node = many != null ? many[i] : one;
+                    if (node == a.PlayNode || !Taken(node)) continue;
+                    foreach (var g in node.Playing)
+                    {
+                        if (g == a || (g.PlayIdle && g.PlayMoves)) continue;   // (one still standing where it idled is driven past)
+                        bool hit = g == target;
+                        if (!hit && g.Mark != markStamp) { g.Mark = markStamp; hit = LeadsTo(g, target, a, atRest); }
+                        if (!hit) continue;
+                        if (!a.PlayMoves && !a.PlayIdle) knotHasStander = true;
+                        if (knotRecorded) knot.Add(a);
+                        return true;
+                    }
                 }
+                return false;
+            }
+            var need = Needs(a, atRest);
+            for (int i = 0; i < need.Count; i++)
+            {
+                var node = need[i];
+                if (node == null || node == a.PlayNode) continue;
+                if (Taken(node) && WaitsFor(a, node.Playing, target, atRest)) return true;
+                // a zone it would come into that is full: it waits for the vehicles in the zone
+                if (node.Zones != null)
+                    foreach (var z in node.Zones)
+                        if (ZoneTakenFor(z, a) && WaitsFor(a, z.Playing, target, atRest)) return true;
             }
             return false;
         }
 
-        // What a needs next in the played state: the next node of its route when that is taken — or, in the state come to
-        // rest (atRest), when it could enter it and did not, what it needs after; standing, the nodes it may leave by.
-        private NodeSpot[] Needs(TrafficAgent a, bool atRest, ref NodeSpot one)
+        // One of these vehicles a waits for is the target, or waits for it in turn.
+        private bool WaitsFor(TrafficAgent a, List<TrafficAgent> holders, TrafficAgent target, bool atRest)
+        {
+            foreach (var g in holders)
+            {
+                if (g == a || (g.PlayIdle && g.PlayMoves)) continue;   // (one still standing where it idled is driven past)
+                bool hit = g == target;
+                if (!hit && g.Mark != markStamp) { g.Mark = markStamp; hit = LeadsTo(g, target, a, atRest); }
+                if (!hit) continue;
+                if (!a.PlayMoves && !a.PlayIdle) knotHasStander = true;
+                if (knotRecorded) knot.Add(a);
+                return true;
+            }
+            return false;
+        }
+
+        // What a vehicle needs next in the played state: nodes Lo to Hi of its route, or a list of nodes.
+        private struct Need
+        {
+            public NodeSpot[] Many, Route;
+            public int Lo, Hi;
+            public int Count => Many != null ? Many.Length : Route != null ? Hi - Lo + 1 : 0;
+            public NodeSpot this[int i] => Many != null ? Many[i] : Route[Lo + i];
+        }
+
+        // What a needs next on a plain floor: the next node of its route when that is taken — or, in the state come to rest
+        // (atRest), when it could enter it and did not, what it needs after; standing, the nodes it may leave by.
+        private NodeSpot[] NeedsPlain(TrafficAgent a, bool atRest, ref NodeSpot one)
         {
             if (a.PlayIdle && !a.PlayMoves) return NoNodes;   // it needs nothing, and may stay for good
             if (!a.PlayMoves) return MayNeed(a.PlayNode);
@@ -1127,22 +2259,36 @@ namespace SimuLean.Resources
             return null;
         }
 
+        // What a needs next in the played state: the nodes of its next step when it cannot make it — or, in the state come
+        // to rest (atRest), when it could make it and did not, what it needs after; standing, the nodes it may leave by.
+        private Need Needs(TrafficAgent a, bool atRest)
+        {
+            if (a.PlayIdle && !a.PlayMoves) return new Need { Many = NoNodes };   // it needs nothing, and may stay for good
+            if (!a.PlayMoves) return new Need { Many = MayNeed(a.PlayNode) };
+            var p = a.PlayPath;
+            bool can = CanStep(a, out int to);
+            if (!atRest || !can) return new Need { Route = p.Nodes, Lo = a.PlayAt + 1, Hi = to };
+            if (to >= a.PlayEnd) return new Need { Many = MayNeed(p.Nodes[to]) };
+            return new Need { Route = p.Nodes, Lo = to + 1, Hi = PlayTarget(a, to) };
+        }
+
         // A cycle in the wait graph of the state come to rest, through a or the vehicles it waits for.
         private bool Knotted(TrafficAgent a, TrafficAgent from)
         {
             a.Grey = graphStamp;
             trail.Add(a);
-            if (a.PlayHead != null && a.PlayMoves && Room(a.PlayPath.Nodes[a.PlayAt + 1]))
+            if (a.PlayHead != null && a.PlayMoves && CanStep(a, out _))
             {
                 // kept out of a queue: it waits for whoever stands in the way of the queue's head once that has moved on
                 if (a.PlayHead.PlayStamp == playStamp)
                     foreach (var g in a.PlayHead.Playing)
                         if (g != a && Reaches(g, a)) return true;
+                if (!plain) foreach (var g in a.PlayWaitsFor) if (Reaches(g, a)) return true;
             }
-            else
+            else if (plain)
             {
                 NodeSpot one = null;
-                NodeSpot[] many = Needs(a, true, ref one);
+                NodeSpot[] many = NeedsPlain(a, true, ref one);
                 int count = many != null ? many.Length : one != null ? 1 : 0;
                 for (int i = 0; i < count; i++)
                 {
@@ -1157,8 +2303,46 @@ namespace SimuLean.Resources
                     }
                 }
             }
+            else
+            {
+                var need = Needs(a, true);
+                int stepTo = a.PlayMoves ? (plain ? a.PlayAt + 1 : PlayTarget(a, a.PlayAt)) : -1;
+                for (int i = 0; i < need.Count; i++)
+                {
+                    var node = need[i];
+                    if (node == null || node == a.PlayNode) continue;
+                    // a node of the step a stuck vehicle cannot make is full for it; any other need counts when a vehicle
+                    // stands there
+                    bool inStep = InStep(a, node, stepTo);
+                    if (node.Zones != null)
+                        foreach (var z in node.Zones)
+                        {
+                            // a zone it would come into without room: it waits for the vehicles in it
+                            if (!(inStep ? !ZoneRoomFor(z, a) : ZoneTakenFor(z, a))) continue;
+                            foreach (var g in z.Playing)
+                            {
+                                if (g == a || (g.PlayIdle && g.PlayMoves)) continue;
+                                if (Reaches(g, a)) return true;
+                            }
+                        }
+                    if (!(inStep ? !RoomFor(node, a) : Taken(node))) continue;
+                    if (node.PlayStamp != playStamp) continue;
+                    foreach (var g in node.Playing)
+                    {
+                        if (g == a || (g.PlayIdle && g.PlayMoves)) continue;
+                        if (Reaches(g, a)) return true;
+                    }
+                }
+            }
             a.Black = graphStamp;
             trail.RemoveAt(trail.Count - 1);
+            return false;
+        }
+
+        // the node is one of a's next step (a moving, its step ending at `stepTo`)
+        private static bool InStep(TrafficAgent a, NodeSpot node, int stepTo)
+        {
+            for (int k = a.PlayAt + 1; k <= stepTo; k++) if (a.PlayPath.Nodes[k] == node) return true;
             return false;
         }
 
@@ -1201,7 +2385,8 @@ namespace SimuLean.Resources
         }
 
         /// <summary>The nodes with several ways out of which one is a two-way track to another junction: where a vehicle
-        /// that stood on one of them goes next is not covered by the avoidance (it may meet another head-on).</summary>
+        /// that stood on one of them goes next is not covered by the avoidance (it may meet another head-on). A two-way
+        /// track inside a traffic zone of capacity 1 is not counted: one working vehicle at a time drives on it.</summary>
         public List<string> NodesOutsideAvoidance()
         {
             var list = new List<string>();
@@ -1211,9 +2396,20 @@ namespace SimuLean.Resources
                 var n = NodeOf(node.Id);
                 if (n == null) continue;
                 var outs = OutsOf(n);
-                if (outs.Length > 1 && MayNeed(n).Length < outs.Length) list.Add(n.Id);
+                if (outs.Length < 2) continue;
+                var may = MayNeed(n);
+                foreach (var (_, next) in outs)
+                    if (next == null || Array.IndexOf(may, next) < 0 && !InOneLaneZone(n, next)) { list.Add(n.Id); break; }
             }
             return list;
+        }
+
+        // both nodes lie in one traffic zone of capacity 1
+        private static bool InOneLaneZone(NodeSpot a, NodeSpot b)
+        {
+            if (a.Zones == null || b.Zones == null) return false;
+            foreach (var z in a.Zones) if (z.Capacity == 1 && Array.IndexOf(b.Zones, z) >= 0) return true;
+            return false;
         }
 
         /// <summary>The vehicles that wait now, one per line: where each stands, what it asks for, whether it queues for a
@@ -1231,7 +2427,7 @@ namespace SimuLean.Resources
                     continue;
                 }
                 if (!w.IsWaiting) continue;
-                sb.Append(a.Executor.Name).Append(" at ").Append(a.Node?.Id).Append(w.Refused ? " held back from " : " queues for ").Append(w.NextNode?.Id ?? w.Path.Ids[w.Index + 1]);
+                sb.Append(a.Executor.Name).Append(" at ").Append(a.Node?.Id).Append(w.Refused ? " held back from " : w.AtCrossing != null ? " waits at the closed crossing " + w.AtCrossing.Node + " for " : " queues for ").Append(w.NextNode?.Id ?? w.Path.Ids[w.Index + 1]);
                 sb.Append(" (route");
                 for (int i = w.Index + 2; i <= w.EndIndex && i < w.Index + 6; i++) sb.Append(' ').Append(w.Path.Ids[i]);
                 sb.Append(w.EndIndex > w.Index + 5 ? " … " + w.Path.Ids[w.EndIndex] + ")" : ")");
@@ -1240,7 +2436,7 @@ namespace SimuLean.Resources
                     sb.Append(w.ClosesCycle ? " closes a cycle with" : " no schedule rests; knot");
                     foreach (var k in w.Knot) sb.Append(' ').Append(k.Executor.Name);
                 }
-                else foreach (var h in w.WaitingOn.Holders) sb.Append(" <- ").Append(h.Executor.Name);
+                else if (w.WaitingOn != null) foreach (var h in w.WaitingOn.Holders) sb.Append(" <- ").Append(h.Executor.Name);
                 sb.Append('\n');
             }
             return sb.ToString();
@@ -1265,6 +2461,15 @@ namespace SimuLean.Resources
             pathsByIds.Clear();
             trackCapacity = null;
             waysOut = waysIn = null;
+            wayLength = null;
+            crossingVersion = 0;
+            rerouteCheckPending = false;
+            foreach (var z in zones) { z.Holders.Clear(); z.Waiting.Clear(); z.PlayStamp = 0; z.Playing.Clear(); }
+            foreach (var c in crossings.Values)
+            {
+                c.Closers.Clear(); c.Pending.Clear(); c.Waiting.Clear();
+                c.Spot = null; c.ClearScheduled = false;
+            }
             ResetStatistics();
             if (ReservesNodes)
                 foreach (var member in members)
@@ -1282,16 +2487,25 @@ namespace SimuLean.Resources
         /// they hold carry on. A wait under way counts from now (its part before the warm-up is not observed).</summary>
         public void ResetStatistics()
         {
-            Waits = 0; TotalWait = 0; DeadlocksResolved = 0; IdlePasses = 0; UncertifiedEntries = 0;
+            Waits = 0; TotalWait = 0; DeadlocksResolved = 0; IdlePasses = 0; UncertifiedEntries = 0; Reroutes = 0; Retargets = 0;
             longestWait = 0;
             statsFrom = Now;
+            foreach (var z in zones)
+            {
+                z.Entries = z.Waits = 0; z.WaitTotal = z.Area = 0;
+                z.MaxIn = z.Holders.Count; z.Last = statsFrom;
+            }
             foreach (var s in segments.Values)
             {
                 s.Traversals = s.Waits = 0;
                 s.WaitTotal = s.Area = 0;
                 s.Last = statsFrom;
             }
-            foreach (var m in movers) m.RestartWait();
+            foreach (var m in movers)
+            {
+                m.RestartWait();
+                if (m.ZoneWaitOn != null) m.ZoneWaitSince = statsFrom;   // (its zone wait too)
+            }
         }
 
         /// <summary>The statistics of every track a vehicle entered or waited for since the start (or the warm-up), by
@@ -1360,8 +2574,30 @@ namespace SimuLean.Resources
         // kept out of a queue in the play: the node the queue's head, one step on, could not go on to
         public TrafficControl.NodeSpot PlayHead;
         public int Mark, Grey, Black;
+        // in the play: the node of its route, and its odometer there, from which its body is counted
+        public int PlayBase;
+        public double PlayBaseOdo;
+        // kept out of a queue in the play (vehicles with bodies about): the vehicles of the knot its step would have formed
+        public readonly List<TrafficAgent> PlayWaitsFor = new List<TrafficAgent>();
 
         public bool PlayMoves => PlayPath != null && PlayAt < PlayEnd;
+
+        // its body: how far behind its point it holds the nodes it passed (length + gap; 0: a point), the distance its point
+        // has driven up to its node (Node), and the nodes behind it the body still covers, each with the reading at which
+        // it is clear
+        public double Reach;
+        public double Odo;
+        // nodes of each traffic zone it holds (by zone index; null: none yet), and in the play
+        public int[] ZoneHeld, PlayZone;
+        public int PlayZoneStamp;
+        public readonly List<TailSpot> Tail = new List<TailSpot>();
+    }
+
+    /// <summary>A node behind a vehicle its body (and gap) still covers, and the odometer reading at which it is clear.</summary>
+    internal struct TailSpot
+    {
+        public TrafficControl.NodeSpot Node;
+        public double ClearAt;
     }
 
     /// <summary>
@@ -1389,6 +2625,19 @@ namespace SimuLean.Resources
         /// 0 = turning takes no time.</summary>
         public double TurnTime { get; set; }
 
+        /// <summary>Its vehicles drive either end first: a turn takes the smaller angle between the track and either end of the
+        /// vehicle (at most 90°), so a reversal — backing out of a dead end — takes no turn. Off: the front leads.</summary>
+        public bool Bidirectional { get; set; }
+
+        /// <summary>A vehicle whose route meets a closed level crossing — at its next step, or further on when it stands at a
+        /// branch — takes the shortest way round that passes none, when it can make its first step on it now; else it
+        /// keeps its route, waits at the crossing and looks again when a crossing opens or closes. Off by default.</summary>
+        public bool Reroute { get; set; }
+
+        /// <summary>With <see cref="Reroute"/>: a vehicle still waiting at a closed crossing after this time looks for another
+        /// way again even if no crossing changed (0, the default: only when one changes).</summary>
+        public double RerouteRetry { get; set; }
+
         public double Distance(string from, string to) => Network.Distance(from, to);
 
         public TravelPlan Plan(TaskExecutor executor, string from, string to)
@@ -1409,6 +2658,17 @@ namespace SimuLean.Resources
             var m = Traffic.MoverOf(executor, leg);
             return m != null && m.EndAtNextNode();
         }
+
+        /// <summary>The move is now bound for <paramref name="node"/> (the riding element it goes to moved): it re-plans at its
+        /// next node — at once when it waits at one.</summary>
+        internal void Retarget(TaskExecutor executor, TravelLeg leg, string node)
+        {
+            var m = Traffic.MoverOf(executor, leg);
+            if (m == null) return;
+            // (back to where it goes already: an earlier new place is forgotten)
+            m.PendingTarget = node == m.LegTo ? null : node;
+            if (m.PendingTarget != null) Traffic.RetargetWaiting(m);
+        }
     }
 
     /// <summary>One vehicle's move under traffic control (segment by segment).</summary>
@@ -1426,7 +2686,39 @@ namespace SimuLean.Resources
         private bool cancelled;
 
         internal readonly TrafficAgent Agent;
-        internal readonly TrafficControl.TrafficPath Path;
+        internal TrafficControl.TrafficPath Path;
+        internal TrafficNetworkTravel Model => model;
+        internal bool Reroutes => model.Reroute;
+        // the zone at whose edge it waits (its wait counted there when it ends) and since when
+        internal TrafficControl.ZoneSpot ZoneWaitOn;
+        internal double ZoneWaitSince;
+        // the crossings' change count and the node at which it last looked for another way
+        internal long RerouteVersion = -1;
+        internal int RerouteIndex = -1;
+
+        // Its route from here on is another (re-routed, or put back): the nodes behind it stay as they were.
+        internal void SwapPath(TrafficControl.TrafficPath path, double distance = double.NaN)
+        {
+            Path = path;
+            leg.Route = path.Ids;
+            if (!double.IsNaN(distance)) { leg.Distance = distance; return; }   // put back as it was
+            path.NeedCum();
+            double driven = Agent.Odo, onWay = path.Cum[path.Ids.Count - 1] - path.Cum[OdoIndex];
+            leg.Distance = driven - startOdo + onWay;
+        }
+
+        internal double LegDistance => leg.Distance;
+
+        // a re-route made: counted on its executor
+        internal void Rerouted() => executor.Reroutes++;
+
+        // its new destination, taken at its next node (null: none)
+        internal string PendingTarget;
+        internal void Retargeted() => executor.Retargets++;
+        internal string LegTo { get => leg.To; set => leg.To = value; }
+
+        // its odometer when the move began (the distance of the leg is what it drives from there)
+        private readonly double startOdo;
         internal int Index => index;
 
         /// <summary>The full track or node whose queue it is in (null: not queued).</summary>
@@ -1443,9 +2735,41 @@ namespace SimuLean.Resources
         // counts its waits (a look at its patience is for one wait)
         internal int WaitSerial;
         internal readonly List<TrafficAgent> Knot = new List<TrafficAgent>();
+        /// <summary>The closed level crossing it waits for (null: none).</summary>
+        internal LevelCrossing AtCrossing;
+        /// <summary>The node of its route its step reaches (the next one, or past a crossing), and the last one it holds
+        /// already (a step across a crossing: it drives there without asking again; -1: none).</summary>
+        internal int StepTo, ReservedTo = -1;
+        /// <summary>The node of its route its agent's odometer is read at.</summary>
+        internal int OdoIndex;
+        // it waits now (since Next), and whether in the crossing state
+        private bool inWait;
+        private int waitKind;
+        // the moments its body clears nodes behind it during the track it travels
+        private List<WorkHandle> releases;
         /// <summary>The node of its route its move ends at.</summary>
         internal int EndIndex => endIndex >= 0 ? Math.Min(endIndex, Path.Ids.Count - 1) : Path.Ids.Count - 1;
-        internal bool IsWaiting => WaitingOn != null || Refused;
+        internal bool IsWaiting => WaitingOn != null || Refused || AtCrossing != null;
+
+        /// <summary>The node is one it holds ahead of where it is (a step across a crossing).</summary>
+        internal bool HoldsAhead(TrafficControl.NodeSpot node)
+        {
+            for (int k = index + 1; k <= ReservedTo && k < Path.Nodes.Length; k++) if (Path.Nodes[k] == node) return true;
+            return false;
+        }
+
+        // still waiting, now for a closed crossing or for room (or the other way round): the state follows
+        internal void Rewait()
+        {
+            if (!inWait || cancelled) return;
+            int kind = WaitKind;
+            if (kind == waitKind) return;
+            waitKind = kind;
+            executor.TrafficWaiting(true, kind == 1, kind == 2);
+        }
+
+        // what it waits for: room (0), a closed crossing (1), room in a traffic zone (2)
+        private int WaitKind => AtCrossing != null ? 1 : WaitingOn is TrafficControl.ZoneSpot ? 2 : 0;
         /// <summary>Standing on node <see cref="Index"/> of its route (waiting, or arrived and about to ask for its next
         /// track); false while it turns towards or travels the track to the next node.</summary>
         internal bool AtNode { get; private set; } = true;
@@ -1466,6 +2790,7 @@ namespace SimuLean.Resources
             Agent.Mover = this;
             Agent.Free = false;
             if (Path != null && Path.Nodes.Length > 0) model.Traffic.Stand(Agent, Path.Nodes[0]);   // where its move starts
+            startOdo = Agent.Odo;
         }
 
         internal bool Moves(TaskExecutor ex, TravelLeg l) => !cancelled && executor == ex && leg == l;
@@ -1477,6 +2802,7 @@ namespace SimuLean.Resources
             if (IsWaiting)
             {
                 model.Traffic.StopWaiting(this);
+                model.Traffic.CloseZoneWait(this);   // (its move ends where it waited)
                 Agent.Mover = null;
                 model.Traffic.Leave(holding, Agent);
                 holding = null;
@@ -1488,9 +2814,23 @@ namespace SimuLean.Resources
             }
             endIndex = Math.Min(index + 1, Path.Ids.Count - 1);
             leg.To = Path.Ids[endIndex];
+            if (ReservedTo > endIndex) ReleaseAhead(endIndex);
             model.Traffic.Touch(Agent);
             model.Traffic.Changed();   // its next step is no longer its route's
             return false;
+        }
+
+        // It gives up what it reserved beyond node `end` of its route (its move ends there now).
+        private void ReleaseAhead(int end)
+        {
+            int to = ReservedTo;
+            ReservedTo = end;
+            for (int k = end; k < to && k < Path.Segments.Length; k++)
+            {
+                if (k > index) model.Traffic.Leave(Path.Segments[k], Agent);
+                var n = Path.Nodes[k + 1];
+                if (n != null && n != Agent.Node && !HoldsAhead(n) && !Agent.Tail.Exists(t => t.Node == n)) model.Traffic.Leave(n, Agent);
+            }
         }
 
         internal void Next()
@@ -1508,13 +2848,16 @@ namespace SimuLean.Resources
             }
             if (model.Traffic.Acquire(this)) { Go(); return; }
             waitSince = executor.GetSimClock().GetSimulationTime();
-            executor.TrafficWaiting(true);
+            inWait = true;
+            waitKind = WaitKind;
+            executor.TrafficWaiting(true, waitKind == 1, waitKind == 2);
             model.Traffic.Changed();   // one vehicle less on the move: those held back because it moved ask again
         }
 
         internal void Entered()
         {
             if (cancelled) return;
+            model.Traffic.CloseZoneWait(this);
             double waited = executor.GetSimClock().GetSimulationTime() - waitSince;
             if (waited > 0)
             {
@@ -1523,6 +2866,7 @@ namespace SimuLean.Resources
                 Segment.WaitTotal += waited; Segment.Waits++;
             }
             executor.TrafficWaiting(false);
+            inWait = false;
             WasHeldBack = false;
             WaitSerial++;
             Backoff = 0;
@@ -1557,6 +2901,8 @@ namespace SimuLean.Resources
             double degrees = index > 0 ? Path.TurnDegrees[index]
                            : TrafficControl.Degrees(Agent.HeadingX, Agent.HeadingZ, Path.DirX[0], Path.DirZ[0]);
             if (!double.IsNaN(Path.DirX[index])) { Agent.HeadingX = Path.DirX[index]; Agent.HeadingZ = Path.DirZ[index]; }
+            // either end leads: the vehicle's axis turns by the smaller angle (its heading, kept as the track's, is only an axis)
+            if (model.Bidirectional && degrees > 90) degrees = 180 - degrees;
             return model.TurnTime * degrees / 90.0;
         }
 
@@ -1566,11 +2912,52 @@ namespace SimuLean.Resources
             var from = Agent.Node;
             Agent.Node = NextNode;
             work = executor.ScheduleWork(new Step(this), duration);
+            double fromOdo = Agent.Odo, length = Path.Lengths[index];
+            Agent.Odo = fromOdo + length;
+            OdoIndex = index + 1;
+            if (Agent.Reach > 0)
+            {
+                // its body keeps the node it leaves until its tail and gap clear it; each node behind it is given up then
+                if (from != null && from != Agent.Node) model.Traffic.Behind(Agent, from, fromOdo + Agent.Reach);
+                ScheduleReleases(fromOdo, length, duration);
+                return;
+            }
             // after its own arrival is on the calendar: a follower let onto the node arrives behind it, not before
             if (from != null && from != Agent.Node) model.Traffic.Leave(from, Agent);
         }
 
-        internal void Cancel() { cancelled = true; work?.Cancel(); }
+        // The nodes its tail clears while it travels the track: at once those already clear, the others when the track's
+        // travelled length reaches them (paused with its work).
+        private void ScheduleReleases(double fromOdo, double length, double duration)
+        {
+            releases?.Clear();
+            bool moving = length > 0 && duration > 0;
+            bool now = false;
+            double last = double.NaN;
+            foreach (var e in Agent.Tail)
+            {
+                if (e.ClearAt <= fromOdo + TrafficControl.Eps || !moving) { now = true; continue; }
+                if (e.ClearAt >= Agent.Odo - TrafficControl.Eps || e.ClearAt == last) continue;   // (on its arrival)
+                last = e.ClearAt;
+                (releases ?? (releases = new List<WorkHandle>())).Add(
+                    executor.ScheduleWork(new Release(this, e.ClearAt), duration * (e.ClearAt - fromOdo) / length));
+            }
+            if (now) model.Traffic.ReleaseTail(Agent, moving ? fromOdo + TrafficControl.Eps : Agent.Odo - TrafficControl.Eps);
+        }
+
+        internal void Cancel()
+        {
+            cancelled = true;
+            work?.Cancel();
+            if (releases != null) foreach (var r in releases) r.Cancel();
+        }
+
+        private sealed class Release : IEvent
+        {
+            private readonly TrafficMover m; private readonly double at;
+            public Release(TrafficMover m, double at) { this.m = m; this.at = at; }
+            public void Execute() { if (!m.cancelled) m.model.Traffic.ReleaseTail(m.Agent, at + TrafficControl.Eps); }
+        }
 
         // the warm-up: a wait under way is measured from now
         /// <summary>When it started to wait (meaningful while <see cref="IsWaiting"/>).</summary>
@@ -1601,6 +2988,8 @@ namespace SimuLean.Resources
                     m.holding = null;
                     m.model.Traffic.Leave(came, m.Agent);
                 }
+                // its body has cleared what lies its reach behind it
+                if (m.Agent.Reach > 0) m.model.Traffic.ReleaseTail(m.Agent, m.Agent.Odo + TrafficControl.Eps);
                 m.Next();
             }
         }

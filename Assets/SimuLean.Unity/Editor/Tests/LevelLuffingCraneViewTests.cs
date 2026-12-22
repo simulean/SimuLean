@@ -12,7 +12,7 @@ namespace SimuLean.Unity.Editor.Tests
     /// </summary>
     public class LevelLuffingCraneViewTests
     {
-        private const string PrefabPath = "Assets/SimuLean.Unity/Prefabs/ResourceMembers/LevelLuffingCrane.prefab";
+        private const string PrefabId = LibraryPresets.Members + "LevelLuffingCrane.prefab";
 
         [Test]
         public void LinkageKeepsTheTipLevelOverTheLuffingRange()
@@ -40,10 +40,11 @@ namespace SimuLean.Unity.Editor.Tests
             finally { Object.DestroyImmediate(go); }
         }
 
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
         [Test]
         public void HookReachesTargetsByTravelSlewAndLuff()
         {
-            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath);
+            var prefab = LibraryModels.Load(PrefabId);
             Assert.IsNotNull(prefab, "crane member prefab");
             var scene = EditorSceneManager.NewPreviewScene();
             try

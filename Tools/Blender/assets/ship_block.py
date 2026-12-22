@@ -40,6 +40,7 @@ if KIT not in sys.path:
 import bpy                                   # noqa: E402
 from mathutils import Vector                 # noqa: E402
 import simulean_kit as K                     # noqa: E402
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 import simulean_materials as M               # noqa: E402
 from simulean_kit import V, Part             # noqa: E402
 
@@ -453,7 +454,7 @@ def build_scene(variants=('curved', 'flat'), curved=None, flat=None):
 # =============================================================================
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'ShipBlock')
+OUT_DIR = library_dir('ShipBlock')
 LOD_RATIOS = (0.45, 0.18)
 
 

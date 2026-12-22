@@ -171,11 +171,12 @@ namespace SimuLean
         /// for it, counting the items on their way.</summary>
         public bool WaitAtDoor { get; set; }
 
-        // Room at a destination now, counting the items already on their way to it (by any link).
+        // Room at a destination now, counting the items already on their way to it (by any link); a place promised to this
+        // very item (a list pull that matched it) is its own.
         private bool HasRoom(Element d, Item item, Element source)
         {
             if (d.IsInputBlocked || !d.CheckAvailability(item) || !d.ValidateInput(item, source)) return false;
-            return d.HasRoomBeyondPromises(this);
+            return d.IsRoomPromised(item) || d.HasRoomBeyondPromises(this);
         }
 
         private Element ChooseDestination(Item item, Element source)
@@ -205,6 +206,8 @@ namespace SimuLean
 
         private void Arrive(ItemWalk walk)
         {
+            // the walk ended (waiting at the door is not walking): a walk grid counts its footfall
+            if (walk.Leg?.Path != null && Travel is GridTravel grid) grid.Walked(walk.Leg.Path, walk.Leg.EndTime - walk.Leg.StartTime);
             if (Deliver(walk)) return;
             walk.Waiting = true;                             // at the door until the destination has room
             if (!waitingAt.TryGetValue(walk.To, out var q)) waitingAt[walk.To] = q = new Queue<ItemWalk>();

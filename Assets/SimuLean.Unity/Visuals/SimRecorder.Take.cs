@@ -159,6 +159,8 @@ namespace SimuLean.Unity
             log = new System.Text.StringBuilder("frame,sim_time,shot\n");
             frame = 0;
             viewsShot = -2;
+            speedShot = -2;
+            shotSpeedSet = false;
             Time.captureFramerate = fps;
         }
 
@@ -167,6 +169,7 @@ namespace SimuLean.Unity
             float t = frame / (float)fps;
             int i = ShotAt(t, out _);
             if (i != viewsShot) TakeShotViews(i);   // the views this shot switches (shown from the next frame on)
+            if (i != speedShot) TakeShotSpeed(i);   // the clock speed this shot sets (from the next frame on)
             var pose = PoseAt(t);
             cam.transform.SetPositionAndRotation(pose.position, pose.rotation);
             cam.fieldOfView = pose.fieldOfView;

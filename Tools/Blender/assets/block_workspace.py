@@ -38,12 +38,13 @@ if KIT not in sys.path:
 
 import bpy                                   # noqa: E402
 import simulean_kit as K                     # noqa: E402
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 import simulean_materials as M               # noqa: E402
 from simulean_kit import V, Part             # noqa: E402
 
 PREFIX = 'BlockWorkspace'
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'BlockWorkspace')
+OUT_DIR = library_dir('BlockWorkspace')
 BUILD_DIR = os.path.join(KIT, 'build')
 
 # ---------------------------------------------------------------- colours (linear RGB)

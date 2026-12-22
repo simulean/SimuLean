@@ -90,14 +90,44 @@ namespace SimuLean
         /// </summary>
         public virtual string Location { get; set; }
 
-        /// <summary>Where a carrier drops <paramref name="item"/> for this element (default its <see cref="Location"/>). A
-        /// storage with several I/O points, or one that is delivered straight to the lane, answers per item; asked once per
-        /// move, when the carrier sets off, so the answer may reserve the place.</summary>
-        public virtual string ArrivalNodeFor(Item item) => Location;
+        /// <summary>Where a carrier drops <paramref name="item"/> for this element (default its <see cref="Location"/>, or the
+        /// place of its <see cref="Ride"/> nearest to the member it rides on). A storage with several I/O points, or one that
+        /// is delivered straight to the lane, answers per item; asked once per move, when the carrier sets off, so the answer
+        /// may reserve the place (a riding element is asked again when the carrier gets there).</summary>
+        public virtual string ArrivalNodeFor(Item item) => SlotNodeOf(item) ?? (Ride != null ? Ride.CurrentNode() : Location);
 
-        /// <summary>Where a carrier picks <paramref name="item"/> up from this element (default its <see cref="Location"/>):
-        /// a storage's retrieved load waits at its I/O point, or in its lane when it is collected there.</summary>
-        public virtual string DepartureNodeFor(Item item) => Location;
+        /// <summary>Where a carrier picks <paramref name="item"/> up from this element (default its <see cref="Location"/>, or
+        /// its <see cref="Ride"/>'s current place): a storage's retrieved load waits at its I/O point, or in its lane when it
+        /// is collected there.</summary>
+        public virtual string DepartureNodeFor(Item item) => SlotNodeOf(item) ?? (Ride != null ? Ride.CurrentNode() : Location);
+
+        /// <summary>The item label that names the item's place here (<c>slotLabel</c>; null = none, the default): an item
+        /// whose label names one of the <see cref="WorkLocations"/> is set down, worked on and collected at that node — a
+        /// patient in its own bay through the stations of a treatment area, the carrier that collects it starting there.
+        /// Multi-Server, Queue, Delay and Combiner (its main item) (the build checks it, and that the element has work nodes).</summary>
+        public string SlotLabel { get; set; }
+
+        private bool slotMissWarned;
+
+        /// <summary>The work node named by <paramref name="item"/>'s <see cref="SlotLabel"/>, or null (no slot label, the
+        /// item has no such label, or it names no work node of this element: then its location, with a warning once).</summary>
+        public string SlotNodeOf(Item item)
+        {
+            if (SlotLabel == null || item == null) return null;
+            string value = item.GetLabelText(SlotLabel);
+            if (value == null) return null;
+            foreach (string node in WorkLocations) if (string.Equals(node, value, StringComparison.Ordinal)) return node;
+            if (!slotMissWarned)
+            {
+                slotMissWarned = true;
+                SimLog.Warning($"[SimuLean] '{Name}': item {item.GetId()} has {SlotLabel} = '{value}', which is none of its work nodes " +
+                               $"({string.Join(", ", WorkLocations)}): it is placed at the element's location (warned once).");
+            }
+            return null;
+        }
+
+        /// <summary>The member it rides on and its places (a crane's platform); null = it stays at its location.</summary>
+        public ElementRide Ride { get; set; }
 
         /// <summary>
         /// Where the resources that process at this element stand: location ids around it, e.g.
@@ -161,12 +191,13 @@ namespace SimuLean
         /// </summary>
         public virtual bool ValidateInput(Item theItem, Element origin = null)
         {
-            if (inputStrategy == null)
-                return true;
-
-            bool admitted = inputStrategy.Admits(this, theItem, origin);
-            if (!(inputStrategy is DefaultStrategy)) Counters.Admission(admitted);   // read-only counter (logic viewer)
-            return admitted;
+            if (inputStrategy != null)
+            {
+                bool admitted = inputStrategy.Admits(this, theItem, origin);
+                if (!(inputStrategy is DefaultStrategy)) Counters.Admission(admitted);   // read-only counter (logic viewer)
+                if (!admitted) { PriorityNotWaiting(origin); return false; }
+            }
+            return PriorityAdmits(origin);   // merge priority: the starvation turn of another origin (ElementInputPriority.cs)
         }
 
         /// <summary>An item entered (the link layer's entry, <see cref="Statistics.ElementStatsCollector.OnEntry"/>): counted as an
@@ -373,7 +404,7 @@ namespace SimuLean
         protected bool AwaitsCarrier(Item item) => output is Resources.ResourceTransportLink t && t.IsRequested(item);
 
         /// <summary>Tells the input link this element has room (no-op without an input link).</summary>
-        protected bool NotifyInput() => input != null && input.NotifyAvailable(this);
+        protected bool NotifyInput() => OfferByPriority() || (input != null && input.NotifyAvailable(this));
 
         // ── room promised to loads on their way here ──
         // One ledger per receiving element, shared by every link and carrier that sends a load before it can enter
@@ -387,6 +418,9 @@ namespace SimuLean
 
         /// <summary>True when a place here is promised to <paramref name="item"/>.</summary>
         public bool IsRoomPromised(Item item) => item != null && promisedRoom != null && promisedRoom.Contains(item);
+
+        /// <summary>The loads a place here is promised to (read-only; any order).</summary>
+        public IEnumerable<Item> PromisedItems => (IEnumerable<Item>)promisedRoom ?? System.Array.Empty<Item>();
 
         /// <summary>Free places not promised to loads on their way (negative = unlimited, as <see cref="GetFreeCapacity"/>;
         /// never below 0 otherwise).</summary>
@@ -484,6 +518,7 @@ namespace SimuLean
         private void Wake()
         {
             wakePending = false;
+            slotMissWarned = false;
             bool offered = false;
             for (int i = 0; i < 100000 && !IsInputBlocked && GetFreeCapacity() != 0; i++)
             {
@@ -496,6 +531,8 @@ namespace SimuLean
         public virtual void Start()
         {
             wakePending = false;
+            slotMissWarned = false;
+            ResetInputPriority();
             ResetTimeouts();
             ResetStateTracker();
             StatsCollector.Reset();
@@ -505,6 +542,12 @@ namespace SimuLean
         public abstract int  GetFreeCapacity();
         public abstract bool CheckAvailability(Item theItem);
         public abstract bool Receive(Item theItem);
+
+        /// <summary>Receives <paramref name="theItem"/> from <paramref name="source"/> (the element it comes from; null when it
+        /// was carried or walked here): what every link's hand-over calls (<see cref="ItemHandOver.Receive"/>). Default:
+        /// <see cref="Receive"/> — only an element whose behaviour depends on the input an item came by (a
+        /// <see cref="Transfer"/>: its time per input and output) overrides it.</summary>
+        public virtual bool ReceiveFrom(Item theItem, Element source) => Receive(theItem);
         public abstract bool Unblock();
 
         /// <summary>

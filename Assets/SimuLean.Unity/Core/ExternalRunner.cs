@@ -41,6 +41,45 @@ namespace SimuLean.Unity
         private static string fingerprint, verifiedPath, unavailable, shippedRejected, downloadFailed;
         private static string pendingReason = "the runner is being built for this engine version (first use)";
         private static Task building;
+        // what the background task is doing, for the editor to show: null when there is none
+        private static string activity, outcome;
+        private static bool outcomeGood;
+        private static long received, announced;
+
+        /// <summary>Whether the runner is being downloaded or built in the background, and how far: <paramref name="what"/>
+        /// for a person, the bytes so far and in all (<paramref name="total"/> 0 = a step of unknown length). Any thread.</summary>
+        public static bool Preparing(out string what, out long done, out long total)
+        {
+            // a task that died without saying how it ended is not shown as still going
+            lock (gate) what = building != null && !building.IsCompleted ? activity : null;
+            done = Interlocked.Read(ref received);
+            total = Interlocked.Read(ref announced);
+            return what != null;
+        }
+
+        /// <summary>How the last background download or build ended, once: the editor says it where the user sees it.</summary>
+        public static bool TakeOutcome(out string message, out bool good)
+        {
+            lock (gate)
+            {
+                message = outcome;
+                good = outcomeGood;
+                outcome = null;
+            }
+            return message != null;
+        }
+
+        private static void Doing(string what)
+        {
+            Interlocked.Exchange(ref received, 0);
+            Interlocked.Exchange(ref announced, 0);
+            lock (gate) activity = what;
+        }
+
+        private static void Ended(bool good, string message)
+        {
+            lock (gate) { activity = null; outcome = message; outcomeGood = good; }
+        }
 
         /// <summary>
         /// Where the work of one study runs, decided on the main thread (it reads the project): the runner's path, or null
@@ -130,12 +169,14 @@ namespace SimuLean.Unity
         }
 
         /// <summary>The editor's engine fingerprint (sources under <c>Assets/SimuLean.Net</c> and the choice rules under
-        /// <c>Assets/SimuLean.UserLogic</c>; once per editor session).</summary>
+        /// <c>Assets/SimuLean.UserLogic</c> and the Continuous module's under <c>Assets/SimuLean.Continuous/Engine</c>; once per
+        /// editor session).</summary>
         public static string Fingerprint(string projectRoot)
         {
             lock (gate)
                 return fingerprint ?? (fingerprint = EngineFingerprint.OfSources(Path.Combine(projectRoot, "Assets", "SimuLean.Net"),
-                                                                                 Path.Combine(projectRoot, "Assets", "SimuLean.UserLogic")));
+                                                                                 Path.Combine(projectRoot, "Assets", "SimuLean.UserLogic"),
+                                                                                 Path.Combine(projectRoot, "Assets", "SimuLean.Continuous", "Engine")));
         }
 
         /// <summary>The runner folder of this engine version.</summary>
@@ -268,6 +309,7 @@ namespace SimuLean.Unity
                         {
                             lock (gate) { verifiedPath = shipped; shippedRejected = null; }
                             SimLog.Info($"[SimuLean] Runner {RunnerRelease.Version} downloaded: studies run outside the editor.");
+                            Ended(true, $"Runner {RunnerRelease.Version} downloaded: studies run outside the editor");
                             return;
                         }
                         error = engine == null ? "it does not answer (" + answer + ")" : $"it was built from another engine ({engine})";
@@ -278,7 +320,11 @@ namespace SimuLean.Unity
                     SimLog.Warning("[SimuLean] Runner: the download failed (" + error + ")" +
                                    (canBuild ? "; building it with the .NET SDK instead." : "; studies run in the editor."));
                     if (canBuild) { lock (gate) pendingReason = "the runner is being built for this engine version (first use)"; Build(project, Folder(root), fp); }
-                    else lock (gate) unavailable = "no runner: its download failed (" + error + ")";
+                    else
+                    {
+                        lock (gate) unavailable = "no runner: its download failed (" + error + ")";
+                        Ended(false, "The runner's download failed: studies run in the editor");
+                    }
                 });
             }
         }
@@ -291,13 +337,30 @@ namespace SimuLean.Unity
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(archive));
-                using (var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMinutes(10) })
-                using (var response = http.GetAsync(url).GetAwaiter().GetResult())
+                Doing($"Downloading the runner {RunnerRelease.Version}");
+                using (var limit = new CancellationTokenSource(TimeSpan.FromMinutes(10)))
+                using (var http = new System.Net.Http.HttpClient { Timeout = Timeout.InfiniteTimeSpan })
+                using (var response = http.GetAsync(url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead, limit.Token).GetAwaiter().GetResult())
                 {
                     if (!response.IsSuccessStatusCode) return $"HTTP {(int)response.StatusCode} for {url}";
+                    // read in pieces, so the editor can show how far it is
+                    Interlocked.Exchange(ref announced, response.Content.Headers.ContentLength ?? 0);
+                    var buffer = new byte[1 << 16];
+                    // a stalled connection ends with the time limit too: closing the response wakes the read
+                    using (limit.Token.Register(response.Dispose))
+                    using (var input = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
                     using (var file = File.Create(archive))
-                        response.Content.CopyToAsync(file).GetAwaiter().GetResult();
+                    {
+                        int n;
+                        while ((n = input.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            limit.Token.ThrowIfCancellationRequested();
+                            file.Write(buffer, 0, n);
+                            Interlocked.Add(ref received, n);
+                        }
+                    }
                 }
+                Doing("Unpacking the runner");
                 string entry = $"SimuLeanRunner/{Rid}/{ExeName}";
                 using (var zip = System.IO.Compression.ZipFile.OpenRead(archive))
                 {
@@ -315,6 +378,7 @@ namespace SimuLean.Unity
 
         private static void Build(string project, string folder, string fp)
         {
+            Doing("Building the runner for this engine version");
             string output;
             int code = Execute("dotnet", $"publish \"{project}\" -c Release -r {Rid} --self-contained true -p:PublishSingleFile=true " +
                                          $"-p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:PublishReadyToRun=true -o \"{folder}\" --nologo -v quiet",
@@ -327,6 +391,7 @@ namespace SimuLean.Unity
                     if (old != folder && Path.GetFileName(old) != "jobs")
                         try { Directory.Delete(old, true); } catch { /* in use: next time */ }
                 SimLog.Info("[SimuLean] Runner built for this engine version: studies run outside the editor.");
+                Ended(true, "Runner built for this engine version: studies run outside the editor");
                 return;
             }
             lock (gate)
@@ -334,6 +399,7 @@ namespace SimuLean.Unity
                     ? "no .NET 10 SDK to build the runner (dotnet not found)"
                     : "the runner could not be built (" + Tail(output) + ")";
             SimLog.Warning("[SimuLean] Runner: " + unavailable + "; studies run in the editor.");
+            Ended(false, "The runner could not be built: studies run in the editor");
         }
 
         /// <summary>The engine fingerprint the runner reports (null when it does not answer).</summary>

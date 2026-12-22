@@ -1,0 +1,50 @@
+{
+  "name": "DockLeveller",
+  "description": "Hinged-lip dock leveller in its pit (dock_leveller.py), rest pose in service at a docked trailer: deck 2.0 x 2.5 hinged at the rear edge, raised to 0.09 at its front, lip 0.4 resting on the trailer bed 0.07 above the dock floor (LipEdge). Station frame (turn 180): flow out of the building onto the trailer = local +X; origin on the dock floor at the centre of the deck's rear hinge line (inner edge); the pit 0.30 deep; two laminated rubber dock bumpers on the dock wall's face (x 2.526, 0.09 deep: a docked trailer's rear stands at x 2.616) either side of the pit, 2.964 over them. Deck = the hinged node (deck, lip, toe guards), LipEdge under it.",
+  "turn": 180,
+  "size": [
+    2.912,
+    0.39,
+    2.964
+  ],
+  "size_tolerance": 0.02,
+  "base": -0.3,
+  "sockets": {
+    "LipEdge": [
+      2.9,
+      0.07,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.003,
+  "budget": {
+    "tris": [
+      1500,
+      600,
+      150
+    ],
+    "renderers": [
+      2,
+      2,
+      2
+    ]
+  },
+  "values": {
+    "deck": [
+      2.5,
+      0.005
+    ],
+    "lip": [
+      0.4,
+      0.005
+    ],
+    "width": [
+      2.0,
+      0.005
+    ],
+    "dock_height": [
+      1.2,
+      0.005
+    ]
+  }
+}

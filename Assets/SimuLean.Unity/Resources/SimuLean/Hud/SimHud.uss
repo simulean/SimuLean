@@ -395,3 +395,37 @@
 .sl-endcard__kpi { margin-left: 36px; margin-right: 36px; align-items: center; }
 .sl-endcard__num { font-size: 52px; -unity-font: resource("SimuLean/Hud/Fonts/Inter-SemiBold"); }
 .sl-cornermark { position: absolute; right: 40px; bottom: 36px; width: 44px; height: 44px; }
+
+/* ── Experiment / Results workspaces ────────────────────────────────── */
+.sl-expws { position: absolute; top: 68px; left: 12px; right: 12px; bottom: 12px; }
+.sl-expws__grid { flex-direction: row; align-items: flex-start; }
+.sl-expws__grid--stacked { flex-direction: column; align-items: stretch; }
+.sl-expws__grid > .sl-panel { padding-left: 12px; padding-right: 12px; padding-top: 12px; padding-bottom: 12px; margin-right: 12px; margin-bottom: 12px; flex-shrink: 0; }
+.sl-expws__grid--stacked > .sl-panel { margin-right: 0; }
+.sl-expws__levers { flex-grow: 1; flex-shrink: 1; }
+.sl-expws__grid > .sl-panel:last-child { margin-right: 0; }
+.sl-expws__status { margin-top: 2px; margin-bottom: 4px; white-space: normal; }
+.sl-expws .sl-dim, .sl-expws .sl-empty { white-space: normal; }
+.sl-primary { background-color: var(--sl-accent-soft); color: var(--sl-accent); margin-right: 8px; }
+.sl-primary:hover { background-color: var(--sl-accent-soft); color: var(--sl-text); }
+.sl-menu__row > .sl-ghost { margin-right: 8px; }
+.sl-scenario__radio { color: var(--sl-accent); font-size: var(--sl-font-body); }
+.sl-scenario__title { white-space: normal; flex-shrink: 1; }
+.sl-check { margin-top: 6px; }
+.sl-check Label { color: var(--sl-text-2); font-size: var(--sl-font-small); }
+.sl-lever { padding-top: 8px; padding-bottom: 8px; border-bottom-width: 1px; border-bottom-color: var(--sl-line); }
+.sl-lever__head { flex-direction: row; align-items: center; min-height: 22px; }
+.sl-lever__label { -unity-font: resource("SimuLean/Hud/Fonts/Inter-SemiBold"); font-size: var(--sl-font-small); color: var(--sl-text); white-space: normal; flex-shrink: 1; }
+.sl-lever__changed { color: var(--sl-accent); font-size: 10px; margin-left: 6px; }
+.sl-lever__reset { height: 22px; padding-left: 6px; padding-right: 6px; margin-left: 6px; }
+.sl-lever__control { flex-direction: row; align-items: center; margin-top: 4px; min-height: 28px; }
+.sl-lever__slider { min-width: 120px; }
+.sl-lever__unit { margin-left: 4px; }
+.sl-lever__base { font-size: var(--sl-font-caption); color: var(--sl-text-3); }
+.sl-cmp { flex-direction: row; min-height: 26px; align-items: center; border-bottom-width: 1px; border-bottom-color: var(--sl-line); }
+.sl-cmp--head { border-bottom-color: var(--sl-line-2); }
+.sl-cmp__kpi { width: 180px; flex-shrink: 0; font-size: var(--sl-font-small); white-space: normal; }
+.sl-cmp__cell { width: 170px; flex-shrink: 0; padding-left: 8px; font-size: var(--sl-font-small); white-space: normal; }
+.sl-cmp__diff { font-size: var(--sl-font-caption); color: var(--sl-text-3); }
+.sl-cmp__better { color: var(--sl-good); }
+.sl-cmp__worse { color: var(--sl-bad); }

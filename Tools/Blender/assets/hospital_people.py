@@ -8,6 +8,15 @@ the same views walk, carry and seat them and the role / look is a field of the m
     Nurse     teal scrubs
     Patient   pale-blue hospital pyjamas
 
+    Paramedic        dark-green uniform, lime hi-vis vest with silver bands, silver arm bands (no print)
+    ScrubsGreen / ScrubsBlue / ScrubsMaroon
+                     theatre scrubs in the role colour and a skull cap of the same colour (hair under it removed)
+    Cleaner          grey tunic and trousers, a dark tabard
+
+The extra looks (VARIANTS) are texture variants on the Nurse / Patient bodies: they reuse the base person's body,
+eyes, eyebrows, boots (and hair, when no cap) UV islands in the atlas and add only their own suit, vest / tabard,
+bands and cap islands.  Each is an FBX like the others (<Name>.fbx, <Name>_Female.fbx).
+
 The scrubs / pyjamas are MakeHuman's T-shirt-and-trousers suits re-coloured to a flat colour: the print on the
 shirt (a mark) disappears, the folds stay in the normal map.
 
@@ -38,6 +47,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 from mathutils import Vector                # noqa: E402
@@ -52,7 +62,7 @@ _spec.loader.exec_module(OP)
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
 FOLDER = 'HospitalPeople'
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', FOLDER)
+OUT_DIR = library_dir(FOLDER)
 BUILD_DIR = os.path.join(KIT, 'build')
 
 SUITS = {'M': 'male_casualsuit06', 'F': 'female_casualsuit01'}   # T-shirt + trousers
@@ -77,10 +87,36 @@ PEOPLE = {
     ('Patient', 'F'): dict(gender=0.0, cupsize=0.45, age=0.62, skin='middleage_african_female',
                            brows='eyebrow009', hair='bob02', proxy='female1605'),
 }
+CAP_RIM = 0.108      # m below the crown: the cap's front edge (just above the eyebrows)
+CAP_NAPE = 0.085     # m the cap's back edge hangs lower than the front
 TEXEL = (('body', 1.5), ('hair', 1.0), ('suit', 1.0), ('coat', 0.5), ('steth', 0.2), ('boots', 0.4),
-         ('eyes', 0.6), ('brows', 0.5))
+         ('eyes', 0.6), ('brows', 0.5), ('vest', 0.3), ('bands', 0.2), ('cap', 0.3), ('tab', 0.3))
+
+# Extra looks: texture variants on an existing person's body.  base: the (role, look) person whose body / eyes /
+# eyebrows / boots (and hair, when there is no cap) islands they share; no Doctor (its coat changes the body's
+# topology, so its UVs cannot be shared).
+VARIANTS = {
+    'Paramedic': dict(colour=(0.018, 0.075, 0.035), vest=True, bands=True,
+                      base={'M': ('Nurse', 'M'), 'F': ('Nurse', 'F')}),
+    'ScrubsGreen': dict(colour=(0.035, 0.30, 0.14), cap=(0.045, 0.34, 0.16),
+                        base={'M': ('Nurse', 'M'), 'F': ('Nurse', 'F')}),
+    'ScrubsBlue': dict(colour=(0.05, 0.22, 0.60), cap=(0.06, 0.25, 0.66),
+                       base={'M': ('Nurse', 'M'), 'F': ('Nurse', 'F')}),
+    'ScrubsMaroon': dict(colour=(0.17, 0.012, 0.04), cap=(0.20, 0.015, 0.05),
+                         base={'M': ('Nurse', 'M'), 'F': ('Nurse', 'F')}),
+    'Cleaner': dict(colour=(0.20, 0.21, 0.22), tabard=True,
+                    base={'M': ('Patient', 'M'), 'F': ('Patient', 'F')}),
+}
+# the variants' flat-coloured suits keep only their folds: fewer texels than the base people's (later keys win)
+SUIT_WEIGHT = 0.6
+TEXEL += tuple((f'{n}{g}_suit', SUIT_WEIGHT) for n in VARIANTS for g in ('', 'F'))
+SHARED = ('body', 'eyes', 'brows', 'boots', 'hair')     # parts a variant takes from its base person
 
 MATS = OP.MATS                    # one dict: the operator's helpers build from it
+
+
+def PEOPLE_BASE(name, look):
+    return VARIANTS[name]['base'][look]
 
 
 def names(role, look):
@@ -95,7 +131,15 @@ def build_materials():
         'CoatTrim': M.plastic('CoatTrim', color=(0.62, 0.63, 0.63), rough=0.8, grain=0.1),
         'Steth': M.plastic('Steth', color=(0.03, 0.03, 0.035), rough=0.35),
         'StethMetal': M.dark_steel('StethMetal', color=(0.70, 0.71, 0.72), rough=0.15, metal=1.0),
+        'VestHV': M.paint('VestHV', (0.50, 0.62, 0.015), rough=0.65, wear=0.3, dirt=0.6),
+        'BandHV': M.paint('BandHV', (0.72, 0.73, 0.75), rough=0.25, wear=0.15, dirt=0.3),
+        'Tabard': M.plastic('Tabard', color=(0.17, 0.10, 0.28), rough=0.8, grain=0.1),
     })
+    for v in VARIANTS.values():
+        if 'cap' in v:
+            v['cap_mat'] = M.plastic('Cap_' + '%02d%02d%02d' % tuple(int(c * 99) for c in v['cap']),
+                                     color=v['cap'], rough=0.88, grain=0.15)
+            MATS[v['cap_mat'].name] = v['cap_mat']
     for m in MATS.values():
         m.use_fake_user = True
 
@@ -223,11 +267,83 @@ def build_coat(rig, suit, body):
     for side in ('l', 'r'):                              # sleeves
         p.loft(limb_rings(tree, chain(rig, side), off=0.018), 'Coat', cap0=False, cap1=False)
     ob = p.build(MATS)
+    slit_front(ob, cy, skirt_z[-1] + 0.005)
     finish(ob, 0.0, 1, 40, 40)
     OP.transfer_weights(body, ob)
+    skirt_weights(ob, rig, cy, z_hip, skirt_z[0])
     ob.parent = rig
     ob.modifiers.new('Armature', 'ARMATURE').object = rig
     return ob, top
+
+
+def hide_under_coat(suit, coat, rig, gap=0.05):
+    """Delete the scrubs' faces near the coat's body and sleeves (from the waist up), except in the V of the front:
+    nothing of them shows there, and the coat's rings are coarser than the clothes' curves — the scrubs showed
+    through at the back of the waist, the shoulders and, with the arms swinging, under the arms."""
+    import bmesh
+    mw = rig.matrix_world
+    neck = mw @ rig.data.bones['neck_01'].head_local
+    cy = (mw @ rig.data.bones['pelvis'].head_local).y
+    tree = OP.bvh_of([coat])
+    bm = bmesh.new()
+    bm.from_mesh(suit.data)
+    m = suit.matrix_world
+    dead = []
+    for f in bm.faces:
+        c = m @ f.calc_center_median()
+        hip = (mw @ rig.data.bones['pelvis'].head_local).z
+        if c.z < hip - 0.02 or c.z > neck.z + 0.02 or (c.y < cy - 0.04 and c.z > neck.z - 0.13):
+            continue
+        if tree.find_nearest(c, gap)[0] is not None:
+            dead.append(f)
+    bmesh.ops.delete(bm, geom=dead, context='FACES')
+    bm.to_mesh(suit.data)
+    bm.free()
+
+
+def slit_front(ob, cy, z_top):
+    """Open the coat's front below `z_top` (under the lowest button), as a coat's skirt is: closed, its front would
+    tie the legs together and tear between them at every step."""
+    import bmesh
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    seam = [e for e in bm.edges
+            if all(abs(v.co.x) < 1e-4 and v.co.y < cy and v.co.z < z_top for v in e.verts)
+            and abs(e.verts[0].co.z - e.verts[1].co.z) > 1e-3]
+    bmesh.ops.split_edges(bm, edges=seam)
+    bm.to_mesh(ob.data)
+    bm.free()
+    ob.data.update()
+
+
+def skirt_weights(ob, rig, cy, z_hip, z_hem):
+    """The skirt (below the hip) on the pelvis and the thigh of its side: the pelvis at the waist, the thighs taking
+    over towards the hem, the share by side (each half of the slit on its own leg, the back panel between both).
+    Nearest-vertex weights from the body tore it between the legs."""
+    left = 'thigh_l' if rig.data.bones['thigh_l'].head_local.x > 0 else 'thigh_r'
+    right = 'thigh_r' if left == 'thigh_l' else 'thigh_l'
+    groups = {n: ob.vertex_groups.get(n) or ob.vertex_groups.new(name=n) for n in ('pelvis', left, right)}
+    me = ob.data
+    side_x = [0.0] * len(me.vertices)                  # the side of a vertex on the slit: its faces' side
+    for poly in me.polygons:
+        cx = poly.center.x
+        for i in poly.vertices:
+            if abs(me.vertices[i].co.x) < 1e-4:
+                side_x[i] += cx
+    for v in me.vertices:
+        z = v.co.z
+        if z >= z_hip:
+            continue
+        s = min(1.0, (z_hip - z) / max(0.5 * (z_hip - z_hem), 1e-3))
+        leg = s * s * (3 - 2 * s)
+        x = v.co.x if abs(v.co.x) >= 1e-4 else (0.0 if v.co.y > cy else side_x[v.index])
+        u = max(0.0, min(1.0, (x + 0.07) / 0.14))
+        lw = u * u * (3 - 2 * u)
+        for g in list(v.groups):
+            ob.vertex_groups[g.group].remove([v.index])
+        for n, w in (('pelvis', 1.0 - leg), (left, leg * lw), (right, leg * (1.0 - lw))):
+            if w > 1e-4:
+                groups[n].add([v.index], w, 'REPLACE')
 
 
 def build_stethoscope(collar, coat, body, rig):
@@ -279,17 +395,306 @@ def build_person(role, look):
         neck = rig.matrix_world @ rig.data.bones['neck_01'].head_local
         OP.hide_covered(parts['body'], [parts['coat']], zmax=neck.z - 0.04)
         OP.hide_covered(parts['suit'], [parts['coat']], gap=0.02)
+        hide_under_coat(parts['suit'], parts['coat'], rig)
     OP.arms_down(rig, list(parts.values()))
+    if ROLES[role]['coat']:
+        # what stays under the coat above the hip moves with it (the scrubs at the collar, the wrists in the cuffs)
+        mw = rig.matrix_world
+        z_hip = (mw @ rig.data.bones['pelvis'].head_local).z + 0.04
+        z_neck = (mw @ rig.data.bones['neck_01'].head_local).z
+        OP.match_under(parts['suit'], parts['coat'], zmin=z_hip)
+        OP.match_under(parts['body'], parts['coat'], gap=0.03, blend=0.02, zmin=z_hip, zmax=z_neck - 0.04)
     head = rig.matrix_world @ rig.data.bones['head'].head_local
     OP.contract_bones(rig, list(parts.values()), (0.0, head.y, head.z + 0.08))
     return rig, parts
 
 
+# =============================================================================
+# Extra looks: skull cap, reflective bands, variants on an existing body
+# =============================================================================
+
+def build_cap(rig, body, mat):
+    """Theatre skull cap fitted to the scalp: rings from rays outwards from the head axis (the same helper as the
+    vest), closed at the crown, the rim just above the eyebrows in front and lowered over the nape at the back
+    (a bouffant); skinned with the body's weights."""
+    mw = body.matrix_world
+    pts = [mw @ v.co for v in body.data.vertices]
+    top = max(q.z for q in pts)
+    skull = [q for q in pts if q.z > top - 0.12]
+    cy = (max(q.y for q in skull) + min(q.y for q in skull)) / 2
+    ry = (max(q.y for q in skull) - min(q.y for q in skull)) / 2
+    tree = OP.bvh_of([body])
+    z_rim = top - CAP_RIM
+    zs = [z_rim + (top - z_rim) * t for t in (0.0, 0.2, 0.4, 0.6, 0.8, 0.93)]
+    rings = OP.torso_rings(tree, zs, n=24, off=0.011, cy=cy, reach=0.20)
+    axis = Vector((0.0, cy, 0.0))
+
+    def nape(ring, drop, tuck):
+        out = []
+        for q in ring:
+            w = max(0.0, (q.y - cy) / ry)               # 0 at the sides and front, 1 at the back
+            w = w * w * (3 - 2 * min(w, 1.0)) if w < 1.0 else 1.0
+            h = Vector((q.x, q.y, 0.0))
+            h = axis + (h - axis) * (1.0 - tuck * w)
+            out.append(Vector((h.x, h.y, q.z - drop * w)))
+        return out
+    rings = [nape(rings[0], CAP_NAPE, 0.10), nape(rings[0], CAP_NAPE * 0.5, 0.03)] + rings
+    p = Part('Cap')
+    p.loft(rings, mat, cap0=False, cap1=True)
+    ob = p.build(MATS)
+    OP.orient_outward(ob, cy, max_up=0.9)
+    finish(ob, 0.0, 1, 40, 40)
+    OP.transfer_weights(body, ob)
+    ob.parent = rig
+    ob.modifiers.new('Armature', 'ARMATURE').object = rig
+    return ob
+
+
+def build_bands(rig, suit, body):
+    """Reflective bands round both upper arms and both shins (silver, no print); skinned with the body's weights."""
+    tree = OP.bvh_of([suit, body])
+    mw = rig.matrix_world
+    p = Part('Bands')
+    for side in ('l', 'r'):
+        pts = chain(rig, side)
+        p.loft(limb_rings(tree, [pts[3], pts[4]], off=0.020, reach=0.12), 'BandHV', cap0=False, cap1=False)
+        c = rig.data.bones[f'calf_{side}']
+        a, b = mw @ c.head_local, mw @ c.tail_local
+        shin = [a + (b - a) * t for t in (0.50, 0.62)]
+        p.loft(limb_rings(tree, shin, off=0.020, reach=0.12), 'BandHV', cap0=False, cap1=False)
+    ob = p.build(MATS)
+    finish(ob, 0.0, 1, 40, 40)
+    OP.transfer_weights(body, ob)
+    ob.parent = rig
+    ob.modifiers.new('Armature', 'ARMATURE').object = rig
+    return ob
+
+
+def build_variant(name, look):
+    """An extra look on the body of VARIANTS[name]['base'][look]: the same MakeHuman person (so the same body,
+    eyes, eyebrows, boots, hair topology and UVs), its own suit colour, vest / tabard / bands / cap."""
+    spec = VARIANTS[name]
+    base = PEOPLE[spec['base'][look]]
+    fbx, stem = names(name, look)
+    cfg = dict(base)
+    cfg.update(fbx=fbx, stem=stem)
+    rig, parts = OP.build_human(cfg, stem, suit=SUITS[look], boots=SHOES, dye=flat_dye(spec['colour']))
+    OP.hide_covered(parts['body'], [parts['suit'], parts['boots']])
+    if spec.get('vest'):
+        parts['vest'] = OP.build_vest(parts['suit'], rig, mat='VestHV', band='BandHV')
+    if spec.get('tabard'):
+        parts['tab'] = OP.build_vest(parts['suit'], rig, mat='Tabard', bands=False)
+    if spec.get('bands'):
+        parts['bands'] = build_bands(rig, parts['suit'], parts['body'])
+    if spec.get('cap'):
+        bpy.data.objects.remove(parts.pop('hair'), do_unlink=True)      # the cap covers it all
+        parts['cap'] = build_cap(rig, parts['body'], spec['cap_mat'].name)
+    for role in ('vest', 'tab', 'bands', 'cap'):
+        if role in parts:
+            parts[role].name = f'{stem}_{role}'
+    OP.arms_down(rig, list(parts.values()))
+    OP.fit_layers(parts)                          # the suit under the vest / tabard / bands moves with it
+    head = rig.matrix_world @ rig.data.bones['head'].head_local
+    OP.contract_bones(rig, list(parts.values()), (0.0, head.y, head.z + 0.08))
+    return rig, parts
+
+
+def variant_keys():
+    return [(n, lk) for n in VARIANTS for lk in ('M', 'F')]
+
+
+def copy_atlas_uv(src, dst):
+    """The shared part's atlas UVs: dst is the same part of the same person as src (equal loops)."""
+    a, b = src.data.uv_layers['Atlas'].data, None
+    assert len(src.data.loops) == len(dst.data.loops), (src.name, dst.name, 'topology differs')
+    for uv in list(dst.data.uv_layers):
+        dst.data.uv_layers.remove(uv)
+    b = dst.data.uv_layers.new(name='Atlas')
+    import numpy as np
+    co = np.empty(len(a) * 2, np.float32)
+    a.foreach_get('uv', co)
+    b.data.foreach_set('uv', co)
+    dst.data.uv_layers.active = b
+
+
 def build_preview(role='Doctor', look='M'):
+    """Live preview in an open Blender: a base role or the name of a VARIANTS look."""
     OP.clear_scene()
+    OP.build_materials()
     build_materials()
-    rig, parts = build_person(role, look)
+    rig, parts = build_variant(role, look) if role in VARIANTS else build_person(role, look)
     return [rig] + list(parts.values())
+
+
+def uv_density(ob, size):
+    """Texels per metre of an object's atlas UVs at `size` px (UV area over world area, per polygon)."""
+    import numpy as np
+    me = ob.data
+    uv = me.uv_layers['Atlas'].data
+    mw = ob.matrix_world
+    a3 = a2 = 0.0
+    for poly in me.polygons:
+        idx = list(poly.loop_indices)
+        vs = [mw @ me.vertices[me.loops[i].vertex_index].co for i in idx]
+        us = [uv[i].uv for i in idx]
+        for k in range(1, len(vs) - 1):
+            a3 += ((vs[k] - vs[0]).cross(vs[k + 1] - vs[0])).length / 2
+            a2 += abs((us[k].x - us[0].x) * (us[k + 1].y - us[0].y)
+                      - (us[k + 1].x - us[0].x) * (us[k].y - us[0].y)) / 2
+    return (float(np.sqrt(a2 / a3)) * size if a3 > 0 else 0.0), a2
+
+
+OWN = ('_coat', '_steth', '_vest', '_tab', '_bands', '_cap')   # parts projected (not MakeHuman's own UVs)
+
+
+def build_all(with_variants=True):
+    built = {}
+    for i, key in enumerate(PEOPLE):
+        rig, parts = build_person(*key)
+        rig.location.x += 2.0 * i                       # side by side while baking (no shared AO)
+        built[key] = (rig, parts)
+    shared = {}
+    if with_variants:
+        for j, (name, look) in enumerate(variant_keys()):
+            rig, parts = build_variant(name, look)
+            rig.location.x += 2.0 * (len(PEOPLE) + j)
+            built[(name, look)] = (rig, parts)
+            shared[(name, look)] = [k for k in SHARED if k in parts]
+    bpy.context.view_layer.update()
+    return built, shared
+
+
+def bake_set(built, shared):
+    """What is baked: every base part, and of a variant only the parts it does not share with its base."""
+    out = []
+    for key, (rig, parts) in built.items():
+        out += [o for k, o in parts.items() if k not in shared.get(key, ())]
+    return out
+
+
+def unwrap_only(meshes):
+    """The atlas packing of `OP.bake` without the bake (its first steps): for measuring the layout."""
+    for o in meshes:
+        o.data.uv_layers.active = o.data.uv_layers.new(name='Atlas')
+    K.atlas_unwrap([o for o in meshes if any(m in o.name for m in OWN)], margin=0.003)
+    K.atlas_unwrap(meshes, margin=0.003, project=False,
+                   weights={o.name: w for o in meshes for k, w in TEXEL if k in o.name})
+
+
+def measure(args):
+    """Pack the atlas (no bake) with or without the extra looks and print texel densities and coverage."""
+    OP.clear_scene()
+    OP.build_materials()
+    build_materials()
+    built, shared = build_all(not args.no_new)
+    meshes = bake_set(built, shared)
+    unwrap_only(meshes)
+    n_shared = 0
+    for (name, look), kinds in shared.items():          # the shared parts must have the base person's topology
+        for k in kinds:
+            copy_atlas_uv(built[PEOPLE_BASE(name, look)][1][k], built[(name, look)][1][k])
+            n_shared += 1
+    print(f'[people-measure] shared parts with their base person UVs (topology equal): {n_shared}')
+    size = 2048
+    print(f'[people-measure] variants={not args.no_new} baked parts={len(meshes)}')
+    cover = 0.0
+    rows = {}
+    for o in meshes:
+        d, a2 = uv_density(o, size)
+        cover += a2
+        rows.setdefault(o.name.split('_')[-1], []).append(d)
+        if o.name in ('NurseF_body', 'Nurse_body', 'Nurse_suit', 'Doctor_coat', 'Patient_suit'):
+            print(f'[people-measure]   {o.name}: {d:.0f} px/m at {size}')
+    print(f'[people-measure] island area {cover:.3f} of the unit square')
+    for k, v in sorted(rows.items()):
+        print(f'[people-measure]   {k:6s} n={len(v):2d}  mean {sum(v) / len(v):6.0f} px/m')
+
+
+def look_sheet(args):
+    """Unbaked contact sheet of every look (source materials): rows male front, female front, male back, female
+    back; columns the three base roles and the extra looks."""
+    from math import radians
+    OP.clear_scene()
+    OP.build_materials()
+    build_materials()
+    cols = [(n, 'base') for n in ('Doctor', 'Nurse', 'Patient')] + [(n, 'var') for n in VARIANTS]
+    scene = bpy.context.scene
+    cell_w, cell_h = 1.05, 2.15
+    figs = []
+    for ci, (name, kind) in enumerate(cols):
+        for look in ('M', 'F'):
+            rig, parts = build_person(name, look) if kind == 'base' else build_variant(name, look)
+            figs.append((name, look, ci, rig))
+    bpy.context.view_layer.update()
+    row = {'M': 0, 'F': 1}
+    backs = []
+    for name, look, ci, rig in figs:
+        x = (ci - (len(cols) - 1) / 2) * cell_w
+        kids = list(rig.children_recursive)
+        rig.location = (x, 0.0, -row[look] * cell_h)
+        rig.rotation_euler.z = radians(15)
+        new_rig = rig.copy()
+        new_rig.data = rig.data.copy()
+        scene.collection.objects.link(new_rig)
+        for c in kids:
+            nc = c.copy()
+            if c.type == 'MESH':
+                nc.data = c.data.copy()
+            scene.collection.objects.link(nc)
+            nc.parent = new_rig
+            nc.matrix_parent_inverse = c.matrix_parent_inverse.copy()
+            for md in nc.modifiers:
+                if md.type == 'ARMATURE':
+                    md.object = new_rig
+        new_rig.location = (x, 0.0, -(row[look] + 2) * cell_h)
+        new_rig.rotation_euler.z = radians(180 + 15)
+    bpy.context.view_layer.update()
+    mat = bpy.data.materials.new('Label')
+    mat.diffuse_color = (0.02, 0.02, 0.02, 1)
+    for name, look, ci, rig in figs:
+        if look != 'M':
+            continue
+        cu = bpy.data.curves.new('lbl', 'FONT')
+        cu.body, cu.size, cu.align_x = name, 0.11, 'CENTER'
+        ob = bpy.data.objects.new('lbl', cu)
+        ob.data.materials.append(mat)
+        scene.collection.objects.link(ob)
+        ob.location = ((ci - (len(cols) - 1) / 2) * cell_w, -1.0, 1.84)
+        ob.rotation_euler.x = radians(90)
+    cam_d = bpy.data.cameras.new('cam')
+    cam_d.type = 'ORTHO'
+    cam_d.ortho_scale = max(len(cols) * cell_w, 4 * cell_h)
+    cam = bpy.data.objects.new('cam', cam_d)
+    scene.collection.objects.link(cam)
+    cam.location = (0.0, -14.0, 1.9 - (4 * cell_h - 0.45) / 2)
+    cam.rotation_euler = (radians(90), 0, 0)
+    scene.camera = cam
+    for loc, rot, en in (((-3, -5, 6), (radians(50), 0, radians(-25)), 3.0),
+                         ((4, -5, 3), (radians(70), 0, radians(35)), 1.2)):
+        ld = bpy.data.lights.new('sun', 'SUN')
+        ld.energy = en
+        lo = bpy.data.objects.new('sun', ld)
+        lo.location, lo.rotation_euler = loc, rot
+        scene.collection.objects.link(lo)
+    w = bpy.data.worlds.new('W')
+    w.use_nodes = True
+    w.node_tree.nodes['Background'].inputs[0].default_value = (0.80, 0.82, 0.84, 1)
+    w.node_tree.nodes['Background'].inputs[1].default_value = 0.8
+    scene.world = w
+    scene.view_settings.view_transform = 'Standard'
+    px = 190
+    scene.render.resolution_x = int(cam_d.ortho_scale * px)
+    scene.render.resolution_y = int(4 * cell_h * px)
+    scene.render.image_settings.file_format = 'PNG'
+    try:
+        scene.render.engine = 'BLENDER_EEVEE'
+    except TypeError:
+        scene.render.engine = 'BLENDER_EEVEE_NEXT'
+    out = args.out or os.path.join(BUILD_DIR, 'preview')
+    os.makedirs(out, exist_ok=True)
+    scene.render.filepath = os.path.join(out, 'looks_sheet.png')
+    bpy.ops.render.render(write_still=True)
+    print(f'[people] sheet {scene.render.filepath}')
 
 
 def main():
@@ -299,7 +704,15 @@ def main():
     ap.add_argument('--save', type=int, default=2048)
     ap.add_argument('--quick', action='store_true')
     ap.add_argument('--cpu', action='store_true')
+    ap.add_argument('--look', action='store_true', help='no bake: the contact sheet of every look')
+    ap.add_argument('--measure', action='store_true', help='no bake: pack the atlas and print texel densities')
+    ap.add_argument('--no-new', action='store_true', help='with --measure: the six base people only')
+    ap.add_argument('--out', default=None, help='output folder (sheet default Tools/Blender/build/preview; bake default the HospitalPeople folder)')
     args = ap.parse_args(argv)
+    if args.look:
+        return look_sheet(args)
+    if args.measure:
+        return measure(args)
     if args.quick:
         args.bake, args.save = 1024, 1024
     t0 = time.time()
@@ -311,21 +724,23 @@ def main():
     os.makedirs(BUILD_DIR, exist_ok=True)
     build_materials()
     OP.build_materials()                                # the operator's helpers expect its materials too
-    built = {}
-    for i, key in enumerate(PEOPLE):
-        rig, parts = build_person(*key)
-        rig.location.x += 2.0 * i                       # side by side while baking (no shared AO)
-        built[key] = (rig, parts)
-    bpy.context.view_layer.update()
-    meshes = [o for rig, parts in built.values() for o in parts.values()]
+    out_dir = args.out or OUT_DIR
+    os.makedirs(out_dir, exist_ok=True)
+    built, shared = build_all()
+    meshes = bake_set(built, shared)
     scene.world = bpy.data.worlds.new('BakeWorld')
     try:
         scene.world.light_settings.distance = 0.15
     except AttributeError:
         pass
     OP.TEXEL = TEXEL
-    paths = OP.bake(meshes, args, OUT_DIR, FOLDER, own=('_coat', '_steth'))
-    K.assign_single_material(meshes, K.make_runtime_material(FOLDER, paths))
+    paths = OP.bake(meshes, args, out_dir, FOLDER, own=OWN)
+    for (name, look), kinds in shared.items():          # a variant's shared parts take their base person's UVs
+        base_parts = built[PEOPLE_BASE(name, look)][1]
+        for k in kinds:
+            copy_atlas_uv(base_parts[k], built[(name, look)][1][k])
+    everything = [o for rig, parts in built.values() for o in parts.values()]
+    K.assign_single_material(everything, K.make_runtime_material(FOLDER, paths))
     for key, (rig, parts) in built.items():
         x = rig.location.x
         rig.location.x = 0.0
@@ -333,7 +748,7 @@ def main():
         fbx, stem = names(*key)
         objs = OP.lods(stem, rig, parts)
         print(f'[people] {stem}: ' + ', '.join(f'{o.name}={K.tri_count(o)}' for o in objs))
-        OP.export_skinned(rig, os.path.join(OUT_DIR, fbx + '.fbx'))
+        OP.export_skinned(rig, os.path.join(out_dir, fbx + '.fbx'))
         rig.location.x = x
         bpy.context.view_layer.update()
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(BUILD_DIR, f'{FOLDER}.blend'))

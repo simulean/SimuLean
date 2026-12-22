@@ -46,6 +46,7 @@ static class Program
         Run("AnswerPages: a large answer is a table that says how to read the rest; walking its pages gives the whole answer", TestAnswerPages);
         Run("A full study answer gives the teams and lists; its pages still fit and walk to the whole answer", TestTeamsAndListsInFullAnswer);
         Run("A full study answer gives each element the KPIs of its type: a sink its input and time in system, no utilisation", TestElementKpisByType);
+        Run("A full study answer and the export give an element's tallies and splits; a count with no value in a run is 0 there, as the metric reads it", TestTalliesInFullAnswerAndExport);
         Run("An optimisation set's read answer adds its best distinct candidates (orders by row id) and its history", TestOptimizationExtras);
         Run("AnswerPages: a large model description comes in pages that fit; joined, they are the whole description", TestModelPages);
         Run("Vocabulary: an index of the sections; the sections together are the whole vocabulary", TestVocabularySections);
@@ -479,6 +480,82 @@ static class Program
         Check(stats["a"].Contains("utilization") && stats["a"].Contains("stay_avg"), "a server: every KPI: " + Of("a"));
     }
 
+    // The sink tallies each item's age split by a rare label that some replications never see (seeded: about 3 in 7 runs see
+    // none, so 12 runs mix both): the full answer gives every tally statistic of the tally and of each split value under
+    // the names a study metric takes, with the metric's mean — a split's count averaged with 0 for the runs without one,
+    // its other statistics over the runs that have a value — and the result-set export (JSON round trip, long tables)
+    // carries them with the same summary. A split by a label of many values lists the MaxTallySplits with the most
+    // values and counts the others.
+    static void TestTalliesInFullAnswerAndExport()
+    {
+        var model = ReferenceModels.BasicLine();
+        model.Elements.Find(e => e.Name == "src").Set("exitLabels", new List<string> { "cut = pick(0.03, 'late', 0.97, 'early')" });
+        var sink = model.Elements.Find(e => e.Name == "sink");
+        sink.Set("tallies", new List<string> { "cycle = age" });
+        sink.Set("tallySplit", "cut");
+        const int reps = 12;
+        var spec = new StudySpec { Horizon = 30, Replications = reps, Seed = 1, Detail = "full",
+                                   Metrics = "late=sink.tally:cycle[late]:count;lateMean=sink.tally:cycle[late]:mean;p95=sink.tally:cycle:p95" };
+        var study = spec.Build(model, out var options, out var warnings);
+        var set = study.Run();
+        options.Finish(set);
+        var late = set.Runs.Where(r => r.Error == null).Select(r => r.Metrics["late"]).ToList();
+        Check(late.Count == reps && late.Any(v => v == 0) && late.Any(v => v > 0), "some runs see a late item, some none: " + string.Join(", ", late));
+
+        var answer = (Dictionary<string, object>)MiniJson.Parse(MiniJson.Serialize(StudySpec.Answer(set, spec.Full, warnings, StudySpec.Settings(study), study.Model)));
+        var scenario = (Dictionary<string, object>)((List<object>)answer["scenarios"])[0];
+        Dictionary<string, object> StatsOf(string element)
+            => (Dictionary<string, object>)((List<object>)scenario["elements"]).Cast<Dictionary<string, object>>().First(e => (string)e["name"] == element)["stats"];
+        var stats = StatsOf("sink");
+        foreach (string stat in ResultMetrics.TallyStatistics)
+            foreach (string split in new[] { null, "early", "late" })
+                Check(stats.ContainsKey(ResultMetrics.Tally("cycle", stat, split)), $"the full answer gives {ResultMetrics.Tally("cycle", stat, split)}: " + string.Join(", ", stats.Keys));
+        var tallyKeys = stats.Keys.Where(ResultMetrics.IsTally).ToList();
+        Check(tallyKeys.Take(ResultMetrics.TallyStatistics.Count).All(k => !k.Contains("[")), "the tally's own statistics first, then its splits: " + string.Join(", ", tallyKeys));
+        bool Same(object a, object b) => a != null && b != null && Math.Abs(Num(a) - Num(b)) <= 1e-9 * Math.Max(1, Math.Abs(Num(b)));
+        Check(Same(stats["tally:cycle[late]:count"], Metric(scenario, null, "late")["mean"]) && Math.Abs(Num(stats["tally:cycle[late]:count"]) - late.Average()) < 1e-9,
+              $"a split's count: the metric's mean, 0 in the runs without one ({stats["tally:cycle[late]:count"]} / {late.Average()})");
+        Check(Same(stats["tally:cycle[late]:mean"], Metric(scenario, null, "lateMean")["mean"]), "a split's mean: the metric's mean over the runs with a value");
+        Check(Same(stats["tally:cycle:p95"], Metric(scenario, null, "p95")["mean"]), "the tally's p95: the metric's mean");
+        Check(!StatsOf("srv").Keys.Any(ResultMetrics.IsTally), "an element without tallies gives none");
+        var compact = (Dictionary<string, object>)((List<object>)StudySpec.Answer(set, false, warnings)["scenarios"])[0];
+        Check(!compact.ContainsKey("elements"), "detail=metrics: no elements block (the compact answer is unchanged)");
+
+        var exported = ResultSetJson.FromJson(ResultSetJson.ToJson(set));
+        var summary = exported.SummaryOf(exported.Scenarios[0].Name).Find(ResultScope.Element, "sink");
+        Check(summary != null && summary.TryGet("tally:cycle[late]:count", out var count) && count.N == reps && Math.Abs(count.Mean - late.Average()) < 1e-9,
+              "the export carries the split's count, summarised over every run");
+        var row = set.SummaryTable().Rows.FirstOrDefault(r => (string)r[2] == "sink" && (string)r[5] == "tally:cycle[late]:count");
+        Check(row != null && Convert.ToInt32(row[6]) == reps, "the summary table: one row per tally statistic, n = the runs");
+        Check(set.ResultsTable().Rows.Count(r => (string)r[4] == "sink" && (string)r[7] == "tally:cycle:p95") == reps, "the results table: each run's tally statistics");
+
+        var many = ReferenceModels.BasicLine();
+        many.Elements.Find(e => e.Name == "src").Set("exitLabels", new List<string> { "code = floor(uniform(0, 30))" });
+        var mSink = many.Elements.Find(e => e.Name == "sink");
+        mSink.Set("tallies", new List<string> { "cycle = age" });
+        mSink.Set("tallySplit", "code");
+        var mSpec = new StudySpec { Horizon = 400, Replications = 2, Seed = 1, Detail = "full" };
+        var mStudy = mSpec.Build(many, out var mOptions, out var mWarnings);
+        var mSet = mStudy.Run();
+        mOptions.Finish(mSet);
+        var mAnswer = (Dictionary<string, object>)MiniJson.Parse(MiniJson.Serialize(StudySpec.Answer(mSet, mSpec.Full, mWarnings)));
+        var mSinkEntry = ((List<object>)((Dictionary<string, object>)((List<object>)mAnswer["scenarios"])[0])["elements"]).Cast<Dictionary<string, object>>().First(e => (string)e["name"] == "sink");
+        var mStats = (Dictionary<string, object>)mSinkEntry["stats"];
+        var counts = mStats.Keys.Where(k => k.StartsWith("tally:cycle[", StringComparison.Ordinal) && k.EndsWith(":count", StringComparison.Ordinal)).ToList();
+        var summarySink = mSet.SummaryOf(mSet.Scenarios[0].Name).Find(ResultScope.Element, "sink");
+        var allCounts = summarySink.Metrics.Where(k => k.StartsWith("tally:cycle[", StringComparison.Ordinal) && k.EndsWith(":count", StringComparison.Ordinal)).ToList();
+        double lowestShown = counts.Min(k => Num(mStats[k]));
+        Check(allCounts.Count == 30 && counts.Count == StudySpec.MaxTallySplits && mStats.ContainsKey("tally:cycle:p95"),
+              $"{allCounts.Count} split values: the answer lists {counts.Count} and the tally itself");
+        Check(mSinkEntry.TryGetValue("tallySplitsLeftOut", out object left) && Num(((Dictionary<string, object>)left)["cycle"]) == allCounts.Count - StudySpec.MaxTallySplits,
+              "the others are counted under tallySplitsLeftOut: " + MiniJson.Serialize(mSinkEntry.TryGetValue("tallySplitsLeftOut", out object l2) ? l2 : null));
+        Check(allCounts.Where(k => !counts.Contains(k)).All(k => summarySink[k].Mean <= lowestShown), "the splits with the most values are the ones listed");
+        Check(!ElementOf(scenario, "sink").ContainsKey("tallySplitsLeftOut"), "a tally within the limit counts nothing left out");
+    }
+
+    static Dictionary<string, object> ElementOf(Dictionary<string, object> scenario, string element)
+        => ((List<object>)scenario["elements"]).Cast<Dictionary<string, object>>().First(e => (string)e["name"] == element);
+
     static void TestTeamsAndListsInFullAnswer()
     {
         foreach (var (model, factors, block) in new[]
@@ -776,7 +853,8 @@ static class Program
     static void TestFingerprint()
     {
         string sources = EngineFingerprint.OfSources(System.IO.Path.Combine(RepoRoot(), "Assets", "SimuLean.Net"),
-                                                     System.IO.Path.Combine(RepoRoot(), "Assets", "SimuLean.UserLogic"));
+                                                     System.IO.Path.Combine(RepoRoot(), "Assets", "SimuLean.UserLogic"),
+                                                     System.IO.Path.Combine(RepoRoot(), "Assets", "SimuLean.Continuous", "Engine"));
         Check(sources == EngineBuild.Fingerprint, $"the build's fingerprint {EngineBuild.Fingerprint} = the sources' {sources}");
         Check(sources.Length == 16 && sources.All(c => "0123456789abcdef".IndexOf(c) >= 0), "16 hex digits");
         var (code, json, _) = Cli("version");

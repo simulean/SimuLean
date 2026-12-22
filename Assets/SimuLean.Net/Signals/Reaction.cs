@@ -21,7 +21,8 @@ namespace SimuLean.Signals
         /// <summary>Pushes a value to a model list.</summary>
         PushToList,
         /// <summary>Releases items held by a gated Queue (the element, or the one that signalled): the value is how many
-        /// (empty = 1).</summary>
+        /// (empty = 1). On a Stacker it closes open stacks, even partial, and sends them on: the value is the position
+        /// (0-based; empty = every open stack) — a timed release at the cut-offs.</summary>
         Release,
         /// <summary>Offers an element (empty = the one that signalled) again the items waiting for it upstream, so its admission
         /// is evaluated again for a condition that reads something other than an element property
@@ -55,6 +56,29 @@ namespace SimuLean.Signals
         HidePart,
         /// <summary>Plays a particle / light cue at a part for its duration. View-only.</summary>
         Effect,
+        /// <summary>Sends a message by its name (<see cref="ReactionAction.Message"/>) with the signal's item and a value: to an
+        /// element or a team (only the reactions listening for it hear it), or to nobody in particular (every reaction
+        /// listening to that message). Heard as the next event.</summary>
+        SendMessage,
+        /// <summary>The actions after it wait until a signal (<see cref="ReactionAction.WaitSignal"/>) of the given element or
+        /// team members (or a message) meets its condition (<see cref="ReactionAction.Until"/>, over the waiting item and
+        /// the <c>waited</c> signal's). Each firing waits on its own; with a timeout (<see cref="ReactionAction.Duration"/>)
+        /// the rest runs anyway when it runs out, with <c>signal.timedOut</c> = 1.</summary>
+        WaitForSignal,
+        /// <summary>Holds an element or a team's member (the target, else the one that signalled) where it is, in a named
+        /// state (<see cref="ReactionAction.State"/>, default HELD), until a <see cref="ReleaseHold"/>: a held member takes no
+        /// request; its time is counted in that state.</summary>
+        Hold,
+        /// <summary>Ends the hold of the target, or of the one that signalled (its group's).</summary>
+        ReleaseHold,
+        /// <summary>Sets the maximum rate of a flow element (the target, or the one that signalled: a source, a sink, a
+        /// continuous unit; <see cref="IFlowControl"/>) to the value (≥ 0; 0 holds it) — level-band control by reactions.</summary>
+        SetRate,
+        /// <summary>Sets the fractions of a split (<see cref="ReactionAction.Fractions"/>, one per output).</summary>
+        SetFractions,
+        /// <summary>Switches the bypass of a continuous unit: on (the value ≠ 0, or empty) it passes its flow unchanged and
+        /// unlimited; off (0) it works again.</summary>
+        Bypass,
     }
 
     /// <summary>A value of an action: a plain number (a study can vary it) or an expression over the item and the
@@ -99,6 +123,17 @@ namespace SimuLean.Signals
         public ItemLook Look;
         /// <summary>A visual action's data (<see cref="ReactionActionKinds.IsVisual"/>), else null.</summary>
         public VisualAction Visual;
+        /// <summary>Send Message / Wait For Signal: the message's name.</summary>
+        public string Message;
+        /// <summary>Send Message: the elements it is sent to (null = nobody in particular).</summary>
+        public IReadOnlyCollection<Element> To;
+        /// <summary>Wait For Signal: the signal waited for, of its sources (a message: of anyone).</summary>
+        public SignalKind WaitSignal;
+        /// <summary>Wait For Signal: the condition the waited signal must meet (null = any); <c>item</c> / <c>element</c> are the
+        /// waiting firing's, <c>waited</c> the waited signal's item and <c>signal</c> what it carries.</summary>
+        public Expression Until;
+        /// <summary>Set Fractions: the split's fractions, one per output.</summary>
+        public double[] Fractions;
         /// <summary>Its number in the reaction's settings (<c>actions[i]</c>; an empty record is skipped, so it may differ
         /// from its place in <see cref="Reaction.Actions"/>).</summary>
         public int Index;
@@ -118,6 +153,8 @@ namespace SimuLean.Signals
         public bool Enabled { get; set; } = true;
         /// <summary>State changes: only to this state; stops / resumes: only stops in this state (null = any).</summary>
         public ElementState? State { get; set; }
+        /// <summary>Photo-eye signals: only those of the sensor so named (null = any sensor of its lanes).</summary>
+        public string Sensor { get; set; }
         /// <summary>Null = always.</summary>
         public Expression Condition { get; set; }
         /// <summary>Time signals: the period (<see cref="SignalKind.Every"/>), its first time (NaN = one period), the time
@@ -125,7 +162,11 @@ namespace SimuLean.Signals
         public double Period { get; set; }
         public double First { get; set; } = double.NaN;
         public double At { get; set; }
+        /// <summary><see cref="SignalKind.AtTimes"/>: the times it fires at, in time order (a time given twice fires twice).</summary>
+        public IReadOnlyList<double> Times { get; set; }
         public SignalDelivery Delivery { get; set; } = SignalDelivery.NextEvent;
+        /// <summary><see cref="SignalKind.Message"/>: the message it listens to.</summary>
+        public string Message { get; set; }
         public List<ReactionAction> Actions { get; } = new List<ReactionAction>();
         public IReadOnlyList<Element> Sources => sources;
 
@@ -174,6 +215,17 @@ namespace SimuLean.Signals
         /// <summary>The item of the last firing ("Type #id"), or null.</summary>
         public string LastItem { get; private set; }
         public Element LastSource { get; private set; }
+        /// <summary>Firings waiting now (<see cref="ReactionActionKind.WaitForSignal"/>).</summary>
+        public int Waiting { get; private set; }
+        /// <summary>Waits that ran out of time (the rest of their actions ran anyway).</summary>
+        public int TimedOut { get; private set; }
+        /// <summary>The reaction has a Wait For Signal action (its waits are results).</summary>
+        public bool Waits { get { foreach (var a in Actions) if (a.Kind == ReactionActionKind.WaitForSignal) return true; return false; } }
+        /// <summary>The firings waiting now: since when, for which item and element, at which action (a stall report lists them).</summary>
+        public IEnumerable<(double since, Item item, Element element, int action)> WaitingNow
+        {
+            get { foreach (var w in waiters) foreach (var p in w.Pending) yield return (p.Since, p.Signal.Item, p.Signal.Source, w.Action.Index); }
+        }
 
         private readonly List<Element> sources = new List<Element>();
         private readonly SimClock clock;
@@ -203,13 +255,15 @@ namespace SimuLean.Signals
         public void Reset()
         {
             Fired = Skipped = 0; LastFired = double.NaN; LastItem = null; LastSource = null;
+            TimedOut = 0; Waiting = 0;
+            foreach (var w in waiters) w.Pending.Clear();
             clock.Context.Signals.ReactionStops.Clear();
             clock.Context.Signals.StoppedMembers.Clear();
             clock.Context.Signals.Register(this);
         }
 
         /// <summary>The warm-up: the counts start again (the reaction carries on).</summary>
-        public void ResetStatistics() { Fired = Skipped = 0; }
+        public void ResetStatistics() { Fired = Skipped = 0; TimedOut = 0; }
 
         /// <summary>Time signals: schedules the first one (the model's <c>StartModel</c>, after the elements started).</summary>
         public void Start()
@@ -218,6 +272,12 @@ namespace SimuLean.Signals
             {
                 case SignalKind.RunStarted: clock.ScheduleEvent(new Tick(this, 0), 0); break;
                 case SignalKind.AtTime: clock.ScheduleEvent(new Tick(this, 0), Math.Max(0, At - clock.GetSimulationTime())); break;
+                case SignalKind.AtTimes:
+                    if (Times == null || Times.Count == 0) throw new InvalidOperationException($"Reaction '{Name}': At Times has no time.");
+                    var sorted = new List<double>(Times);
+                    sorted.Sort();   // scheduled in time order (one event per time, equal times too)
+                    foreach (double t in sorted) clock.ScheduleEvent(new Tick(this, 0), Math.Max(0, t - clock.GetSimulationTime()));
+                    break;
                 case SignalKind.Every:
                     double first = double.IsNaN(First) ? Period : First;
                     clock.ScheduleEvent(new Tick(this, Period), Math.Max(0, first - clock.GetSimulationTime()));
@@ -243,6 +303,7 @@ namespace SimuLean.Signals
         {
             if (!Enabled) return;
             if (State.HasValue && SignalKinds.HasState(Signal) && !s.To.Equals(State.Value)) return;
+            if (Sensor != null && SignalKinds.IsEye(Signal) && (s.Source as LengthLimitedQueue)?.SensorName(s.Sensor) != Sensor) return;
             scope.Item = s.Item; scope.Element = s.Source; scope.Signal = s;
             try
             {
@@ -250,27 +311,132 @@ namespace SimuLean.Signals
                 Fired++;
                 LastFired = s.Time; LastSource = s.Source;
                 LastItem = s.Item != null ? $"{s.Item.Name} #{s.Item.GetId()}" : null;
-                List<VisualStep> steps = null;
-                var views = clock.Context.Signals.Views;
-                for (int i = 0; i < Actions.Count; i++)
-                {
-                    var a = Actions[i];
-                    if (a.Condition != null && !a.Condition.Condition(scope)) continue;
-                    if (a.Visual != null)
-                    {
-                        if (views == null) continue;   // nothing draws it
-                        (steps ?? (steps = new List<VisualStep>(Actions.Count))).Add(Step(i, a, s));
-                    }
-                    else Run(a, s);
-                }
-                if (steps != null) views.OnCue(new VisualCue(this, s, steps));
+                RunFrom(0, s);
             }
             catch (Exception e) when (!(e is OutOfMemoryException) && !(e is ReactionException))
             {
-                string where = s.Source != null ? " of '" + s.Source.Name + "'" : "";
-                throw new ReactionException($"Reaction '{Name}' (on {s.Kind}{where} at t = {s.Time.ToString("0.###", CultureInfo.InvariantCulture)}): {e.Message}", e);
+                throw Failed(e, s);
             }
-            finally { scope.Item = null; scope.Element = null; scope.Signal = default; }
+            finally { scope.Item = null; scope.Element = null; scope.Signal = default; scope.Waited = default; scope.TimedOut = false; }
+        }
+
+        private ReactionException Failed(Exception e, in SignalArgs s)
+        {
+            string where = s.Source != null ? " of '" + s.Source.Name + "'" : "";
+            return new ReactionException($"Reaction '{Name}' (on {s.Kind}{where} at t = {clock.GetSimulationTime().ToString("0.###", CultureInfo.InvariantCulture)}): {e.Message}", e);
+        }
+
+        // runs the actions from index `start` (the scope holds the firing's item, element and signal); a wait parks the
+        // firing and returns: the waited signal or the timeout runs the rest
+        private void RunFrom(int start, in SignalArgs s)
+        {
+            List<VisualStep> steps = null;
+            var views = clock.Context.Signals.Views;
+            for (int i = start; i < Actions.Count; i++)
+            {
+                var a = Actions[i];
+                if (a.Condition != null && !a.Condition.Condition(scope)) continue;
+                if (a.Kind == ReactionActionKind.WaitForSignal) { Park(i, a, s); return; }
+                if (a.Visual != null)
+                {
+                    if (views == null) continue;   // nothing draws it
+                    (steps ?? (steps = new List<VisualStep>(Actions.Count))).Add(Step(i, a, s));
+                }
+                else Run(a, s);
+            }
+            if (steps != null) views.OnCue(new VisualCue(this, s, steps));
+        }
+
+        // ── waits ────────────────────────────────────────────────────────
+
+        private readonly List<Waiter> waiters = new List<Waiter>();
+
+        /// <summary>The sink of a Wait For Signal action: the builder subscribes it to the waited signal of its sources (or
+        /// to the message). One per action.</summary>
+        public ISignalSink WaiterOf(ReactionAction action)
+        {
+            foreach (var w in waiters) if (w.Action == action) return w;
+            var waiter = new Waiter(this, action);
+            waiters.Add(waiter);
+            return waiter;
+        }
+
+        private sealed class Pending
+        {
+            public SignalArgs Signal;   // the firing's signal (its item, element)
+            public int Next;            // the action after the wait
+            public double Since;
+            public bool Done;
+        }
+
+        private void Park(int index, ReactionAction a, in SignalArgs s)
+        {
+            var waiter = (Waiter)WaiterOf(a);
+            var p = new Pending { Signal = s, Next = index + 1, Since = clock.GetSimulationTime() };
+            waiter.Pending.Add(p);
+            Waiting++;
+            if (a.Duration > 0) clock.ScheduleEvent(new WaitTimeout(waiter, p), a.Duration);
+        }
+
+        // the rest of a parked firing: its own item, element and signal back in the scope
+        private void Continue(Pending p, bool timedOut) => Continue(p, timedOut, default);
+
+        private void Continue(Pending p, bool timedOut, in SignalArgs released)
+        {
+            p.Done = true;
+            Waiting--;
+            if (timedOut) TimedOut++;
+            var s = p.Signal;
+            var keep = (scope.Item, scope.Element, scope.Signal, scope.Waited, scope.TimedOut);
+            // the actions after the wait: the firing's own item / element / signal, and the signal that released it
+            // (waited.x its item, signal.waitedValue what it carried; none after a timeout)
+            scope.Item = s.Item; scope.Element = s.Source; scope.Signal = s; scope.Waited = released; scope.TimedOut = timedOut;
+            try { RunFrom(p.Next, s); }
+            catch (Exception e) when (!(e is OutOfMemoryException) && !(e is ReactionException)) { throw Failed(e, s); }
+            finally { (scope.Item, scope.Element, scope.Signal, scope.Waited, scope.TimedOut) = keep; }
+        }
+
+        private sealed class Waiter : ISignalSink
+        {
+            private readonly Reaction owner;
+            public readonly ReactionAction Action;
+            public readonly List<Pending> Pending = new List<Pending>();
+            public Waiter(Reaction owner, ReactionAction action) { this.owner = owner; Action = action; }
+
+            // the waited signal: every parked firing whose condition it meets goes on, in the order they parked
+            public void OnSignal(in SignalArgs w)
+            {
+                if (Pending.Count == 0) return;
+                var matched = new List<Pending>();
+                var scope = owner.scope;
+                foreach (var p in Pending)
+                {
+                    bool ok = true;
+                    if (Action.Until != null)
+                    {
+                        var keep = (scope.Item, scope.Element, scope.Signal, scope.Waited);
+                        scope.Item = p.Signal.Item; scope.Element = p.Signal.Source; scope.Signal = w; scope.Waited = w;
+                        try { ok = Action.Until.Condition(scope); }
+                        catch (Exception e) when (!(e is OutOfMemoryException) && !(e is ReactionException)) { throw owner.Failed(e, w); }
+                        finally { (scope.Item, scope.Element, scope.Signal, scope.Waited) = keep; }
+                    }
+                    if (ok) matched.Add(p);
+                }
+                foreach (var p in matched) { Pending.Remove(p); owner.Continue(p, false, w); }
+            }
+
+            public void TimeOut(Pending p)
+            {
+                if (p.Done || !Pending.Remove(p)) return;
+                owner.Continue(p, true);
+            }
+        }
+
+        private sealed class WaitTimeout : IEvent
+        {
+            private readonly Waiter waiter; private readonly Pending pending;
+            public WaitTimeout(Waiter waiter, Pending pending) { this.waiter = waiter; this.pending = pending; }
+            public void Execute() => waiter.TimeOut(pending);
         }
 
         private void Run(ReactionAction a, in SignalArgs s)
@@ -310,8 +476,9 @@ namespace SimuLean.Signals
                 }
                 case ReactionActionKind.Release:
                 {
+                    if (target is Stacker stacker) { ReleaseStacks(stacker, a); return; }
                     if (!(target is ItemsQueue gate) || !gate.Gated)
-                        throw new InvalidOperationException($"a release acts on a Queue released on command, not on '{target?.Name ?? "(none)"}'.");
+                        throw new InvalidOperationException($"a release acts on a Queue released on command or a Stacker, not on '{target?.Name ?? "(none)"}'.");
                     double n = a.Value.IsSet ? a.Value.Evaluate(scope).AsNumber() : 1;
                     if (double.IsNaN(n) || n < 0 || n != Math.Floor(n))
                         throw new InvalidOperationException($"the number of items to release ({n}) must be a whole number ≥ 0.");
@@ -339,7 +506,53 @@ namespace SimuLean.Signals
                     // view-only: the model's name recorded on the item; the 3D view swaps the visual
                     if (a.Look != null) s.Item?.SetLook(a.Look);
                     return;
+                case ReactionActionKind.SendMessage:
+                {
+                    var value = a.Value.IsSet ? a.Value.Evaluate(scope) : default;
+                    clock.Context.Signals.Send(a.Message, s.Source, s.Item, value, a.To);
+                    return;
+                }
+                case ReactionActionKind.Hold:
+                    if (target == null) throw new InvalidOperationException("a hold needs an element or a team's member (a time signal has none).");
+                    StopOne(target, a);
+                    return;
+                case ReactionActionKind.ReleaseHold:
+                    if (target != null) EndGroup(target, Group(a));
+                    return;
+                case ReactionActionKind.SetRate:
+                {
+                    double rate = a.Value.Evaluate(scope).AsNumber();
+                    if (double.IsNaN(rate) || double.IsInfinity(rate) || rate < 0)
+                        throw new InvalidOperationException($"the rate ({rate}) must be a number ≥ 0.");
+                    Control(target, a).SetRate(rate);
+                    return;
+                }
+                case ReactionActionKind.SetFractions:
+                    Control(target, a).SetFractions(a.Fractions);
+                    return;
+                case ReactionActionKind.Bypass:
+                    Control(target, a).SetBypass(!a.Value.IsSet || a.Value.Evaluate(scope).AsBool());
+                    return;
             }
+        }
+
+        // the element a flow action controls (checked at build; a message's sender is known only now)
+        private static IFlowControl Control(Element target, ReactionAction a)
+        {
+            string why = target is IFlowControl c ? c.Refuses(a.Kind, a.Fractions?.Length ?? 0) : "it is not a flow element";
+            if (why != null) throw new InvalidOperationException($"{a.Kind} cannot act on '{target?.Name ?? "(none)"}': {why}.");
+            return (IFlowControl)target;
+        }
+
+        // a Stacker: the stack on the value's position (empty = every open stack) closes, even partial, and leaves as its
+        // output accepts; an empty position is nothing to release
+        private void ReleaseStacks(Stacker stacker, ReactionAction a)
+        {
+            if (!a.Value.IsSet) { stacker.ReleaseAll(); return; }
+            double p = a.Value.Evaluate(scope).AsNumber();
+            if (double.IsNaN(p) || p < 0 || p != Math.Floor(p) || p >= stacker.PositionCount)
+                throw new InvalidOperationException($"the stack position to release ({p}) must be a whole number from 0 to {stacker.PositionCount - 1}.");
+            stacker.ReleaseStack((int)p);
         }
 
         // a visual action for this firing: its place evaluated for the item, its duration in model seconds when known
@@ -443,6 +656,10 @@ namespace SimuLean.Signals
             public Item Item;
             public Element Element;
             public SignalArgs Signal;
+            /// <summary>A wait's condition: the signal waited for (<c>waited.x</c> = its item).</summary>
+            public SignalArgs Waited;
+            /// <summary>The actions after a wait that ran out of time (<c>signal.timedOut</c> = 1).</summary>
+            public bool TimedOut;
             public Scope(Reaction owner) { this.owner = owner; }
             public double Now => owner.clock.GetSimulationTime();
             public SimuLean.Data.ModelData Data => owner.clock.Context.Data;
@@ -458,6 +675,7 @@ namespace SimuLean.Signals
                     case "item": return EntityScope.OfItem(Item, name, Now);
                     case "element": return EntityScope.OfElement(Element, name);
                     case "signal": return OfSignal(name);
+                    case "waited": return EntityScope.OfItem(Waited.Item, name, Now);
                 }
                 return ExprValue.None;
             }
@@ -473,6 +691,18 @@ namespace SimuLean.Signals
                     case "action": return Signal.WaitAction != null ? ExprValue.Of(Signal.WaitAction) : ExprValue.None;
                     case "stay": return double.IsNaN(Signal.Stay) ? ExprValue.None : ExprValue.Of(Signal.Stay);
                     case "pitch": return Signal.Pitch < 0 ? ExprValue.None : ExprValue.Of(Signal.Pitch);
+                    case "sensor": return (Signal.Source as LengthLimitedQueue)?.SensorName(Signal.Sensor) is string eye ? ExprValue.Of(eye) : ExprValue.None;
+                    case "message": return Signal.Message != null ? ExprValue.Of(Signal.Message) : ExprValue.None;
+                    case "value": return Signal.Message != null ? Signal.Value : ExprValue.None;
+                    case "source": return Signal.Source != null ? ExprValue.Of(Signal.Source.Name) : ExprValue.None;
+                    case "timedOut": return ExprValue.Of(TimedOut ? 1 : 0);
+                    case "waitedValue": return Waited.Message != null ? Waited.Value : ExprValue.None;
+                    case "waitedSource": return Waited.Source != null ? ExprValue.Of(Waited.Source.Name) : ExprValue.None;
+                    // a flow signal: the threshold, its direction, the level and the rate
+                    case "threshold": return Signal.Threshold != null ? ExprValue.Of(Signal.Threshold) : ExprValue.None;
+                    case "rising": return Signal.Rising >= 0 ? ExprValue.Of(Signal.Rising) : ExprValue.None;
+                    case "level": return double.IsNaN(Signal.Level) ? ExprValue.None : ExprValue.Of(Signal.Level);
+                    case "rate": return double.IsNaN(Signal.Rate) ? ExprValue.None : ExprValue.Of(Signal.Rate);
                 }
                 return ExprValue.None;
             }

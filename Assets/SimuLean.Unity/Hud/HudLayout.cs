@@ -139,6 +139,33 @@ namespace SimuLean.Unity
         /// <summary>The top bar's height and the gap between its groups.</summary>
         public const float TopBarHeight = 56f, TopBarGap = 12f;
 
+        // ── Experiment workspace ─────────────────────────────────────────────
+
+        /// <summary>Below this screen width the Experiment workspace's columns are stacked (scenarios, parameters, compare).</summary>
+        public const int ExperimentSideBySide = 1400;
+
+        /// <summary>The Experiment workspace's columns at a screen width: side by side (scenarios and compare at a fixed
+        /// width, the parameters the rest, at least <see cref="MinLeverColumn"/>) or stacked on a narrow screen.</summary>
+        public struct ExperimentLayout
+        {
+            public bool Stacked;
+            public float Scenarios, Levers, Compare;
+        }
+
+        /// <summary>The narrowest the parameters column may be side by side (a label, a field, a slider, a unit).</summary>
+        public const float MinLeverColumn = 420f;
+
+        /// <summary>The workspace's side margins and the gaps between its columns (<c>.sl-expws</c>).</summary>
+        public const float WorkspaceMargin = 12f, ColumnGap = 12f;
+
+        public static ExperimentLayout ExperimentColumns(float screenWidth)
+        {
+            float inner = screenWidth - 2 * WorkspaceMargin;
+            if (screenWidth < ExperimentSideBySide) return new ExperimentLayout { Stacked = true, Scenarios = inner, Levers = inner, Compare = inner };
+            float scen = Mathf.Clamp(inner * 0.24f, 320f, 440f), cmp = Mathf.Clamp(inner * 0.22f, 300f, 400f);
+            return new ExperimentLayout { Scenarios = scen, Compare = cmp, Levers = Mathf.Max(MinLeverColumn, inner - scen - cmp - 2 * ColumnGap) };
+        }
+
         /// <summary>
         /// How much the top bar collapses: 0 everything; 1 without the model's subtitle and the tabs to come; 2 also
         /// without the model's title, the icon for the wordmark; 3 also the run state's text (its dot stays) and the

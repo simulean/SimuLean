@@ -30,7 +30,7 @@ namespace SimuLean.Unity
     /// </summary>
     [AddComponentMenu("SimuLean/Sequencing Station")]
     [SimuLeanElement(SimuLeanModules.Assembly, "Sequencing Station", Model = "AssemblyWorkstation/AssemblyWorkstation.fbx",
-        Description = "Fills carriers with one piece per call-off order, in sequence (JIS kitting), lot by lot", Order = 4, Pack = SimuLeanPacks.Manufacturing, Icon = "Assets/SimuLean.Unity/Art/Models/TuggerTrain/SteeringWheelWagon.fbx")]
+        Description = "Fills carriers with one piece per call-off order, in sequence (JIS kitting), lot by lot", Order = 4, Pack = SimuLeanPacks.Manufacturing, Icon = "TuggerTrain/SteeringWheelWagon.fbx")]
     public class UnitySequencingStation : SElement, IVElement, IProcessResourceUser, IStagePlaces
     {
         [Header("Carriers")]
@@ -75,10 +75,13 @@ namespace SimuLean.Unity
         public bool copyOrderLabels = true;
 
         [Header("Times (expressions read the carrier / piece / order)")]
+        [Tooltip("Time to prepare each carrier before its first slot is filled (s; expression on the carrier; default 0).")]
         public RandomProcessConfig prepareTime = Zero();
+        [Tooltip("Time to pick each piece (s; expression on the piece, which carries the order's labels; default 0).")]
         public RandomProcessConfig pickTime = Zero();
         [Tooltip("Extra time per piece, e.g. an assembly before placing (expression on the piece).")]
         public RandomProcessConfig extraTime = Zero();
+        [Tooltip("Time to place each piece in its slot of the carrier, after the pick (s; expression on the piece; default 0).")]
         public RandomProcessConfig placeTime = Zero();
         [Tooltip("Time of an empty slot (order without a piece).")]
         public RandomProcessConfig gapTime = Zero();
@@ -92,13 +95,17 @@ namespace SimuLean.Unity
         [Header("View (local frame)")]
         [Tooltip("Where the carrier stands (empty = Carrier Offset).")]
         public Transform carrierPoint;
+        [Tooltip("Where the carrier stands when there is no Carrier Point (local, m; default the element's origin).")]
         public Vector3 carrierOffset = new Vector3(0f, 0f, 0f);
         [Tooltip("Where a taken piece waits while it is picked (empty = Pick Offset).")]
         public Transform pickPoint;
+        [Tooltip("Where a taken piece waits while it is picked when there is no Pick Point (local, m).")]
         public Vector3 pickOffset = new Vector3(1.2f, 1f, 0f);
         [Tooltip("Where waiting orders line up (empty = Order Offset); they step along Order Step.")]
         public Transform orderPoint;
+        [Tooltip("Where waiting orders line up when there is no Order Point (local, m).")]
         public Vector3 orderOffset = new Vector3(-1.5f, 0.5f, 1f);     // behind, on the in side (the element frame: front −Z, flow +X)
+        [Tooltip("Offset between consecutive waiting orders in the line (local, m; default 0.3 m along −Z).")]
         public Vector3 orderStep = new Vector3(0f, 0f, -0.3f);
         [Tooltip("Carrier without Slot_i children: slots on a grid on top of it.")]
         [Min(1)] public int gridColumns = 3;

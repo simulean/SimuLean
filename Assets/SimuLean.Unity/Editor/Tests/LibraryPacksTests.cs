@@ -26,12 +26,12 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(SimuLeanPacks.Shipbuilding, Entry("Block Breakdown").Pack, "a tool marked with its pack");
             Assert.AreEqual(SimuLeanPacks.Core, Entry("Data Table").Pack);
             Assert.AreEqual(SimuLeanPacks.Manufacturing, Entry("CNC Machine").Pack, "a preset by its menu folder");
-            Assert.AreEqual(SimuLeanPacks.Healthcare, Entry("Bed Porters").Pack, "a preset marked with its pack");
+            Assert.AreEqual(SimuLeanPacks.Healthcare, Entry("Bed Porters").Pack, "the porters are the hospital's");
             Assert.AreEqual(SimuLeanPacks.Core, Entry("Operators").Pack);
             var entries = SimuLeanWindow.CollectEntries();
             Assert.IsTrue(entries.All(e => e.Pack == SimuLeanPacks.Core || SimuLeanPacks.Optional.Contains(e.Pack)), "known packs only");
-            Assert.AreEqual(SimuLeanPacks.Warehousing, Entry("Mobile Robot Fleet").Pack, "a team preset by its menu folder");
-            foreach (string p in new[] { SimuLeanPacks.Manufacturing, SimuLeanPacks.Warehousing, SimuLeanPacks.Healthcare, SimuLeanPacks.Shipbuilding })
+            Assert.AreEqual(SimuLeanPacks.Intralogistics, Entry("Mobile Robot Fleet").Pack, "a team preset by its menu folder");
+            foreach (string p in new[] { SimuLeanPacks.Manufacturing, SimuLeanPacks.Intralogistics, SimuLeanPacks.Healthcare, SimuLeanPacks.Shipbuilding })
                 Assert.IsTrue(entries.Any(e => e.Pack == p), $"the {p} pack has entries");
         }
 
@@ -44,6 +44,8 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsFalse(Entry("Delay").IsTool, "elements");
             Assert.IsFalse(Entry("Resource Team").IsTool, "resources sit with the elements");
             Assert.IsFalse(Entry("Operators").IsTool, "presets too");
+            Assert.IsTrue(Entry("Quay Sequence").IsTool, "a preset with no place in the layout is a tool");
+            Assert.IsTrue(Entry("Dashboard").IsTool, "analysis is a tool");
         }
 
         [Test]
@@ -60,7 +62,21 @@ namespace SimuLean.Unity.Editor.Tests
                 s.shownPacks.Add(SimuLeanPacks.Healthcare);
                 s.shownPacks.Remove(SimuLeanPacks.Manufacturing);
                 s.Save(root);
-                CollectionAssert.AreEquivalent(new[] { SimuLeanPacks.Warehousing, SimuLeanPacks.Healthcare }, SimuLeanProjectSettings.Load(root).shownPacks);
+                CollectionAssert.AreEquivalent(new[] { SimuLeanPacks.Intralogistics, SimuLeanPacks.Healthcare }, SimuLeanProjectSettings.Load(root).shownPacks);
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        [Test]
+        public void ASettingsFileThatNamesNoPackKeepsOnlyThePacks()
+        {
+            string root = Path.GetFullPath($"Temp/simulean_packs_test_{Guid.NewGuid():N}");
+            try
+            {
+                Directory.CreateDirectory(Path.Combine(root, "ProjectSettings"));
+                File.WriteAllText(Path.Combine(root, SimuLeanProjectSettings.RelativePath), "{\"shownPacks\": [\"Manufacturing\", \"No Such Pack\", \"Continuous\"]}");
+                CollectionAssert.AreEquivalent(new[] { SimuLeanPacks.Manufacturing }, SimuLeanProjectSettings.Load(root).shownPacks,
+                                               "a module pack is always shown: it is no choice to save");
             }
             finally { Directory.Delete(root, true); }
         }
@@ -90,24 +106,26 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual("Resources & paths", Entry("Operators").Section, "a team preset");
             Assert.AreEqual("Resources & paths", Entry("Resource Team").Section, "the empty team");
             Assert.AreEqual("Resources & paths", Entry("Transport Network").Section, "the paths sit with the resources");
-            Assert.AreEqual("Resources & paths", Entry("Hall Crane").Section, "a crane is a team");
-            Assert.AreEqual(SimuLeanPacks.Healthcare, Entry("Agenda").Section, "a pack's entries under the pack");
+            Assert.AreEqual("Resources & paths", Entry("Hall Cranes").Section, "a crane is a team");
+            Assert.AreEqual("Arrivals & exits", Entry("Agenda").Section, "a pack's entries in the same sections, under the pack");
+            Assert.AreEqual("Queues & conveyors", Entry("Transfer Conveyor").Section, "a preset's section is its menu folder, not its element's");
+            Assert.AreEqual("Templates", Entry("Operator Workstation").Section, "several elements placed together");
             Assert.IsTrue(Entry("Wall").Visual, "the building kit is visual only");
-            Assert.IsTrue(Entry("Safety Fence").Visual, "marked visual");
-            Assert.IsTrue(Entry("Hospital Bed").Visual, "a pack's decor folder");
+            Assert.IsTrue(Entry("Safety Fence").Visual, "a pack's fence");
+            Assert.IsTrue(Entry("Hospital Bed").Visual, "a pack's furniture");
             Assert.IsFalse(Entry("Conveyor").Visual, "the conveyor simulates");
             var entries = SimuLeanWindow.CollectEntries();
-            Assert.IsTrue(entries.Where(e => !e.IsTool && e.Pack == SimuLeanPacks.Core && !e.Visual)
-                                 .All(e => SimuLeanWindow.CoreSections.Contains(e.Section)), "every core element in a core section");
+            Assert.IsTrue(entries.Where(e => !e.IsTool).All(e => SimuLeanRoles.Elements.Contains(e.Role)), "every element in a section of the Elements switch");
             Assert.IsFalse(new SimuLeanProjectSettings().showVisuals, "visuals hidden by default");
         }
 
         [Test]
         public void TheShipyardTeamsAreInTheShipbuildingPack()
         {
-            foreach (string team in new[] { "Goliath Crane", "Level-Luffing Crane", "SPMT Transporters", "Welding Gantry", "Welding Robots" })
+            foreach (string team in new[] { "Goliath Cranes", "Level-Luffing Cranes", "SPMT Transporters", "Welding Gantries" })
                 Assert.AreEqual(SimuLeanPacks.Shipbuilding, Entry(team).Pack, team);
-            Assert.AreEqual(SimuLeanPacks.Core, Entry("Hall Crane").Pack, "a hall crane is general");
+            Assert.AreEqual(SimuLeanPacks.Core, Entry("Hall Cranes").Pack, "a hall crane is general");
+            Assert.AreEqual(SimuLeanPacks.Core, Entry("Welding Robots").Pack, "and so is a welding robot");
         }
 
         [Test]

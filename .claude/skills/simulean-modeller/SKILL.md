@@ -7,7 +7,8 @@ description: Build, check, run, study, optimise and present a discrete-event sim
 
 1. Read [`AGENTS.md`](../../../AGENTS.md) (set-up, rules) and the core [`docs/agents/workflow.md`](../../../docs/agents/workflow.md)
    before the first call, then only the topic modules its index names for the task (`docs/agents/topics/`: resources,
-   warehouse, logic, setup-and-data, history — when the task replays a recorded history or forecasts from now —, present —
+   warehouse — also for conveyor lines: corners, junctions and transfers laid as Delays are (re-)laid by `simulean_connect` (`laneWidth=` sets the kit width),
+   joints checked by `simulean_model section=conveyors`, whose fixes are applied one by one until it reports none —, logic, setup-and-data, history — when the task replays a recorded history or forecasts from now —, present —
    only when the brief asks for camera views, a picture or a video). Look commands up in [`docs/agents/commands.md`](../../../docs/agents/commands.md)
    and errors in [`docs/agents/errors.md`](../../../docs/agents/errors.md); do not read them whole.
    If the MCP tools load on demand, load the ones the task needs in one call: `simulean_models`, `simulean_types`,

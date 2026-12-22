@@ -96,6 +96,11 @@ namespace SimuLean.Resources
         /// with their <see cref="TaskExecutor.TravelModel"/>).</summary>
         public TaskSequence Travel(string node) => Add(new TaskStep(StepKind.Travel, null) { Node = node });
 
+        /// <summary>A travel to the place <paramref name="node"/> gives when the step starts (a riding element's place now);
+        /// <paramref name="planned"/>: the node until then.</summary>
+        public TaskSequence Travel(Func<string> node, string planned)
+            => Add(new TaskStep(StepKind.Travel, null) { Node = planned, Target = node ?? throw new ArgumentNullException(nameof(node)) });
+
         /// <summary>Travels for a given time (abstract transport between stations: no network, just the time);
         /// TRAVELING_LOADED / EMPTY by what it carries. <paramref name="node"/> optional (spatial location).</summary>
         public TaskSequence Travel(Func<double> duration, string node = null) => Add(new TaskStep(StepKind.Travel, duration) { Node = node });
@@ -119,9 +124,14 @@ namespace SimuLean.Resources
         public TaskSequence Hold(ElementState state) => Add(new TaskStep(StepKind.Hold, null) { HoldState = state });
 
         /// <summary>Like <see cref="Hold()"/>, but skipped when <paramref name="done"/> is already true at the step's
-        /// start (e.g. a delivery that went through at once); otherwise held until <see cref="TaskExecutor.Continue"/>.</summary>
-        public TaskSequence HoldUntil(Func<bool> done, ElementState? state = null)
-            => Add(new TaskStep(StepKind.Hold, null) { HoldState = state, Ready = done });
+        /// start (e.g. a delivery that went through at once); otherwise held until <see cref="TaskExecutor.Continue"/>.
+        /// <paramref name="approach"/>: a node the member (spatial) first travels to, empty, when it has to wait — it waits
+        /// there, where its work will start (null: where it is; see <see cref="TaskExecutor.ApproachBeforeStart"/>).</summary>
+        public TaskSequence HoldUntil(Func<bool> done, ElementState? state = null, string approach = null)
+            => Add(new TaskStep(StepKind.Hold, null) { HoldState = state, Ready = done, Approach = approach });
+
+        // a travel before the running step (a member approaching the place its held work starts at)
+        internal void InsertTravelBefore(int index, string node) => steps.Insert(index, new TaskStep(StepKind.Travel, null) { Node = node });
 
         /// <summary>A step that adds steps while the task runs (milk runs): when it is reached,
         /// <paramref name="addSteps"/> is called and every step it adds (fluently, on the task it receives) is inserted
@@ -166,6 +176,10 @@ namespace SimuLean.Resources
         public Action Action { get; internal set; }
         public ElementState? HoldState { get; internal set; }
         public Func<bool> Ready { get; internal set; }
+        /// <summary>A travel's place, asked when the step starts (null: <see cref="Node"/>).</summary>
+        public Func<string> Target { get; internal set; }
+        /// <summary>A hold's place to wait at: the member travels there first when it has to wait (null: where it is).</summary>
+        public string Approach { get; internal set; }
         /// <summary>Adds steps after this one when it is reached (<see cref="TaskSequence.Expand"/>).</summary>
         public Action<TaskSequence> Expansion { get; internal set; }
 

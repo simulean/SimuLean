@@ -27,7 +27,8 @@ namespace SimuLean
     /// <summary>
     /// An element (or port) with statistics of its own beyond the link / state ones (counters such as a line's indexes
     /// or a station's line stops). <see cref="Results.RunResults.Capture"/> adds them to the element's result object;
-    /// the names must be <see cref="Results.ResultMetrics"/> constants.
+    /// the names must be <see cref="Results.ResultMetrics"/> constants, or for an engine module's element names its module
+    /// declares (<see cref="Serialization.EngineModule.Statistics"/>).
     /// </summary>
     public interface IElementMetrics
     {

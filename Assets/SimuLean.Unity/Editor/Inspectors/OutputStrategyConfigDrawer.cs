@@ -20,6 +20,8 @@ namespace SimuLean.Unity.Editor
             var type = (OutputStrategyType)typeProp.enumValueIndex;
             var r = new Rect(position.x, position.y, position.width, Line);
             EditorGUI.PropertyField(r, typeProp, new GUIContent(label.text, Description(type)));
+            // several objects with different rules: only the rule (the fields of one are not the other's)
+            if (typeProp.hasMultipleDifferentValues) { EditorGUI.EndProperty(); return; }
 
             EditorGUI.indentLevel++;
             if (type == OutputStrategyType.Parameterized)
@@ -74,7 +76,9 @@ namespace SimuLean.Unity.Editor
 
         public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
         {
-            var type = (OutputStrategyType)property.FindPropertyRelative("strategyType").enumValueIndex;
+            var typeProp = property.FindPropertyRelative("strategyType");
+            if (typeProp.hasMultipleDifferentValues) return Line;
+            var type = (OutputStrategyType)typeProp.enumValueIndex;
             float h = Line;
             if (type == OutputStrategyType.Parameterized) h += Line + Gap;
             if (type == OutputStrategyType.Probability) h += Gap + EditorGUI.GetPropertyHeight(property.FindPropertyRelative("weights"), true);

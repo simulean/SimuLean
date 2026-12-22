@@ -8,7 +8,7 @@ namespace SimuLean.Unity
     /// crane runway (Runway_Segment + Runway_EndStop) or a roof/tie beam (Beam_Segment +
     /// Beam_End). Segments are stretched along Z by a few percent so any
     /// <see cref="length"/> fits; caps keep their size. Created from
-    /// GameObject → SimuLean → Building with the right pieces already assigned.
+    /// GameObject → SimuLean → Visuals → Building with the right pieces already assigned.
     ///
     /// <para><b>Frame.</b> Origin at the start of the run, on the piece's own origin line
     /// (rail top for a runway, top flange for a beam); the run extends to +Z.</para>
@@ -55,6 +55,19 @@ namespace SimuLean.Unity
             if (segment == null) return;
             var all = ModularKit.Strip(root, Vector3.zero, length, segment, cap, endCap, center, segmentLength);
             if (combine) ModularKit.Combine(root, all, chunkLength, 2);
+        }
+
+        /// <summary>The stretch of the strip (along its local Z, from its origin) that its centre piece covers when that
+        /// piece is walked through (a wall's door, <see cref="LibraryPassages"/>): a combined strip draws the door in one
+        /// mesh with the wall, so a walk grid opens this stretch by it. False without such a piece.</summary>
+        public bool PassableSpan(out float from, out float to)
+        {
+            from = to = 0f;
+            if (segment == null || center == null || !LibraryPassages.Whole(center)) return false;
+            ModularKit.StripLayout(length, cap, endCap, segmentLength, out _, out _, out float a0, out int n, out float k);
+            from = a0 + (n / 2) * segmentLength * k;
+            to = from + segmentLength * k;
+            return true;
         }
 
         void OnDrawGizmosSelected()

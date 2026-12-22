@@ -48,6 +48,12 @@ namespace SimuLean.Serialization
                 capacity:           capacity);
             combiner.HeightLabel   = s.HeightLabel ?? SimuLean.Storage.StorageSystem.DefaultHeightLabel;
             combiner.PartsPerLayer = System.Math.Max(0, s.PartsPerLayer);
+            combiner.StockFromComponents = s.StockFromComponents;
+            combiner.CopyComponentLabels = s.CopyComponentLabels;
+            // an empty name keeps the default (an empty prefix would write bare SKUs over the item's other labels)
+            combiner.StockSkuLabel       = string.IsNullOrEmpty(s.StockSkuLabel) ? PickFace.SkuLabel : s.StockSkuLabel;
+            combiner.StockUnitsLabel     = string.IsNullOrEmpty(s.StockUnitsLabel) ? Combiner.DefaultStockUnitsLabel : s.StockUnitsLabel;
+            combiner.StockLabelPrefix    = string.IsNullOrEmpty(s.StockLabelPrefix) ? PickingStation.DefaultStockLabelPrefix : s.StockLabelPrefix;
 
             return combiner;
         }

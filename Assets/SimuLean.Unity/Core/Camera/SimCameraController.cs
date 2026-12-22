@@ -82,6 +82,7 @@ namespace SimuLean.Unity
         public float groundHeight = 0f;
         [Tooltip("Also anchor pan / zoom on collider hits (otherwise only on the ground plane).")]
         public bool anchorOnColliders = true;
+        [Tooltip("With Anchor On Colliders: the layers whose colliders anchor pan / zoom (default everything).")]
         public LayerMask anchorMask = ~0;
 
         [Header("Smoothing")]
@@ -109,6 +110,7 @@ namespace SimuLean.Unity
         public float maxPickSize = 90f;
 
         [Header("Views (keys 1–9; the first is also the reset view if none is captured)")]
+        [Tooltip("Saved camera views, reached with keys 1–9 (the first is also the reset view if none is captured).")]
         public List<CameraPreset> presets = new List<CameraPreset>();
 
         /// <summary>Currently selected GameObject (left click), or null.</summary>

@@ -45,12 +45,12 @@ Animation hierarchy (every name is a bare Transform with <name>_LOD0/1/2 meshes 
     |   |- Lamp_Green       working
     |   |- Lamp_Amber       waiting / blocked
     |   '- Lamp_Red         stopped / failed
-    |- WorkSocket           (0, 0.45, 0): the roller top at the cabin centre -- an AssemblySkid's root (runner
+    |- Place_Occupant_Stand_0           (0, 0.45, 0): the roller top at the cabin centre -- an AssemblySkid's root (runner
     |                       bottom) goes here turned so its length runs along x (Unity yaw 90 deg); the body is
     |                       then on the skid's BodySocket
-    |- EntrySocket          (-5.20, 0.45, 0): where a transfer hands a body in, at roller height in front of the
-    |                       entry: a 4.9 m skid body there clears one at WorkSocket by 0.3 m
-    '- ExitSocket           (+5.20, 0.45, 0): where a transfer takes it out, as far beyond the exit
+    |- Way_In          (-5.20, 0.45, 0): where a transfer hands a body in, at roller height in front of the
+    |                       entry: a 4.9 m skid body there clears one at Place_Occupant_Stand_0 by 0.3 m
+    '- Way_Out           (+5.20, 0.45, 0): where a transfer takes it out, as far beyond the exit
 LOD0 / LOD1 / LOD2: the modelled tunnel / decimated (Body, Roof, doors) / a hand-built low body (shell, two roller
 beams; no cabin detail), a low roof (slab, ceiling, plants) and plain shutter plates, baked into the same atlas.
 --look builds the LODs with the source materials (no bake, nothing written under Assets), prints the nodes and the
@@ -67,6 +67,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 from mathutils import Matrix                # noqa: E402
@@ -78,7 +79,7 @@ import station_parts as SP                  # noqa: E402
 
 NAME = 'PaintTunnel'
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', NAME)
+OUT_DIR = library_dir(NAME)
 BUILD_DIR = os.path.join(KIT, 'build')
 PREVIEW_DIR = os.path.join(KIT, 'previews')
 
@@ -97,7 +98,7 @@ LIGHT_X = (-2.25, -0.75, 0.75, 2.25)
 LIGHT_Z = (2.32, 3.02)           # light boxes on the upper side walls, inside
 R_TOP, TRACK_Y, ROLL_R = 0.45, 0.56, 0.075
 ROLL_X0, ROLL_PITCH, ROLL_N = -3.60, 0.60, 13
-HANDOVER_X = 4.90 + 0.30          # entry / exit: a 4.9 m skid body there clears one at WorkSocket by 0.3 m
+HANDOVER_X = 4.90 + 0.30          # entry / exit: a 4.9 m skid body there clears one at Place_Occupant_Stand_0 by 0.3 m
 CAB = (-2.70, -2.00, -OY - 0.50, -OY - 0.08, 1.80)   # control cabinet x0, x1, y0, y1, top (outside the front wall)
 BEACON_BASE = (-2.35, -OY - 0.28, CAB[4])
 MATS = {}
@@ -433,8 +434,8 @@ NODES = {'Body': ((0, 0, 0), NAME), 'Roof': ((0, 0, 0), NAME), 'Lights': ((0, 0,
          'Glazing': ((0, 0, 0), NAME),
          'Door_In': ((-DOOR_X, 0, OPEN_Z), NAME), 'Door_Out': ((DOOR_X, 0, OPEN_Z), NAME),
          **SP.beacon_nodes(BEACON_BASE, NAME),
-         'WorkSocket': ((0, 0, R_TOP), NAME),
-         'EntrySocket': ((-HANDOVER_X, 0, R_TOP), NAME), 'ExitSocket': ((HANDOVER_X, 0, R_TOP), NAME)}
+         'Place_Occupant_Stand_0': ((0, 0, R_TOP), NAME),
+         'Way_In': ((-HANDOVER_X, 0, R_TOP), NAME), 'Way_Out': ((HANDOVER_X, 0, R_TOP), NAME)}
 
 
 def build_lods(objs, low):
@@ -485,7 +486,7 @@ def preview_renders(lods, quick):
     out = lambda n: os.path.join(PREVIEW_DIR, f'painttunnel_{n}.png')       # noqa: E731
     props = K.collection('PreviewLoad')
     car = _append(os.path.join(BUILD_DIR, 'CarBody.blend'), ['CarBody_LOD0'])
-    primer = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'CarBody', 'CarBody_Primer_Albedo.png')
+    primer = os.path.join(library_dir('CarBody'), 'CarBody_Primer_Albedo.png')
     if 'CarBody_LOD0' in car:
         c = car['CarBody_LOD0']
         props.objects.link(c)

@@ -1,6 +1,8 @@
 ﻿# Runs every standalone (headless, no Unity) suite: the reference models against their
 # baselines, then the unit suites. Exit code 1 if any suite fails.
-#   powershell -ExecutionPolicy Bypass -File StandaloneTests/run-all.ps1 [-Serial] [suite arguments]
+#   powershell -ExecutionPolicy Bypass -File StandaloneTests/run-all.ps1 [-Serial] [-Docs] [suite arguments]
+# -Docs runs only the suites that read documents ($docSuites) and the checks below them: enough when nothing but
+# Markdown changed since a full pass (the test gate decides that; .claude/hooks/test-gate.ps1).
 # One build first: StandaloneTests.proj builds the engine library once (Engine/Engine.csproj, referenced by every suite
 # through Tests.props) and the suites in parallel, in a single MSBuild run;
 # then the built suites run in parallel, their output printed in suite order; -Serial runs them
@@ -9,9 +11,13 @@
 #   Unity.exe -batchmode -runTests -projectPath . -testPlatform EditMode -testResults results.xml
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$suites = @('referencemodels', 'bugfixtests', 'stackertests', 'sourcestatstests', 'listtests', 'seedtests', 'resourcetests', 'propertytests', 'expressiontests', 'optimizationtests', 'probabilitytests', 'componenttests', 'fittingtests', 'resultstests', 'livetests', 'navaltests', 'datatests', 'signaltests', 'warehousetests', 'storagepickingtests', 'linesupplytests', 'milkruntests', 'sequencingtests', 'setuptests', 'preemptiontests', 'traffictests', 'primitivetests', 'allocationtests', 'energytests', 'carriertests', 'choicetests', 'logictests', 'maxwaittests', 'agentinterfacetests', 'runnertests', 'conformancetests', 'extractiontests', 'docsymboltests', 'architecturelint')
+$suites = @('referencemodels', 'bugfixtests', 'stackertests', 'sourcestatstests', 'listtests', 'seedtests', 'resourcetests', 'propertytests', 'expressiontests', 'optimizationtests', 'experimenttests', 'probabilitytests', 'componenttests', 'fittingtests', 'resultstests', 'livetests', 'navaltests', 'datatests', 'signaltests', 'warehousetests', 'storagepickingtests', 'worksequencetests', 'asrstests', 'linesupplytests', 'milkruntests', 'sequencingtests', 'setuptests', 'preemptiontests', 'traffictests', 'primitivetests', 'allocationtests', 'energytests', 'railtests', 'carriertests', 'choicetests', 'logictests', 'maxwaittests', 'agentinterfacetests', 'runnertests', 'conformancetests', 'moduletests', 'continuoustests', 'extractiontests', 'docsymboltests', 'architecturelint')
+# The suites whose verdict depends on a Markdown file's text. A suite that starts reading one must be added here, or
+# the gate's documents-only run would skip it.
+$docSuites = @('agentinterfacetests', 'docsymboltests')
 $serial = $args -contains '-Serial'
-$suiteArgs = @($args | Where-Object { $_ -ne '-Serial' })
+$docsOnly = $args -contains '-Docs'
+$suiteArgs = @($args | Where-Object { $_ -ne '-Serial' -and $_ -ne '-Docs' })
 $failed = @()
 
 # Every suite folder is listed above (perfbench is a benchmark, built but not run; Engine is the library).
@@ -20,16 +26,35 @@ $folders = @(Get-ChildItem -Path $root -Directory | Where-Object { Test-Path (Jo
 $unlisted = @($folders | Where-Object { $_ -notin $suites })
 if ($unlisted.Count -gt 0) { Write-Host "run-all.ps1: suite(s) not in its list: $($unlisted -join ', ')" -ForegroundColor Red; exit 1 }
 
-Write-Host '== build' -ForegroundColor Cyan
-$ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a native command's stderr into errors
-$build = & dotnet build (Join-Path $root 'StandaloneTests.proj') -m -v quiet --nologo -clp:NoSummary 2>&1 | ForEach-Object { "$_" }
-$code = $LASTEXITCODE
-$ErrorActionPreference = 'Stop'
-if ($code -ne 0) {
-    $build | Where-Object { $_ -match 'error' } | Select-Object -Unique | Write-Host
-    Write-Host "FAILED: build (dotnet build StandaloneTests/StandaloneTests.proj, exit $code)" -ForegroundColor Red
+# $docSuites is complete: no other suite names a Markdown file (but CLAUDE.md, by which the suites find the root).
+$readers = @()
+foreach ($s in @($suites | Where-Object { $_ -notin $docSuites })) {
+    $sources = @(Get-ChildItem -Path (Join-Path $root $s) -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' })
+    foreach ($f in $sources) {
+        $names = @([regex]::Matches([IO.File]::ReadAllText($f.FullName), '"[^"\r\n]*\.md"') | ForEach-Object { $_.Value } | Where-Object { $_ -ne '"CLAUDE.md"' })
+        if ($names.Count -gt 0) { $readers += "$s ($($f.Name): $(($names | Select-Object -Unique) -join ', '))" }
+    }
+}
+if ($readers.Count -gt 0) {
+    Write-Host "run-all.ps1: suite(s) that read a Markdown file and are not in `$docSuites: $($readers -join '; ')" -ForegroundColor Red
     exit 1
 }
+
+if ($docsOnly) { $suites = $docSuites }
+Write-Host '== build' -ForegroundColor Cyan
+$ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a native command's stderr into errors
+# documents only: its two suites, one after the other (each build also builds the engine library they share)
+$projects = if ($docsOnly) { @($suites | ForEach-Object { Join-Path $root "$_/$_.csproj" }) } else { @(Join-Path $root 'StandaloneTests.proj') }
+foreach ($project in $projects) {
+    $build = & dotnet build $project -m -v quiet --nologo -clp:NoSummary 2>&1 | ForEach-Object { "$_" }
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        $build | Where-Object { $_ -match 'error' } | Select-Object -Unique | Write-Host
+        Write-Host "FAILED: build (dotnet build $project, exit $code)" -ForegroundColor Red
+        exit 1
+    }
+}
+$ErrorActionPreference = 'Stop'
 
 function Get-SuiteDll([string]$s) { return Join-Path $root "$s/bin/Debug/net10.0/$s.dll" }
 
@@ -72,6 +97,20 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
     python (Join-Path $root '../Tools/Docs/command_reference.py') --check   # '/': a separator on every OS
     if ($LASTEXITCODE -ne 0) { $failed += 'commandreference' }
 } else { Write-Host '  skipped: no python on the PATH' }
+# The healthcare showcase tables (Tools/Healthcare/listgen.py): a fixed seed gives the same bytes, the committed
+# tables are current and every value is inside its declared range. Needs Python; skipped without it.
+Write-Host '== listgen' -ForegroundColor Cyan
+if (Get-Command python -ErrorAction SilentlyContinue) {
+    python (Join-Path $root '../Tools/Healthcare/listgen.py') --check
+    if ($LASTEXITCODE -ne 0) { $failed += 'listgen' }
+} else { Write-Host '  skipped: no python on the PATH' }
+# Which library folders go to which content pack (Assets/SimuLean.Unity/Core/PackContents.json) is generated from the
+# tree by Tools/Packs/classify.py: a change of code or scenes that moves a folder must regenerate it. Needs Python.
+Write-Host '== packcontents' -ForegroundColor Cyan
+if (Get-Command python -ErrorAction SilentlyContinue) {
+    python (Join-Path $root '../Tools/Packs/classify.py') --check
+    if ($LASTEXITCODE -ne 0) { $failed += 'packcontents' }
+} else { Write-Host '  skipped: no python on the PATH' }
 # What the public repository would get: no deny term, development tag or leak (tracker ids, agent-run notes, case hints,
 # Spanish, simulator names, sections only the development text has) in the export of the working tree - caught when written, not at release
 # time. Only in the development repository (the release tools are not exported).
@@ -84,4 +123,4 @@ if (Test-Path $export) {
     } else { Write-Host '  skipped: no python on the PATH' }
 }
 if ($failed.Count -gt 0) { Write-Host "FAILED: $($failed -join ', ')" -ForegroundColor Red; exit 1 }
-Write-Host "All suites passed." -ForegroundColor Green
+Write-Host $(if ($docsOnly) { 'The suites that read documents passed.' } else { 'All suites passed.' }) -ForegroundColor Green

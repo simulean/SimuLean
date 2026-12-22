@@ -1,13 +1,14 @@
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 
 namespace SimuLean.Unity
 {
     /// <summary>
     /// Where the items an element holds are drawn (taken out of <see cref="UnityQueue"/> so every holding element
-    /// — queues, delays — lays its items out the same way): <see cref="QueueLayoutMode.Grid"/>, <see cref="QueueLayoutMode.Stack"/>,
-    /// <see cref="QueueLayoutMode.Seats"/> or <see cref="QueueLayoutMode.Line"/>, sized from the element's footprint and the
-    /// item size (no fixed sizes). Views only.
+    /// — queues, delays — lays its items out the same way): <see cref="QueueLayoutMode.Grid"/>, <see cref="QueueLayoutMode.Stack"/>
+    /// or <see cref="QueueLayoutMode.Line"/>, sized from the element's footprint and the item size (no fixed sizes) — unless
+    /// its models have occupant places: then the <see cref="ServiceRule"/> draws them. Views only.
     /// </summary>
     public static class ItemLayout
     {
@@ -21,17 +22,13 @@ namespace SimuLean.Unity
             else if (mode == QueueLayoutMode.Line && lineLength > 0f) view.Place(at, lineLength);
         }
 
-        /// <summary>Seats layout: how far in front of its seat (along the element's −Z, its front) an item stands (m).</summary>
-        public const float SeatStandOff = 0.45f;
-        /// <summary>Seats layout: where a sitting person's feet stand, in front of its seat's centre (m; the SitIdle clip
-        /// moves the pelvis back over the seat).</summary>
-        public const float SeatSitOffset = 0.12f;
-
         /// <summary>Places <paramref name="items"/> (in order: the first is the head / the front row) under
         /// <paramref name="owner"/>.</summary>
         public static void Arrange(SElement owner, IEnumerable<Item> items, QueueLayoutMode mode, float separation,
                                    Vector2 gridArea, Transform itemPosition, float lineLength)
         {
+            // an element whose models have occupant places draws its items by the service rule (places kept, overflow)
+            if (ServiceRule.Arrange(owner, items)) return;
             if (Application.isPlaying && UnityElementLabel.HidesItemsOf(owner)) return;   // hidden by a label: nothing to place
             Vector3 itemSize = Vector3.zero;
             float pivotHeight = 0f;
@@ -44,31 +41,21 @@ namespace SimuLean.Unity
             if (!any) return;
             Transform t = owner.transform;
             var grid = new Grid(owner, mode, separation, gridArea, itemPosition, itemSize, pivotHeight);
-            var seats = mode == QueueLayoutMode.Seats ? Seats(t) : null;
-            var seatOf = seats != null ? SeatsTaken(owner, items, seats.Count) : null;
-            int i = 0, standing = 0;
+            int i = 0;
             foreach (Item it in items)
             {
-                // an item a member carries or holds is drawn on that member, and one a visual reaction drives by the stage,
-                // never by the place that lists it
-                if (it.vItem is GameObject gItem && gItem != null && !UnityVehicleAnimator.DrawsOnCarrier(it) && !VisualStage.Drives(it, owner))
+                // an item a member carries or holds is drawn on that member, one a visual reaction drives by the stage and
+                // one sliding onto its parked carrier by that carrier's view, never by the place that lists it
+                if (it.vItem is GameObject gItem && gItem != null && !UnityVehicleAnimator.DrawsOnCarrier(it) && !VisualStage.Drives(it, owner)
+                    && !ItemCarrier.DrawsItem(it))
                 {
-                    // a person's origin is at its feet (whatever its pose's bounds): no lift, so it never jumps
+                    // a person's origin is at its feet (whatever its pose's bounds): no lift, so it never jumps — unless it
+                    // rides a bed (its origin on the bed's patient socket): the bed stands on the floor
                     bool person = gItem.GetComponent<PersonAnimator>() != null;
-                    float lift = person ? 0f : pivotHeight;
-                    if (seatOf != null && seatOf.TryGetValue(it, out int seat))
+                    float lift = person ? ItemVisuals.PivotHeight(gItem) : pivotHeight;
+                    PersonAnimator.SetPose(gItem, PersonAnimator.Pose.Stand);
+                    if (mode == QueueLayoutMode.Line)
                     {
-                        // its own seat until it leaves (the others do not move up when the first one goes); a person sits
-                        // on it, any other item stands on the floor in front — the seats face the queue's front, −Z (the
-                        // model frame)
-                        Vector3 floor = seats[seat].position - t.up * Vector3.Dot(seats[seat].position - t.position, t.up);
-                        gItem.transform.SetPositionAndRotation(floor - t.forward * (person ? SeatSitOffset : SeatStandOff) + t.up * lift,
-                                                               t.rotation * Quaternion.Euler(0f, 180f, 0f));
-                        PersonAnimator.SetPose(gItem, person ? PersonAnimator.Pose.Sit : PersonAnimator.Pose.Stand);
-                    }
-                    else if (mode == QueueLayoutMode.Line)
-                    {
-                        PersonAnimator.SetPose(gItem, PersonAnimator.Pose.Stand);
                         // in the model frame: the line runs along the flow, +X, its runs folding to the right of
                         // it (−Z, the front)
                         Vector2 o = LineOffset(i, grid.Step, lineLength, out bool reversed);
@@ -78,8 +65,7 @@ namespace SimuLean.Unity
                     }
                     else
                     {
-                        PersonAnimator.SetPose(gItem, PersonAnimator.Pose.Stand);
-                        Vector3 at = grid.Position(seats != null ? standing++ : i);
+                        Vector3 at = grid.Position(i);
                         gItem.transform.position = at + t.up * (lift - pivotHeight);
                         // facing the flow, +X — a container with a heading of its own (ItemHeading) keeps it
                         gItem.transform.rotation = ItemHeading.InPlace(gItem, t.rotation * ItemVisuals.AlongFlow);
@@ -87,32 +73,6 @@ namespace SimuLean.Unity
                 }
                 i++;
             }
-        }
-
-        // Seats layout: each item keeps the seat it took until it leaves; a newcomer takes the first free seat (items
-        // beyond the seats stand on the grid). Per element, forgotten with it.
-        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SElement, Dictionary<Item, int>> seatsTaken =
-            new System.Runtime.CompilerServices.ConditionalWeakTable<SElement, Dictionary<Item, int>>();
-
-        /// <summary>The seat of each held item (Seats layout): kept while the item stays, the first free one for a newcomer.</summary>
-        public static Dictionary<Item, int> SeatsTaken(SElement owner, IEnumerable<Item> items, int seatCount)
-        {
-            var map = seatsTaken.GetOrCreateValue(owner);
-            var present = new HashSet<Item>(items);
-            var gone = new List<Item>();
-            foreach (var kv in map) if (!present.Contains(kv.Key) || kv.Value >= seatCount) gone.Add(kv.Key);
-            foreach (var g in gone) map.Remove(g);
-            var used = new HashSet<int>(map.Values);
-            int next = 0;
-            foreach (Item it in items)
-            {
-                if (map.ContainsKey(it)) continue;
-                while (next < seatCount && used.Contains(next)) next++;
-                if (next >= seatCount) break;
-                map[it] = next;
-                used.Add(next);
-            }
-            return map;
         }
 
         /// <summary>
@@ -131,13 +91,30 @@ namespace SimuLean.Unity
             return new Vector2(run * step * 1.5f, -back);
         }
 
-        /// <summary>The <c>Seat</c> nodes under <paramref name="root"/> in hierarchy order (<see cref="QueueLayoutMode.Seats"/>).</summary>
-        public static List<Transform> Seats(Transform root)
+        /// <summary>Where <see cref="Arrange"/> draws <paramref name="item"/>'s pivot: its own place when it is among
+        /// <paramref name="items"/>, else the place after them (where it goes when it is added). Grid and Stack layouts only
+        /// (false for Line); the item's own size gives the spacing when it is the first.</summary>
+        public static bool PivotOf(SElement owner, IEnumerable<Item> items, Item item, QueueLayoutMode mode, float separation,
+                                   Vector2 gridArea, Transform itemPosition, out Vector3 pivot)
         {
-            var seats = new List<Transform>();
-            foreach (var t in root.GetComponentsInChildren<Transform>())
-                if (t != root && t.name == "Seat") seats.Add(t);
-            return seats;
+            pivot = default;
+            if (owner == null || !(item?.vItem is GameObject view) || view == null) return false;
+            if (mode != QueueLayoutMode.Grid && mode != QueueLayoutMode.Stack) return false;
+            // the first item's size and pivot height set the layout, as Arrange takes them
+            GameObject first = null;
+            int index = 0, count = 0;
+            bool found = false;
+            foreach (Item it in items)
+            {
+                if (first == null && it.vItem is GameObject g && g != null) first = g;
+                if (ReferenceEquals(it, item)) { index = count; found = true; }
+                count++;
+            }
+            if (!found) index = count;
+            if (first == null) first = view;
+            var grid = new Grid(owner, mode, separation, gridArea, itemPosition, ItemVisuals.SizeOf(first), ItemVisuals.PivotHeight(first));
+            pivot = grid.Position(index) + owner.transform.up * (ItemVisuals.PivotHeight(view) - ItemVisuals.PivotHeight(first));
+            return true;
         }
 
         /// <summary>The cells of one grid layer (columns × rows) for an item of the given size (zero = unknown).</summary>
@@ -157,13 +134,16 @@ namespace SimuLean.Unity
 
             /// <summary>Distance between item centres (the separation, or the item size plus a gap).</summary>
             public float Step => step;
-            /// <summary>The item position, or the top of the element's footprint.</summary>
+            /// <summary>The item position, or the top of the element's footprint (its base when the pad is hidden).</summary>
             public Vector3 Origin => origin;
 
             public Grid(SElement owner, QueueLayoutMode mode, float separation, Vector2 gridArea, Transform itemPosition,
                         Vector3 itemSize, float pivotHeight)
             {
                 ItemVisuals.Footprint(owner, out Vector3 size, out Vector3 top);
+                // a hidden pad sizes the grid but holds nothing up: the items stand on its base (the floor), never on a
+                // surface no one sees (a tall pad model would leave them in the air)
+                if (owner is UnityQueue q && q.PadHidden) top -= owner.transform.up * size.y;
                 float itemSpan = Mathf.Max(itemSize.x, itemSize.z);
                 // automatic spacing: the item plus a 15 % gap; without an item size, a tenth of the element
                 float fallback = Mathf.Max(0.05f, Mathf.Max(size.x, size.z) * 0.1f);

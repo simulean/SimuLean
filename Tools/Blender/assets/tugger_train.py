@@ -76,6 +76,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 from mathutils import Matrix                # noqa: E402
@@ -86,7 +87,7 @@ from simulean_kit import V, Part, NB, rrect, finish, finalize_material, fillet_c
 import warehouse_load_units as LU                     # noqa: E402  (shader helpers, rings, pin_uvs)
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'TuggerTrain')
+OUT_DIR = library_dir('TuggerTrain')
 BUILD_DIR = os.path.join(KIT, 'build')
 PREVIEW_DIR = os.path.join(KIT, 'previews')
 PREFIX = 'TuggerTrain'

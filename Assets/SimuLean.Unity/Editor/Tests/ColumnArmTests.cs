@@ -23,7 +23,7 @@ namespace SimuLean.Unity.Editor.Tests
             sm.options.Add(new StationModel.Option
             {
                 name = "Column palletizer",
-                model = AssetDatabase.LoadAssetAtPath<GameObject>(LibraryPresets.Models + "Palletizer/Palletizer.fbx"),
+                model = LibraryModels.Load("Palletizer/Palletizer.fbx"),
             });
             sm.selected = 0;
             sm.Rebuild();

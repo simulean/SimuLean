@@ -23,11 +23,96 @@ namespace SimuLean.Resources
         public int Count { get; }
         public ListQuery Query { get; }
 
+        /// <summary>The member conditions of <see cref="Query"/> as written (null when built from a query, not a text): the
+        /// build checks them against the fields of the team the members come from.</summary>
+        public string QueryText { get; internal set; }
+
         /// <summary>The team its members come from; null = the use's team.</summary>
         public ResourceDispatcher Team { get; }
 
         /// <summary>Optional description (e.g. the required skill) shown in lists and reports.</summary>
         public string Label { get; }
+
+        private List<RequestTerm> terms;
+
+        /// <summary>Conditions that compare a member's field with a field of the request being served
+        /// (<c>level == lane.level</c>: a shuttle serves only the moves of its own level).</summary>
+        public IReadOnlyList<RequestTerm> RequestTerms => terms ?? (IReadOnlyList<RequestTerm>)Array.Empty<RequestTerm>();
+
+        /// <summary>Adds a condition on the member against the request (see <see cref="RequestTerms"/>); returns itself.</summary>
+        public ResourceRequirement WithRequestTerm(RequestTerm term)
+        {
+            if (term != null) (terms ?? (terms = new List<RequestTerm>())).Add(term);
+            return this;
+        }
+
+        /// <summary>A requirement for one member with the same query, label and request terms (a member asked for again
+        /// after one is lost or taken over); any member for a null <paramref name="need"/>.</summary>
+        public static ResourceRequirement OneOf(ResourceRequirement need)
+        {
+            var one = new ResourceRequirement(1, need?.Query, need?.Label);
+            if (need?.terms != null) foreach (var t in need.terms) one.WithRequestTerm(t);
+            return one;
+        }
+
+        /// <summary>True when <paramref name="member"/> meets every request term for <paramref name="request"/> (always without
+        /// terms or without a request).</summary>
+        public bool AcceptsFor(Resource member, ResourceRequest request)
+        {
+            if (terms == null || request == null || member == null) return true;
+            foreach (var t in terms) if (!t.Holds(member, request)) return false;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// One condition of a requirement that reads the request it serves: the member's <see cref="MemberField"/> compared by
+    /// <see cref="Op"/> with the request's rooted field <see cref="RequestField"/> (<c>lane.level</c>, <c>item.aisle</c>,
+    /// <c>origin.zone</c>, <c>destination.name</c>). Written in a requirement's query as an unquoted rooted name on the right
+    /// (<c>level == lane.level</c>); a quoted value stays a constant. Numbers compare as numbers, anything else as text; a
+    /// missing value on either side never holds; a request without the root (no lane, no load) is not bound by it.
+    /// </summary>
+    public sealed class RequestTerm
+    {
+        public RequestTerm(string memberField, ListOp op, string requestField)
+        {
+            MemberField = memberField ?? throw new ArgumentNullException(nameof(memberField));
+            Op = op;
+            RequestField = requestField ?? throw new ArgumentNullException(nameof(requestField));
+        }
+
+        public string MemberField { get; }
+        public ListOp Op { get; }
+        public string RequestField { get; }
+
+        /// <summary>True when the member's field compares as asked with the request's; true as well for a request without
+        /// the root (a storage's output carried by the same team has no lane: any member may take it).</summary>
+        public bool Holds(Resource member, ResourceRequest request)
+        {
+            if (!request.HasRoot(RequestField)) return true;
+            double a = member.GetListNumber(MemberField), b = request.GetListNumber(RequestField);
+            if (!double.IsNaN(a) && !double.IsNaN(b)) return Compare(a.CompareTo(b));
+            string ta = member.GetListText(MemberField), tb = request.GetListText(RequestField);
+            if (ta == null && !double.IsNaN(a)) ta = a.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (tb == null && !double.IsNaN(b)) tb = b.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (ta == null || tb == null) return false;
+            return Compare(string.CompareOrdinal(ta, tb));
+        }
+
+        private bool Compare(int c)
+        {
+            switch (Op)
+            {
+                case ListOp.NotEqual: return c != 0;
+                case ListOp.Less: return c < 0;
+                case ListOp.LessOrEqual: return c <= 0;
+                case ListOp.Greater: return c > 0;
+                case ListOp.GreaterOrEqual: return c >= 0;
+                default: return c == 0;
+            }
+        }
+
+        public override string ToString() => $"{MemberField} {ListQuerySpec.OpText(Op)} {RequestField}";
     }
 
     public enum RequestState { Pending, Assigned, Cancelled }
@@ -44,7 +129,12 @@ namespace SimuLean.Resources
     /// label), <c>oldestItemTime</c> (the time of the oldest item the request works for, <see cref="OldestItemTime"/>),
     /// <c>distance</c> (from the member being matched to <see cref="Location"/> — a team whose <c>assignment</c> is
     /// ResourceFirst orders its requests for each free member; 0 when no member is being matched);
-    /// plus <c>age</c> from the list, and user fields of the list.</para>
+    /// plus <c>age</c> from the list, and user fields of the list. Roots: <c>origin.x</c> (the requesting element),
+    /// <c>item.x</c> (the load the request is for, <see cref="Item"/>: its labels and built-ins), <c>destination.x</c>
+    /// (where that load goes, <see cref="Destination"/>: its properties and built-ins — <c>destination.content</c> orders a
+    /// fleet's deliveries by how full each destination is) and <c>lane.x</c> (the storage lane a storage's move works at,
+    /// <see cref="Lane"/>); a root the request does not have reads as missing. A requirement may compare a member's field with
+    /// one of these (<see cref="RequestTerm"/>: <c>level == lane.level</c>).</para>
     /// </summary>
     public sealed class ResourceRequest : IListFieldSource
     {
@@ -94,6 +184,22 @@ namespace SimuLean.Resources
         /// waited longest first.</summary>
         public double OldestItemTime { get; set; } = double.NaN;
 
+        /// <summary>The load this request is for (a carrier's item, a station's job item); null = none. Field root
+        /// <c>item.x</c>.</summary>
+        public Item Item { get; set; }
+
+        /// <summary>Where that load goes (a carrier's destination); null = none. Field root <c>destination.x</c>.</summary>
+        public Element Destination { get; set; }
+
+        /// <summary>The storage lane a storage's move works at (a put-away's lane, the lane a retrieval or a relocation digs);
+        /// null = none. Field root <c>lane.x</c>: <c>lane.level</c>, <c>lane.id</c>, the lane's properties (<c>lane.aisle</c>).</summary>
+        public IListFieldSource Lane { get; set; }
+
+        /// <summary>Where the work ends, when the requester knows it when it asks (a storage's move: the lane or the point it
+        /// delivers to); null = not known yet. A rail team with zones offers the request only to members whose zone holds it
+        /// (<see cref="RailZone.Serves"/>).</summary>
+        public string DropLocation { get; set; }
+
         /// <summary>Served while its requester is stopped (a repair crew comes because the element is down). Other
         /// process requests of a stopped element wait for its resume.</summary>
         public bool ServeWhileDown { get; set; }
@@ -124,11 +230,7 @@ namespace SimuLean.Resources
 
         public double GetListNumber(string field)
         {
-            if (field != null && field.StartsWith("origin.", StringComparison.Ordinal))
-            {
-                var v = SimuLean.Expressions.EntityScope.OfElement(Requester, field.Substring(7));
-                return v.Missing || v.IsText ? double.NaN : v.Number;
-            }
+            if (TryRoot(field, out var v)) return v.Missing || v.IsText ? double.NaN : v.Number;
             switch (field)
             {
                 case "priority": return Priority;
@@ -142,12 +244,8 @@ namespace SimuLean.Resources
 
         public string GetListText(string field)
         {
-            // origin.x: the requesting element (origin.name)
-            if (field != null && field.StartsWith("origin.", StringComparison.Ordinal))
-            {
-                var v = SimuLean.Expressions.EntityScope.OfElement(Requester, field.Substring(7));
-                return v.Missing ? null : v.ToString();
-            }
+            // origin.x / item.x / destination.x: the requesting element, its load, where the load goes
+            if (TryRoot(field, out var v)) return v.Missing ? null : v.ToString();
             switch (field)
             {
                 case "location": return Location;
@@ -155,6 +253,48 @@ namespace SimuLean.Resources
                 case "skill": return requirements.Count > 0 ? requirements[0].Label : null;
             }
             return null;
+        }
+
+        /// <summary>True when the request has what the rooted <paramref name="field"/> reads: its requester, its load, its
+        /// destination or its lane (a request term on a root it lacks does not apply to it).</summary>
+        internal bool HasRoot(string field)
+        {
+            if (field == null) return false;
+            if (field.StartsWith("origin.", StringComparison.Ordinal)) return Requester != null;
+            if (field.StartsWith("item.", StringComparison.Ordinal)) return Item != null;
+            if (field.StartsWith("destination.", StringComparison.Ordinal)) return Destination != null;
+            if (field.StartsWith("lane.", StringComparison.Ordinal)) return Lane != null;
+            return false;
+        }
+
+        // a rooted field: origin.x (the requester), item.x (its load), destination.x (where the load goes), lane.x (the lane a
+        // storage's move works at); a root the request does not have reads as missing
+        private bool TryRoot(string field, out SimuLean.Expressions.ExprValue value)
+        {
+            value = default;
+            if (field == null) return false;
+            if (field.StartsWith("origin.", StringComparison.Ordinal))
+                value = SimuLean.Expressions.EntityScope.OfElement(Requester, field.Substring(7));
+            else if (field.StartsWith("item.", StringComparison.Ordinal))
+                value = Item == null ? SimuLean.Expressions.ExprValue.None
+                      : SimuLean.Expressions.EntityScope.OfItem(Item, field.Substring(5), Dispatcher?.Clock?.GetSimulationTime() ?? RequestTime);
+            else if (field.StartsWith("destination.", StringComparison.Ordinal))
+                value = Destination == null ? SimuLean.Expressions.ExprValue.None
+                      : SimuLean.Expressions.EntityScope.OfElement(Destination, field.Substring(12));
+            else if (field.StartsWith("lane.", StringComparison.Ordinal))
+                value = OfLane(field.Substring(5));
+            else return false;
+            return true;
+        }
+
+        // a field of the lane the move works at: a number when it has one, else its text
+        private SimuLean.Expressions.ExprValue OfLane(string name)
+        {
+            if (Lane == null) return SimuLean.Expressions.ExprValue.None;
+            double n = Lane.GetListNumber(name);
+            if (!double.IsNaN(n)) return SimuLean.Expressions.ExprValue.Of(n);
+            string t = Lane.GetListText(name);
+            return t == null ? SimuLean.Expressions.ExprValue.None : SimuLean.Expressions.ExprValue.Of(t);
         }
 
         public override string ToString() => $"{TaskType} request from {Requester?.Name ?? "?"} ({TotalCount} resources, {State})";

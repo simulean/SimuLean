@@ -12,7 +12,7 @@ namespace SimuLean
     /// setup before each job's process (<see cref="Setup"/>; the previous item is tracked per slot).
     /// </summary>
     public class MultiServer : Element, IWorkStation, SimuLean.Resources.IResourceUser, SimuLean.Resources.IInterruptibleStation,
-                               ISetupStation, ISetupHost, SimuLean.Resources.ITimeoutRerouting
+                               ISetupStation, ITurnHost, SimuLean.Resources.ITimeoutRerouting
     {
         Queue<ServerProcess> idleProcesses;
         public List<ServerProcess> workInProgress;
@@ -23,11 +23,18 @@ namespace SimuLean
         /// <summary>The loaded slots not processing yet — waiting for their resources or setting up (read-only: a view
         /// draws their items at their slots).</summary>
         public IReadOnlyList<ServerProcess> AwaitingResource => awaitingResource;
+
+        /// <summary>The slots whose item finished and waits for room downstream, oldest first (read-only: a view keeps
+        /// drawing those items where they were served).</summary>
+        public IReadOnlyCollection<ServerProcess> Blocked => completed;
         private readonly List<ServerProcess> slots = new List<ServerProcess>();
         // Loaded slots whose job waits for room downstream (ReserveExit), oldest first.
         private readonly List<ServerProcess> awaitingExit = new List<ServerProcess>();
         // Loaded slots whose job gave up on its max wait with Reroute: their items wait for the timeout target, oldest first.
         private readonly List<ServerProcess> rerouting = new List<ServerProcess>();
+        // Slots turning over after their item left (StationSetup.After), oldest first: neither idle nor holding an item of
+        // their own until one reserved here comes in during the ready-ahead window.
+        private readonly List<ServerProcess> turning = new List<ServerProcess>();
 
         int currentItems;
         int capacity;
@@ -111,6 +118,7 @@ namespace SimuLean
             awaitingResource.Clear();
             awaitingExit.Clear();
             rerouting.Clear();
+            turning.Clear();
             ForgetExitReservations();
             slotsProcessing = slotsSetup = slotsWaiting = slotsBlocked = 0;
             completed.Clear();
@@ -193,8 +201,27 @@ namespace SimuLean
         }
         override public int GetFreeCapacity()
         {
-            return capacity - currentItems;
+            return capacity - currentItems - TurnsHeld();
         }
+
+        // turning slots that are no place yet (no item came in, the ready-ahead window not reached)
+        private int TurnsHeld()
+        {
+            int n = 0;
+            for (int i = 0; i < turning.Count; i++) if (!turning[i].TurnReady && turning[i].theItem == null) n++;
+            return n;
+        }
+
+        // the first turning slot within its ready-ahead window with no item yet, or null
+        private ServerProcess ReadyTurn()
+        {
+            for (int i = 0; i < turning.Count; i++) if (turning[i].TurnReady && turning[i].theItem == null) return turning[i];
+            return null;
+        }
+
+        /// <summary>A turn after the item left counts as work in hand (an AfterCurrent stop waits for it, also while its crew
+        /// comes): the turn after a day's last item is done that day.</summary>
+        protected override bool HasWorkInProgress => turning.Count > 0 || base.HasWorkInProgress;
 
         /// <summary>How the finished items are offered downstream (default FIFO).</summary>
         public OfferOrder OfferOrder { get; set; } = OfferOrder.FIFO;
@@ -244,34 +271,71 @@ namespace SimuLean
             return true;
         }
 
-        // A blocked slot's item left: the slot goes back to the idle pool.
-        private void AfterBlockedSend(ServerProcess theProcess)
+        // A blocked slot's item left: the slot goes back to the idle pool (or turns over first).
+        private void AfterBlockedSend(ServerProcess theProcess) => ProcessedItemLeft(theProcess);
+
+        // A processed item left its slot: the resources kept until now are released and the slot goes back to the idle
+        // pool — or turns over first (a setup after the item, StationSetup.After).
+        private void ProcessedItemLeft(ServerProcess theProcess)
         {
-            idleProcesses.Enqueue(theProcess);
+            Item left = theProcess.theItem;
             currentItems--;
             vElement.ReportState("Exit");
-            SetSlot(theProcess, ElementState.IDLE);   // the slot is back in the idle pool
-
-            // Resources kept (ItemLeaves) while BLOCKED are released now that the item left.
             Resources?.ItemLeft(theProcess.job);
             theProcess.job = null;
-
+            if (Setup != null && Setup.After && Setup.IsActive)
+            {
+                theProcess.theItem = null;
+                turning.Add(theProcess);
+                Setup.BeginAfter(this, theProcess, left, this);
+            }
+            else
+            {
+                idleProcesses.Enqueue(theProcess);
+                SetSlot(theProcess, ElementState.IDLE);   // the slot is back in the idle pool
+            }
             NotifyInput();
+        }
+
+        void ITurnHost.TurnReady(ServerProcess slot)
+        {
+            if (!IsInputBlocked) NotifyInput();   // an upstream job waiting for room here may reserve it now
+        }
+
+        void ITurnHost.TurnEnded(ServerProcess slot)
+        {
+            turning.Remove(slot);
+            if (slot.theItem != null)
+            {
+                StartJob(slot);   // the item that came in during the ready-ahead window
+                return;
+            }
+            idleProcesses.Enqueue(slot);
+            SetSlot(slot, ElementState.IDLE);
+            if (!IsInputBlocked) NotifyInput();
         }
 
         public override bool Receive(Item theItem)
         {
             // Validation with origin context is done by the link layer (CanAccept / ValidateInput).
-            if (currentItems >= capacity)
+            if (currentItems + TurnsHeld() >= capacity)
+                return false;
+            // an idle slot, else a slot turning over within its ready-ahead window: the item waits there for its end
+            ServerProcess theProcess = idleProcesses.Count > 0 ? idleProcesses.Dequeue() : ReadyTurn();
+            if (theProcess == null)
                 return false;
 
             currentItems++;
-            ServerProcess theProcess = idleProcesses.Dequeue();
             theProcess.theItem = theItem;
             theProcess.loadTime = simClock.GetSimulationTime();
 
             vElement.LoadItem(theItem);
             theProcess.job = Resources?.TakeForEntry(theItem);   // its resources secured before it came in, or null
+            if (theProcess.Turning)
+            {
+                AddAwaiting(theProcess);   // held while the turn ends (TurnEnded starts its job)
+                return true;
+            }
             StartJob(theProcess);
             return true;
         }
@@ -404,15 +468,7 @@ namespace SimuLean
                 while (completed.Count > 0 && Unblock()) { }
 
             if ((!inOrder || completed.Count == 0) && SendOut(theItem))
-            {
-                idleProcesses.Enqueue(theProcess);
-                currentItems--;
-                vElement.ReportState("Exit");
-                SetSlot(theProcess, ElementState.IDLE);
-                Resources?.ItemLeft(theProcess.job);
-                theProcess.job = null;
-                NotifyInput();
-            }
+                ProcessedItemLeft(theProcess);
             else
             {
                 // Output blocked: the operator stays held until Unblock() sends the item.
@@ -424,7 +480,10 @@ namespace SimuLean
 
         public override bool CheckAvailability(Item theItem)
         {
-            if (currentItems >= capacity)
+            if (currentItems + TurnsHeld() >= capacity)
+                return false;
+            // the only free places are slots still turning over: kept for the items reserved here
+            if (idleProcesses.Count == 0 && !IsRoomReservedFor(theItem))
                 return false;
             // the part comes in only once the process resources are there (with an exit reservation: once an exit place could be
             // reserved too). A state, no side effects: the request is placed by PrepareForEntry.
@@ -442,10 +501,10 @@ namespace SimuLean
         /// job's resources are asked (<see cref="SimuLean.Resources.StationResources.RequestAhead"/>).</summary>
         public override bool PrepareForEntry(Item theItem, Element origin)
         {
-            if (!PreparesForEntry || currentItems >= capacity || IsInputBlocked || !ValidateInput(theItem, origin)
+            if (!PreparesForEntry || currentItems + TurnsHeld() >= capacity || IsInputBlocked || !ValidateInput(theItem, origin)
                 || RoomReservedForOthers(theItem) || (ReserveExit && !CouldReserveExit(theItem)))
                 return false;
-            Resources.RequestAhead(this, theItem, capacity - currentItems);
+            Resources.RequestAhead(this, theItem, GetFreeCapacity());
             return true;
         }
 
@@ -478,6 +537,8 @@ namespace SimuLean
                 sp.loadTime += PauseShiftFor(sp.loadTime);
             foreach (ServerProcess sp in awaitingResource)
                 if (sp.GetState() == ElementState.SETUP) sp.SetupStart += PauseShiftFor(sp.SetupStart);
+            foreach (ServerProcess sp in turning)   // a turn without an item is not in awaitingResource
+                if (sp.WaitIndex < 0 && sp.GetState() == ElementState.SETUP) sp.SetupStart += PauseShiftFor(sp.SetupStart);
         }
 
         void IWorkStation.StartProcessing(ServerProcess theProcess)

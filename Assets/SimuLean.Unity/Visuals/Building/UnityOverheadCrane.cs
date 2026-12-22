@@ -83,7 +83,7 @@ namespace SimuLean.Unity
         [Min(0.01f)] public float trolleySpeed = 0.5f;
         [Min(0.01f)] public float hoistSpeed = 0.25f;
 
-        [Header("Kit pieces (auto-filled from Art/Models/OverheadCrane)")]
+        [Header("Kit pieces (auto-filled from the library's OverheadCrane kit)")]
         public Pieces pieces = new Pieces();
 
         /// <summary>Raised when a <see cref="MoveTo"/> / <see cref="MoveHookTo"/> completes.</summary>

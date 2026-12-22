@@ -75,7 +75,7 @@ namespace SimuLean.Signals
     /// </summary>
     public sealed class VisualAction
     {
-        /// <summary>Move Item / Turn Item / Animate Part to a place: a socket or node of the element's model (<c>WorkSocket</c>,
+        /// <summary>Move Item / Turn Item / Animate Part to a place: a socket or node of the element's model (<c>Place_Occupant_Stand_0</c>,
         /// <c>Exit</c>, <c>MySlot</c>, <c>Next.Take</c>; for a part also <see cref="RestPlace"/>), or null. See
         /// <see cref="PlaceExpression"/>.</summary>
         public string Place;

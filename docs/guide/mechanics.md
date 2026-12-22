@@ -28,6 +28,7 @@ Key `outputStrategy.strategyType` on the sending element:
 | `Probability` | output i with weight w_i (`outputStrategy.weights` = `6|3|1`, in connection order) | drawn once per item and **kept**: the item waits for that output, never redrawn |
 | `Expression` | the output index (0-based) computed by `outputStrategy.routingExpression`, e.g. `item.type == 'A' ? 0 : 1` | the item waits if that output is busy; out of range = never sent |
 | `PriorityBased` | first available for items with priority > 0, else shortest queue | |
+| `TowardDestination` | the output on the shortest route (over the connections: a lane counts its length, a Transfer its legs) to the element named by the item's label `outputStrategy.destinationLabel` (default `dest`) | `loadWeight` spreads traffic; with `requireRoom` an output with room now, else `fallbackOutput` (a recirculation); without it the item waits for its best output |
 | `BestScore` | the next element with the highest `outputStrategy.scoreExpression`, evaluated once per next element (`out.x` = that element, `item.x` = the item), e.g. `out.speed - out.content` or `count(out.name, 'family', item.family)` | ties go to the first in connection order; `whenBestFull = Skip` (default) scores only those with room, `Wait` waits for the best; no random functions |
 
 Routing **by label**: an `Expression` on the label, or an input strategy on each receiver with `FirstAvailable`.
@@ -43,6 +44,11 @@ Capacity is checked apart. ⚠ A Combiner uses its pull mode instead ([elements.
   `origin.content`, `count('L', …)`, `list('L', 'content')`: an item entering or leaving, a push or a pull). ⚠ A
   condition over something that changes with no event — `now()`, a table, a team's state, a time-weighted statistic — is
   not evaluated again by itself: a reaction's **Retry** action offers the receiver again (on a clock signal).
+- **Merge priority** (`inputStrategy.priority`: the feeding elements served first, highest first; `priorityLimit`): a
+  freed place goes to the first of them that has an item for it, the others after them in turn — the main line before
+  a side spur. With `priorityLimit` = n > 0, after n items in a row from the inputs ahead while one behind them waits,
+  the waiting one takes the next place (1 = alternate while both wait); 0 = strict (a busy line starves the spur). The
+  admission rule still decides on every item. Only elements connected to it may be named.
 
 ## Labels
 
@@ -52,10 +58,10 @@ Capacity is checked apart. ⚠ A Combiner uses its pull mode instead ([elements.
 - ⚠ Routing and admission of a hand-over are decided **before** that hand-over's labels are applied; the receiver's
   process time and its own routing see them.
 - Expressions read `item.<label>` and the built-ins `item.id`, `type`, `priority`, `created` (when the source created
-  the item), `age` (now − `created`: since creation, not since entering this element); a label named like a built-in
-  hides it. Language: [`Assets/Docs/Expressions.md`](../../Assets/Docs/Expressions.md).
-- Compound items (assemblies, stacks, picked orders) carry their parts as sub-items; ⚠ no expression reads the parts,
-  and no element splits a compound.
+  the item), `age` (now − `created`: since creation, not since entering this element), `content` (the items it carries:
+  a container's sub-items, 0 for none); a label named like a built-in hides it. Language: [`Assets/Docs/Expressions.md`](../../Assets/Docs/Expressions.md).
+- Compound items (assemblies, stacks, picked orders) carry their parts as sub-items; ⚠ expressions read only how many
+  (`item.content`), not the parts themselves; a Separator or a Line-Side Unpacker takes them back out.
 
 ## The end of a run
 
@@ -189,6 +195,11 @@ A **team** (`UnityResourceTeam`) has **members** (task executors: operators, rob
   floor that has stopped from a busy one.
 - A team can be slower when loaded (*Speed When Loaded*, `speedLoaded`; 0 = the same) and take time to turn on the
   spot at a node (*Turn Time per 90°*, `turnTime`, traffic control only).
+- **Members on one rail** (*Use Rail*: an axis, a gap, the rail's ends; each member's zone): cranes or shuttles that
+  share a rail keep their order and the gap and never pass (`ZONE_WAIT` while one waits for another). *Lane Key*
+  (`rail.laneKey`, empty by default) names a member property, e.g. `level`: members with different values run on
+  separate tracks of the same rail and pass freely (the level shuttles of one aisle); give each request a requirement on
+  the same property (`level == lane.level`) so a member works only on its own level.
 - ⚠ A member's utilisation counts held and waiting time as busy; an operator held by a stopped station stays busy.
 - ⚠ A station takes its part first, then waits for its operator: with a scarce shared operator the wait shows as the
   station's **WAITING_FOR_RESOURCE** share (`state:WAITING_FOR_RESOURCE`, with the part inside), not as a queue in the
@@ -211,9 +222,10 @@ and serves **pulls** by query (`field op value;…|order[ desc]`).
 
 A **reaction** listens to a **signal** — of elements (`ItemEntered`, `ItemExited`, `ProcessStarted`, `ProcessEnded`,
 `ItemReady`, `ItemBlocked`, `Indexed`, `StateChanged`, `Stopped`, `Resumed`) or of the clock (`RunStarted`, `Every`,
-`AtTime`) — and, if its condition holds, runs its
+`AtTime`, `AtTimes` — a list of times, e.g. the carrier cut-offs) — and, if its condition holds, runs its
 **actions**: `SetItemLabel`, `SetElementProperty`, `Stop` (for a time, or until a `Resume`; also members of a team),
-`Resume` (only its group's stops), `PushToList`, `Release` (a Queue released on command), `Retry`, `SetItemLook` (the item's
+`Resume` (only its group's stops), `PushToList`, `Release` (a Queue released on command; or a Stacker's open stacks, even partial — all of them, or the one
+on a position), `Retry`, `SetItemLook` (the item's
 colour / scale / look variant — a material of its model, by name or by a label — in the 3D view only; results
 unchanged), `SetItemModel` (the item's 3D model swapped, or a library model shown inside it — a carton in a tote —;
 view only too), and the timed **visual actions** `MoveItem`, `TurnItem`, `AnimatePart`, `AttachItem`, `DetachItem`,

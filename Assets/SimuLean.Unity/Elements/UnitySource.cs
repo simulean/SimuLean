@@ -34,11 +34,14 @@ namespace SimuLean.Unity
 
         private Element theSource;  // Can be either ScheduleSource or InterArrivalSource
 
+        [Tooltip("Prefab instantiated as the view of each created item (empty = the items have no view).")]
         public GameObject itemPrefab;
         [Tooltip("Items get the size of the Item Prefab (labels width / height / length, metres) where their labels set " +
                  "none — what a storage with physical dimensions, a stacker's height limit and a combiner's load height read.")]
         public bool sizeFromModel = true;
+        [Tooltip("Height above the Item Position at which a new item appears (m; default 1).")]
         public float separation = 1f;
+        [Tooltip("Where new items appear (empty = the source itself).")]
         public Transform itemPosition;
 
         [SimuLeanHelp("InterArrival: the first item arrives at t = the first draw (not at 0), then one per drawn interval. Schedule: " +
@@ -287,6 +290,7 @@ namespace SimuLean.Unity
     [System.Serializable]
     public class StringList
     {
+        [Tooltip("The values of one column, one per row.")]
         public List<string> values;
 
         public StringList()
@@ -303,7 +307,9 @@ namespace SimuLean.Unity
     [System.Serializable]
     public class SerializableDataDict
     {
+        [Tooltip("The column names of the table, in order.")]
         public List<string> columnNames;
+        [Tooltip("The values of each column (same order as the column names), one entry per row.")]
         public List<StringList> columnData;
 
         public SerializableDataDict()

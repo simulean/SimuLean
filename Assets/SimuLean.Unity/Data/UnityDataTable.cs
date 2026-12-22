@@ -34,6 +34,7 @@ namespace SimuLean.Unity
         [TextArea(2, 6)] public string sql = "SELECT * FROM my_table";
 
         // The rows: typed here (Inline) or the loaded copy of the file / query.
+        [Tooltip("The table's rows: typed here (Inline source) or the copy loaded from the file / query, by column name.")]
         [SerializeField] private SerializableDataDict data;
         // The file's content when it was loaded (FileFingerprint; empty = unknown). Content, not the write time: a git
         // checkout gives every file a new time, which made every fresh clone warn.
@@ -82,12 +83,18 @@ namespace SimuLean.Unity
         /// <summary>
         /// The table as the run takes it (extraction): its config with the snapshot. SQL is queried now; a file is read
         /// now with <see cref="readFileAtRun"/>, else the loaded copy is used — <paramref name="warning"/> tells when the
-        /// file's content differs from it. Errors name the table.
+        /// file's content differs from it. Errors name the table. A player build has neither the project database nor the
+        /// project's files: it always takes the stored copy (<see cref="Snapshot(string, out string, bool)"/>).
         /// </summary>
-        public DataTableConfig Snapshot(string databasePath, out string warning)
+        public DataTableConfig Snapshot(string databasePath, out string warning) => Snapshot(databasePath, out warning, !Application.isEditor);
+
+        /// <summary>The snapshot; with <paramref name="storedRowsOnly"/> (a player build) only the rows stored in the scene —
+        /// typed, or the copy kept at <i>Load</i> — and an SQL or file table that was never loaded stops the run, named.</summary>
+        public DataTableConfig Snapshot(string databasePath, out string warning, bool storedRowsOnly)
         {
             warning = null;
             var config = new DataTableConfig { Name = TableName, Source = source, File = fileName, Sheet = sheetName, Sql = sql };
+            if (storedRowsOnly) { config.Columns = StoredRows(); return config; }
             switch (source)
             {
                 case DataSourceKind.Sql:
@@ -109,6 +116,15 @@ namespace SimuLean.Unity
                     break;
             }
             return config;
+        }
+
+        private Dictionary<string, List<string>> StoredRows()
+        {
+            var rows = Rows;
+            if (rows.Count == 0 && source != DataSourceKind.Inline)
+                throw new System.InvalidOperationException($"Data table '{TableName}': a player build runs with the rows stored in the scene, " +
+                    $"and this {(source == DataSourceKind.Sql ? "SQL" : "file")} table has none. Load it in the editor before building.");
+            return rows;
         }
 
         private Dictionary<string, List<string>> Read(string databasePath)

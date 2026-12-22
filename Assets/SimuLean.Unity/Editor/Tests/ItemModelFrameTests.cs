@@ -15,7 +15,7 @@ namespace SimuLean.Unity.Editor.Tests
     {
         private static GameObject Model(string path)
         {
-            var asset = AssetDatabase.LoadAssetAtPath<GameObject>(LibraryPresets.Models + path);
+            var asset = LibraryModels.Load(path);
             Assert.IsNotNull(asset, path);
             return asset;
         }
@@ -48,6 +48,7 @@ namespace SimuLean.Unity.Editor.Tests
             return best;
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheCarBodyHasItsNoseOnLocalPlusZ()
         {
@@ -81,6 +82,7 @@ namespace SimuLean.Unity.Editor.Tests
             return box.Value;
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheCarBodysSeatSocketsAreOnTheCabinFloorBehindTheWheel()
         {
@@ -104,6 +106,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.Less(rear.z, fl.z - 0.5f, "the rear bench behind the front row");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheSeatSetStandsOnItsSocketInsideTheCarBodysCabin()
         {
@@ -131,6 +134,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.GreaterOrEqual(inner, 0.15f, "a CentralConsole fits between the front seats");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void ThePowertrainHasItsFrontOnLocalPlusZ()
         {
@@ -139,6 +143,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.Greater(top.z, 0.5f, "the front axle module with the drive unit on +Z, where the body's nose is");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheFrontSeatFacesLocalPlusZ()
         {
@@ -147,6 +152,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.Less(top.z, -0.2f, "the backrest behind, on −Z: the seat faces +Z, the car's nose");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheSeatRackTravelsTowardsLocalPlusZ()
         {
@@ -155,6 +161,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.Less(Local(rack, "Hitch_Rear").z, 0f, "its rear pin behind, on −Z");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheBodyCarriersSeatTheBodyWithoutATurn()
         {

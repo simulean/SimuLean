@@ -76,6 +76,7 @@ from math import pi, sqrt
 HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                   # noqa: E402
 import numpy as np                           # noqa: E402
@@ -86,7 +87,7 @@ import simulean_modular as KM                # noqa: E402
 from simulean_kit import V, Part, rrect, finish, cull_faces  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'RailShuttle')
+OUT_DIR = library_dir('RailShuttle')
 BUILD_DIR = os.path.join(KIT, 'build')
 PREVIEW_DIR = os.path.join(KIT, 'previews')
 FONT = 'C:/Windows/Fonts/bahnschrift.ttf'

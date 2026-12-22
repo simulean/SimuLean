@@ -120,7 +120,19 @@ namespace SimuLean
     /// (<see cref="PutWallCell"/>); one line at a time, of any open order a source present serves, chosen by
     /// <see cref="OpenOrderRule"/>. An order whose last line is picked goes into the job slot: its own process runs and it
     /// leaves by the one output (link-layer statistics as for any item), not in arrival order; no line is picked meanwhile
-    /// (one operator). A source no open line needs goes back after a line that completed no order.</para>
+    /// (one operator). A source no open line needs goes back after a line that completed no order. With a
+    /// <see cref="CellLabel"/> an order goes on the cell its label names (and enters only while that cell is free).</para>
+    /// <para><b>Cells held downstream</b> (<see cref="HoldCellUntil"/>; several open orders): a complete order that left keeps its
+    /// cell until it leaves that element downstream (the queue it waits in for a packer); meanwhile it counts among the open
+    /// orders (<see cref="OpenOrders"/>), so no new order takes a cell that still shows a complete one.</para>
+    /// <para><b>Resources per line</b> (<see cref="LineResources"/>; off by default; source-container mode): each line asks
+    /// the station's process resources (<c>processBy</c>, <see cref="SingleJobStation.Resources"/>) when it can start — the
+    /// station WAITING_FOR_RESOURCE meanwhile — holds them for its turn and its pick (PROCESSING) and releases them when the
+    /// line ends; the order's own process asks them again as always. A member that stands at the station starts at once, so
+    /// a dedicated operator changes no time, and its utilisation is the station's processing share.</para>
+    /// <para><b>Stock on sub-items</b> (<see cref="SubItemStock"/>; off by default): a source's stock of SKU X also counts its
+    /// sub-items of type X (a batch tote holding the pieces picked into it); a line moves those pieces into the order
+    /// first, then takes the rest from the label.</para>
     /// </summary>
     public class PickingStation : SingleJobStation, IElementMetrics
     {
@@ -169,6 +181,22 @@ namespace SimuLean
         /// <summary>Time of one line's pick (the order container as the item); null = 0.</summary>
         public IRandomSampler LineTime { get; set; }
 
+        /// <summary>A source's stock of SKU X also counts its sub-items of type X (<see cref="SkuStockPort.KeyOf"/>), and a line
+        /// moves those pieces into the order before it lowers the label (default false: the labels only).</summary>
+        public bool SubItemStock { get; set; }
+
+        /// <summary>A source's stock of <paramref name="sku"/>: its label <see cref="StockLabelPrefix"/><c>&lt;sku&gt;</c>, plus
+        /// its sub-items of that type with <see cref="SubItemStock"/>. Read-only.</summary>
+        public double StockOf(Item source, string sku)
+        {
+            if (source == null) return 0;
+            double stock = source.GetLabelOrDefault(StockLabelPrefix + sku, 0);
+            if (SubItemStock && source.subItems != null)
+                foreach (Item piece in source.subItems)
+                    if (piece != null && SkuStockPort.KeyOf(piece) == sku) stock++;
+            return stock;
+        }
+
         /// <summary>Orders held open at once (source-container mode; 1 = one order at a time, in its job slot). More: a put
         /// wall of that many order containers, every line of any of them picked from the sources present (class notes).</summary>
         public int OpenOrders { get; set; } = 1;
@@ -178,6 +206,12 @@ namespace SimuLean
         // several orders open at once: held in the station, the job slot only for an order's own process and exit
         private bool Wall => sourceContainers && OpenOrders > 1;
 
+        /// <summary>Each order line (its turn and its pick; source-container mode) takes the station's process resources
+        /// (<see cref="SingleJobStation.Resources"/>): asked when the line can start, held for it, released when it ends
+        /// (whatever the use's release). Default false: the lines take none; only the order's own process does.</summary>
+        public bool LineResources { get; set; }
+        private SimuLean.Resources.ResourceJob lineJob;   // the resources of the line under way (LineResources)
+
         /// <summary>Pieces picked into order containers since the warm-up (source-container mode).</summary>
         public int Picks { get; private set; }
         /// <summary>Order lines completed since the warm-up (source-container mode).</summary>
@@ -186,6 +220,9 @@ namespace SimuLean
         public int SourcesPresented { get; private set; }
         /// <summary>Turns before a pick since the warm-up (one per turn, whatever its steps).</summary>
         public int FaceTurns { get; private set; }
+        /// <summary>A line's pieces were picked (source-container mode): the station, the SKU and the pieces. Model logic may
+        /// count them as consumption (<see cref="BaseStockReplenisher.Observe(PickingStation)"/>).</summary>
+        public event Action<PickingStation, string, int> Picked;
 
         // ── calling the source containers its lines need ──
 
@@ -232,12 +269,12 @@ namespace SimuLean
                 {
                     var uncovered = UncoveredSkus(out var weight);
                     if (uncovered.Count == 0) return;
-                    string first = StockLabelPrefix + uncovered[0];
-                    Item got = CallContainer(item => item.GetLabelOrDefault(first, 0) >= 1, item =>
+                    string first = uncovered[0];
+                    Item got = CallContainer(item => StockOf(item, first) >= 1, item =>
                     {
                         int n = 0;
                         foreach (string sku in uncovered)
-                            if (item.GetLabelOrDefault(StockLabelPrefix + sku, 0) >= 1) n += weight == null ? 1 : weight[sku];
+                            if (StockOf(item, sku) >= 1) n += weight == null ? 1 : weight[sku];
                         return n;
                     });
                     if (got == null) return;
@@ -257,9 +294,8 @@ namespace SimuLean
             void Need(string sku)
             {
                 if (skus.Contains(sku)) { if (w != null) w[sku]++; return; }
-                string label = StockLabelPrefix + sku;
-                foreach (Item s in presented) if (s.GetLabelOrDefault(label, 0) >= 1) return;
-                foreach (Item s in called) if (s.GetLabelOrDefault(label, 0) >= 1) return;
+                foreach (Item s in presented) if (StockOf(s, sku) >= 1) return;
+                foreach (Item s in called) if (StockOf(s, sku) >= 1) return;
                 skus.Add(sku);
                 if (w != null) w[sku] = 1;
             }
@@ -287,6 +323,7 @@ namespace SimuLean
             public readonly Dictionary<string, int> Remaining = new Dictionary<string, int>();
             public int Cell;
             public bool InSlot;   // complete, in the job slot (its own process, its exit)
+            public bool Left;     // left the station; its cell held until it leaves HoldCellUntil
             public int LinesLeft { get { int n = 0; foreach (var kv in Remaining) if (kv.Value > 0) n++; return n; } }
         }
 
@@ -309,24 +346,124 @@ namespace SimuLean
             get { foreach (var o in open) yield return o.Order; }
         }
 
-        /// <summary>Orders held open now (source-container mode).</summary>
+        /// <summary>Orders held open now (source-container mode), the complete ones whose cell is held downstream
+        /// (<see cref="HoldCellUntil"/>) included.</summary>
         public int OpenOrderCount => open.Count;
 
-        /// <summary>The put-wall cell (0..<see cref="OpenOrders"/>-1: the lowest free when it entered, kept until it leaves)
-        /// of an open order; -1 = not open here.</summary>
+        // the open orders still in the station (not left and waiting downstream)
+        private int InStation { get { int n = 0; foreach (var o in open) if (!o.Left) n++; return n; } }
+
+        /// <summary>Several open orders: the element downstream until whose exit a complete order keeps its cell (the queue it
+        /// waits in for a packer); null (the default) = the cell is free as the order leaves the station. Link-layer exits only
+        /// (<see cref="Element.ItemExited"/>): read-only for the items.</summary>
+        public Element HoldCellUntil
+        {
+            get => holdCellUntil;
+            set
+            {
+                if (holdCellUntil == value) return;
+                if (holdCellUntil != null) holdCellUntil.ItemExited -= OnHeldExited;
+                holdCellUntil = value;
+                if (holdCellUntil != null) holdCellUntil.ItemExited += OnHeldExited;
+            }
+        }
+        private Element holdCellUntil;
+        private readonly HashSet<Item> exitedHold = new HashSet<Item>();   // left HoldCellUntil before the station let it go
+
+        /// <summary>True while <paramref name="order"/> has left the station and its cell is held until it leaves
+        /// <see cref="HoldCellUntil"/>.</summary>
+        public bool WaitsDownstream(Item order)
+        {
+            foreach (var o in open) if (o.Order == order) return o.Left;
+            return false;
+        }
+
+        /// <summary>The cell of the open order a line is being picked for now (the put target; source-container mode), -1 =
+        /// no line under way. Read-only: a view lights the cell's put light.</summary>
+        public int PutTargetCell => lineOrder != null && open.Contains(lineOrder) ? lineOrder.Cell : -1;
+        private OpenOrder lineOrder;
+
+        /// <summary>The cells whose order has every line picked and is still here (closing or waiting in the job slot) or
+        /// waits downstream with its cell held (<see cref="HoldCellUntil"/>). Read-only: a view lights their complete lights.</summary>
+        public IEnumerable<int> CompleteOrderCells
+        {
+            get { foreach (var o in open) if (o.LinesLeft == 0) yield return o.Cell; }
+        }
+
+        // the order left HoldCellUntil: its cell is free (the next waiting order may enter it)
+        private void OnHeldExited(Element at, Item item)
+        {
+            OpenOrder held = null;
+            foreach (var o in open) if (o.Order == item) { held = o; break; }
+            if (held == null) return;
+            if (!held.Left) { exitedHold.Add(item); return; }   // through it within the station's own send: freed as it lets it go
+            open.Remove(held);
+            // after this event (the downstream element's exit is under way): the next waiting order, the calls for it
+            NotifyInputLater();
+            if (CallAhead > 0) simClock.Schedule(CallSources, 0);
+        }
+
+        /// <summary>The source containers at the station (source-container mode), in the order they arrived (read-only: for
+        /// views).</summary>
+        public IReadOnlyList<Item> PresentedSources => presented;
+
+        /// <summary>The put-wall cell (0..<see cref="OpenOrders"/>-1: the one its <see cref="CellLabel"/> names, else the
+        /// lowest free when it entered; kept until it leaves) of an open order; -1 = not open here.</summary>
         public int PutWallCell(Item order)
         {
             foreach (var o in open) if (o.Order == order) return o.Cell;
             return -1;
         }
 
+        /// <summary>The order label that names its cell (several open orders): a number 0..<see cref="OpenOrders"/>-1 (a
+        /// station with two places, PUT A / PUT B, reads <c>side</c> = 0 / 1). An order naming a cell enters only while that
+        /// cell is free and not promised to another order on its way; one without the label (or naming no cell of the
+        /// station) takes the lowest free cell. Empty (the default) = every order takes the lowest free cell.</summary>
+        public string CellLabel { get; set; }
+
+        /// <summary>The cell <paramref name="order"/>'s <see cref="CellLabel"/> names (several open orders); -1 = none.</summary>
+        public int NamedCell(Item order)
+        {
+            if (!Wall || string.IsNullOrEmpty(CellLabel) || order == null || !order.HasLabel(CellLabel)) return -1;
+            double v = order.GetLabelOrDefault(CellLabel, double.NaN);
+            if (double.IsNaN(v)) return -1;
+            int cell = (int)Math.Round(v);
+            return cell >= 0 && cell < OpenOrders ? cell : -1;
+        }
+
+        // the cell is held by an open order or promised to another order on its way that names it
+        private bool CellTaken(int cell, Item except)
+        {
+            foreach (var x in open) if (x.Cell == cell) return true;
+            foreach (Item p in PromisedItems) if (p != except && NamedCell(p) == cell) return true;
+            return false;
+        }
+
+        /// <summary>An order naming its cell (<see cref="CellLabel"/>) has a place only while that cell is free; an order naming
+        /// none, while a cell is free that no order on its way names.</summary>
+        public override bool HasPlaceFor(Item item)
+        {
+            if (!Wall || string.IsNullOrEmpty(CellLabel)) return true;
+            int cell = NamedCell(item);
+            if (cell >= 0) return !CellTaken(cell, item);
+            for (int c = 0; c < OpenOrders; c++) if (!CellTaken(c, item)) return true;
+            return false;
+        }
+
         private void Open(Item order, Dictionary<string, int> pickList)
         {
-            int cell = 0;
-            for (bool taken = true; taken; )
+            int cell = NamedCell(order);
+            if (cell < 0 || CellTaken(cell, order))
             {
-                taken = false;
-                foreach (var x in open) if (x.Cell == cell) { taken = true; cell++; break; }
+                // the lowest free cell; one promised to an order naming it only when no other is free
+                cell = -1;
+                for (int c = 0; c < OpenOrders && cell < 0; c++) if (!CellTaken(c, order)) cell = c;
+                for (int c = 0; cell < 0; c++)
+                {
+                    bool taken = false;
+                    foreach (var x in open) if (x.Cell == c) { taken = true; break; }
+                    if (!taken) cell = c;
+                }
             }
             var o = new OpenOrder { Order = order, Cell = cell };
             foreach (var kv in pickList)
@@ -381,6 +518,10 @@ namespace SimuLean
             stockPort.Start();
             returnsPort.Start();
             presented.Clear(); served.Clear(); open.Clear(); called.Clear(); faceTurnOf.Clear(); presentedAt.Clear(); calling = false;
+            exitedHold.Clear();
+            lineOrder = null;
+            if (lineJob != null) Resources?.Cancel(lineJob);   // a line of the last run still waiting for its operator
+            lineJob = null;
             picking = false;
             pieceSeq = 0;
             run++;
@@ -397,14 +538,15 @@ namespace SimuLean
         // ── main input (containers) ──────────────────────────────────────────
 
         // several open orders: a place is a put-wall cell (the order in the job slot keeps its cell until it leaves)
-        public override bool CheckAvailability(Item theItem) => Wall ? open.Count < OpenOrders : base.CheckAvailability(theItem);
+        public override bool CheckAvailability(Item theItem)
+            => Wall ? open.Count < OpenOrders && HasPlaceFor(theItem) : base.CheckAvailability(theItem);
 
         public override int GetFreeCapacity() => Wall ? Math.Max(0, OpenOrders - open.Count) : base.GetFreeCapacity();
 
         public override bool Receive(Item theItem)
         {
             if (!Wall) return base.Receive(theItem);
-            if (open.Count >= OpenOrders) return false;
+            if (open.Count >= OpenOrders || !HasPlaceFor(theItem)) return false;
             Open(theItem, pickListSource.GetPickList(theItem) ?? new Dictionary<string, int>());
             if (!picking && IsState(ElementState.IDLE) && UnderlyingState != ElementState.RECEIVING) SetState(ElementState.RECEIVING);
             ReturnSources(onlyServed: true);   // the sources served before that no open order needs (this one included)
@@ -511,15 +653,34 @@ namespace SimuLean
         // The first source present holding the SKU.
         private Item SourceFor(string sku)
         {
-            string label = StockLabelPrefix + sku;
             foreach (Item s in presented)
-                if (s.GetLabelOrDefault(label, 0) >= 1) return s;
+                if (StockOf(s, sku) >= 1) return s;
             return null;
         }
 
+        // One line: its resources first (LineResources: WAITING_FOR_RESOURCE until they are there), then its turn and pick.
         private void StartLine(OpenOrder o, string sku, Item source)
         {
             picking = true;
+            if (LineResources && Resources != null)
+            {
+                int lineRun = run;
+                // granted at once when a member is free at the station: the line starts inside (its job then given its work),
+                // with no state change of its own; else the station waits for it
+                var job = Resources.Acquire(this, o.Order, () => { if (lineRun == run) BeginLine(o, sku, source); });
+                if (lineRun == run && lineJob == null && picking)
+                {
+                    lineJob = job;
+                    SetState(ElementState.WAITING_FOR_RESOURCE);
+                }
+                return;
+            }
+            BeginLine(o, sku, source);
+        }
+
+        private void BeginLine(OpenOrder o, string sku, Item source)
+        {
+            lineOrder = o;
             Item order = o.Order;
             string face = order.GetLabelText(FaceLabelPrefix + sku);
             if (string.IsNullOrEmpty(face)) face = source.GetLabelText(FaceLabelPrefix + sku);
@@ -535,7 +696,17 @@ namespace SimuLean
             if (!string.IsNullOrEmpty(face)) source.SetLabelValue(FaceLabel, face);   // the face it presents now (a view turns it)
             double pick = SimuLean.Expressions.Samplers.Sample(LineTime, order, this);
             SetState(ElementState.PROCESSING);
-            ScheduleWork(new LineDone(this, run, o, sku, source), turn + pick);
+            var work = ScheduleWork(new LineDone(this, run, o, sku, source), turn + pick);
+            // the line's resources (granted now: their onReady runs this) hold for it and may be taken while it works
+            if (LineResources && Resources != null) lineJob = Resources.ProcessStarted((SimuLean.Resources.ResourceJob)null, work);
+        }
+
+        /// <summary>The line's resources were taken (preemption or their stop) or are back: the line waits, paused, then goes
+        /// on.</summary>
+        protected override void OnSlotlessJobPaused(SimuLean.Resources.ResourceJob job, bool paused, bool restart)
+        {
+            if (job == null || job != lineJob) return;
+            SetState(paused ? ElementState.WAITING_FOR_RESOURCE : ElementState.PROCESSING);
         }
 
         /// <summary>A face turn of a source container at the station (read-only, for views): the face it showed and the one
@@ -596,27 +767,50 @@ namespace SimuLean
         private void LineDoneAt(int lineRun, OpenOrder o, string sku, Item source)
         {
             if (lineRun != run) return;   // work of an earlier run
+            if (lineJob != null)
+            {
+                // the line's resources go back before the next line or the order's process asks them
+                var job = lineJob;
+                lineJob = null;
+                Resources?.ProcessEnded(job);
+                Resources?.ItemLeft(job);
+            }
             picking = false;
+            lineOrder = null;
             bool completed = false;
             if (open.Contains(o) && o.Remaining.TryGetValue(sku, out int left))
             {
                 Item order = o.Order;
+                int k = 0;
+                // its pieces of the SKU first (sub-item stock), oldest first: they move whole into the order
+                if (SubItemStock && source.subItems != null)
+                    for (int i = 0; i < source.subItems.Count && k < left;)
+                    {
+                        Item piece = source.subItems[i];
+                        if (piece == null || SkuStockPort.KeyOf(piece) != sku) { i++; continue; }
+                        source.subItems.RemoveAt(i);
+                        order.AddItem(piece);
+                        k++;
+                    }
+                // the rest from the label: new pieces of the SKU
                 string label = StockLabelPrefix + sku;
                 int stock = (int)Math.Floor(source.GetLabelOrDefault(label, 0));
-                int k = Math.Max(0, Math.Min(left, stock));
-                source.SetLabelValue(label, stock - k);
+                int fromLabel = Math.Max(0, Math.Min(left - k, stock));
+                if (k == 0 || fromLabel > 0) source.SetLabelValue(label, stock - fromLabel);
                 double now = simClock.GetSimulationTime();
-                for (int i = 0; i < k; i++)
+                for (int i = 0; i < fromLabel; i++)
                 {
                     var piece = new Item(now);
                     piece.SetId(sku, ++pieceSeq, 0);
                     order.AddItem(piece);
                 }
+                k += fromLabel;
                 o.Remaining[sku] = left - k;
                 Picks += k;
                 if (left - k == 0) PickLines++;
                 served.Add(source);
                 completed = o.LinesLeft == 0;
+                if (k > 0) Picked?.Invoke(this, sku, k);
             }
             SetState(ElementState.RECEIVING);
             // several open orders: a source no open line needs goes back now — unless this line completed an order (the
@@ -626,26 +820,36 @@ namespace SimuLean
             CallSources();
         }
 
-        // True when a line of an open order (not yet complete) still needs a SKU the source holds.
-        private bool Needed(Item source)
+        // True when a line of an open order (not yet complete) still needs a SKU the source holds — or a line of an order
+        // on its way to a place reserved here (an upstream reserveExit: a swap into the station), which keeps the pile-on of
+        // an order entering as the last one leaves when its swap takes time.
+        private bool Needed(Item source, bool reservedOrders = true)
         {
             foreach (var o in open)
             {
                 if (o.InSlot) continue;
                 foreach (var kv in o.Remaining)
-                    if (kv.Value > 0 && source.GetLabelOrDefault(StockLabelPrefix + kv.Key, 0) >= 1) return true;
+                    if (kv.Value > 0 && StockOf(source, kv.Key) >= 1) return true;
             }
+            if (reservedOrders && RoomReserved > 0)
+                foreach (Item order in ReservedItems)
+                {
+                    if (IsOpen(order)) continue;
+                    var list = pickListSource.GetPickList(order);
+                    if (list != null) foreach (var kv in list) if (kv.Value > 0 && StockOf(source, kv.Key) >= 1) return true;
+                }
             return false;
         }
 
-        // Returns the sources no open line needs: those that served a line, or (making room) any; oldest first.
+        // Returns the sources no open line needs: those that served a line, or (making room for an open line: orders on their
+        // way not counted) any; oldest first.
         private void ReturnSources(bool onlyServed)
         {
             bool any = false;
             for (int i = 0; i < presented.Count;)
             {
                 Item s = presented[i];
-                if ((onlyServed && !served.Contains(s)) || Needed(s)) { i++; continue; }
+                if ((onlyServed && !served.Contains(s)) || Needed(s, reservedOrders: onlyServed)) { i++; continue; }
                 presented.RemoveAt(i);
                 served.Remove(s);
                 faceTurnOf.Remove(s);
@@ -668,8 +872,9 @@ namespace SimuLean
             if (SourceContainers)
             {
                 Item leaving = ActiveProcess?.GetItem();
-                if (Wall) open.RemoveAll(o => o.Order == leaving);
-                else open.Clear();
+                if (!Wall) open.Clear();
+                else if (holdCellUntil == null || exitedHold.Remove(leaving)) open.RemoveAll(o => o.Order == leaving);
+                else foreach (var o in open) if (o.Order == leaving) o.Left = true;   // its cell held until it leaves downstream
             }
         }
 
@@ -677,7 +882,7 @@ namespace SimuLean
         {
             if (Wall)
             {
-                if (open.Count > 0 && !picking && IsState(ElementState.IDLE) && UnderlyingState != ElementState.RECEIVING)
+                if (InStation > 0 && !picking && IsState(ElementState.IDLE) && UnderlyingState != ElementState.RECEIVING)
                     SetState(ElementState.RECEIVING);   // the other open orders are still here
                 ReturnSources(onlyServed: true);
                 stockPort.NotifyUpstream();
@@ -691,7 +896,7 @@ namespace SimuLean
         }
 
         public override int GetQueueLength()
-            => stockPort.GetQueueLength() + (Wall ? open.Count : CurrentJob != null ? 1 : 0);
+            => stockPort.GetQueueLength() + (Wall ? InStation : CurrentJob != null ? 1 : 0);
 
         /// <summary>Its own counters, in the source-container mode only (a station picking from stock items reports none):
         /// <c>picks</c>, <c>pick_lines</c>, <c>source_containers</c>, <c>face_turns</c>, <c>lines_per_presentation</c>.</summary>

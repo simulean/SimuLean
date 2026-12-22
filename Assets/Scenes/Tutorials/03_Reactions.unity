@@ -244,6 +244,8 @@ MonoBehaviour:
     model: {fileID: 919132149155446097, guid: 606c6e1cd9845a54198f56c2b0c766a4, type: 3}
   selected: 0
   custom: {fileID: 0}
+  hiddenParts: []
+  modelYaw: 0
   look: 0
   virtualSize: {x: 1.6, y: 1.2}
   virtualCaption: 
@@ -297,11 +299,15 @@ MonoBehaviour:
   reactionEnabled: 1
   sources:
   - {fileID: 793141328}
+  sourceTeam: {fileID: 0}
   signal: 1
   state: 
+  message: 
+  sensor: 
   period: 3600
   firstTime: -1
   atTime: 0
+  atTimes: []
   condition: element.content <= 2
   timing: 0
   actions:
@@ -318,6 +324,27 @@ MonoBehaviour:
     duration: 0
     group: 
     onlyIf: 
+    color: {r: 0, g: 0, b: 0, a: 0}
+    scale: 0
+    model: {fileID: 0}
+    modelMode: 0
+    keepScale: 0
+    fillLabel: 
+    fillCapacity: 0
+    durationMode: 0
+    place: 
+    via: 
+    part: 
+    motion: 0
+    amount: 0
+    axis: 0
+    ease: 0
+    returnAfter: 0
+    withPrevious: 0
+    effect: 
+    message: 
+    waitSignal: 1
+    until: 
 --- !u!1 &408440289
 GameObject:
   m_ObjectHideFlags: 0
@@ -506,7 +533,6 @@ MonoBehaviour:
   historyBucket: 0
   statePeriod: 0
   timeUnitLabel: tu
-  panelWidth: 520
 --- !u!114 &619964818
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -521,24 +547,35 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::SimuLean.Unity.SimRuntimeHud
   simClock: {fileID: 619964819}
   cameraController: {fileID: 1615355328}
-  showHelp: 1
+  profile:
+    preset: 0
+    kind: 0
+    bottleneck: 0
+    theme: 0
+    density: 0
+    topBar: 1
+    kpiStrip: 1
+    flow: 1
+    queues: 1
+    teams: 1
+    downtime: 1
+    legend: 1
+    charts: 1
+    names: 1
+    badges: 1
+    connections: 0
+    topStations: 8
+    topQueues: 5
+    maxTiles: 6
+    pinnedKpis: []
+    pinnedElements: []
   speedPresets:
   - 1
   - 60
   - 600
   - 3600
   - 40000
-  uiScale: 1
-  startCollapsed: 0
-  showConnections: 0
-  showNames: 1
-  showFlow: 1
-  showLists: 1
-  showResources: 0
-  showLocations: 0
-  showNetwork: 0
-  showDowntimes: 0
-  showLogic: 0
+  refreshInterval: 0.5
 --- !u!114 &619964819
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -567,6 +604,12 @@ MonoBehaviour:
   stopAt: []
   stopAtCount: 0
   stopWhenEmpty: 0
+  stopWhenNoProgressFor: 0
+  kpis: []
+  kpiDisplay: []
+  levers: []
+  scenarios: []
+  experimentReplications: 0
   exportOnFinish: 0
   seriesInterval: 0
   recordTimeline: 0
@@ -712,6 +755,8 @@ MonoBehaviour:
     model: {fileID: 919132149155446097, guid: b33d52d616b65aa4e9efac0b1a059b22, type: 3}
   selected: 0
   custom: {fileID: 0}
+  hiddenParts: []
+  modelYaw: 0
   look: 0
   virtualSize: {x: 1.6, y: 1.2}
   virtualCaption: 
@@ -850,11 +895,15 @@ MonoBehaviour:
   reactionEnabled: 1
   sources:
   - {fileID: 793141328}
+  sourceTeam: {fileID: 0}
   signal: 0
   state: 
+  message: 
+  sensor: 
   period: 3600
   firstTime: -1
   atTime: 0
+  atTimes: []
   condition: element.content >= 8
   timing: 0
   actions:
@@ -871,6 +920,27 @@ MonoBehaviour:
     duration: 0
     group: 
     onlyIf: 
+    color: {r: 0, g: 0, b: 0, a: 0}
+    scale: 0
+    model: {fileID: 0}
+    modelMode: 0
+    keepScale: 0
+    fillLabel: 
+    fillCapacity: 0
+    durationMode: 0
+    place: 
+    via: 
+    part: 
+    motion: 0
+    amount: 0
+    axis: 0
+    ease: 0
+    returnAfter: 0
+    withPrevious: 0
+    effect: 
+    message: 
+    waitSignal: 1
+    until: 
 --- !u!1 &939299851
 GameObject:
   m_ObjectHideFlags: 0
@@ -1186,6 +1256,8 @@ MonoBehaviour:
     model: {fileID: 919132149155446097, guid: 92cabbf75e3b8be418c28391f10835dd, type: 3}
   selected: 0
   custom: {fileID: 0}
+  hiddenParts: []
+  modelYaw: 0
   look: 0
   virtualSize: {x: 1.6, y: 1.2}
   virtualCaption: 
@@ -1518,7 +1590,7 @@ PrefabInstance:
   m_SourcePrefab: {fileID: 100100000, guid: 92cabbf75e3b8be418c28391f10835dd, type: 3}
 --- !u!4 &2146549819 stripped
 Transform:
-  m_CorrespondingSourceObject: {fileID: -3962607915603031982, guid: 92cabbf75e3b8be418c28391f10835dd, type: 3}
+  m_CorrespondingSourceObject: {fileID: -7375176654658919622, guid: 92cabbf75e3b8be418c28391f10835dd, type: 3}
   m_PrefabInstance: {fileID: 2146549818}
   m_PrefabAsset: {fileID: 0}
 --- !u!4 &2146549820 stripped

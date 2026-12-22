@@ -16,7 +16,7 @@ namespace SimuLean.Collections
     public static class ListFields
     {
         /// <summary>A team's request: the fields of <see cref="SimuLean.Resources.ResourceRequest"/>; <c>origin.x</c> = the
-        /// requesting element.</summary>
+        /// requesting element, <c>item.x</c> = the load it is for, <c>destination.x</c> = where that load goes.</summary>
         public static readonly IReadOnlyList<string> Request = new[] { "priority", "requestTime", "count", "oldestItemTime", "distance", "location", "taskType", "skill" };
         /// <summary>A team's member (<see cref="SimuLean.Resources.Resource"/>): these, and its properties by name.</summary>
         public static readonly IReadOnlyList<string> Member = new[] { "idleTime", "utilization", "tasks", "capacity", "distance", "name", "location" };
@@ -26,7 +26,7 @@ namespace SimuLean.Collections
 
         /// <summary>The roots each kind serves.</summary>
         public static readonly IReadOnlyList<string> ListRoots = new[] { "item", "origin" };
-        public static readonly IReadOnlyList<string> RequestRoots = new[] { "origin" };
+        public static readonly IReadOnlyList<string> RequestRoots = new[] { "origin", "item", "destination", "lane" };
         public static readonly IReadOnlyList<string> MemberRoots = new string[0];
         public static readonly IReadOnlyList<string> MilkRunRoots = new[] { "item", "origin", "destination" };
 
@@ -51,7 +51,9 @@ namespace SimuLean.Collections
                 {
                     if (bareIsDynamic) continue;
                     throw new FormatException($"{where}: '{f}' in '{text}' is an expression; here order keys and conditions are field names " +
-                                              "(expressions in a list of items only)." + (knownList.Count > 0 ? $" Fields: {string.Join(", ", knownList)}." : ""));
+                                              "(expressions in a list of items only)." + (knownList.Count > 0 ? $" Fields: {string.Join(", ", knownList)}." : "") +
+                                              (f.Contains("||") ? " Conditions separated by ';' must all hold; for either of two kinds, give the " +
+                                                                  "entries that may serve a property that marks them (e.g. pool_c = 1) and ask for it." : ""));
                 }
                 int dot = f.IndexOf('.');
                 if (dot > 0)

@@ -46,6 +46,7 @@ namespace SimuLean.Serialization
             s.Assignment = mr.assignment;
             s.OriginAccess = mr.originAccess;
             s.FillTimeout = mr.fillTimeout;
+            s.OneStopPerTrip = mr.oneStopPerTrip;
             s.Capacity = mr.capacity;
             s.CapacityByType = new List<MilkRunTypeCapacitySettings>();
             foreach (var c in mr.capacityByType)

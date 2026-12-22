@@ -8,7 +8,8 @@ Run (headless):
             [--bake 4096] [--save 2048] [--quick] [--cpu] [--no-render] [--look | --baked] [--out DIR]
 
 Outputs
-    Assets/SimuLean.Unity/Art/Models/TruckTrailer/{SemiTrailer,TractorUnit}.fbx + TruckTrailer_*.png
+    Assets/SimuLean.Unity/Art/Models/TruckTrailer/{SemiTrailer,SemiTrailer_DoorsOpen,TractorUnit}.fbx
+        + TruckTrailer_*.png
     Tools/Blender/build/TruckTrailer.blend, Tools/Blender/previews/truck_*.png
 
 Frame (kit rules): authored +X = Unity +X, authored +Y = Unity +Z (FORWARD), authored +Z = Unity +Y.
@@ -22,6 +23,13 @@ SemiTrailer   13.86 L x 2.55 W x 4.00 H (loading length 13.6 m, inner width 2.48
     Axle_1..3   (0, 0.53, -3.40 / -4.71 / -6.02): both wheels of an axle; spin about local X
     Deck        (0, 1.27, 0): centre of the loading floor (13.6 x 2.48 m); pallets go on it
     KingPin     (0, 1.15, 5.33): coupling point; put it on a TractorUnit's FifthWheel
+SemiTrailer_DoorsOpen   the same trailer parked at a dock: both rear doors swung 270 deg about their hinges (0.004 m
+              outboard of the rear corner posts) and lying back against the sides, outer skin and locking bars towards
+              the trailer (2.73 m wide over the doors), held by hinges, bar brackets and a hold-back hook, with a
+              plywood lining on the leaves' inner faces.  Built after the bake from a copy of the SemiTrailer's parts
+              (the doors split out of the TR_Ends copy and turned), so it shares their atlas islands; the added parts
+              are pinned to existing texels (no texels of its own).  Same nodes and sockets as the SemiTrailer;
+              sizes, sockets and budget: specs/SemiTrailer_DoorsOpen.json.
 TractorUnit   5.97 L x 2.49 W (2.96 over the mirrors) x 3.90 H: generic European cab-over 4x2 with a sleeper cab
               (roof 3.31), roof deflector and side fairings; white cab, graphite valance, grille and corner
               deflectors.  Wheelbase 3.70 m, front overhang 1.43 m, 315/70 R22.5 (r 0.506): front singles, rear
@@ -33,8 +41,9 @@ TractorUnit   5.97 L x 2.49 W (2.96 over the mirrors) x 3.90 H: generic European
                 SemiTrailer's KingPin goes here
 LOD2 of each <= 2 k triangles, one renderer (wheels merged into the body).
 
-    --look        no bake: LODs with the source materials, the spec check (specs/TractorUnit.json; exit code 1 on
-                  a miss) and one contact sheet of the tractor, the trailer coupled in one tile (simulean_look)
+    --look        no bake: LODs with the source materials, the spec check (specs/TractorUnit.json,
+                  specs/SemiTrailer_DoorsOpen.json; exit code 1 on a miss), one contact sheet of the tractor (the
+                  trailer coupled in one tile) and one of the doors-open trailer (simulean_look)
     --baked       after a bake: the baked textures per LOD at 5 m and 25 m, one sheet per piece
     --out DIR     every output (maps, FBX, .blend, sheets) into DIR: a test bake that touches nothing in the repository
 """
@@ -49,8 +58,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
+import bmesh                                # noqa: E402
 from mathutils import Matrix                # noqa: E402
 import simulean_kit as K                    # noqa: E402
 import simulean_materials as M              # noqa: E402
@@ -61,7 +72,7 @@ import warehouse_load_units as LU                     # noqa: E402
 import tugger_train as TT                   # noqa: E402  (Vehicle, LOD assembly, export, wheel)
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'TruckTrailer')
+OUT_DIR = library_dir('TruckTrailer')
 BUILD_DIR = os.path.join(KIT, 'build')
 PREVIEW_DIR = os.path.join(KIT, 'previews')
 PREFIX = 'TruckTrailer'
@@ -294,6 +305,186 @@ def build_trailer():
         merge.append(n)
     sockets = {'Deck': (0, 0, DECK), 'KingPin': KP}
     return TT.Vehicle('SemiTrailer', nodes, pivots, {}, sockets, plan, merge)
+
+
+DOOR_HINGE = (TW / 2 + 0.004, -TL / 2 - 0.046)     # authored (x, y) of the +X door's hinge axis: just outboard of the
+                                                 # rear corner post and behind the locking bars, so the opened door
+                                                 # lies against the side with its bars touching it
+HINGE_Z = (1.45, 2.10, 2.80, 3.45)               # knuckle centres
+LEAF = (0.044, 0.086)                            # opened leaf: outer (bar) and inner face, x outboard of the hinge
+
+
+def _door_islands(ob):
+    """Face indices of the two rear-door leaves and their locking bars in a copy of TR_Ends: {+1: [...], -1: [...]}.
+    The doors are islands of their own in TR_Ends (boxes and tubes that touch nothing), between the rear posts
+    (|x| <= 1.16) and below the rear header."""
+    y0 = -TL / 2
+    me = ob.data
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bm.faces.ensure_lookup_table()
+    seen, out = set(), {1: [], -1: []}
+    for f0 in bm.faces:
+        if f0.index in seen:
+            continue
+        isl, stack = [], [f0]
+        seen.add(f0.index)
+        while stack:
+            f = stack.pop()
+            isl.append(f)
+            for e in f.edges:
+                for g in e.link_faces:
+                    if g.index not in seen:
+                        seen.add(g.index)
+                        stack.append(g)
+        cs = [v.co for f in isl for v in f.verts]
+        lo = [min(c[i] for c in cs) for i in range(3)]
+        hi = [max(c[i] for c in cs) for i in range(3)]
+        if (max(abs(lo[0]), abs(hi[0])) <= 1.161 and lo[2] >= DECK + 0.015 and hi[2] <= ROOF - 0.315
+                and lo[1] >= y0 - 0.05 and hi[1] <= y0 + 0.045):
+            out[1 if lo[0] + hi[0] > 0 else -1] += [f.index for f in isl]
+    bm.free()
+    return out
+
+
+def _keep_faces(ob, keep):
+    """Delete every face of `ob` not in `keep` (and the vertices left loose)."""
+    keep = set(keep)
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bm.faces.ensure_lookup_table()
+    bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.index not in keep], context='FACES')
+    bm.to_mesh(ob.data)
+    bm.free()
+    ob.data.update()
+
+
+def door_hardware(s):
+    """What holds an opened rear door (s = +1 the +X door, -1 the left) against the side, in its opened position:
+    four hinges (a knuckle on the pin, a plate from the post's rear-outer corner and a strap along the leaf), three
+    brackets on each locking bar, and the hold-back hook from the bottom rail into a keeper on the leaf."""
+    y0, xw = -TL / 2, TW / 2
+    hx, hy = DOOR_HINGE
+    xo, xi = hx + LEAF[0], hx + LEAF[1]
+
+    def f(p):
+        for z in HINGE_Z:
+            tube(p, (s * hx, hy, z - 0.06), (s * hx, hy, z + 0.06), 0.022, 'Alu', n=8)     # knuckle
+            bx(p, s * (xw - 0.06), s * (hx + 0.004), hy + 0.010, y0 + 0.002, z - 0.06, z - 0.005, 'Alu')  # post plate
+            bx(p, s * hx, s * xo, hy - 0.016, hy + 0.016, z + 0.005, z + 0.06, 'Alu')        # strap: knuckle to leaf
+            bx(p, s * (xo - 0.006), s * xo, hy, y0 + 0.45, z + 0.005, z + 0.06, 'Alu')       # strap along the leaf
+        for xx in (0.30, 0.86):                                                          # locking-bar brackets
+            by = hy + (hx - xx)
+            for bz in (1.75, 2.45, 3.15):
+                bx(p, s * (hx + 0.008), s * xo, by - 0.03, by + 0.03, bz - 0.025, bz + 0.025, 'Alu')
+        # hold-back: an arm from the bottom rail, a hook rising in the gap behind the leaf and the keeper on the leaf
+        bx(p, s * (xw - 0.01), s * (hx + 0.028), y0 + 1.08, y0 + 1.12, DECK - 0.025, DECK + 0.005, 'Alu')
+        bx(p, s * (hx + 0.016), s * (hx + 0.028), y0 + 1.08, y0 + 1.12, DECK - 0.025, DECK + 0.12, 'Alu')
+        bx(p, s * (hx + 0.028), s * xo, y0 + 1.07, y0 + 1.13, DECK + 0.06, DECK + 0.10, 'Alu')
+    return f
+
+
+def door_lining(s):
+    """Plywood lining on the opened leaf's inner face (which faces out once the door is back against the side)."""
+    y0 = -TL / 2
+    xi = DOOR_HINGE[0] + LEAF[1]
+
+    def f(p):
+        bx(p, s * xi, s * (xi + 0.006), y0 + 0.11, y0 + 1.205, DECK + 0.06, ROOF - 0.36, 'DeckWood')
+    return f
+
+
+def _post_texel(ends):
+    """Atlas UV at the middle of the +X rear post's outer face (Alu) in a baked copy of TR_Ends."""
+    y0, xw = -TL / 2, TW / 2
+    me = ends.data
+    uv = me.uv_layers.active.data
+    best = max((p for p in me.polygons if p.center.x > xw - 0.005 and y0 < p.center.y < y0 + 0.08
+                and 2.0 < p.center.z < 3.0), key=lambda p: p.normal.x * p.area)
+    c = sum((uv[i].uv for i in best.loop_indices), V((0.0, 0.0))) / best.loop_total
+    return c
+
+
+def _deck_affine(deck):
+    """(x, y) on the deck's top face -> atlas UV, from three corners of that face in a baked copy of TR_Deck."""
+    me = deck.data
+    uv = me.uv_layers.active.data
+    top = max(me.polygons, key=lambda p: p.normal.z * p.area)
+    pts = [(me.vertices[me.loops[i].vertex_index].co, uv[i].uv) for i in top.loop_indices][:3]
+    A = Matrix([(c.x, c.y, 1.0) for c, _ in pts])
+    A.invert()
+    cu = A @ V([t.x for _, t in pts])
+    cv = A @ V([t.y for _, t in pts])
+    return lambda x, y: (cu[0] * x + cu[1] * y + cu[2], cv[0] * x + cv[1] * y + cv[2])
+
+
+def _pin_uvs(ob, uvname, fn, mat):
+    """Give a part added after the bake atlas UVs (fn(vertex co) -> uv) and the runtime material."""
+    me = ob.data
+    lay = me.uv_layers.get(uvname) or me.uv_layers.new(name=uvname)
+    me.uv_layers.active = lay
+    for lp in me.loops:
+        lay.data[lp.index].uv = fn(me.vertices[lp.vertex_index].co)
+    me.materials.clear()
+    me.materials.append(mat)
+    for p in me.polygons:
+        p.material_index = 0
+
+
+def doors_open(trailer, baked=False):
+    """SemiTrailer_DoorsOpen: a copy of the built SemiTrailer `trailer` with both rear doors swung 270 deg about
+    their vertical hinges, back against the sides, plus the hinges, bar brackets and hold-back hooks that hold them
+    there and a plywood lining on their inner faces.  The doors are part of TR_Ends (the SemiTrailer's parts, its
+    atlas and its LODs stay as they are); the copy of TR_Ends is split into the frame and the two door leaves.
+    Built after the bake (`baked`): the copies keep the SemiTrailer's atlas UVs and runtime material, and the added
+    parts are pinned to existing texels - the hardware to the rear post's aluminium, the lining to the deck wood."""
+    rename, nodes, copies = {}, {}, {}
+    for node, parts in trailer.piece.nodes.items():
+        cs = []
+        for p in parts:
+            c = p.copy()
+            c.data = p.data.copy()
+            for coll in p.users_collection:
+                coll.objects.link(c)
+            c.name = c.data.name = 'TO' + p.name[2:]
+            rename[p.name] = c.name
+            WEIGHTS[c.name] = WEIGHTS.get(p.name, 1.0)
+            copies[c.name] = c
+            cs.append(c)
+        nodes[node] = cs
+    plan = {rename[k]: v for k, v in trailer.plan.items() if k in rename}
+    ends = copies['TO_Ends']
+    body = nodes[None]
+    if baked:
+        uvname = ends.data.uv_layers.active.name
+        mat = ends.data.materials[0]
+        texel = _post_texel(ends)
+        wood = _deck_affine(copies['TO_Deck'])
+    islands = _door_islands(ends)
+    added = []
+    for s, tag in ((1, 'R'), (-1, 'L')):
+        d = ends.copy()
+        d.data = ends.data.copy()
+        for coll in ends.users_collection:
+            coll.objects.link(d)
+        d.name = d.data.name = f'TO_Door{tag}'
+        _keep_faces(d, islands[s])
+        hinge = V((s * DOOR_HINGE[0], DOOR_HINGE[1], 0.0))
+        d.data.transform(Matrix.Translation(hinge) @ Matrix.Rotation(radians(270 * s), 4, 'Z') @
+                         Matrix.Translation(-hinge))
+        hw = mk(f'TO_DoorHardware{tag}', door_hardware(s), 0.0, weight=0.3)
+        ln = mk(f'TO_DoorLining{tag}', door_lining(s), 0.0, weight=0.3)
+        if baked:
+            _pin_uvs(hw, uvname, lambda co: texel, mat)
+            _pin_uvs(ln, uvname, lambda co: wood(co.z - 2.485, co.y + 4.0), mat)
+        for o, rule in ((d, plan['TO_Ends']), (hw, (0.5, None)), (ln, (1.0, 1.0))):
+            WEIGHTS[o.name] = WEIGHTS.get('TO_Ends', 1.0)
+            plan[o.name] = rule
+            added.append(o)
+    _keep_faces(ends, [i for i in range(len(ends.data.polygons)) if i not in set(islands[1] + islands[-1])])
+    nodes[None] = body + added
+    return TT.Vehicle('SemiTrailer_DoorsOpen', nodes, dict(trailer.piece.pivots), {}, dict(trailer.auth_sockets),
+                      plan, trailer.merge)
 
 
 # =============================================================================
@@ -791,16 +982,18 @@ def _levels(u):
 
 
 def look(args):
-    """--look: LODs with the source materials, the spec check (specs/TractorUnit.json) and one contact sheet of the
-    tractor unit, with the trailer coupled in one tile; no bake."""
+    """--look: LODs with the source materials, the spec check (specs/TractorUnit.json, specs/SemiTrailer_DoorsOpen.json)
+    and two contact sheets: the tractor unit, with the trailer coupled in one tile, and the doors-open trailer; no
+    bake."""
     tr, tu = build_trailer(), build_tractor()
+    to = doors_open(tr)
     bpy.context.view_layer.update()
     cab = next(p for p in tu.parts if p.name == 'TU_Cab')
     clo, chi = L.bounds([cab])
     info = ['LOD0 triangles per part: ' + ', '.join(f'{p.name[3:]} {K.tri_count(p)}' for p in tu.parts)]
-    TT.build_lods([tr, tu])
+    TT.build_lods([tr, tu, to])
     bpy.context.view_layer.update()
-    lv, lt = _levels(tu), _levels(tr)
+    lv, lt, lo_ = _levels(tu), _levels(tr), _levels(to)
     lo, hi = L.bounds(lv[0])
     s = tu.auth_sockets
     values = {'overall_length': float(hi[1] - lo[1]), 'width_over_mirrors': float(hi[0] - lo[0]),
@@ -812,6 +1005,10 @@ def look(args):
               'wheel_radius': float(s['Steer_FL'][2])}
     ok = L.check('TractorUnit', {'TractorUnit': lv}, s, values, info=info)
     L.check('SemiTrailer', {'SemiTrailer': lt}, tr.auth_sockets, turn=180)
+    dlo, dhi = L.bounds(lo_[0])
+    ok &= L.check('SemiTrailer_DoorsOpen', {'SemiTrailer_DoorsOpen': lo_}, to.auth_sockets,
+                  {'deck_height': float(to.auth_sockets['Deck'][2]), 'width_over_doors': float(dhi[0] - dlo[0]),
+                   'length': float(dhi[1] - dlo[1])})
     if args.no_render:
         return ok
     # the trailer coupled (its KingPin on the tractor's FifthWheel); the contact sheet looks at the front from
@@ -833,7 +1030,30 @@ def look(args):
         dict(name='mirror, door, roof', loc=(-4.2, -4.6, 3.6), target=(-1.1, -1.6, 2.6), lens=32),
     ]
     L.contact_sheet('TractorUnit', lv[0], args.out, lods=lv[1:], extras=extras, quick=args.quick)
+    # the doors-open trailer, turned round as the tractor (its rear, the open doors, on +Y)
+    _clear_preview()
+    for o in [m for lvl in lo_ for m in lvl]:
+        o.matrix_world = R @ o.matrix_world
+    bpy.context.view_layer.update()
+    extras = [
+        dict(name='rear: doors back against the sides', loc=(5.5, 15.5, 3.2), target=(0.0, 6.0, 2.2), lens=32),
+        dict(name='door on the closed-curtain side', loc=(4.2, 8.4, 2.6), target=(1.3, 6.2, 2.4), lens=30),
+        dict(name='door on the open side, hinge', loc=(-3.6, 8.6, 1.9), target=(-1.3, 6.4, 2.3), lens=32),
+        dict(name='into the load space', loc=(0.6, 11.5, 2.4), target=(0.0, 3.0, 1.9), lens=30),
+        dict(name='from above the rear corner', loc=(3.0, 8.6, 5.8), target=(1.2, 6.4, 3.0), lens=35),
+    ]
+    L.contact_sheet('SemiTrailer_DoorsOpen', lo_[0], os.path.join(args.out, 'semi_trailer_doors_open') if args.out
+                    else '', lods=lo_[1:], extras=extras, quick=args.quick)
     return ok
+
+
+def _clear_preview():
+    """Remove the studio, the person and the reference of a previous contact sheet (the next sheet builds its own)."""
+    for name in ('PreviewProps', 'LookExtras'):
+        coll = bpy.data.collections.get(name)
+        if coll is not None:
+            for o in list(coll.objects):
+                bpy.data.objects.remove(o, do_unlink=True)
 
 
 def main():
@@ -844,7 +1064,7 @@ def main():
     args = L.parse(L.add_args(ap))
     if args.baked:
         blend = os.path.join(args.out or BUILD_DIR, f'{PREFIX}.blend')
-        for piece in ('TractorUnit', 'SemiTrailer'):
+        for piece in ('TractorUnit', 'SemiTrailer', 'SemiTrailer_DoorsOpen'):
             d = os.path.join(args.out, L.snake(piece)) if args.out else ''
             L.baked_sheet(piece, blend, d, piece=piece, quick=args.quick)
         return
@@ -872,6 +1092,7 @@ def main():
     # ~3 900 small islands, and the wider gap left three quarters of the atlas empty (tractor 54 -> 78 texels/m).
     TT.GAP = ATLAS_GAP
     TT.bake(units, args.bake, args.save)
+    units.append(doors_open(units[0], baked=True))    # after the bake: it shares the SemiTrailer's islands
     TT.build_lods(units)
     pieces = [u.piece for u in units]
     KM.report(pieces)

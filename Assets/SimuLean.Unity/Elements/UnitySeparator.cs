@@ -10,7 +10,7 @@ namespace SimuLean.Unity
     /// goes to <see cref="emptiesDestination"/> (none = after its contents, through the next elements) — or <b>Split</b>
     /// makes N items of each one. Built by <c>SeparatorHandler</c>. View (read-only), the Combiner's in reverse: the
     /// items held stand at slots along the local +X axis (the first on the work point: <see cref="itemPosition"/>, the
-    /// library model's <c>WorkSocket</c> — the UnpackingStation's roller section); during the process time the contents
+    /// library model's <c>Place_Occupant_Stand_0</c> — the UnpackingStation's roller section); during the process time the contents
     /// travel one after another off the container to <see cref="piecesPosition"/> (else the model's <c>PiecesSocket</c>,
     /// its worktop), where they wait to leave packed in <see cref="piecesArea"/> (<see cref="animateSeparation"/>); a
     /// split copy is a copy of the original's GameObject.
@@ -18,7 +18,7 @@ namespace SimuLean.Unity
     [AddComponentMenu("SimuLean/Separator")]
     [SimuLeanElement(SimuLeanModules.Processors, "Separator", Order = 2, Model = "UnpackingStation/UnpackingStation.fbx",
         Description = "The inverse of the Combiner: unpacks containers (contents out, the empty container through its own port) or splits an item into N",
-        Icon = "Assets/SimuLean.Unity/Art/Models/UnpackingStation/UnpackingStation.fbx")]
+        Icon = "UnpackingStation/UnpackingStation.fbx")]
     public class UnitySeparator : SElement, IVElement, IViewState, IStagePlaces
     {
         [Header("Separation")]
@@ -33,13 +33,19 @@ namespace SimuLean.Unity
         [Tooltip("Split: the number of items each item leaves as (itself included), e.g. 3 or an expression such as item.n.")]
         public RandomProcessConfig splitQuantity = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 2 };
 
+        [Tooltip("The location of each place (one per item held, in order): an item keeps the place it arrived at and a " +
+                 "carrier collects its contents there (two trucks side by side in a transfer lane). Empty = the element's " +
+                 "location. Place them where the view draws the slots (First Slot, Slot Step).")]
+        public List<UnityTransportNode> slotNodes = new List<UnityTransportNode>();
+
         [Header("Time")]
         [Tooltip("Model a process time per item, before anything of it leaves (off = none).")]
         public bool useProcessTime = false;
+        [Tooltip("With Model Process Time: time per item before its parts leave (s).")]
         public RandomProcessConfig processTime = new RandomProcessConfig();
 
         [Header("View (local frame)")]
-        [Tooltip("The work point, where the first item held stands (bound to the station model's WorkSocket). Empty = the " +
+        [Tooltip("The work point, where the first item held stands (bound to the station model's Place_Occupant_Stand_0). Empty = the " +
                  "element's origin.")]
         public Transform itemPosition;
         [Tooltip("Position of the first item slot, from the work point.")]
@@ -69,6 +75,12 @@ namespace SimuLean.Unity
             s.UnpackOrder = unpackOrder;
             s.ProcessTime = useProcessTime && processTime != null ? processTime.ToSettings() : null;
             s.SplitQuantity = mode == SeparatorMode.Split && splitQuantity != null ? splitQuantity.ToSettings() : null;
+            s.SlotNodes = null;
+            if (slotNodes != null && slotNodes.Count > 0)
+            {
+                s.SlotNodes = new List<string>(slotNodes.Count);
+                foreach (var n in slotNodes) s.SlotNodes.Add(n != null ? n.NodeId : null);
+            }
         }
 
         protected override void OnBound(Element built)
@@ -191,6 +203,7 @@ namespace SimuLean.Unity
         {
             if (separator == null) return;
             if (departed.Count > 0) departed.IntersectWith(separator.Items);   // forget the ones whose copies have all left
+            bool keepsSlots = separator.SlotNodes != null && separator.SlotNodes.Count > 0;
             int i = 0;
             foreach (var it in separator.Items)
             {
@@ -199,8 +212,10 @@ namespace SimuLean.Unity
                 if (departed.Contains(it)) { i++; continue; }
                 if (it?.vItem is GameObject go && go != null && !VisualStage.Drives(it, this))   // a visual reaction draws it (the visual stage): its slot waits
                 {
+                    // with slot nodes each item keeps the place it arrived at (a truck beside another never moves over)
+                    int slot = keepsSlots ? Mathf.Max(0, separator.SlotOf(it)) : i;
                     go.transform.rotation = transform.rotation * ItemVisuals.AlongFlow;   // lying along the flow (a pallet on the rollers)
-                    go.transform.position = SlotWorld(i) + transform.up * ItemVisuals.PivotHeight(go);   // its bottom on the slot
+                    go.transform.position = SlotWorld(slot) + transform.up * ItemVisuals.PivotHeight(go);   // its bottom on the slot
                 }
                 i++;
             }

@@ -34,6 +34,17 @@ namespace SimuLean.Unity
         [Tooltip("The name of the turning part of a turntable piece (a curing oven's Oven_Turn, a Skid Turntable): a piece of the " +
                  "path that has a part of this name turns its items on it. Empty = no turntables. View only.")]
         public string tablePart = "Table";
+
+        [Tooltip("The items travel the path backwards, from its last point to its first, facing the way the path goes: seen " +
+                 "backing in (a truck reversing into its lane along the path it drives out on). Off = from the first point to " +
+                 "the last, facing the way they go. View only.")]
+        public bool reverse = false;
+
+        [Tooltip("The reversing point: the path point, counted in the order the items travel (0 = the entry; with only " +
+                 "waypoints, waypoint n is point n + 1), where the items stop driving forward and back along the rest of the " +
+                 "path, facing the way they came — a truck driving past its lane and backing in. Its corner is not rounded. " +
+                 "0 = none: the whole path one way. View only.")]
+        [Min(0)] public int backFrom = 0;
     }
 
     /// <summary>

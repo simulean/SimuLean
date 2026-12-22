@@ -5,7 +5,7 @@ using SimuLean.Results;
 namespace SimuLean
 {
     /// <summary>
-    /// A picking location (supermarket face) of one reference (Warehousing pack): it holds up to <see cref="Positions"/> unit
+    /// A picking location (supermarket face) of one reference (Intralogistics pack): it holds up to <see cref="Positions"/> unit
     /// loads (compound items whose <see cref="Item.subItems"/> are the pieces) of its <see cref="Sku"/> — the front one
     /// <b>open</b>, the others in reserve — and hands out <b>single pieces</b>, front first, through its output link.
     /// <list type="bullet">

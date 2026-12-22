@@ -1,0 +1,23 @@
+{
+  "name": "PackingBenchSingle",
+  "description": "Single-line packing bench (packing_bench.py --variant single): the PackingBench frame, 1.8 x 0.9, worktop 0.90, upper shelf 1.70, screen, scanner, label printer, a flush scale; a roll of mailer bags under the shelf at the left, a bin of bags under the top; no push-off plate (the operator carries the bag to the line behind him). The work place (scale) sits by the bag roll at local x -0.45; the operator stands at the worktop's reach in front of it, at the left end beside the tote presentation (layout: operator xb + 1.0, bench centre xb + 1.8). Station frame: flow local +X, front (operator) local -Z; origin on the floor at the bench centre. Exported turned 180 (front on Unity -Z).",
+  "turn": 180,
+  "size": [1.8, 1.95, 0.9],
+  "size_tolerance": 0.02,
+  "base": 0.0,
+  "sockets": {
+    "Place_Occupant_Stand_0": [-0.45, 0.9, 0.0],
+    "Place_Staff_Work_0": [-0.8, 0.0, -0.75]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [6000, 2400, 400],
+    "renderers": [4, 4, 4]
+  },
+  "values": {
+    "length": [1.8, 0.005],
+    "depth": [0.9, 0.005],
+    "worktop": [0.9, 0.005],
+    "shelf": [1.7, 0.01]
+  }
+}

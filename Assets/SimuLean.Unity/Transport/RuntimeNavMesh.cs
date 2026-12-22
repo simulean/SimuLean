@@ -15,6 +15,7 @@ namespace SimuLean.Unity
     [DefaultExecutionOrder(-1000)]
     public class RuntimeNavMesh : MonoBehaviour
     {
+        [Tooltip("Size of the box, centred on this object, whose colliders are baked into the NavMesh (m; default 40 × 6 × 40).")]
         public Vector3 size = new Vector3(40f, 6f, 40f);
         [Tooltip("Colliders that count as floor or obstacles.")]
         public LayerMask layers = ~0;

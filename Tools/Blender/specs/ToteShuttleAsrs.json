@@ -1,0 +1,50 @@
+{
+  "name": "ToteShuttleAsrs",
+  "description": "Shuttle AS/RS kit for totes (tote_shuttle_asrs.py): the pieces beyond the X5 spec blocks ToteRack_Bay, ToteShuttle, ToteLift and LevelBuffer (their own spec files). Kit frame (authored +Y = Unity +Z, exported turned 180 like the asrs kit): the aisle runs along Unity Z. ToteRack_End stands on the rack side frame (origin on the floor at the aisle edge, depth on +X); LiftZone_Bay, Aisle_Rails, Top_Walkway and Top_Walkway_End on the aisle centre; the zone fence runs along Unity +Z like the SafetyFence kit.",
+  "turn": 180,
+  "pieces": {
+    "ToteRack_End": {
+      "size": [1.3, 7.2, 0.07], "base": 0.0,
+      "budget": {"tris": [600, 300, 60], "renderers": [1, 1, 1]}
+    },
+    "LiftZone_Bay": {
+      "size": [3.5, 7.2, 1.82], "base": 0.0,
+      "notes": "Both rack sides of one aisle, origin on the floor at the aisle centre and the rack end; Unity z 0 .. length (rack end to the lift carriage). Per level and side: a front beam with its top at the level (carrying Aisle_Rails), a transfer plate at the level from the aisle edge to the buffer, cross beams at both ends with their top at level - 0.12 carrying a LevelBuffer (0 .. 1.6) on the centre line buffer_centre_from_aisle_centre (= ToteLift offset_from_aisle), and a two-roller bridge from 1.6 to the carriage. The lift end frame is an open portal.",
+      "budget": {"tris": [7000, 3000, 450], "renderers": [1, 1, 1]},
+      "values": {"length": [1.75, 0.002], "buffer_centre_from_aisle_centre": [1.1, 0.002]}
+    },
+    "Aisle_Rails": {
+      "size": [0.9, 5.03, 2.0], "base": 0.70,
+      "notes": "Segment, period 2.0 along Unity Z, origin on the floor at the aisle centre; flange top flange_below_level under each level (the shuttle's wheel tread).",
+      "budget": {"tris": [1200, 400, 300], "renderers": [1, 1, 1]},
+      "values": {"aisle": [0.9, 0.001], "flange_below_level": [0.088, 0.002]}
+    },
+    "Top_Walkway": {
+      "size": [0.9, 1.23, 2.02], "base": 6.07,
+      "notes": "Segment, period 2.0 along Unity Z, origin on the floor at the aisle centre; grating top one level pitch above level 12.",
+      "budget": {"tris": [800, 800, 60], "renderers": [1, 1, 1]},
+      "values": {"deck_top": [6.2, 0.002], "rail_top": [7.3, 0.005]}
+    },
+    "Top_Walkway_End": {
+      "size": [0.9, 7.3, 1.345], "base": 0.0,
+      "notes": "Fixed, origin on the floor at the aisle centre where the Top_Walkway run ends (rack end + LiftZone_Bay length): a 0.60 landing on two posts, end rail with a self-closing gate, a caged ladder to the floor within +-0.45 between the two lifts.",
+      "budget": {"tris": [3000, 1500, 200], "renderers": [1, 1, 1]},
+      "values": {"rail_top": [7.3, 0.005]}
+    },
+    "ZoneFence_Panel": {
+      "size": [0.12, 2.2, 2.035], "base": 0.0,
+      "notes": "Segment, period 2.0 along Unity Z (posts at 0 and 1.0, safety_fence.py geometry, AS/RS blue posts).",
+      "budget": {"tris": [2000, 1000, 60], "renderers": [1, 1, 1]},
+      "values": {"period": [2.0, 0.0]}
+    },
+    "ZoneFence_End": {
+      "size": [0.12, 2.2, 0.12], "base": 0.0,
+      "budget": {"tris": [200, 200, 150], "renderers": [1, 1, 1]}
+    },
+    "ZoneFence_Door": {
+      "size": [0.133, 2.2, 1.03], "base": 0.0,
+      "notes": "1.0 m door; Door = the leaf, hinge axis at Unity z 0.042: rotate about local Y.",
+      "budget": {"tris": [1200, 700, 60], "renderers": [2, 2, 2]}
+    }
+  }
+}

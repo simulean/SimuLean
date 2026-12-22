@@ -24,6 +24,12 @@ namespace SimuLean.Serialization
             var signal = rs.Signal;
             var reaction = new Reaction(name, signal, clock) { Enabled = rs.ReactionEnabled, Delivery = rs.Timing };
             if (!string.IsNullOrWhiteSpace(rs.State)) reaction.State = ElementState.Of(rs.State.Trim());
+            if (!string.IsNullOrWhiteSpace(rs.Sensor))
+            {
+                if (!SignalKinds.IsEye(signal))
+                    throw new FormatException(Where($"a sensor filters the photo-eye signals (EyeBlocked, EyeCleared, EyeJammed), not {signal}."));
+                reaction.Sensor = rs.Sensor.Trim();
+            }
             string condition = rs.Condition;
             bool timeSignal = SignalKinds.IsTime(signal);
             var context = SignalKinds.HasItem(signal) ? ExpressionContext.ReactionItem
@@ -48,6 +54,15 @@ namespace SimuLean.Serialization
                 reaction.At = rs.AtTime ?? double.NaN;
                 if (double.IsNaN(reaction.At) || reaction.At < 0) throw new FormatException(Where("give the time (at ≥ 0)."));
             }
+            if (signal == SignalKind.AtTimes)
+            {
+                var times = rs.AtTimes ?? new double[0];
+                if (times.Length == 0) throw new FormatException(Where("give the times (atTimes: one or more, each ≥ 0)."));
+                foreach (double t in times)
+                    if (double.IsNaN(t) || double.IsInfinity(t) || t < 0)
+                        throw new FormatException(Where($"the time {t.ToString("R", System.Globalization.CultureInfo.InvariantCulture)} must be ≥ 0."));
+                reaction.Times = times;
+            }
 
             bool itemSignal = SignalKinds.HasItem(signal);
             int n = 0;
@@ -66,10 +81,12 @@ namespace SimuLean.Serialization
                           ? new ReactionValue(number) : new ReactionValue(Parse(text, at));
                 if (!string.IsNullOrWhiteSpace(s.OnlyIf)) a.Condition = Parse(s.OnlyIf, at + " (only if)", asCondition: true);
                 a.Group = s.Group?.Trim() ?? "";
+                if ((a.Kind == ReactionActionKind.Stop || a.Kind == ReactionActionKind.Resume) && a.Group.StartsWith(HoldGroup, StringComparison.Ordinal))
+                    throw new FormatException($"{at}: the group '{a.Group}' is reserved for holds (Hold / Release Hold).");
                 switch (a.Kind)
                 {
                     case ReactionActionKind.SetItemLabel:
-                        if (!itemSignal) throw new FormatException($"{at}: an item label needs an item signal (ItemEntered, ItemExited, ProcessStarted, ProcessEnded, ItemReady, ItemBlocked, Indexed, WaitTimedOut), not {signal}.");
+                        if (!itemSignal) throw new FormatException($"{at}: an item label needs an item signal (ItemEntered, ItemExited, ProcessStarted, ProcessEnded, ItemReady, ItemBlocked, Indexed, WaitTimedOut, Loading, Unloading), not {signal}.");
                         Require(a, at, value: true);
                         if (a.Value.Expression != null && !string.IsNullOrEmpty(a.Name)) a.Value.Expression.WritesLabel = a.Name;   // the build check of computed names
                         break;
@@ -96,14 +113,41 @@ namespace SimuLean.Serialization
                             throw new FormatException($"{at}: choose the element or team to resume (a time signal has no element of its own).");
                         break;
                     case ReactionActionKind.Release:
+                    {
                         a.Target = Resolve(target, elements, at);
                         if (a.Target == null && timeSignal)
-                            throw new FormatException($"{at}: choose the Queue to release (a time signal has no element of its own).");
-                        if (a.Target != null && !(a.Target is ItemsQueue q && q.Gated))
-                            throw new FormatException($"{at}: a release acts on a Queue released on command, not on '{a.Target.Name}'.");
+                            throw new FormatException($"{at}: choose the Queue or Stacker to release (a time signal has no element of its own).");
+                        if (a.Target != null && !(a.Target is ItemsQueue q && q.Gated) && !(a.Target is Stacker))
+                            throw new FormatException($"{at}: a release acts on a Queue released on command or a Stacker, not on '{a.Target.Name}'.");
+                        // the Stackers it closes stacks of: the target, else the sources that are Stackers (the signalling one;
+                        // a message's is its sender, not known here)
+                        var stackers = new List<Stacker>();
+                        if (a.Target is Stacker ts) stackers.Add(ts);
+                        else if (a.Target == null && signal != SignalKind.Message)
+                        {
+                            int others = 0;
+                            foreach (string id in cfg.Sources)
+                            {
+                                var e = Quiet(id, elements);   // an unknown source fails later, naming it
+                                if (e is Stacker ss) stackers.Add(ss); else if (e != null) others++;
+                            }
+                            // one meaning of the value: a stack position or a number of items, never both
+                            if (stackers.Count > 0 && others > 0)
+                                throw new FormatException($"{at}: a release without a target listens to Stackers only or to Queues only (give the target).");
+                        }
+                        string shown = a.Value.Number.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
                         if (a.Value.IsSet && a.Value.Expression == null && (a.Value.Number < 0 || a.Value.Number != Math.Floor(a.Value.Number)))
-                            throw new FormatException($"{at}: the number of items to release ({a.Value.Number}) must be a whole number ≥ 0.");
+                            throw new FormatException(stackers.Count > 0
+                                ? $"{at}: the stack position to release ({shown}) must be a whole number ≥ 0 (empty = every open stack)."
+                                : $"{at}: the number of items to release ({shown}) must be a whole number ≥ 0.");
+                        foreach (var st in stackers)
+                            if (a.Value.IsSet && a.Value.Expression == null && a.Value.Number >= st.PositionCount)
+                                throw new FormatException($"{at}: the Stacker '{st.Name}' has positions 0 to {st.PositionCount - 1}, not {shown}.");
+                        // inside another step a stacker could be sending a stack already: it would go out twice
+                        if (stackers.Count > 0 && rs.Timing == SignalDelivery.Immediate)
+                            throw new FormatException($"{at}: a release of a Stacker runs as the next event (timing NextEvent), never inside another step.");
                         break;
+                    }
                     case ReactionActionKind.Retry:
                         a.Target = Resolve(target, elements, at);
                         if (a.Target == null && timeSignal)
@@ -111,7 +155,7 @@ namespace SimuLean.Serialization
                         break;
                     case ReactionActionKind.SetItemLook:
                     {
-                        if (!itemSignal) throw new FormatException($"{at}: an item look needs an item signal (ItemEntered, ItemExited, ProcessStarted, ProcessEnded, ItemReady, ItemBlocked, Indexed, WaitTimedOut), not {signal}.");
+                        if (!itemSignal) throw new FormatException($"{at}: an item look needs an item signal (ItemEntered, ItemExited, ProcessStarted, ProcessEnded, ItemReady, ItemBlocked, Indexed, WaitTimedOut, Loading, Unloading), not {signal}.");
                         LookColor? color = null;
                         if (!string.IsNullOrWhiteSpace(s.Color))
                         {
@@ -121,13 +165,25 @@ namespace SimuLean.Serialization
                         double scale = s.Scale ?? double.NaN;
                         if (!double.IsNaN(scale) && (!(scale > 0) || double.IsInfinity(scale)))
                             throw new FormatException($"{at}: the scale {scale} must be > 0.");
-                        if (color == null && double.IsNaN(scale) && !a.Value.IsSet)
-                            throw new FormatException($"{at}: give the colour, the scale or the look variant (value: 'Primer', item.colour) of the item.");
-                        a.Look = color == null && double.IsNaN(scale) ? null : new ItemLook(color, scale);
+                        ItemFill fill = null;
+                        if (!string.IsNullOrWhiteSpace(s.FillLabel))
+                        {
+                            double cap = s.FillCapacity ?? double.NaN;
+                            if (!double.IsNaN(cap) && (!(cap > 0) || double.IsInfinity(cap)))
+                                throw new FormatException($"{at}: the fill capacity {cap} must be > 0 (absent = the item's capacity label).");
+                            string fl = s.FillLabel.Trim();
+                            if (fl == "*") throw new FormatException($"{at}: give the fill label, or a prefix before the * (stock_*).");
+                            fill = new ItemFill(fl, cap);
+                        }
+                        else if (s.FillCapacity != null)
+                            throw new FormatException($"{at}: a fill capacity needs the fill label (fillLabel: a label, or a prefix ending in *: stock_*).");
+                        if (color == null && double.IsNaN(scale) && fill == null && !a.Value.IsSet)
+                            throw new FormatException($"{at}: give the colour, the scale, the fill label or the look variant (value: 'Primer', item.colour) of the item.");
+                        a.Look = color == null && double.IsNaN(scale) && fill == null ? null : new ItemLook(color, scale, fill: fill);
                         break;
                     }
                     case ReactionActionKind.SetItemModel:
-                        if (!itemSignal) throw new FormatException($"{at}: an item model needs an item signal (ItemEntered, ItemExited, ProcessStarted, ProcessEnded, ItemReady, ItemBlocked, Indexed, WaitTimedOut), not {signal}.");
+                        if (!itemSignal) throw new FormatException($"{at}: an item model needs an item signal (ItemEntered, ItemExited, ProcessStarted, ProcessEnded, ItemReady, ItemBlocked, Indexed, WaitTimedOut, Loading, Unloading), not {signal}.");
                         if (string.IsNullOrWhiteSpace(s.Model)) throw new FormatException($"{at}: give the model (a library model by name, as simulean_place_model names it).");
                         if (s.ModelMode == ItemModelMode.AddInside)
                         {
@@ -138,6 +194,101 @@ namespace SimuLean.Serialization
                         }
                         else a.Look = new ItemLook(null, double.NaN, null, s.Model, s.KeepScale == true);
                         break;
+                    case ReactionActionKind.SendMessage:
+                    {
+                        a.Message = s.Message?.Trim();
+                        if (string.IsNullOrEmpty(a.Message)) throw new FormatException($"{at}: give the message's name.");
+                        var to = new List<Element>();
+                        var toElement = Resolve(target, elements, at);
+                        if (toElement != null) to.Add(toElement);
+                        var toTeam = Team(s.Team, teams, at);
+                        if (toTeam != null) to.AddRange(toTeam.Members);
+                        a.To = to.Count > 0 ? to : null;
+                        break;
+                    }
+                    case ReactionActionKind.WaitForSignal:
+                    {
+                        if (s.WaitSignal == null) throw new FormatException($"{at}: give the signal to wait for (waitSignal: Loading, ItemEntered, Message…).");
+                        a.WaitSignal = s.WaitSignal.Value;
+                        if (SignalKinds.IsTime(a.WaitSignal) || a.WaitSignal == SignalKind.WaitTimedOut)
+                            throw new FormatException($"{at}: a wait waits for an element's, a team member's or a message's signal, not {a.WaitSignal}.");
+                        a.Duration = s.Duration ?? 0.0;
+                        if (a.Duration < 0 || double.IsNaN(a.Duration)) throw new FormatException($"{at}: the timeout {a.Duration} must be ≥ 0 (0 = none).");
+                        if (!string.IsNullOrWhiteSpace(s.Until))
+                        {
+                            try { a.Until = Expression.ParseCondition(s.Until, ExpressionContext.ReactionWait, "reaction:" + name, at + " (until)"); }
+                            catch (FormatException e) { throw new FormatException($"{at} (until): {e.Message}", e); }
+                        }
+                        var waitTeam = Team(s.Team, teams, at);
+                        var waitElement = Resolve(target, elements, at);
+                        var waiter = reaction.WaiterOf(a);
+                        if (a.WaitSignal == SignalKind.Message)
+                        {
+                            a.Message = s.Message?.Trim();
+                            if (string.IsNullOrEmpty(a.Message)) throw new FormatException($"{at}: give the message to wait for (message).");
+                            var addressees = new List<Element>();
+                            if (waitElement != null) addressees.Add(waitElement);
+                            if (waitTeam != null) addressees.AddRange(waitTeam.Members);
+                            clock.Context.Signals.ListenMessage(a.Message, waiter, addressees);
+                            break;
+                        }
+                        var waitSources = new List<Element>();
+                        if (waitElement != null) waitSources.Add(waitElement);
+                        if (waitTeam != null) waitSources.AddRange(waitTeam.Members);
+                        if (waitSources.Count == 0) throw new FormatException($"{at}: give the element (target) or the team whose {a.WaitSignal} it waits for.");
+                        if (SignalKinds.IsMemberOnly(a.WaitSignal) && waitElement != null)
+                            throw new FormatException($"{at}: {a.WaitSignal} is a signal of a team's members: give the team, not an element.");
+                        if (waitTeam != null && !SignalKinds.IsMemberSignal(a.WaitSignal))
+                            throw new FormatException($"{at}: a team's members signal Loading, Unloading, StateChanged, Stopped and Resumed, not {a.WaitSignal}.");
+                        foreach (var e in waitSources)
+                            if (SignalKinds.IsFlow(a.WaitSignal) && !e.RaisesFlowSignal(a.WaitSignal))
+                                throw new FormatException($"{at}: '{e.Name}' does not raise {a.WaitSignal}.");
+                        foreach (var e in waitSources) clock.Context.Signals.Subscribe(e, a.WaitSignal, waiter, SignalDelivery.NextEvent);
+                        break;
+                    }
+                    case ReactionActionKind.Hold:
+                    case ReactionActionKind.ReleaseHold:
+                        a.Target = Resolve(target, elements, at);
+                        if (a.Target == null && timeSignal)
+                            throw new FormatException($"{at}: choose the element to {(a.Kind == ReactionActionKind.Hold ? "hold" : "release")} (a time signal has no element of its own).");
+                        // a hold is a stop of its own group (a Resume of the default group never ends it), until its release
+                        a.Group = HoldGroup + (string.IsNullOrEmpty(a.Group) ? "" : a.Group);
+                        a.State = ElementState.Of(string.IsNullOrWhiteSpace(s.State) ? "HELD" : s.State.Trim());
+                        a.Mode = StopMode.Immediate;
+                        a.Duration = 0;
+                        break;
+                    case ReactionActionKind.SetRate:
+                    case ReactionActionKind.SetFractions:
+                    case ReactionActionKind.Bypass:
+                    {
+                        a.Target = Resolve(target, elements, at);
+                        if (a.Target == null && timeSignal)
+                            throw new FormatException($"{at}: choose the flow element to control (a time signal has no element of its own).");
+                        if (a.Kind == ReactionActionKind.SetRate)
+                        {
+                            if (!a.Value.IsSet) throw new FormatException($"{at}: give the rate (value: a number ≥ 0 or an expression).");
+                            if (a.Value.Expression == null && (!(a.Value.Number >= 0) || double.IsInfinity(a.Value.Number)))
+                                throw new FormatException($"{at}: the rate {a.Value.Number} must be ≥ 0.");
+                        }
+                        if (a.Kind == ReactionActionKind.SetFractions)
+                        {
+                            a.Fractions = s.Fractions;
+                            if (a.Fractions == null || a.Fractions.Length == 0)
+                                throw new FormatException($"{at}: give the fractions (fractions: one per output of the split).");
+                            if (Array.Exists(a.Fractions, f => f < 0 || double.IsNaN(f) || double.IsInfinity(f)) || Array.TrueForAll(a.Fractions, f => f <= 0))
+                                throw new FormatException($"{at}: the fractions must be ≥ 0 and not all 0.");
+                        }
+                        // the element it acts on: the target, else every source (a message's sender is checked when it runs)
+                        var controlled = new List<Element>();
+                        if (a.Target != null) controlled.Add(a.Target);
+                        else if (signal != SignalKind.Message) foreach (string id in cfg.Sources) { var e = Quiet(id, elements); if (e != null) controlled.Add(e); }
+                        foreach (var e in controlled)
+                        {
+                            string why = e is IFlowControl fc ? fc.Refuses(a.Kind, a.Fractions?.Length ?? 0) : "it is not a flow element";
+                            if (why != null) throw new FormatException($"{at}: {a.Kind} cannot act on '{e.Name}': {why}.");
+                        }
+                        break;
+                    }
                     case ReactionActionKind.PushToList:
                         if (string.IsNullOrEmpty(a.Name)) throw new FormatException($"{at}: choose the list.");
                         if (clock.Context.GetList(a.Name) == null)
@@ -152,12 +303,56 @@ namespace SimuLean.Serialization
             }
             Unmixed(reaction, Where);
 
+            var sourceTeam = string.IsNullOrWhiteSpace(rs.SourceTeam) ? null : Team(rs.SourceTeam.Trim(), teams, Where("source team"));
+            if (signal == SignalKind.Message)
+            {
+                // a message: heard from anyone, for the sources / the team's members (none = every message of that name)
+                string message = rs.Message?.Trim();
+                if (string.IsNullOrEmpty(message)) throw new FormatException(Where("give the message it listens to (message)."));
+                if (rs.Timing == SignalDelivery.Immediate)
+                    throw new FormatException(Where("a message is always heard as the next event: set the timing to NextEvent."));
+                var addressees = new List<Element>();
+                foreach (string id in cfg.Sources) addressees.Add(Resolve(id, elements, Where("source")) ?? throw new FormatException(Where("a source is empty.")));
+                if (sourceTeam != null) addressees.AddRange(sourceTeam.Members);
+                reaction.Message = message;
+                clock.Context.Signals.Register(reaction);
+                clock.Context.Signals.ListenMessage(message, reaction, addressees);
+                return reaction;
+            }
             if (timeSignal)
             {
-                if (cfg.Sources.Count > 0)
+                if (cfg.Sources.Count > 0 || sourceTeam != null)
                     throw new FormatException(Where($"a time signal ({signal}) listens to no element; read elements by name in the expressions (content('X'))."));
                 return reaction;
             }
+            if (sourceTeam != null)
+            {
+                // a team's members load, unload, change state and stop; items enter and leave elements, never a member
+                if (!SignalKinds.IsMemberSignal(signal))
+                    throw new FormatException(Where($"a team's members signal Loading, Unloading, StateChanged, Stopped and Resumed, not {signal}."));
+                // a member has no element view of its own: its parts are animated, the item is drawn by the member's view
+                foreach (var a in reaction.Actions)
+                    if (ReactionActionKinds.NeedsItem(a.Kind))
+                        throw new FormatException(Where($"action {a.Index + 1} ({a.Kind}) moves the item on an element's model; on a team's " +
+                                                        "members use Animate Part, Show / Hide Part or Effect (the member's view carries the item)."));
+                foreach (var member in sourceTeam.Members) reaction.Listen(member);
+            }
+            if (SignalKinds.IsEye(signal))
+            {
+                if (sourceTeam != null) throw new FormatException(Where($"{signal} is a signal of a lane's photo-eyes, not of a team's members."));
+                foreach (string id in cfg.Sources)
+                {
+                    var e = Resolve(id, elements, Where("source"));
+                    if (e == null) continue;
+                    if (!(e is LengthLimitedQueue lane) || lane.Sensors.Count == 0)
+                        throw new FormatException(Where($"{signal} is a signal of a lane's photo-eyes; '{e.Name}' has none (sensors)."));
+                    if (reaction.Sensor != null && lane.SensorIndex(reaction.Sensor) < 0)
+                        throw new FormatException(Where($"lane '{e.Name}' has no sensor '{reaction.Sensor}' (its sensors: " +
+                                                        string.Join(", ", System.Linq.Enumerable.Select(lane.Sensors, x => x.Name)) + ")."));
+                }
+            }
+            if (SignalKinds.IsMemberOnly(signal) && cfg.Sources.Count > 0)
+                throw new FormatException(Where($"{signal} is a signal of a team's members: give the team (sourceTeam), not elements."));
             // an entry's stay is known only where the element knows it (a Queue holds an item for as long as it must)
             if (signal == SignalKind.ItemEntered && reaction.Actions.Exists(a => a.Visual?.DurationMode == VisualDuration.Fraction))
                 foreach (string id in cfg.Sources)
@@ -169,9 +364,44 @@ namespace SimuLean.Serialization
                                                         "give seconds, a speed or the rest."));
                 }
             foreach (string id in cfg.Sources)
-                reaction.Listen(Resolve(id, elements, Where("source")) ?? throw new FormatException(Where("a source is empty.")));
-            if (reaction.Sources.Count == 0) throw new FormatException(Where("no element to listen to."));
+            {
+                var source = Resolve(id, elements, Where("source")) ?? throw new FormatException(Where("a source is empty."));
+                // a flow signal comes only from an element that carries material and raises it
+                if (SignalKinds.IsFlow(signal) && !source.RaisesFlowSignal(signal))
+                    throw new FormatException(Where($"'{source.Name}' does not raise {signal} (a tank raises LevelReached, Full and Empty; a flow element RateChanged)."));
+                reaction.Listen(source);
+            }
+            if (reaction.Sources.Count == 0)
+                throw new FormatException(Where(sourceTeam != null ? $"the team '{sourceTeam.Name}' has no members to listen to." : "no element to listen to."));
             return reaction;
+        }
+
+        /// <summary>The stop group of the holds (followed by the action's own group): a Stop / Resume cannot name it, so
+        /// a Resume never ends a hold.</summary>
+        public const string HoldGroup = "~hold:";
+
+        /// <summary>The messages sent that nothing listens to, and those listened to that nothing sends (a misspelt name,
+        /// usually): one warning each.</summary>
+        public static IEnumerable<string> MessageWarnings(IEnumerable<ReactionConfig> reactions)
+        {
+            var sent = new Dictionary<string, string>(StringComparer.Ordinal);
+            var heard = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var r in reactions ?? new List<ReactionConfig>())
+            {
+                var rs = r?.Settings;
+                if (rs == null) continue;
+                if (rs.Signal == SignalKind.Message && !string.IsNullOrWhiteSpace(rs.Message)) heard[rs.Message.Trim()] = r.Id;
+                foreach (var a in rs.Actions ?? new List<ReactionActionSettings>())
+                {
+                    if (a == null || string.IsNullOrWhiteSpace(a.Message)) continue;
+                    if (a.Kind == ReactionActionKind.SendMessage && !sent.ContainsKey(a.Message.Trim())) sent[a.Message.Trim()] = r.Id;
+                    if (a.Kind == ReactionActionKind.WaitForSignal && a.WaitSignal == SignalKind.Message) heard[a.Message.Trim()] = r.Id;
+                }
+            }
+            foreach (var kv in sent)
+                if (!heard.ContainsKey(kv.Key)) yield return $"Reaction '{kv.Value}' sends the message '{kv.Key}', which no reaction listens to or waits for.";
+            foreach (var kv in heard)
+                if (!sent.ContainsKey(kv.Key)) yield return $"Reaction '{kv.Value}' listens to the message '{kv.Key}', which no reaction sends.";
         }
 
         /// <summary>A reaction is view-only (every action changes only what is drawn) or a model reaction, never both: a
@@ -193,7 +423,7 @@ namespace SimuLean.Serialization
             if (timeSignal)
                 throw new FormatException($"{at}: a visual action ({kind}) listens to an element's signal: a clock signal would schedule events for the picture.");
             if (ReactionActionKinds.NeedsItem(kind) && !SignalKinds.HasItem(signal))
-                throw new FormatException($"{at}: {kind} acts on the signal's item and needs an item signal (ItemEntered, ProcessStarted, ProcessEnded, ItemReady, ItemBlocked, Indexed, ItemExited), not {signal}.");
+                throw new FormatException($"{at}: {kind} acts on the signal's item and needs an item signal (ItemEntered, ProcessStarted, ProcessEnded, ItemReady, ItemBlocked, Indexed, ItemExited, Loading, Unloading), not {signal}.");
             var v = new VisualAction
             {
                 Place = s.Place?.Trim(), Via = s.Via?.Trim(), Part = s.Part?.Trim(), Effect = s.Effect?.Trim(),
@@ -266,7 +496,7 @@ namespace SimuLean.Serialization
                     break;
                 case VisualDuration.Fraction:
                     if (!SignalKinds.HasStay(signal))
-                        throw new FormatException($"{at}: a fraction of the stay needs a signal that knows it (ItemEntered, ProcessStarted, Indexed), not {signal}: give seconds, a speed or the rest.");
+                        throw new FormatException($"{at}: a fraction of the stay needs a signal that knows it (ItemEntered, ProcessStarted, Indexed, Loading, Unloading), not {signal}: give seconds, a speed or the rest.");
                     if (!(d > 0 && d <= 1)) throw new FormatException($"{at}: the fraction of the stay {d} must be in (0, 1].");
                     break;
                 case VisualDuration.Speed:
@@ -317,6 +547,13 @@ namespace SimuLean.Serialization
                     found = e;
                 }
             return found ?? throw new FormatException($"{at}: no element '{reference}' in the model.");
+        }
+
+        // as Resolve, without failing (null when unknown or ambiguous): the sources are checked, naming them, later
+        private static Element Quiet(string reference, IReadOnlyDictionary<string, Element> elements)
+        {
+            try { return Resolve(reference, elements, ""); }
+            catch (FormatException) { return null; }
         }
     }
 }

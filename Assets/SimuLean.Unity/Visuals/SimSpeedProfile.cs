@@ -96,7 +96,7 @@ namespace SimuLean.Unity
             var sim = UnitySimClock.Instance;
             if (sim == null || sim.clock == null) return;
             // the recorder drives the clock to its start, or a check of the views to its moment
-            if (SimRecorder.Approaching || ClockApproach.Driving) { lastSet = double.NaN; return; }
+            if (SimRecorder.Approaching || ClockApproach.Driving || SimRecorder.ShotSetsSpeed) { lastSet = double.NaN; return; }
             double? speed = Next(sim.TimeScale, sim.clock.GetDateTime(), slowWhenWalking && SomeoneWalks(), Time.deltaTime);
             if (speed.HasValue) sim.TimeScale = speed.Value;
         }

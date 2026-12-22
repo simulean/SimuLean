@@ -5,6 +5,7 @@ using System.Reflection;
 using UnityEditor;
 using UnityEngine;
 using Object = UnityEngine.Object;
+using SimuLean.Results.Live;
 
 namespace SimuLean.Unity.Editor
 {
@@ -64,7 +65,7 @@ namespace SimuLean.Unity.Editor
 
         private void OnEnable()
         {
-            titleContent = new GUIContent("SimuLean", EditorGUIUtility.IconContent("d_Prefab Icon").image);
+            titleContent = new GUIContent("SimuLean", UnityEngine.Resources.Load<Texture2D>(BrandFolder + UiTokens.Icon.File));
             tab = EditorPrefs.GetInt(PrefTab, 0);
             BuildRegistry();
             SceneView.duringSceneGui -= OnSceneGUI;
@@ -119,7 +120,8 @@ namespace SimuLean.Unity.Editor
         private void OnGUI()
         {
             if (entries == null) BuildRegistry();
-            int t = GUILayout.Toolbar(tab, Tabs, GUILayout.Height(24));
+            DrawBrandHeader();
+            int t =GUILayout.Toolbar(tab, Tabs, GUILayout.Height(24));
             if (t != tab) { tab = t; EditorPrefs.SetInt(PrefTab, t); scroll = Vector2.zero; }
             EditorGUILayout.Space(2);
             switch (Tabs[Mathf.Clamp(tab, 0, Tabs.Length - 1)])
@@ -133,6 +135,38 @@ namespace SimuLean.Unity.Editor
                 case "Results": DrawResults(); break;
                 default: DrawSettings(); break;
             }
+        }
+
+        // ── brand ────────────────────────────────────────────────────────────
+
+        /// <summary>The Resources folder of the wordmarks and icon the HUD also uses (rendered from <c>docs/brand/</c>).</summary>
+        internal const string BrandFolder = "SimuLean/Hud/Brand/";
+
+        /// <summary>The wordmark's height in the header: the logo rules' smallest at which the u's bars still read.</summary>
+        internal const float WordmarkHeight = 24f;
+
+        private Texture2D wordmark;
+        private bool wordmarkDark;
+
+        /// <summary>The wordmark for the editor skin: the dark one on the dark skin, loaded once per skin.</summary>
+        internal Texture2D Wordmark()
+        {
+            bool dark = EditorGUIUtility.isProSkin;
+            if (wordmark == null || wordmarkDark != dark)
+            {
+                wordmark = UnityEngine.Resources.Load<Texture2D>(BrandFolder + (dark ? UiTokens.WordmarkDark : UiTokens.WordmarkLight).File);
+                wordmarkDark = dark;
+            }
+            return wordmark;
+        }
+
+        private void DrawBrandHeader()
+        {
+            var mark = Wordmark();
+            if (mark == null) return;
+            float width = WordmarkHeight * mark.width / mark.height;
+            var row = GUILayoutUtility.GetRect(width, WordmarkHeight + 8f, GUILayout.ExpandWidth(true));
+            GUI.DrawTexture(new Rect(row.x + 6f, row.y + 4f, width, WordmarkHeight), mark, ScaleMode.ScaleToFit);
         }
 
         // ── registry ─────────────────────────────────────────────────────────
@@ -150,10 +184,15 @@ namespace SimuLean.Unity.Editor
             public int Order;
             /// <summary>The library pack (<see cref="SimuLeanPacks"/>): hidden packs are left out of the Library tab.</summary>
             public string Pack = SimuLeanPacks.Core;
-            /// <summary>Shown under Tools (lists, downtimes, logic, data) rather than Elements.</summary>
-            public bool IsTool => Group == "Lists" || Group == "Downtimes" || Group == "Logic" || Group == "Data";
+            /// <summary>What it is for in a model (<see cref="SimuLeanRoles"/>): its Library section and, for a preset, its
+            /// menu folder. Empty: a preset whose menu path declares no known role (the gate test fails on it).</summary>
+            public string Role = "";
+            /// <summary>A caption inside its section (a preset's menu folder after the role: <i>Examples</i>, <i>Rooms</i>).</summary>
+            public string Subheading = "";
+            /// <summary>Shown under Tools (lists, downtimes, logic, data, analysis) rather than Elements.</summary>
+            public bool IsTool => SimuLeanRoles.IsTool(Role);
             /// <summary>Decoration only (a building, furniture, fences): listed under Visuals when they are switched on.</summary>
-            public bool Visual;
+            public bool Visual => Role == SimuLeanRoles.Visuals;
             /// <summary>Left out of the Library (<see cref="SimuLeanElementAttribute.InLibrary"/> false), still a type of the
             /// pipeline commands.</summary>
             public bool Hidden;
@@ -163,15 +202,23 @@ namespace SimuLean.Unity.Editor
             public Type VariantOf;
             /// <summary>The variant's family ([SimuLeanVariantOf] family): folded under the family's first preset.</summary>
             public string Family;
+            /// <summary>The packs a preset needs besides its own ([SimuLeanRequires]): listed only while they are installed.</summary>
+            public string[] Requires = Array.Empty<string>();
+            /// <summary>True while every pack it needs is installed (an entry that needs none: always).</summary>
+            public bool Available => Requires.All(LibraryModels.IsInstalled);
+            /// <summary>A preset of a pack whose content is not in the project: it would place without its models, so the
+            /// Library offers the pack's install instead and the commands refuse it. A pack's bare element types still
+            /// place (they are code).</summary>
+            public bool NotInstalled => MenuPath != null && !LibraryModels.IsInstalled(Pack);
             /// <summary>Its place in its Library section (the attribute's Order, a preset's menu priority).</summary>
             public int SectionOrder;
-            /// <summary>The Library section it is drawn in (<see cref="SectionOf"/>).</summary>
-            public string Section => SectionOf(this);
+            /// <summary>The heading of the Library section it is drawn in, inside its pack (its role's).</summary>
+            public string Section => SimuLeanRoles.Heading(Role);
             public bool HasPrefab => !string.IsNullOrEmpty(PrefabPath) && AssetDatabase.AssetPathToGUID(PrefabPath) != "";
         }
 
         /// <summary>The Library's groups in their order, with the colours the connection drawing uses.</summary>
-        private static readonly string[] LibraryGroups = { "Flow", "Resources", "Lists", "Transport", "Downtimes", "Logic", "Data", "Presets" };   // the elements first
+        private static readonly string[] LibraryGroups = { "Flow", "Resources", "Lists", "Transport", "Downtimes", "Logic", "Data", "Analysis", "Presets" };   // the elements first
 
         private static Color GroupColor(string group)
         {
@@ -184,6 +231,7 @@ namespace SimuLean.Unity.Editor
                 case "Downtimes": return SceneConnections.ColorOf(ConnectionGroup.Downtimes);
                 case "Data": return new Color(0.35f, 0.75f, 0.70f);
                 case "Logic": return new Color(0.80f, 0.55f, 0.95f);
+                case "Analysis":
                 case "Experiments": return new Color(0.95f, 0.85f, 0.3f);
                 case "Runtime": return new Color(0.6f, 0.65f, 0.75f);
                 default: return new Color(0.65f, 0.65f, 0.65f);
@@ -221,36 +269,42 @@ namespace SimuLean.Unity.Editor
                     PrefabPath = string.IsNullOrEmpty(a.Prefab) ? "" : $"{PrefabFolder}/{a.Prefab}", IconPath = a.Icon,
                     Order = Rank(SimuLeanModules.Order, a.Module) * 1000 + a.Order, Hidden = !a.InLibrary, Model = a.Model, SectionOrder = a.Order,
                     Pack = string.IsNullOrEmpty(a.Pack) ? SimuLeanPacks.OfModule(a.Module) : a.Pack,
+                    Role = string.IsNullOrEmpty(a.Role) ? SimuLeanRoles.OfModule(a.Module) : a.Role,
                 });
             }
             foreach (var (t, a) in tools)
             {
+                string role = SimuLeanRoles.OfToolCategory(a.Category);
+                if (role == null) continue;   // the clock, experiments and views: the window's other tabs
+                // the group is the hierarchy's (where the object lands), or the role for a tool the hierarchy keeps with the views
                 string g = ModelHierarchy.GroupOf(t);
-                if (g == "Data" || g == "Resources" || g == "Lists" || g == "Transport" || g == "Downtimes" || g == "Logic")
-                    entries.Add(new Entry { Name = a.DisplayName, Description = a.Description, Group = g, Type = t, Tool = a, Order = a.Order, SectionOrder = a.Order, IconPath = a.Icon,
-                                            Pack = string.IsNullOrEmpty(a.Pack) ? SimuLeanPacks.Core : a.Pack });
+                entries.Add(new Entry { Name = a.DisplayName, Description = a.Description, Group = Array.IndexOf(LibraryGroups, g) >= 0 ? g : role, Type = t, Tool = a,
+                                        Order = a.Order, SectionOrder = a.Order, IconPath = a.Icon, Role = role,
+                                        Pack = string.IsNullOrEmpty(a.Pack) ? SimuLeanPacks.Core : a.Pack });
             }
-            // the GameObject ▸ SimuLean ▸ … menu items: presets (racks, conveyor, stackers, building kit)
+            // the GameObject ▸ SimuLean ▸ … menu items: presets (racks, conveyor, stackers, building kit); the path says the
+            // pack, the role and the name
             foreach (var m in TypeCache.GetMethodsWithAttribute<MenuItem>())
                 foreach (MenuItem mi in m.GetCustomAttributes(typeof(MenuItem), false))
                 {
-                    if (mi.validate || !mi.menuItem.StartsWith("GameObject/SimuLean/")) continue;
-                    string rest = mi.menuItem.Substring("GameObject/SimuLean/".Length);
+                    if (mi.validate || !mi.menuItem.StartsWith(SimuLeanRoles.MenuRoot)) continue;
+                    string rest = mi.menuItem.Substring(SimuLeanRoles.MenuRoot.Length);
                     int slash = rest.LastIndexOf('/');
-                    var packMark = (SimuLeanPresetPackAttribute)Attribute.GetCustomAttribute(m, typeof(SimuLeanPresetPackAttribute));
+                    SimuLeanRoles.TryParseMenu(mi.menuItem, out string pack, out string presetRole, out string subheading, out string presetName);
                     var described = (SimuLeanPresetDescriptionAttribute)Attribute.GetCustomAttribute(m, typeof(SimuLeanPresetDescriptionAttribute));
                     entries.Add(new Entry
                     {
-                        Name = slash >= 0 ? rest.Substring(slash + 1) : rest, Group = "Presets",
+                        Name = presetName, Group = "Presets",
                         Subgroup = slash >= 0 ? rest.Substring(0, slash) : "", MenuPath = mi.menuItem, MenuMethod = m,
                         IconPath = ((SimuLeanPresetIconAttribute)Attribute.GetCustomAttribute(m, typeof(SimuLeanPresetIconAttribute)))?.AssetPath,
                         Description = !string.IsNullOrEmpty(described?.Text) ? described.Text
-                                      : "Creates a ready " + rest.Replace("/", " ▸ ").ToLowerInvariant() + ".", Order = mi.priority,
-                        Pack = packMark != null ? packMark.Pack : SimuLeanPacks.OfPresetFolder(rest.Split('/')[0]),
-                        Visual = Attribute.IsDefined(m, typeof(SimuLeanVisualAttribute)) || rest.StartsWith("Building/") || rest.Contains("/Decor/"),
+                                      : "Creates a ready " + presetName.ToLowerInvariant() + ".", Order = mi.priority,
+                        Pack = pack, Role = presetRole, Subheading = subheading,
                         VariantOf = ((SimuLeanVariantOfAttribute)Attribute.GetCustomAttribute(m, typeof(SimuLeanVariantOfAttribute)))?.Element,
                         Family = ((SimuLeanVariantOfAttribute)Attribute.GetCustomAttribute(m, typeof(SimuLeanVariantOfAttribute)))?.Family,
                         SectionOrder = mi.priority,
+                        Requires = m.GetCustomAttributes(typeof(SimuLeanRequiresAttribute), false).Cast<SimuLeanRequiresAttribute>()
+                                    .Select(r => r.Pack).Distinct().ToArray(),
                     });
                 }
             return entries.OrderBy(e => Array.IndexOf(LibraryGroups, e.Group))
@@ -258,29 +312,13 @@ namespace SimuLean.Unity.Editor
                           .ThenBy(e => e.Subgroup ?? "").ThenBy(e => e.Order).ThenBy(e => e.Name).ToList();
         }
 
-        /// <summary>The core sections of the Library's Elements switch, in their order.</summary>
-        internal static readonly string[] CoreSections = { "Arrivals & exits", "Queues & conveyors", "Stations", "Storage", "Resources & paths" };
+        /// <summary>The caption of a section's examples: ready objects of one setting (a dairy's tank) rather than a
+        /// general element, drawn after the section's tiles.</summary>
+        internal const string ExamplesFolder = "Examples";
 
-        /// <summary>
-        /// Where an entry is drawn: a tool under its group; a visual-only preset under Visuals; an entry of a sector pack
-        /// under its pack; a core one in its section — by its element module, its preset's menu folder or its group.
-        /// </summary>
-        internal static string SectionOf(Entry e)
-        {
-            if (e.IsTool) return e.Group;
-            if (e.Visual) return "Visuals";
-            if (e.Pack != SimuLeanPacks.Core) return e.Pack;
-            if (e.Group == "Resources" || e.Group == "Transport") return "Resources & paths";
-            string key = e.Group == "Flow" ? e.Subgroup : (e.Subgroup ?? "").Split('/')[0];
-            switch (key)
-            {
-                case SimuLeanModules.Sources: case SimuLeanModules.Sinks: return "Arrivals & exits";
-                case SimuLeanModules.Buffers: case "Queues": case SimuLeanModules.Transport: return "Queues & conveyors";
-                case SimuLeanModules.Storage: return "Storage";
-                case "Teams": return "Resources & paths";
-                default: return "Stations";   // processors, assembly, stacking
-            }
-        }
+        /// <summary>A preset under an <see cref="ExamplesFolder"/> menu folder
+        /// (<c>GameObject/SimuLean/Continuous/Storage/Examples/…</c>).</summary>
+        internal static bool IsExample(Entry e) => e.MenuPath != null && e.Subheading == ExamplesFolder;
 
         private static int Rank(string[] order, string key)
         {

@@ -49,7 +49,7 @@ namespace SimuLean.Unity.Editor
             public string kind = "picture";     // picture | check | span
             public double at, until = -1, every;
             public bool exitPlay = true, enteredPlay;
-            public string objects = "", shot = "", view = "", path = "", connections = "", size = "", detail = "";
+            public string objects = "", shot = "", view = "", path = "", connections = "", size = "", detail = "", views = "";
             public float elevation = 40, azimuth = 30, distance, fov = 40;
             public int width = 960, height = 540, samples;
         }
@@ -123,8 +123,10 @@ namespace SimuLean.Unity.Editor
         /// check); given = a check every <paramref name="every"/> from <paramref name="at"/> to it.</summary>
         internal static object Start(string at, string until, double every, bool check, bool exitPlay, string objects, float elevation,
                                      float azimuth, float distance, float fov, string shot, int width, int height, string path,
-                                     string connections, string size, string detail, string view = "")
+                                     string connections, string size, string detail, string view = "", string views = "")
         {
+            if (SimuLeanCommands.CaptureViews(views).Count > 0 && (check || !string.IsNullOrWhiteSpace(until)))
+                throw new ArgumentException("views: for a picture (a check renders nothing).");
             // the active scene's clock first: Instance is cached and, with several scenes open, can be another scene's clock —
             // its horizon then checked 'at' and Play was entered for the wrong model
             var clock = ActiveSceneClock() ?? UnitySimClock.Instance;
@@ -132,7 +134,7 @@ namespace SimuLean.Unity.Editor
             var r = new Request
             {
                 at = TimeOf(at, clock, "at"), exitPlay = exitPlay, objects = objects ?? "", shot = shot ?? "", view = view ?? "", path = path ?? "",
-                connections = connections ?? "", size = size ?? "", detail = detail ?? "", elevation = elevation, azimuth = azimuth,
+                connections = connections ?? "", size = size ?? "", detail = detail ?? "", views = views ?? "", elevation = elevation, azimuth = azimuth,
                 distance = distance, fov = fov, width = width, height = height,
             };
             string unit = SimuLean.Results.ResultMetrics.TimeUnitName(clock.TimeUnitSeconds);
@@ -453,6 +455,8 @@ namespace SimuLean.Unity.Editor
                     bool ended = !sim.SimOn;
                     // the frame rate over the span: this frame's time, unless the frame before it took a sample
                     if (Time.frameCount != sampledFrame + 1) span.Frames.Frame(Time.unscaledDeltaTime, Time.frameCount);
+                    // the people's drawn moves, once a frame (jumps)
+                    if (Time.frameCount != span.PeopleFrame) { span.PeopleFrame = Time.frameCount; span.People.Frame(now * sim.TimeUnitSeconds); }
                     span.Frames.Width = Screen.width;
                     span.Frames.Height = Screen.height;
                     // the sample due first, then the end: a span ending at the run's end keeps its last sample
@@ -517,7 +521,11 @@ namespace SimuLean.Unity.Editor
             approach?.Restore(sim);
         }
 
-        private static void Sample() => span.Take(ViewStateCheck.Of(), Only(req.objects));
+        private static void Sample()
+        {
+            var sim = UnitySimClock.Instance;
+            span.Take(ViewStateCheck.Of(), Only(req.objects), sim != null ? sim.gameObject.scene : (UnityEngine.SceneManagement.Scene?)null);
+        }
 
         private static HashSet<string> Only(string objects)
         {
@@ -529,14 +537,20 @@ namespace SimuLean.Unity.Editor
         {
             var snap = ViewStateCheck.Of();
             bool full = string.Equals(req.detail?.Trim(), "full", StringComparison.OrdinalIgnoreCase);
-            return ViewStateCheck.Answer(snap, Only(req.objects), "", full);
+            var answer = ViewStateCheck.Answer(snap, Only(req.objects), "", full);
+            // the people figures at this moment (no jumps: one moment has no motion)
+            var people = new PeopleViewCheck.Tally();
+            var sim = UnitySimClock.Instance;
+            people.Take(snap, Only(req.objects), sim != null ? sim.gameObject.scene : (UnityEngine.SceneManagement.Scene?)null);
+            if (people.MostPeople > 0) answer["people"] = people.Answer(full);
+            return answer;
         }
 
         // the capture at the moment, with the view check's problems after the framing's
         private static object Picture()
         {
             var shot = SimuLeanCommands.CaptureOf(req.objects, req.elevation, req.azimuth, req.distance, req.fov, req.shot, req.width, req.height,
-                                                 req.path, req.connections, req.size, false, req.detail, req.view);
+                                                 req.path, req.connections, req.size, false, req.detail, req.view, req.views);
             var answer = shot as Dictionary<string, object> ?? new Dictionary<string, object> { ["capture"] = shot };
             var snap = ViewStateCheck.Of();
             var problems = ViewStateCheck.Check(snap);
@@ -637,13 +651,18 @@ namespace SimuLean.Unity.Editor
             public readonly Dictionary<string, Finding> Findings = new Dictionary<string, Finding>();
             /// <summary>The frame rate while the run went over the span (the frames that took a sample left out).</summary>
             public readonly FrameStats Frames = new FrameStats();
+            /// <summary>The people figures over the samples, and their jumps over the frames (<see cref="PeopleViewCheck"/>).</summary>
+            public readonly PeopleViewCheck.Tally People = new PeopleViewCheck.Tally();
+            /// <summary>The last frame whose people moves were read.</summary>
+            public int PeopleFrame = -1;
 
             // what the samples before showed, for what one moment cannot tell (order, motion)
             private readonly ViewStateCheck.Motion motion = new ViewStateCheck.Motion();
 
-            public void Take(ViewStateCheck.Snapshot snap, ICollection<string> only)
+            public void Take(ViewStateCheck.Snapshot snap, ICollection<string> only, UnityEngine.SceneManagement.Scene? scene = null)
             {
                 Add(snap.Time, snap.Date, ViewStateCheck.Check(snap).Concat(motion.Step(snap)).Where(p => p.Names(only)));
+                People.Take(snap, only, scene);
                 // what was checked: the elements and teams named, else all
                 Elements = snap.Elements.Count(e => only == null || only.Contains(e.Name));
                 Teams = snap.Teams.Count(t => only == null || only.Contains(t.Name));
@@ -695,6 +714,7 @@ namespace SimuLean.Unity.Editor
                     d["problems"] = list;
                 }
                 if (Frames.Frames > 0) d["frames"] = Frames.Line();
+                if (People.MostPeople > 0) d["people"] = People.Answer(full);
                 if (Notes.Count > 0) d["notes"] = Notes.ToList();
                 return d;
             }

@@ -19,7 +19,7 @@ namespace SimuLean.Unity
            
         public void OnRestart()
         {
-            pastTime = Time.time;
+            pastTime = FrameClock.Now;
         }
 
         public float GetSimTime()

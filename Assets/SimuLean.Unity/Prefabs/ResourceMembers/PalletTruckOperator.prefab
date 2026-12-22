@@ -54,6 +54,7 @@ MonoBehaviour:
   legSwing: 28
   kneeBend: 35
   wheelRadius: 0.1
+  walker: 1
 --- !u!1 &1575754179874713363
 GameObject:
   m_ObjectHideFlags: 0

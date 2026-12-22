@@ -19,7 +19,8 @@ namespace SimuLean.Unity
         MultiServer theWorkstation;
 
         // where items are shown: one slot per server, side by side (in = start, out = end of the processing path)
-        [Tooltip("Centre of the slots (where processing starts). Empty = the top of the element's footprint.")]
+        [Tooltip("Centre of the slots (where processing starts) when its models have no occupant place (else each item takes " +
+                 "a place). Empty = the top of the element's footprint.")]
         public Transform inItemPosition;
         [Tooltip("Optional: each item moves from its slot towards here (same slot offset) while it is processed.")]
         public Transform outItemPosition;
@@ -47,15 +48,21 @@ namespace SimuLean.Unity
                  "a place at its next element can be promised, so the item never waits blocked after its process. A routing rule " +
                  "is evaluated at the start and kept. Behind a general, carrier or walk link (not a list).")]
         public bool reserveExit;
+        [Tooltip("Optional: the item label that names the item's own place among this element's Work Nodes (e.g. bay): an " +
+                 "item whose label holds a work node's id is set down, worked on and collected at that node by its carriers " +
+                 "and operators. Empty = none (the element's location). Needs Work Nodes.")]
+        public string slotLabel = "";
 
 
 
 
         // optional animator: "WorkInProgress" while a slot processes
+        [Tooltip("Optional Animator of the station model: its WorkInProgress bool is on while any slot processes, and it pauses with the run.")]
         public Animator serverAnimator;
 
-        // the items here at the last frame: a new one comes in through the entry (a box's door), one gone leaves by it
-        private readonly HashSet<Item> present = new HashSet<Item>(), stillHere = new HashSet<Item>();
+        // the items held now, in slot order (the service rule takes them in this order)
+        private readonly List<Item> held = new List<Item>();
+        private readonly HashSet<Item> heldSet = new HashSet<Item>();
 
         // every frame after the clock's Update (it was FixedUpdate: 50 Hz, items stepping at higher frame rates)
         void LateUpdate()
@@ -72,60 +79,99 @@ namespace SimuLean.Unity
         }
 
         /// <summary>
-        /// Places every item the server holds in its slot (the view's frame step; views only): those processing or blocked
-        /// and those loaded but still waiting for their resources or setting up — they stood where they came from (at the
-        /// buffer or the source) until their operator arrived. True when a slot is processing or blocked.
+        /// Places every item the server holds (the view's frame step; views only): those processing or blocked and those
+        /// loaded but still waiting for their resources or setting up - they stood where they came from (at the buffer or the
+        /// source) until their operator arrived. When its models have occupant places the <see cref="ServiceRule"/> draws them
+        /// (each keeps its place; in and out by the way in / out); else each in its slot. True when a slot is processing or
+        /// blocked.
         /// </summary>
         public bool PlaceItems()
         {
             if (theWorkstation == null) return false;
-            stillHere.Clear();
-
-            // in process (or blocked), then those waiting for their resources or setting up — by index, nothing allocated
             bool anyProcessing = false;
+            drapedNow.Clear();
+            held.Clear();
+            heldSet.Clear();
             var working = theWorkstation.workInProgress;
-            for (int i = 0; i < working.Count; i++) anyProcessing |= PlaceSlot(working[i]);
+            for (int i = 0; i < working.Count; i++) anyProcessing |= Hold(working[i]);
             var awaiting = theWorkstation.AwaitingResource;
-            for (int i = 0; i < awaiting.Count; i++) anyProcessing |= PlaceSlot(awaiting[i]);
-
-            // the ones gone: a person out through the door too (its walk starts from here)
-            foreach (var it in present)
-                if (!stillHere.Contains(it) && it.vItem is GameObject g && g != null && g.GetComponent<PersonAnimator>() is PersonAnimator leaving)
+            for (int i = 0; i < awaiting.Count; i++) anyProcessing |= Hold(awaiting[i]);
+            // finished and blocked (waiting for room downstream): they keep their place until they leave, or the rule
+            // would give it to the next item and draw two in one bay
+            foreach (var blocked in theWorkstation.Blocked) Hold(blocked);
+            if (ServiceRule.Arrange(this, held))
+            {
+                // a person lying on a room's table (no carrier): its drape over it
+                foreach (var it in held)
                 {
-                    var entry = Entry;
-                    if (entry != null) leaving.LeaveVia(entry.position);
+                    var u = ServiceRule.PlaceOf(this, it);
+                    if (u != null && u.Pose == PlacePose.Lie && !u.CarrierSpot && it.vItem is GameObject g && g != null && ItemCarrier.Of(g) == null)
+                        Draped(u.Point);
                 }
-            present.Clear();
-            present.UnionWith(stillHere);
+            }
+            else
+            {
+                for (int i = 0; i < working.Count; i++) PlaceSlot(working[i]);
+                for (int i = 0; i < awaiting.Count; i++) PlaceSlot(awaiting[i]);
+            }
+            foreach (var kv in drapes)
+                if (kv.Value != null && kv.Value.gameObject.activeSelf != drapedNow.Contains(kv.Key)) kv.Value.gameObject.SetActive(drapedNow.Contains(kv.Key));
             return anyProcessing;
         }
 
-        // the station model's entry (a box's door): looked up only when a person comes in or leaves
-        private Transform Entry => StationModel.Position(this, StationModel.EntrySocket);
-
-        // one slot's item to its place; true when the slot processes or is blocked
-        private bool PlaceSlot(ServerProcess sProcess)
+        // a slot's item listed as held; true when the slot processes or is blocked
+        private bool Hold(ServerProcess sProcess)
         {
             ElementState state = sProcess.GetState();
-            bool processing = state == ElementState.PROCESSING || state == ElementState.BLOCKED;
             // != null: the items of a restarted run are destroyed (ClearViews) before the new model is bound
-            if (!(sProcess?.theItem?.vItem is GameObject go) || go == null || stillHere.Contains(sProcess.theItem)) return processing;
-            // an item a member carries or holds is drawn on that member, never by the place that lists it
-            if (UnityVehicleAnimator.DrawsOnCarrier(sProcess.theItem)) return processing;
-            stillHere.Add(sProcess.theItem);
-            // a visual reaction's chain draws it now (the visual stage): its slot waits until the stage lets it go
-            if (VisualStage.Drives(sProcess.theItem, this)) return processing;
-            var m = Measured(go);
-            if (m.person != null)
+            if (sProcess?.theItem?.vItem is GameObject go && go != null && heldSet.Add(sProcess.theItem)) held.Add(sProcess.theItem);
+            return state == ElementState.PROCESSING || state == ElementState.BLOCKED;
+        }
+
+        /// <summary>The part of a patient socket's model drawn over a lying patient (a theatre's <c>Drape</c>, beside the
+        /// table's lying place): shown only while a person lies on that socket, during a run.</summary>
+        public const string DrapePart = "Drape";
+
+        // the drapes of the sockets patients have lain on this run (shown again when the run is over), those lain on now
+        private readonly Dictionary<Transform, Transform> drapes = new Dictionary<Transform, Transform>();
+        private readonly HashSet<Transform> drapedNow = new HashSet<Transform>();
+
+        private void Draped(Transform socket)
+        {
+            if (socket == null) return;
+            if (!drapes.TryGetValue(socket, out var drape))
             {
-                if (!present.Contains(sProcess.theItem))
-                {
-                    var entry = Entry;
-                    if (entry != null) m.person.WalkVia(entry.position);   // in through the door, not the wall
-                }
-                // a patient at the couch of a consultation model lies on it (the people clips)
-                m.person.pose = inItemPosition != null && inItemPosition.name == "PatientSocket" ? PersonAnimator.Pose.Lie : PersonAnimator.Pose.Stand;
+                // a drape the scene hides (the model's hidden parts) stays hidden
+                drape = socket.parent != null ? socket.parent.Find(DrapePart) : null;
+                drapes[socket] = drape != null && drape.gameObject.activeSelf ? drape : null;
             }
+            drapedNow.Add(socket);
+        }
+
+        // a run over: the drapes shown again, as the model was made; a run starting: its table's drape off until a patient
+        // lies there
+        private void ResetDrapes(bool running)
+        {
+            foreach (var d in drapes.Values) if (d != null) d.gameObject.SetActive(true);
+            drapes.Clear();
+            drapedNow.Clear();
+            if (!running) return;
+            foreach (var u in ServiceRule.Of(this).Units) if (u.Pose == PlacePose.Lie && !u.CarrierSpot) Draped(u.Point);
+            drapedNow.Clear();
+            foreach (var d in drapes.Values) if (d != null) d.gameObject.SetActive(false);
+        }
+
+        // one slot's item to its place (an element without occupant places)
+        private void PlaceSlot(ServerProcess sProcess)
+        {
+            ElementState state = sProcess.GetState();
+            if (!(sProcess?.theItem?.vItem is GameObject go) || go == null) return;
+            // an item a member carries or holds is drawn on that member, never by the place that lists it; one sliding back
+            // onto its parked carrier by the carrier view; one a visual reaction's chain draws by the stage
+            if (UnityVehicleAnimator.DrawsOnCarrier(sProcess.theItem) || ItemCarrier.DrawsItem(sProcess.theItem)
+                || VisualStage.Drives(sProcess.theItem, this)) return;
+            var m = Measured(go);
+            if (m.person != null) m.person.pose = PersonAnimator.Pose.Stand;
             Vector3 slot = SlotPosition(sProcess.Index, m.span, m.pivot);
             Vector3 target;
             if (state == ElementState.PROCESSING && outItemPosition != null && serverAnimator == null)
@@ -143,7 +189,6 @@ namespace SimuLean.Unity
             // an item standing where it is drawn is not written again (a write moves its whole hierarchy)
             var tr = go.transform;
             if ((tr.position - target).sqrMagnitude > 1e-12f) tr.position = target;
-            return processing;
         }
 
         void IStagePlaces.PlaceItems(Item item) => PlaceItems();
@@ -160,6 +205,7 @@ namespace SimuLean.Unity
             var awaiting = theWorkstation.AwaitingResource;
             for (int i = 0; i < awaiting.Count && found == null; i++) if (awaiting[i].theItem == item) found = awaiting[i];
             if (found == null) return false;
+            if (ServiceRule.PivotOf(this, item, out position)) return true;
             var m = Measured(go);
             position = SlotPosition(found.Index, m.span, m.pivot);
             return true;
@@ -227,6 +273,7 @@ namespace SimuLean.Unity
             view.Order = ItemOrder.Parallel;   // its slots work side by side: a quicker item leaves first
             view.Places.Add((WorkPoint(), reach));
             if (outItemPosition != null) view.Places.Add((outItemPosition.position, reach));
+            ServiceRule.Describe(view, this);   // its places, when its models have them
         }
 
         /// <summary>Slots shown in a single row up to this capacity.</summary>
@@ -250,8 +297,9 @@ namespace SimuLean.Unity
         protected override void OnBound(Element built)
         {
             theWorkstation = (MultiServer)built;
-            present.Clear();
+            ServiceRule.Reset(this);
             measures.Clear();
+            ResetDrapes(running: true);
         }
 
         void IVElement.ReportState(string msg)
@@ -293,7 +341,7 @@ namespace SimuLean.Unity
         public override void ClearViews()
         {
             workLocal = null;
-            present.Clear();
+            ResetDrapes(running: false);
             var items = theWorkstation.GetItems();
             foreach (Item it in items)
                 UnityCompat.DestroyObject((GameObject)it.vItem);

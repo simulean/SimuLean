@@ -28,7 +28,9 @@ namespace SimuLean.Unity
         private static readonly HashSet<Item> live = new HashSet<Item>();
         private static readonly List<Item> gone = new List<Item>();
         // the walks that ended since the last draw (WalkLink.Arrived): one drawn behind the model, or not at all (shorter
-        // than a frame), hands the rest of its way to the person, who walks it instead of straight through the walls
+        // than a frame), hands the rest of its way to a person who animates its place moves
+        // (PersonAnimator.animatePlaceMoves), who walks it instead of straight through the walls; anyone else is drawn
+        // where the model puts it
         private static readonly HashSet<WalkLink> listening = new HashSet<WalkLink>();
         private static readonly List<ItemWalk> arrived = new List<ItemWalk>();
         private static readonly List<Vector3> rest = new List<Vector3>();
@@ -74,7 +76,7 @@ namespace SimuLean.Unity
             {
                 if (!(w.Item.vItem is GameObject g) || g == null) continue;          // taken by a sink at once
                 var person = g.GetComponent<PersonAnimator>();
-                if (person == null) continue;
+                if (person == null || !person.animatePlaceMoves) continue;   // drawn where the model puts it next
                 if (!tracks.TryGetValue(w.Item, out var t) || t.Leg != w.Leg)   // never drawn: all of its way
                 {
                     if (model == null) continue;

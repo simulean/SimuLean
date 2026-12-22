@@ -33,20 +33,20 @@ namespace SimuLean.Optimization
         /// the names that were replaced.</summary>
         public static readonly IReadOnlyList<Concept> Concepts = new[]
         {
-            new Concept("object", "A SimuLean object by GameObject name or hierarchy path (objects: a list 'A;B'); from / to: the two ends of a connection; group: the objects a repeat copies; parent: where a new object goes; root: the model root; optimizer / experimenter / recorder: a scene component by name.",
+            new Concept("object", "A SimuLean object by GameObject name or hierarchy path (objects: a list 'A;B'); from / to: the two ends of a connection (material — a pipe — between two flow elements of the Continuous module, items otherwise); group: the objects a repeat copies; parent: where a new object goes; root: the model root; optimizer / experimenter / recorder: a scene component by name.",
                         "object", "objects", "from", "to", "group", "parent", "root", "optimizer", "experimenter", "recorder"),
             new Concept("naming", "name: a new object's name (or a stored result set's); newName: a rename's new name; names: a pattern for copies.",
                         "name", "newName", "names"),
             new Concept("project", "model: a project model; asset: a library 3D asset; example: an example scene (maintain=true: its maintainer opens it in place and may save it, instead of working on a copy); missing=true: the scene objects whose prefab asset no longer exists (simulean_remove); scene: a scene to record; file / path / sheet / table / column: files and tables (a run command's file: the CSV it writes every item's stay to); timeline: the CSV a run command writes every element's and resource's state intervals to; compare: a recorded history (CSV / Excel) a run command compares its runs with.",
                         "model", "asset", "example", "maintain", "missing", "scene", "file", "path", "sheet", "table", "column", "timeline", "compare"),
-            new Concept("study", "factors: catalog overrides / decision variables 'path=v1|v2;…' or JSON; metrics: named metric paths; compareTo: the scenario the others are compared with (paired differences on common seeds); the run settings — horizon (run length), timeUnit (a new model's time unit: s, min, h, d or seconds per unit), until (a diagnosis' stop time; simulean_capture's end of a check over a span of the run), warmup, noProgress (stall window), replications, seed, threads; omitted or -1 = the model's (or the component's) value; maxScenarios / maxRuns: the size a study (a search: one iteration's candidates, all its runs) may reach before it is refused, counted before anything is enumerated (0 = the project's limits, 10,000 scenarios and 100,000 runs by default; raise them on purpose).",
-                        "factors", "metrics", "scenarios", "where", "derived", "confidence", "detail", "compareTo", "horizon", "timeUnit", "until", "warmup", "noProgress",
+            new Concept("study", "factors: catalog overrides / decision variables 'path=v1|v2;…' or JSON; metrics: named metric paths; compareTo: the scenario the others are compared with (paired differences on common seeds); design: how the scenarios are picked from the factors (full, fractional[:III|IV|V], lhs:n); the run settings — horizon (run length), timeUnit (a new model's time unit: s, min, h, d or seconds per unit), until (a diagnosis' stop time; simulean_capture's end of a check over a span of the run), warmup, noProgress (stall window), replications, seed, threads; omitted or -1 = the model's (or the component's) value; in simulean_hud, scenarios are the model's named scenarios (the same JSON objects plus title, a one-line description and base: the one the others are compared with) and replications a comparison's starting replications (0 = 10); maxScenarios / maxRuns: the size a study (a search: one iteration's candidates, all its runs) may reach before it is refused, counted before anything is enumerated (0 = the project's limits, 10,000 scenarios and 100,000 runs by default; raise them on purpose).",
+                        "factors", "metrics", "scenarios", "where", "derived", "confidence", "detail", "compareTo", "design", "horizon", "timeUnit", "until", "warmup", "noProgress",
                         "replications", "seed", "threads", "all", "maxScenarios", "maxRuns"),
             new Concept("optimisation", "The search: its fitness expression, the algorithm, its settings and the budget.",
                         "fitness", "algorithm", "algorithmSettings", "maxEvaluations", "maxSeconds"),
-            new Concept("editing", "What is placed or changed: an element type, a field (key / value), a model card field, a bulk edit list, copies, a team; next: an element's Next Elements in a new order; parameters / section: what simulean_model answers (with or without the parameters; section model, logic — the decision sites —, layout — where each object stands and the layout's problems — or view — in Play, what the run's views show and their problems) — section is also the part of simulean_vocabulary answered (its index without); offset: the step between a repeat's copies (also the first part of a page of a large simulean_model answer, and a study answer's first scenario on a page: see results); fields: the field paths simulean_types / simulean_params list (detail: compact or full; a list item whole by its index, stations[3], or one of its fields, stations[3].vehicleSocket), or the row fields of simulean_model section=layout; pack: the Library entries simulean_types lists (a pack, a group or a module; all = every one); validateOnly: a bulk edit list checked, not applied; itemView: how a Delay placed draws its items (Conveyor; empty = its layout) — view only, results unchanged.",
+            new Concept("editing", "What is placed or changed: an element type, a field (key / value), a model card field, a bulk edit list, copies, a team; next: an element's Next Elements in a new order; parameters / section: what simulean_model answers (with or without the parameters; section model, logic — the decision sites —, layout — where each object stands and the layout's problems —, view — in Play, what the run's views show and their problems — or conveyors — the conveyors and their joints) — section is also the part of simulean_vocabulary answered (its index without); offset: the step between a repeat's copies (also the first part of a page of a large simulean_model answer, and a study answer's first scenario on a page: see results); fields: the field paths simulean_types / simulean_params list (detail: compact or full; a list item whole by its index, stations[3], or one of its fields, stations[3].vehicleSocket), or the row fields of simulean_model section=layout; pack: the Library entries simulean_types lists (a pack, a group or a module; all = every one); validateOnly: a bulk edit list checked, not applied; itemView: how a Delay placed draws its items (Conveyor; empty = its layout) — view only, results unchanged; remove: take out what is named instead of setting it — simulean_set's list items chosen by the key's last index (a number, an id or pattern, or field=pattern: edges[nodeA=In 1a.*|nodeB=In 1a.*]), a camera view, a Recorder shot.",
                         "type", "key", "value", "field", "fields", "operations", "validateOnly", "next", "count", "offset", "connectFrom", "connectTo", "members", "travel",
-                        "action", "readAtRun", "open", "parameters", "section", "pack", "itemView"),
+                        "action", "readAtRun", "open", "parameters", "section", "pack", "itemView", "remove"),
             new Concept("placement", "World position, rotation about the vertical axis and scale; box: a placeholder box's size 'L,W,H' in metres (asset=Box) and colour its colour; instead: the placed objects of a name a model takes the place of, at their position, turn and parent; hiddenParts: parts of the placed model hidden by name (as a station's hiddenParts).",
                         "x", "y", "z", "rotY", "scale", "box", "colour", "instead", "hiddenParts"),
             new Concept("results", "resultSet: a stored result set ('last', an id or a name); kind: a chart's kind (simulean_add_team: the members' kind — operator, agv, forklift… —, their 3D model and speed); a chart's axes (xAxis / yAxis), grouping; title: a chart's title or a shot's caption; export formats; a large study answer's page — top: how many scenarios, sort: the metric they are sorted by (-metric or 'metric desc' descending), offset: the first one (from 0).",
@@ -54,13 +54,15 @@ namespace SimuLean.Optimization
             new Concept("data", "The project database and distribution fitting (top: how many ranked fits; also the scenarios of a study answer's page: see results); append: add instead of replacing (an import's rows to the table, a value after a model card field's text).", "sql", "import", "append", "maxRows", "values", "criterion", "top", "into", "pick"),
             new Concept("camera", "Pictures, videos and the scene camera's views: framing, camera angles, sizes (size: thumb, small or full), shots and takes; view: a camera view's name (keys 1–9), initial: the reset view (key R), apply=main: the main camera put at a view; check: the visibility check of a framing (or of the Recorder's shots) as text instead of a picture (with at=: the check of what the run's views show); at: the model time or date of a picture or a view check (simulean_capture enters Play and drives the run there), every: the model time between two samples of a check over a span (until=); shots: many Recorder shots in one call (records with the fields of one shot), replace: they become the whole list; auto=tour: shots built from the model, focus: the element it orbits; force: record a take despite the shot check's problems; fit: lengthen the shots whose glides or orbits move too fast; connections: the connection groups a picture draws; follow: what a tracking shot follows in the run (a team member's name, or item@Element).",
                         "elevation", "azimuth", "distance", "fov", "width", "height", "size", "shot", "framing", "orbit", "lookHeight", "position", "rotation",
-                        "pose", "fromView", "seconds", "glide", "glideSeconds", "subtitle", "index", "remove", "startAt", "fps", "exitPlay",
-                        "quality", "bitrateMbps", "connections", "view", "initial", "apply", "check", "shots", "replace", "auto", "focus", "force", "fit", "at", "every", "follow"),
+                        "pose", "fromView", "seconds", "glide", "glideSeconds", "clockSpeed", "subtitle", "index", "startAt", "fps", "exitPlay",
+                        "quality", "bitrateMbps", "connections", "view", "initial", "apply", "check", "shots", "replace", "auto", "focus", "force", "fit", "at", "every", "follow", "screen"),
             new Concept("layout", "The layout read as data (simulean_model section=layout; section=view the same for the run's views): problems = only (the summary and every problem, no rows) or none; aisle: the narrowest clear gap in metres between two elements the flow does not link that is not a problem (0 = no gap check), and the gap simulean_move action=arrange leaves between footprints. The layout by parameters: style (line, u or grid), origin ('x,z' where the line starts), keep (objects left in place), rotate (turn the elements to the flow), preview (answer the moves, change nothing); near (place beside this object), side (front, back, left, right, upstream or downstream in its own frame), gap (metres clear of it), align (center, front, back, upstream or downstream), step (metres between a row's copies; count: how many). The dressing (simulean_place_model action=dress): kits (floor, building, cranes, markings, decor, lighting), margin (metres the floor and the hall leave round the model), clear (remove what dressing made), roofBeams (false: the hall without roof beams, for views from above), hall (the hall's inside size 'X,Z' instead of fitted to the model; origin is then its south-west inside corner), doors (the hall's doors 'wall:position[:type];…' instead of one per source and exit); its height= is the hall's in metres (the camera's word).",
                         "problems", "aisle", "style", "origin", "keep", "rotate", "preview", "near", "side", "gap", "align", "step", "along", "kits", "margin", "clear", "roofBeams", "hall", "doors"),
+            new Concept("conveyor", "Conveyor lanes and the conveyor kit's pieces: route: a conveyor lane's centre line 'x,z;x,z;…' (a straight per segment, a corner piece at each 90° turn); laneWidth: its width (0.76 carton, 0.56 tote; on simulean_connect the width the lanes a piece joins are set to first); piece: what simulean_connect lays where two conveyor lanes, or a lane and a transfer's Delay (its pop-up module), meet (auto, none, curve, transfer, merge). simulean_model section=conveyors reads where they meet.",
+                        "route", "piece", "laneWidth"),
             new Concept("jobs", "Background jobs and tests: wait (seconds, at most 55), cancel, a test name filter.", "wait", "cancel", "filter"),
-            new Concept("hud", "The runtime HUD (simulean_hud): preset (Standard, Minimal, Analyst, Presentation), panels on / off ('flow=off;teams=on'), pins (KPI names or metric paths shown first; 'element:Name' pins an element), display (KPI display records: label, unit, format, target, warn, better, trend, show), theme (Dark, Light), badges (state dots: None, Stations, All), bottleneck (Auto, On, Off); its kind is the model kind (Auto, Basic, Manufacturing, Logistics, Service, a word of results). A Recorder shot's HUD (simulean_record_shot): hud (a preset or none), kpis (shown first in its tiles), charts (trend charts: KPI names or metric paths), focus (the elements it is about), views (optional views switched for the shot only: 'Congestion Heat Map' shown, '-Name' hidden; put back after it).",
-                        "preset", "panels", "pins", "display", "theme", "badges", "bottleneck", "hud", "kpis", "charts", "views"),
+            new Concept("hud", "The runtime HUD (simulean_hud): preset (Standard, Minimal, Analyst, Presentation), panels on / off ('flow=off;teams=on'), pins (KPI names or metric paths shown first; 'element:Name' pins an element), display (KPI display records: label, unit, format, target, warn, better, trend, show), theme (Dark, Light), badges (state dots: None, Stations, All), bottleneck (Auto, On, Off), levers (the parameters the runtime interface lets its user change: records 'path: label= unit= min= max= step= options= group= load=', a study factor path each; checked against the model); its kind is the model kind (Auto, Basic, Manufacturing, Logistics, Service, a word of results). A Recorder shot's HUD (simulean_record_shot): hud (a preset or none), kpis (shown first in its tiles), charts (trend charts: KPI names or metric paths), focus (the elements it is about), views (optional views switched for the shot only: 'Congestion Heat Map' shown, '-Name' hidden; put back after it).",
+                        "preset", "panels", "pins", "display", "theme", "badges", "bottleneck", "levers", "hud", "kpis", "charts", "views"),
             new Concept("rules", "Choice rules (simulean_rule_*): why = the declarative form tried first (a BestScore expression, an offerSort, a request order, a reaction) and why it is not enough; a rule without it is refused. The site is the kind (routing, release, dispatch) and the class the name.",
                         "why"),
         };
@@ -96,8 +98,9 @@ namespace SimuLean.Optimization
             ("Owner.state:STATE", "The share of time in a state.", "Srv.state:BLOCKED"),
             ("Owner.Port.statistic", "A statistic of a named port of an element (a paced line's station input or call-off port, a separator's or a pick face's empties): the owner, a dot, the port's name; the same name in KPI displays and stat('Owner.Port', 'statistic').", "line.seats.input"),
             ("list:L.field:NAME:statistic", "A list field's statistic.", "list:orders.field:weight:push_avg"),
+            ("list:L.orderBy / list:L.descending", "A list's default order as a factor: a field or expression (empty = push order, first in first out; pushTime with descending = last in first out) and its direction.", "list:orders.orderBy"),
             ("data:Table.file / data:Table.sql", "A data table's source per level.", "data:arrivals.file"),
-            ("network:network.key / network:Node.capacity / network:From-To.key", "The transport network's own keys (segmentCapacity, nodeCapacity), a node's capacity (by its id), a track's capacity, length, bidirectional or type (by its ends).", "network:network.nodeCapacity"),
+            ("network:network.key / network:Node.capacity / network:From-To.key", "The transport network's own keys (segmentCapacity, nodeCapacity, trafficPatience), a node's capacity (by its id), a track's capacity, length, bidirectional or type (by its ends).", "network:network.nodeCapacity"),
             ("Owner.table", "A schedule source's arrivals file per level.", "Orders.table"),
         };
 
@@ -149,6 +152,14 @@ namespace SimuLean.Optimization
                 {
                     ["samplers"] = ParameterSchema.SamplerTypes.ToList(),
                     ["routing"] = Enum.GetNames(typeof(HeadlessOutputStrategyType)).ToList(),
+                    // the destination concept of the TowardDestination routing
+                    ["destination"] = "TowardDestination routing: the item label outputStrategy.destinationLabel (default " +
+                                      TowardDestinationStrategy.DefaultLabel + ") names the element the item is going to (an element's " +
+                                      "name, or Owner.Port); each item goes to the output on the shortest route there over the " +
+                                      "connections — a conveyor lane counts its length, other elements 0 — plus loadWeight metres per " +
+                                      "item on the output; ties by connection order. requireRoom: only outputs with room now, else " +
+                                      "fallbackOutput (a recirculation; -1 = none); off: the item waits for the best output. No route " +
+                                      "at all: fallbackOutput, else the item waits and the model is warned.",
                     ["input"] = Enum.GetNames(typeof(HeadlessInputStrategyType)).ToList(),
                     ["preemptMode"] = Enum.GetNames(typeof(SimuLean.Resources.PreemptMode)).ToList(),
                     ["processRelease"] = Enum.GetNames(typeof(SimuLean.Resources.ProcessRelease)).ToList(),
@@ -164,6 +175,7 @@ namespace SimuLean.Optimization
                     ["downtime"] = Catalog(ParameterSchema.Downtime),
                     ["reaction"] = Catalog(ParameterSchema.Reaction),
                     ["network"] = Catalog(ParameterSchema.Network),
+                    ["list"] = Catalog(ParameterSchema.List),
                 },
             };
             return d;
@@ -181,7 +193,7 @@ namespace SimuLean.Optimization
             ("statistics", "the statistic names per scope (element, team, list, downtime, tally, state…)"),
             ("states", "the state names: declared, and the scene model's"),
             ("expressions", "the expression roots, item / element built-ins, contexts, statistics, functions and rules"),
-            ("options", "the option enums: samplers, routing, input, preemption, process release, run end reasons"),
+            ("options", "the option enums: samplers, routing (and what a destination routing does), input, preemption, process release, run end reasons"),
             ("catalog", "the catalog keys a study varies (factors), with their rule"),
         };
 
@@ -284,7 +296,8 @@ namespace SimuLean.Optimization
         /// preemption, its members' fleet distances summed and its energy).</summary>
         public static IReadOnlyList<string> TeamStatistics => MetricCatalog.TeamMetricStatistics;
         /// <summary>A member's (resource's) statistics: its own, its fleet distances and its energy.</summary>
-        public static readonly IReadOnlyList<string> MemberStatistics = ResultMetrics.Resource.Concat(ResultMetrics.Fleet).Concat(ResultMetrics.Energy).Distinct().ToList();
+        public static readonly IReadOnlyList<string> MemberStatistics = ResultMetrics.Resource.Concat(ResultMetrics.Fleet).Concat(ResultMetrics.Energy)
+            .Concat(ResultMetrics.Rerouting).Concat(ResultMetrics.Following).Distinct().ToList();
 
         /// <summary>
         /// The statistic names per scope and per kind of element, from <see cref="ResultMetrics"/>: the fixed ones of each
@@ -301,6 +314,7 @@ namespace SimuLean.Optimization
                 if (names.Count > 0) s[scope.ToString().ToLowerInvariant()] = names.ToList();
             }
             s["segment"] = new List<string> { ResultMetrics.Traversals, ResultMetrics.OccupancyAvg, ResultMetrics.Waits, ResultMetrics.WaitTotal };
+            s["footfall"] = new List<string> { ResultMetrics.Passes, ResultMetrics.OccupancyAvg };   // a walk grid's footfall cell, per walker
             s["repair"] = ResultMetrics.Repair.ToList();
             s["preemption"] = ResultMetrics.Preemption.ToList();
             s["setup"] = ResultMetrics.Setup.ToList();
@@ -313,14 +327,19 @@ namespace SimuLean.Optimization
             s["tally"] = new Dictionary<string, object> { ["prefix"] = ResultMetrics.TallyPrefix, ["statistics"] = ResultMetrics.TallyStatistics.ToList() };
             s["state"] = new Dictionary<string, object> { ["prefix"] = ResultMetrics.StatePrefix };
             s["field"] = new Dictionary<string, object> { ["prefix"] = ResultMetrics.FieldPrefix };
+            foreach (var module in EngineModules.All)   // an engine module's own, under its name
+            {
+                var own = module.Statistics().Distinct().ToList();
+                if (own.Count > 0) s["module:" + module.Name] = own;
+            }
             var listed = new HashSet<string>(Flatten(s), StringComparer.Ordinal);
             var more = DeclaredStatistics().Where(n => !listed.Contains(n)).OrderBy(n => n, StringComparer.Ordinal).ToList();
             if (more.Count > 0) s["more"] = more;   // the element types' own (agenda, milk run, paced line, separator…)
             return s;
         }
 
-        /// <summary>Every statistic name <see cref="ResultMetrics"/> declares: its public string constants but the prefixes,
-        /// and the names of its public lists.</summary>
+        /// <summary>Every statistic name <see cref="ResultMetrics"/> declares (its public string constants but the prefixes,
+        /// and the names of its public lists), then the engine modules' (<see cref="EngineModule.Statistics"/>).</summary>
         public static List<string> DeclaredStatistics()
         {
             var names = new List<string>();
@@ -329,6 +348,7 @@ namespace SimuLean.Optimization
                 if (f.IsLiteral && f.FieldType == typeof(string) && !f.Name.EndsWith("Prefix", StringComparison.Ordinal)) names.Add((string)f.GetValue(null));
                 else if (f.GetValue(null) is IEnumerable<string> list) names.AddRange(list);
             }
+            foreach (var module in EngineModules.All) names.AddRange(module.Statistics());
             return names.Distinct().ToList();
         }
 
@@ -340,9 +360,11 @@ namespace SimuLean.Optimization
             if (o is System.Collections.IEnumerable list) foreach (var v in list) foreach (string x in Flatten(v)) yield return x;
         }
 
-        /// <summary>The state names declared in the engine (every public static <see cref="ElementState"/> field).</summary>
+        /// <summary>The state names declared in the engine and its modules (every public static <see cref="ElementState"/>
+        /// field).</summary>
         public static List<string> DeclaredStates()
-            => typeof(ElementState).Assembly.GetTypes()
+            => new[] { typeof(ElementState).Assembly }.Concat(EngineModules.All.Select(m => m.GetType().Assembly)).Distinct()
+                .SelectMany(AssemblyScan.TypesOf)
                 .SelectMany(t => t.GetFields(BindingFlags.Public | BindingFlags.Static).Where(f => f.FieldType == typeof(ElementState)))
                 .Select(f => ((ElementState)f.GetValue(null)).Name).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToList();
 

@@ -22,6 +22,7 @@ namespace SimuLean.Serialization
 
             // goods-to-person: source containers, their stock and face labels, the turn and the line times
             config.Set("sourceContainers", ps.sourceContainers);
+            if (ps.lineResources) config.Set("lineResources", true);   // the build checks source containers and its process resources
             if (ps.sourceContainers)
             {
                 config.Set("stockLabelPrefix", ps.stockLabelPrefix ?? "");
@@ -36,8 +37,10 @@ namespace SimuLean.Serialization
                 {
                     config.Set("openOrders", Mathf.Max(1, ps.openOrders));
                     config.Set("openOrderRule", ps.openOrderRule.ToString());
+                    if (!string.IsNullOrWhiteSpace(ps.cellLabel)) config.Set("cellLabel", ps.cellLabel.Trim());
                 }
-                if (ps.callAhead > 0)
+                if (ps.holdCellUntil != null) config.Set("holdCellUntil", ps.holdCellUntil.name);   // the build checks it needs a put wall
+                if (ps.subItemStock) config.Set("subItemStock", true);                if (ps.callAhead > 0)
                 {
                     config.Set("callAhead", ps.callAhead);
                     if (ps.callOrdersAhead != 1) config.Set("callOrdersAhead", ps.callOrdersAhead);
@@ -51,6 +54,9 @@ namespace SimuLean.Serialization
                 ExtractorHelpers.ExtractRandomProcessConfig(ps.delayStrategy, config, "delayStrategy");
             ps.setup?.Export(config);   // its setup (also the rule None); the crew's team in SceneExtractor
             config.Set("reserveExit", ps.reserveExit);
+            // the routing among several returns destinations (one needs none)
+            if (ps.returnsStrategy != null && ps.ReturnsDestinations().Count > 1)
+                ExtractorHelpers.ExtractOutputStrategyConfig(ps.returnsStrategy, config, "returnsStrategy");
 
             // Pick-list source configuration (a data table first).
             if (ps.pickTable != null) config.Set("pickTable", ps.pickTable.TableName);
@@ -81,8 +87,9 @@ namespace SimuLean.Serialization
                     if (src != null && ids.ContainsKey(src))
                         connections.Add(new ConnectionConfig(ids[src], elementId, "StockInput"));
 
-            if (ps.returnsDestination != null && ids.ContainsKey(ps.returnsDestination))
-                connections.Add(new ConnectionConfig(elementId, ids[ps.returnsDestination], "ReturnsOutput"));
+            foreach (var dest in ps.ReturnsDestinations())
+                if (ids.ContainsKey(dest))
+                    connections.Add(new ConnectionConfig(elementId, ids[dest], "ReturnsOutput"));
         }
     }
 }

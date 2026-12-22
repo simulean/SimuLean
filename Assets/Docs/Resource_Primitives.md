@@ -39,16 +39,23 @@ Order the requirements the same way everywhere, or use All At Once.
 
 ## 2. Reserve room downstream before a job
 
-**Reserve Exit** (`reserveExit`, on the Multi-Server, Combiner and Picking Station): a job starts — before its setup,
+**Reserve Exit** (`reserveExit`, on the Multi-Server, Combiner, Picking Station, Delay and Storage System): a job starts — before its setup,
 its resources and its process — only when a place at the next element can be promised. Until then the job waits,
 its item inside, the slot **BLOCKED**, no resource asked. The place stays the item's until it enters, so the item never
-waits blocked after its process. Example: a bed keeps its node until a bed downstream is free.
+waits blocked after its process. Example: a bed keeps its node until a bed downstream is free. On a **Delay** an item's
+delay starts only once its place is reserved: it waits at the start (the Delay BLOCKED when nothing else runs) — a
+swap into a station place that starts only when the place is free, so the next tote is never drawn on top of the one
+being picked. The items waiting start oldest first, each as soon as its own place can be reserved.
 
 - **Which destination:** a routing by rule (Expression, Probability) is evaluated when the job starts and kept — the job
   waits for room *there*. Any other routing chooses among the next elements with room.
 - **Every link honours it:** a reserved place is not taken by another origin, even through a plain connection.
 - **Carried or walking items:** the transport (or walk) takes over the same reservation; it is counted once.
 - **Several slots** reserve one place each.
+- **On a Storage System** a retrieval (or a pass-through release) starts only with a place reserved where its routing
+  sends the load, and the storage's carrier takes it straight to that element (e.g. the out-buffer of its level).
+  A load called from a storage that publishes to a list (*Publish To*) waits the same way, with its caller's name
+  written on it (*Caller Label*, default `dest`) for the routing further on to send it there.
 - **Not** behind a list or a milk run (no destination is known when the job starts).
 
 ## 3. Secure the process resources before taking the part
@@ -139,6 +146,7 @@ modes by the empty distance per task (`team:Fleet.assignment = TaskFirst|Batch`)
 | "the part is not loaded until the operator is there" | Before The Part |
 | "if the driver is not there in 30 min, release the crane" / "the operator stops waiting for a part after 5 min" | Max Wait + Give Up |
 | "customers leave after waiting 10 min" | the Queue's Max wait + Reroute to a Sink |
+| "the picker at the goods-to-person station picks every line" | the Picking Station's Process team + *Line Resources* (`lineResources`): each line asks the team, holds a member for its turn and pick, releases it after |
 | "at most N parts in the rework zone" / "N moves at once" | a token pool: a team of N abstract members (`travel=Abstract`; the Library's *Token Pool* preset) required by the zone's stations, In Order before their own crew — not a counter in reactions |
 
 Reference models `resource_primitives` (the first three) and `max_wait` (queue reneging, an operator released by Give Up);

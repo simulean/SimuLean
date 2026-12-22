@@ -15,7 +15,7 @@ namespace SimuLean.Unity.Editor.Tests
     {
         private const string Root = "HiddenPartsModel";
         protected override string RootName => Root;
-        private const string Tunnel = "Assets/SimuLean.Unity/Art/Models/PaintTunnel/PaintTunnel.fbx";
+        private const string Tunnel = "PaintTunnel/PaintTunnel.fbx";
 
         // a model as the library ships them: Shell › Roof › Roof_LOD0/1/2, Body › Body_LOD0/1, and flat Glazing_LOD0/1 meshes,
         // one LODGroup on the root over all levels
@@ -81,6 +81,7 @@ namespace SimuLean.Unity.Editor.Tests
                     Assert.IsFalse(r.gameObject.activeInHierarchy, $"the LODGroup's {r.name} does not draw the roof");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void AListWrittenAsJsonNamesThePartsNotTheirQuotes()
         {
@@ -96,6 +97,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsFalse(Part(sm.Instance, "Glazing").gameObject.activeSelf);
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void APartNameThatPicksNothingWarns()
         {
@@ -105,6 +107,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsTrue(answer["warnings"].Any(w => ((string)w).Contains("'Rooof'") && ((string)w).Contains("Roof")), answer.ToString());
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void APlacedModelHidesPartsAndShowsThemAgain()
         {
@@ -120,6 +123,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsFalse(Part(placed.transform, "Glazing").gameObject.activeSelf);
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void SettingHiddenPartsOnAPlacedKitPieceAddsTheComponent()
         {
@@ -133,6 +137,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsTrue(roof.GetComponentsInChildren<Renderer>(true).All(r => !r.gameObject.activeInHierarchy), "every level hidden");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void APartOfAStationsModelIsSetOnTheStation()
         {
@@ -142,6 +147,7 @@ namespace SimuLean.Unity.Editor.Tests
             StringAssert.Contains("set hiddenParts on 'Tunnel'", e.Message);
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void AKitPiecePlacedUnderAStationKeepsItsOwnHiddenParts()
         {

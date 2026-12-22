@@ -1,0 +1,75 @@
+{
+  "name": "CrossBeltSorter_Straight",
+  "description": "Straight module of the cross-belt sorter: 2.10 m (3 carriers at 0.70), carrier belts 0.85 across x 0.44 along travel, belt top (deck) 1.50, carrier end walls 0.05 above it; formed side fairings 1.00 wide, an H-stand at mid-module (feet 1.10), a linear-motor stator and a power / data rail under the deck, pull cords on both sides. Station frame: travel local +X; origin on the floor at the module start, centre line; tiles along +X (open ends). Nodes: Carriers (pivot (0, 1.50, 0); the chain's one renderer, carrier bodies and belts) > Carrier_1..3 (empties at the carrier centres on the deck). Chain contract: one ring phase phi = (v t + phi0) mod pitch on every piece; Straight and Filler move Carriers +phi along local X, a Curve turns it -phi / R about its centre; phi0 puts a carrier centre at Induction Path_4 at t = 0. The loop values are the layout's: a straight run = 7 Straight + 1 Filler = 16.10 m, curve radius 12.6 / pi (18 pitches per half circle), 82 carriers.",
+  "turn": 180,
+  "size": [
+    2.1,
+    1.55,
+    1.1
+  ],
+  "size_tolerance": 0.02,
+  "base": 0.0,
+  "sockets": {
+    "Path_1": [
+      0.0,
+      1.5,
+      0.0
+    ],
+    "Path_2": [
+      2.1,
+      1.5,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      3000,
+      1200,
+      250
+    ],
+    "renderers": [
+      2,
+      2,
+      2
+    ]
+  },
+  "values": {
+    "carrier_pitch": [
+      0.7,
+      0.001
+    ],
+    "carrier_across": [
+      0.85,
+      0.002
+    ],
+    "carrier_along": [
+      0.44,
+      0.002
+    ],
+    "deck": [
+      1.5,
+      0.002
+    ],
+    "speed": [
+      1.5,
+      0.0
+    ],
+    "straight": [
+      16.1,
+      0.001
+    ],
+    "radius": [
+      4.0107,
+      0.002
+    ],
+    "carriers": [
+      82,
+      0
+    ],
+    "carriers_per_piece": [
+      3,
+      0
+    ]
+  }
+}

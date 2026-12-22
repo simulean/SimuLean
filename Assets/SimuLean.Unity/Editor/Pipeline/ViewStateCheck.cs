@@ -664,9 +664,11 @@ namespace SimuLean.Unity.Editor
             var ground = new LayoutCheck.Layout { DefaultGround = s.DefaultGround };
             ground.Floors.AddRange(s.Floors);
             var worst = new Dictionary<string, (int count, float above, ItemView item)>();
+            // an element whose label hides its items draws none of them on purpose (an ambulance out on a call)
+            var hidden = new HashSet<ItemView>(s.Elements.Where(e => e.LabelHides).SelectMany(e => e.Items));
             foreach (var i in s.AllItems)
             {
-                if (!i.Shown || i.Box == null) continue;
+                if (!i.Shown || i.Box == null || hidden.Contains(i)) continue;
                 var box = i.Box.Value;
                 float above = box.min.y - ground.GroundBelow(box.center, box.min.y);
                 if (above <= FloatHeight) continue;
@@ -759,7 +761,15 @@ namespace SimuLean.Unity.Editor
             float off = Flat(m.Place.Value - m.At);
             // a person at a station stands at its staff position, in front of it: the station's footprint is its place too
             foreach (var e in elements)
-                if (e.Plan != null && m.AtElements.Contains(e.Name)) off = Mathf.Min(off, DistanceOutside(e.Plan.Value, at));
+            {
+                if (!m.AtElements.Contains(e.Name)) continue;
+                if (e.Plan != null) off = Mathf.Min(off, DistanceOutside(e.Plan.Value, at));
+                // or at one of its staff places (a bay's or a desk's, from the models the service rule reads)
+                var se = e.Object != null ? e.Object.GetComponent<SElement>() : null;
+                if (se != null)
+                    foreach (var s in ServiceRule.StaffPlacesOf(se))
+                        if (s != null) off = Mathf.Min(off, Flat(s.position - m.At));
+            }
             if (off > OffPath)
                 yield return new Problem(ProblemKind.OffPath, LayoutCheck.Severity.Warning,
                     $"{m.Name} ({t.Name}) stands {M(off)} m from its place {m.Node} (at {Xz(m.At)}).", off, t.Name);

@@ -53,6 +53,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 from mathutils import Matrix                # noqa: E402
@@ -65,8 +66,8 @@ import tugger_train as TT                   # noqa: E402  (Vehicle, mk, bake, ex
 import truck_trailer as TR                  # noqa: E402  (truck materials)
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'CarCarrier')
-CARBODY_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'CarBody')
+OUT_DIR = library_dir('CarCarrier')
+CARBODY_DIR = library_dir('CarBody')
 BUILD_DIR = os.path.join(KIT, 'build')
 PREVIEW_DIR = os.path.join(KIT, 'previews')
 PREFIX = 'CarCarrier'

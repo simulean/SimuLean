@@ -32,20 +32,22 @@ or from a session: exec the module, then build_clips(rig) and export(rig, path).
 """
 import os
 import sys
-from math import sin, cos, pi, radians
+from math import sin, cos, pi, radians, degrees, atan2, acos
 
 import bpy
 from mathutils import Quaternion, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
-OUT = os.path.join(ROOT, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'Operator', 'People_Animations.fbx')
+sys.path.insert(0, os.path.dirname(HERE))
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
+OUT = os.path.join(library_dir('Operator'), 'People_Animations.fbx')
 FPS = 30
 
 # bones keyed in every clip (the others keep their rest pose)
 DRIVEN = ['Torso', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'head', 'clavicle_l', 'clavicle_r',
           'Arm_L', 'Arm_R', 'Forearm_L', 'Forearm_R', 'hand_l', 'hand_r',
-          'Leg_L', 'Leg_R', 'Shin_L', 'Shin_R', 'foot_l', 'foot_r']
+          'Leg_L', 'Leg_R', 'Shin_L', 'Shin_R', 'foot_l', 'foot_r', 'ball_l', 'ball_r']
 
 X, Y, Z = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))
 REST_FLEX = 45.0   # the rest pose bends the elbows 45° forward
@@ -80,30 +82,164 @@ def idle(t, shift=2.0, look=10.0):
          'Leg_L': [(Y, -s), (X, -4 * off[1])], 'Leg_R': [(Y, -s), (X, -4 * off[0])],
          'Shin_L': [(X, 9 * off[1])], 'Shin_R': [(X, 9 * off[0])],
          'foot_l': [(X, -4 * off[1])], 'foot_r': [(X, -4 * off[0])]}
-    return r, {'Torso': Vector((0, 0, -0.012 * (off[0] + off[1])))}
+    return r, {}                                      # the standing leg stays straight: the pelvis keeps its height
+
+
+# ── gait: the legs of the walking clips from where the feet are ──────────────────────────────────────────────
+# A foot on the floor stays on it, moving back at the walking speed (WALK_CYCLE metres a cycle: what the driver
+# matches to the speed), and rolls heel → flat → toes; in the swing it is lifted and carried forward, heel first.
+# The hip and knee follow by two-bone IK in the side plane, and the pelvis is as high as the standing leg reaches
+# (lowest with both feet down, highest over one straight leg: the walk's bob). Left heel strike at HEEL_L of the
+# cycle, so the arms (keyed by phase) swing against the legs.
+WALK_CYCLE = 1.4          # m a cycle (PersonAnimator.walkCycleMetres)
+STANCE = 0.60             # of the cycle a foot is on the floor
+FRONT = 0.30              # m the heel lands in front of the hip
+HEEL_L = 0.22             # phase of the left heel strike
+LIFT = 0.075              # m the ankle rises in the swing, over its path between the two floor positions
+GAIT = {}                 # leg geometry of the rig the clips are keyed on (measure_legs)
+
+
+def measure_legs(rig):
+    """Rest positions (armature space, metres) of the left leg's joints the gait needs."""
+    b = rig.data.bones
+    hip, knee, ankle = (b[n].head_local.copy() for n in ('Leg_L', 'Shin_L', 'foot_l'))
+    ball = b['ball_l'].head_local.copy() if 'ball_l' in b else ankle + Vector((0, -0.13, -ankle.z + 0.02))
+    heel = Vector((ankle.x, ankle.y + 0.07, 0.0))          # the shoe's heel edge, on the floor
+    yz = lambda v: Vector((v.y, v.z))
+    GAIT.clear()
+    GAIT.update(side=1.0 if hip.x > 0 else -1.0, hip=yz(hip), knee=yz(knee), ankle=yz(ankle), ball=yz(ball), heel=yz(heel),
+                a=(knee - hip).length, b=(ankle - knee).length)
+    GAIT['table'] = gait_table()
+
+
+def _rot(p, c, phi):
+    """p turned about c by phi radians, toes up for phi > 0 (front = -y)."""
+    d = p - c
+    return c + Vector((cos(phi) * d.x + sin(phi) * d.y, -sin(phi) * d.x + cos(phi) * d.y))
+
+
+def _smooth(x):
+    x = max(0.0, min(1.0, x))
+    return x * x * (3 - 2 * x)
+
+
+def foot_at(p):
+    """(ankle position, sole pitch in radians, toes up > 0) of a foot at gait phase p (0 = heel strike)."""
+    g = GAIT
+    v = WALK_CYCLE
+    if p < STANCE:
+        dy = -FRONT + v * p - (g['heel'].x - g['hip'].x)       # the floor under the heel, moved back
+        shift = Vector((dy, 0.0))
+        if p < 0.10:                                         # heel strike: toes come down about the heel
+            phi = radians(12) * (1 - _smooth(p / 0.10))
+            return _rot(g['ankle'] + shift, g['heel'] + shift, phi), phi
+        if p < 0.34:                                         # flat
+            return g['ankle'] + shift, 0.0
+        q = (p - 0.34) / (STANCE - 0.34)                     # heel rises: the foot rolls over the ball
+        phi = -radians(38) * q ** 1.4
+        return _rot(g['ankle'] + shift, g['ball'] + shift, phi), phi
+    s = (p - STANCE) / (1 - STANCE)
+    a0, f0 = foot_at(STANCE - 1e-6)
+    a1, f1 = foot_at(0.0)
+    k = 0.5 - 0.5 * cos(pi * s)
+    ankle = a0.lerp(a1, k) + Vector((0.0, LIFT * sin(pi * min(1.0, s * 1.15)) ** 0.8))
+    phi = f0 + (f1 - f0) * _smooth(s / 0.8)
+    return ankle, phi
+
+
+def leg_ik(hip, ankle):
+    """(thigh, shin) angles from the downward vertical, forward > 0, for the ankle at `ankle` (knee in front)."""
+    a, b = GAIT['a'], GAIT['b']
+    d = ankle - hip
+    n = min(d.length, (a + b) * 0.9995)
+    gamma = atan2(-d.x, -d.y)
+    beta = acos(max(-1.0, min(1.0, (a * a + n * n - b * b) / (2 * a * n))))
+    th = gamma + beta
+    knee = hip + Vector((-a * sin(th), -a * cos(th)))
+    e = ankle - knee
+    return th, atan2(-e.x, -e.y)
+
+
+def toe_bend(p):
+    """The toes' bend (radians, about the ball): flat on the floor while the heel rises, easing in the swing."""
+    if p < STANCE:
+        return min(0.0, foot_at(p)[1])
+    s = (p - STANCE) / (1 - STANCE)
+    return foot_at(STANCE - 1e-6)[1] * (1 - _smooth(s / 0.45))
+
+
+def gait_table(n=60):
+    """Per sample of the cycle: the pelvis drop and (thigh, shin, sole) angles of both legs."""
+    g = GAIT
+    reach = (g['a'] + g['b']) * cos(radians(5))             # a standing knee is never locked straight
+    rest_th, rest_sh = leg_ik(g['hip'], g['ankle'])
+    rows = []
+    for i in range(n):
+        t = i / n
+        feet = [foot_at((t - HEEL_L) % 1.0), foot_at((t - HEEL_L - 0.5) % 1.0)]
+        drop = 0.0
+        for (ankle, _), p in zip(feet, ((t - HEEL_L) % 1.0, (t - HEEL_L - 0.5) % 1.0)):
+            if p < STANCE:
+                dy = ankle.x - g['hip'].x
+                top = ankle.y + (reach * reach - dy * dy) ** 0.5 if reach > abs(dy) else ankle.y
+                drop = min(drop, top - g['hip'].y)
+        rows.append([drop, feet])
+    # smooth the pelvis path (a few samples round the cycle): it is the body's mass, it does not jerk
+    drops = [r[0] for r in rows]
+    sm = [min(drops[i], sum(drops[(i + j) % n] for j in range(-3, 4)) / 7) for i in range(n)]
+    sm = [sum(sm[(i + j) % n] for j in (-1, 0, 1)) / 3 for i in range(n)]
+    table = []
+    for i, ((drop, feet), z) in enumerate(zip(rows, sm)):
+        t = i / n
+        hip = g['hip'] + Vector((0.0, z))
+        legs = []
+        for (ankle, phi), p in zip(feet, ((t - HEEL_L) % 1.0, (t - HEEL_L - 0.5) % 1.0)):
+            th, sh = leg_ik(hip, ankle)
+            legs.append((th - rest_th, sh - rest_sh, phi, toe_bend(p)))
+        table.append((z, legs))
+    return table
+
+
+def gait(t):
+    """Rotations of the legs and the pelvis drop at cycle time t (interpolated in the table)."""
+    table = GAIT['table']
+    n = len(table)
+    x = (t % 1.0) * n
+    i, f = int(x) % n, x - int(x)
+    z0, l0 = table[i]
+    z1, l1 = table[(i + 1) % n]
+    r = {}
+    for k, (leg, shin, foot, ball) in enumerate((('Leg_L', 'Shin_L', 'foot_l', 'ball_l'),
+                                               ('Leg_R', 'Shin_R', 'foot_r', 'ball_r'))):
+        th = l0[k][0] + (l1[k][0] - l0[k][0]) * f
+        sh = l0[k][1] + (l1[k][1] - l0[k][1]) * f
+        ph = l0[k][2] + (l1[k][2] - l0[k][2]) * f
+        r[leg] = [(X, -degrees(th))]                         # − swings the thigh forward
+        r[shin] = [(X, degrees(th - sh))]                    # + bends the knee
+        r[foot] = [(X, degrees(sh) - degrees(ph))]           # the sole at its pitch
+        r[ball] = [(X, degrees(l0[k][3] + (l1[k][3] - l0[k][3]) * f))]   # the toes stay on the floor
+    return r, z0 + (z1 - z0) * f
 
 
 def walk(t, carry=False):
-    swing = 26.0
-    r = {
-        'Leg_L': [(X, -swing * wave(t))], 'Leg_R': [(X, swing * wave(t))],
-        # the knee bends while the leg swings forward (and a little at contact)
-        'Shin_L': [(X, 34 * max(0.0, wave(t, -0.15)) + 6)], 'Shin_R': [(X, 34 * max(0.0, wave(t, 0.35)) + 6)],
-        'foot_l': [(X, -12 * wave(t, 0.1))], 'foot_r': [(X, 12 * wave(t, 0.1))],
+    legs, drop = gait(t)
+    r = dict(legs)
+    r.update({
         # the hips turn with the leg forward and drop on the swinging side; the shoulders turn against them
-        'Torso': [(Z, 7 * wave(t)), (Y, 3 * wave(t, 0.25))], 'spine_01': [(X, 3)],
-        'spine_02': [(Z, -6 * wave(t)), (X, 3)], 'spine_03': [(Z, -5 * wave(t))],
-        'neck_01': [(Z, 4 * wave(t)), (X, -2)],
-    }
+        'Torso': [(Z, 6 * wave(t)), (Y, 3 * wave(t, 0.25))], 'spine_01': [(X, 3)],
+        'spine_02': [(Z, -6 * wave(t)), (X, 3)], 'spine_03': [(Z, -4 * wave(t))],
+        'neck_01': [(Z, 4 * wave(t)), (X, -3)],
+    })
     if carry:
         r.update(carry_arms(t, small=True))
     else:
-        r['Arm_L'] = [(X, 22 * wave(t, 0.03)), (Y, 3)]
-        r['Arm_R'] = [(X, -22 * wave(t, 0.03)), (Y, -3)]
-        r['Forearm_L'] = [(X, RELAX - 8 - 16 * max(0.0, -wave(t, 0.06)))]
-        r['Forearm_R'] = [(X, RELAX - 8 - 16 * max(0.0, wave(t, 0.06)))]
-    # the body rises over the standing leg and drops at each step (two bobs a cycle)
-    return r, {'Torso': Vector((0, 0, 0.025 * cos(4 * pi * t) - 0.01))}
+        r['Arm_L'] = [(X, 24 * wave(t, 0.03) - 4), (Y, 4)]
+        r['Arm_R'] = [(X, -24 * wave(t, 0.03) - 4), (Y, -4)]
+        r['Forearm_L'] = [(X, RELAX - 8 - 18 * max(0.0, -wave(t, 0.06)))]
+        r['Forearm_R'] = [(X, RELAX - 8 - 18 * max(0.0, wave(t, 0.06)))]
+    # the pelvis rides over the standing leg (the gait's drop) and sways a little towards it
+    sway = 0.012 * GAIT['side'] * wave(t, 0.25 - (HEEL_L + 0.30))   # towards the left foot at its mid-stance
+    return r, {'Torso': Vector((sway, 0, drop))}
 
 
 def carry_arms(t, small=False):
@@ -253,6 +389,7 @@ def build_clips(rig):
     """One action per clip (fake user, so the FBX exporter writes each as a take)."""
     scene = bpy.context.scene
     scene.render.fps = FPS
+    measure_legs(rig)
     rig.animation_data_create()
     actions = []
     for name, (frames, fn) in CLIPS.items():

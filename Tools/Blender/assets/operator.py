@@ -46,6 +46,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 import bmesh                                # noqa: E402
@@ -56,7 +57,7 @@ import simulean_materials as M              # noqa: E402
 from simulean_kit import Part, finish       # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'Operator')
+OUT_DIR = library_dir('Operator')
 BUILD_DIR = os.path.join(KIT, 'build')
 
 MPFB = 'bl_ext.blender_org.mpfb'
@@ -84,11 +85,21 @@ MATS = {}
 # MPFB
 # =============================================================================
 
+def mpfb_module():
+    """The extension's module name: it lives in the repository it was installed from."""
+    import addon_utils
+    for m in addon_utils.modules():
+        if m.__name__.startswith('bl_ext.') and m.__name__.endswith('.mpfb'):
+            return m.__name__
+    return MPFB
+
+
 def mpfb(service):
     import addon_utils
-    if not addon_utils.check(MPFB)[1]:
-        addon_utils.enable(MPFB, default_set=True)   # MPFB reads its own preferences
-    return getattr(importlib.import_module(f'{MPFB}.services.{service.lower()}'), service)
+    name = mpfb_module()
+    if not addon_utils.check(name)[1]:
+        addon_utils.enable(name, default_set=True)   # MPFB reads its own preferences
+    return getattr(importlib.import_module(f'{name}.services.{service.lower()}'), service)
 
 
 def data_path(*parts):
@@ -280,9 +291,10 @@ def torso_rings(tree, z_list, n=24, off=0.012, cy=0.0, reach=0.28):
     return rings
 
 
-def build_vest(suit, rig):
+def build_vest(suit, rig, mat='Vest', band='Reflect', bands=True):
     """Hi-vis vest over the overalls: fitted rings from the waist to under the arms, two reflective bands,
-    straps over the shoulders; skinned with the suit's weights."""
+    straps over the shoulders; skinned with the suit's weights.  `mat` / `band` are MATS keys (another colour,
+    or `bands=False` for a plain tabard)."""
     tree = bvh_of([suit])
     pel = rig.matrix_world @ rig.data.bones['pelvis'].head_local
     neck = rig.matrix_world @ rig.data.bones['neck_01'].head_local
@@ -291,9 +303,9 @@ def build_vest(suit, rig):
     zs = [z0 + (z1 - z0) * t for t in (0.0, 0.25, 0.5, 0.75, 1.0)]
     rings = torso_rings(tree, zs, cy=cy)
     p = Part('Vest')
-    p.loft(rings, 'Vest', cap0=False, cap1=False)
-    for zb in (zs[1], zs[3] - 0.02):
-        p.loft(torso_rings(tree, [zb, zb + 0.04], off=0.016, cy=cy), 'Reflect', cap0=False, cap1=False)
+    p.loft(rings, mat, cap0=False, cap1=False)
+    for zb in ((zs[1], zs[3] - 0.02) if bands else ()):
+        p.loft(torso_rings(tree, [zb, zb + 0.04], off=0.016, cy=cy), band, cap0=False, cap1=False)
     def outer(q, off=0.02):
         """q pushed onto the outermost clothing surface (seen from outside, towards the body's long axis
         or, above the shoulder, from straight above)."""
@@ -315,12 +327,14 @@ def build_vest(suit, rig):
                         front.z + (neck.z - 0.02 - front.z) * sin(a)))
             path.append(outer(q))
         path.append(back)
-        p.sweep(path, [(-0.021, -0.003), (0.021, -0.003), (0.021, 0.003), (-0.021, 0.003)], 'Vest',
+        p.sweep(path, [(-0.021, -0.003), (0.021, -0.003), (0.021, 0.003), (-0.021, 0.003)], mat,
                 side=(1, 0, 0))
     ob = p.build(MATS)
     orient_outward(ob, cy)
     finish(ob, 0.0, 1, 40, 40)
     transfer_weights(suit, ob)
+    spine = ob.vertex_groups.get('spine_03')
+    drop_groups(ob, ARM_GROUPS, spine.index if spine is not None else None)   # the torso's weights only
     ob.parent = rig
     ob.modifiers.new('Armature', 'ARMATURE').object = rig
     return ob
@@ -359,6 +373,108 @@ def transfer_weights(src, dst):
     m.layers_vgroup_select_src = 'ALL'
     m.layers_vgroup_select_dst = 'NAME'
     K.apply_modifiers(dst)
+
+
+ARM_GROUPS = ('upperarm_', 'lowerarm_', 'hand_', 'thumb_', 'index_', 'middle_', 'ring_', 'pinky_')
+
+
+def drop_groups(ob, prefixes, keep_from=None):
+    """Remove the weights of the vertex groups whose names start with one of `prefixes` and renormalise each vertex
+    over the rest. A garment over the torso (a vest, a tabard) that took its weights from the clothes beside it picks
+    up the sleeves' arm weights at the armholes: its sides then swing with the arms and the shirt shows through."""
+    dead = {g.index for g in ob.vertex_groups if g.name.startswith(prefixes)}
+    if not dead:
+        return
+    groups = {g.index: g for g in ob.vertex_groups}
+    for v in ob.data.vertices:
+        ws = [(g.group, g.weight) for g in v.groups]
+        live = [(i, w) for i, w in ws if i not in dead and w > 0]
+        total = sum(w for _, w in live)
+        if total <= 1e-6:
+            if keep_from is not None:
+                groups[keep_from].add([v.index], 1.0, 'REPLACE')
+            for i, _ in ws:
+                if i in dead:
+                    groups[i].remove([v.index])
+            continue
+        for i, w in ws:
+            if i in dead:
+                groups[i].remove([v.index])
+        for i, w in live:
+            groups[i].add([v.index], w / total, 'REPLACE')
+
+
+def match_under(inner, outer, gap=0.045, blend=0.025, zmin=None, zmax=None, inset=0.0, axis_y=None):
+    """Give the vertices of `inner` that lie under `outer` (within `gap`, fading out over `blend`) the skin weights of
+    `outer` there. Two layers skinned differently cross as soon as the bones move (the shirt poking through a vest at
+    the armholes, the scrubs through a coat at the collar); with the same weights they move as one. Only vertices
+    with world z in [zmin, zmax] when given (a coat's skirt keeps the trousers on the legs). `inset` (m) also draws
+    the vertices fully under it towards the vertical axis at y = `axis_y`: the clothes' folds stood through a vest's
+    straps even at rest."""
+    from mathutils.kdtree import KDTree
+    tree = bvh_of([outer])
+    me_o = outer.data
+    mw_o = outer.matrix_world
+    kd = KDTree(len(me_o.vertices))
+    for v in me_o.vertices:
+        kd.insert(mw_o @ v.co, v.index)
+    kd.balance()
+    o_names = {g.index: g.name for g in outer.vertex_groups}
+    for g in outer.vertex_groups:
+        if g.name not in inner.vertex_groups:
+            inner.vertex_groups.new(name=g.name)
+    i_groups = {g.name: g for g in inner.vertex_groups}
+    i_names = {g.index: g.name for g in inner.vertex_groups}
+    mw = inner.matrix_world
+    changed = 0
+    for v in inner.data.vertices:
+        p = mw @ v.co
+        if (zmin is not None and p.z < zmin) or (zmax is not None and p.z > zmax):
+            continue
+        hit = tree.find_nearest(p, gap + blend)
+        if hit[0] is None:
+            continue
+        f = 1.0 if hit[3] <= gap else 1.0 - (hit[3] - gap) / blend
+        near = kd.find_n(p, 3)
+        acc, wsum = {}, 0.0
+        for co, idx, d in near:
+            k = 1.0 / max(d, 1e-4)
+            wsum += k
+            for g in me_o.vertices[idx].groups:
+                acc[o_names[g.group]] = acc.get(o_names[g.group], 0.0) + k * g.weight
+        new = {n: f * w / wsum for n, w in acc.items()}
+        if inset > 0.0 and axis_y is not None:
+            d = Vector((p.x, p.y - axis_y, 0.0))
+            if d.length > 1e-4:
+                v.co = mw.inverted() @ (p - d.normalized() * inset * f)
+        for g in v.groups:
+            n = i_names[g.group]
+            new[n] = new.get(n, 0.0) + (1.0 - f) * g.weight
+        total = sum(new.values())
+        if total <= 1e-6:
+            continue
+        for g in list(v.groups):
+            i_groups[i_names[g.group]].remove([v.index])
+        for n, w in new.items():
+            if w / total > 1e-4:
+                i_groups[n].add([v.index], w / total, 'REPLACE')
+        changed += 1
+    return changed
+
+
+LAYERS = (('suit', 'vest', 0.045, 0.025, 0.007), ('suit', 'tab', 0.045, 0.025, 0.007),
+          ('suit', 'bands', 0.03, 0.015, 0.0), ('suit', 'belt', 0.03, 0.02, 0.0))
+# (inner, outer, gap, blend, inset): the layers worn over the clothes
+
+
+def fit_layers(parts):
+    """match_under for every layer worn over the clothes (LAYERS). After arms_down: the arms are lowered with
+    their own weights, so an inner vertex that took a torso garment's weights before would stay behind."""
+    for inner, outer, gap, blend, inset in LAYERS:
+        if inner in parts and outer in parts:
+            ys = [(parts[inner].matrix_world @ v.co).y for v in parts[inner].data.vertices]
+            match_under(parts[inner], parts[outer], gap=gap, blend=blend, inset=inset,
+                        axis_y=(max(ys) + min(ys)) / 2)
 
 
 def build_helmet(centre, r, scale=(1.0, 1.0, 1.0)):
@@ -458,6 +574,7 @@ def build_look(look):
     hide_covered(parts['body'], [parts['suit'], parts['boots']])
     parts['vest'] = build_vest(parts['suit'], rig)
     arms_down(rig, list(parts.values()))
+    fit_layers(parts)
     scalp = [parts['hair'].matrix_world @ v.co for v in parts['hair'].data.vertices]
     head = rig.matrix_world @ rig.data.bones['head'].head_local
     top = [v for v in scalp if v.z > head.z + 0.03]          # the hair above the ears (the hat covers it)

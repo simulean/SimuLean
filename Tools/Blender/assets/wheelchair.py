@@ -21,7 +21,7 @@ Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD
     |- Body                 frame, seat, backrest, armrests, footrests, castors (static)
     |- Wheel_L / Wheel_R    rear wheels, pivot on the axle (-+0.31, 0.30, -0.18): spin about local X,
     |                       r = 0.30 m (the vehicle animator needs this radius, not its 0.10 m default)
-    |- PatientSocket        on the seat (0, 0.50, 0.02): a seated patient goes here
+    |- RiderSocket        on the seat (0, 0.50, 0.02): a seated patient goes here
     '- DriverSocket         where the pushing porter stands (0, 0, -0.80)
 """
 
@@ -134,7 +134,7 @@ TEXEL_WEIGHTS = {'Body': 1.2, 'Wheel_L': 0.8, 'Wheel_R': 0.8}
 NODES = {'Body': ((0, 0, 0), 'Wheelchair'),
          'Wheel_L': ((-WHEEL_X, AXLE_Y, WHEEL_R), 'Wheelchair'),
          'Wheel_R': ((WHEEL_X, AXLE_Y, WHEEL_R), 'Wheelchair'),
-         'PatientSocket': ((0, -0.02, SEAT_Z + 0.02), 'Wheelchair'),
+         'RiderSocket': ((0, -0.02, SEAT_Z + 0.02), 'Wheelchair'),
          'DriverSocket': ((0, 0.80, 0), 'Wheelchair')}
 
 

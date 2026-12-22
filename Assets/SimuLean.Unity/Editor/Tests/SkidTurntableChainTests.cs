@@ -101,6 +101,7 @@ namespace SimuLean.Unity.Editor.Tests
         // A body that has left the deck is still on it while the conveyor after it rolls it off (its rear clears the deck
         // last): the deck stays turned under it, square to the rails it leaves on, and turns back only once the deck is clear,
         // for the next body.
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [TestCase(60.0)]
         [TestCase(45.0)]
         public void TheDeckNeverTurnsUnderABodyStillOnIt(double every)
@@ -186,6 +187,7 @@ namespace SimuLean.Unity.Editor.Tests
         // held on the deck until the station takes it, and the next one rides on as soon as it has gone. Its deck must not
         // turn back under it: from the end of its turn to its exit a body stands square to the deck (along the deck's rails,
         // turned with it).
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [TestCase(40.0)]
         [TestCase(13.0)]
         public void AQueuedBodyHeldOnTheDeckStaysSquareToIt(double stationTime)

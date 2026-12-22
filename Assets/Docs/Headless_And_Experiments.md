@@ -46,6 +46,14 @@ Scenarios × replications of the scene.
    CSV, JSON, or SQLite into the project database): every run, the summary per scenario with confidence intervals, every
    statistic of elements, resources, teams and lists, and time series when *Series Interval* is set.
 
+**Many scenarios or parameters: the table.** The inspector folds each part and shows its count ("Scenarios (24 · 120
+runs)"); *Validate* answers in place. *Open Table* (or *Tools ▸ SimuLean ▸ Experimenter Table*) opens the Experimenter
+window: a grid with a row per scenario and a column per parameter (the name and replications stay at the left, values
+that differ from the first scenario are tinted), rows added / duplicated / reordered, columns filtered by a search.
+*Copy as TSV* and *Paste TSV* exchange the table with Excel — the header row names the columns (*Scenario*,
+*Replications*, then the parameters, in any order); a paste is checked first and applied whole or not at all. The
+*Results* tab shows each metric's mean ± 95 % confidence half-width per scenario after a run.
+
 ## Optimizer (library: Experiments)
 
 The same parameters (with a range for numbers) and metrics, plus:

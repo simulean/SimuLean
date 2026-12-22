@@ -77,6 +77,14 @@ namespace SimuLean.Unity.Editor
                 EditorGUILayout.LabelField(group.Key, EditorStyles.miniBoldLabel);
                 foreach (var e in group) DrawExampleRow(e);
             }
+            // the examples of the packs that are not installed: named, with where to get them
+            foreach (var s in PackStatuses().Where(s => s.State == PackState.NotInstalled))
+            {
+                var scenes = SimuLeanCommands.ExampleScenesOf(s.Pack).Where(n => ModelMatches(n, s.Pack, null)).ToList();
+                if (scenes.Count > 0)
+                    EditorGUILayout.LabelField($"{s.Pack} pack ({s.Label()}): {string.Join(", ", scenes)} — Library ▸ Pack content ▸ Install.",
+                                               EditorStyles.wordWrappedMiniLabel);
+            }
             EditorGUILayout.EndScrollView();
 
             if (action != null) RunModelAction(act, action);

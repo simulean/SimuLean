@@ -142,6 +142,11 @@ namespace SimuLean.Unity
         /// (<c>SceneExtractor.AddAutoTravelPoints</c>).</summary>
         public static bool UsesAutoPoints(TeamTravel travel) => travel == TeamTravel.Straight || travel == TeamTravel.Grid;
 
+        /// <summary>Whether a member's own home node is exported: a team moving between nodes (Network, Straight) and an
+        /// Axes team — cranes start at their own homes (twin cranes on one rail need them at least the gap apart).</summary>
+        public static bool MemberHomes(TeamTravel travel)
+            => travel == TeamTravel.Network || travel == TeamTravel.Straight || travel == TeamTravel.Axes;
+
         /// <summary>The point a team with automatic points (<see cref="UsesAutoPoints"/>) and no home node starts at (the
         /// team's position; the extractor adds it).</summary>
         public static string AutoHomeId(string teamId) => "home:" + teamId;

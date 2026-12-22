@@ -1,0 +1,81 @@
+{
+  "name": "ConveyorKit_PopUpTransfer",
+  "description": "90 deg pop-up wheel transfer module set into a tote lane: the tote keeps its heading and moves sideways onto a spur, off a spur onto the lane, or straight on. Station frame: the main lane runs local +X; origin on the floor at the module centre; roller top 0.85. Wheels part rises 0.02 for a side move. One path per transfer element: Path_Through_1..2 across the module (through transfer); Path_Side_1..3 from the upstream edge to the centre and sideways to the spur edge along local -Z (divert); Path_Merge_1..3 from the spur edge to the centre and on to the downstream edge (merge), so a merging tote always moves with the flow. Mirrored piece for a spur on local +Z. Modules may touch end to end.",
+  "turn": 0,
+  "size": [
+    0.8,
+    0.85,
+    0.56
+  ],
+  "size_tolerance": 0.01,
+  "base": 0.0,
+  "sockets": {
+    "Path_Through_1": [
+      -0.4,
+      0.85,
+      0.0
+    ],
+    "Path_Through_2": [
+      0.4,
+      0.85,
+      0.0
+    ],
+    "Path_Side_1": [
+      -0.4,
+      0.85,
+      0.0
+    ],
+    "Path_Side_2": [
+      0.0,
+      0.85,
+      0.0
+    ],
+    "Path_Side_3": [
+      0.0,
+      0.85,
+      -0.28
+    ],
+    "Path_Merge_1": [
+      0.0,
+      0.85,
+      -0.28
+    ],
+    "Path_Merge_2": [
+      0.0,
+      0.85,
+      0.0
+    ],
+    "Path_Merge_3": [
+      0.4,
+      0.85,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      1500,
+      600,
+      150
+    ],
+    "renderers": [
+      2,
+      2,
+      2
+    ]
+  },
+  "values": {
+    "module_length": [
+      0.8,
+      0.001
+    ],
+    "roller_top": [
+      0.85,
+      0.001
+    ],
+    "wheel_lift": [
+      0.02,
+      0.001
+    ]
+  }
+}

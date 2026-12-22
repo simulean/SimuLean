@@ -113,6 +113,10 @@ namespace SimuLean.Unity.Editor
                         EditorGUI.indentLevel++;
                         EditorGUILayout.PropertyField(serializedObject.FindProperty("trafficDeadlocks"), new GUIContent("Deadlocks"));
                         EditorGUILayout.PropertyField(serializedObject.FindProperty("turnTime"), new GUIContent($"Turn Time per 90° ({(physical ? "s" : "time units")})"));
+                        EditorGUILayout.PropertyField(serializedObject.FindProperty("vehicleLength"), new GUIContent("Vehicle Length (m)"));
+                        EditorGUILayout.PropertyField(serializedObject.FindProperty("vehicleGap"), new GUIContent("Gap Between Vehicles (m)"));
+                        EditorGUILayout.PropertyField(serializedObject.FindProperty("rerouteAtCrossings"), new GUIContent("Re-route Around Closed Crossings"));
+                        EditorGUILayout.PropertyField(serializedObject.FindProperty("rerouteRetry"), new GUIContent($"Re-route Retry ({(physical ? "s" : "time units")})"));
                         EditorGUI.indentLevel--;
                     }
                 }
@@ -137,8 +141,16 @@ namespace SimuLean.Unity.Editor
                     EditorGUILayout.PropertyField(serializedObject.FindProperty("axisAccel"), new GUIContent($"Axis Accel ({(physical ? "m/s²" : "dist/unit²")})"));
                     EditorGUILayout.PropertyField(serializedObject.FindProperty("axesSequential"));
                 }
+                if (travel.enumValueIndex == (int)TeamTravel.Axes || travel.enumValueIndex == (int)TeamTravel.Straight)
+                {
+                    var useRail = serializedObject.FindProperty("useRail");
+                    EditorGUILayout.PropertyField(useRail, new GUIContent("Use Rail (members never pass)", useRail.tooltip));
+                    if (useRail.boolValue) EditorGUILayout.PropertyField(serializedObject.FindProperty("rail"), true);
+                }
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("homeNode"));
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("returnHome"), new GUIContent("Return Home After Each Task"));
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("approachBeforeStart"), new GUIContent("Approach Before Start"));
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("followRiders"), new GUIContent("Follow Riding Elements"));
                 if (travel.enumValueIndex == (int)TeamTravel.Network || travel.enumValueIndex == (int)TeamTravel.Straight)
                 {
                     EditorGUILayout.PropertyField(serializedObject.FindProperty("parkingNodes"), true);
@@ -154,6 +166,7 @@ namespace SimuLean.Unity.Editor
                 }
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("memberPrefab"));
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("craneRigs"), true);
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("craneView"), true);
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("carriedItemOffset"));
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("showMembers"));
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("loadKeepsHeading"));
@@ -164,6 +177,7 @@ namespace SimuLean.Unity.Editor
                 EditorGUI.indentLevel--;
             }
             EnergySection(travel.enumValueIndex == (int)TeamTravel.Network || travel.enumValueIndex == (int)TeamTravel.Straight);
+            TurnaroundSection();
             serializedObject.ApplyModifiedProperties();
 
             if (members(team) == 0)
@@ -187,6 +201,23 @@ namespace SimuLean.Unity.Editor
         }
 
         private static int members(UnityResourceTeam t) => t.members?.Count ?? 0;
+
+        // The turnaround after each task (time, optional crew): shown when Use Turnaround is on.
+        private void TurnaroundSection()
+        {
+            EditorGUILayout.Space();
+            var use = serializedObject.FindProperty("useTurnaround");
+            EditorGUILayout.PropertyField(use, new GUIContent("Use Turnaround (after each task)", use.tooltip));
+            if (!use.boolValue) return;
+            var t = serializedObject.FindProperty("turnaround");
+            EditorGUI.indentLevel++;
+            foreach (var (field, label) in new[] { ("time", "Time"), ("team", "Crew Team (empty = none)"), ("requirements", "Crew Requirements"),
+                                                   ("priority", "Crew Priority") })
+                EditorGUILayout.PropertyField(t.FindPropertyRelative(field), new GUIContent(label), true);
+            if (t.FindPropertyRelative("team").objectReferenceValue == target)
+                EditorGUILayout.HelpBox("The crew is this team: the run will refuse it (use another team).", MessageType.Warning);
+            EditorGUI.indentLevel--;
+        }
 
         // Batteries and charging (the team's energy group): shown when Use Energy is on.
         private void EnergySection(bool onNodes)

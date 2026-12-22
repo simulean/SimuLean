@@ -1,0 +1,36 @@
+{
+  "name": "StackingCrane",
+  "description": "Automated rail-mounted stacking crane (ASC) for a container yard block: 9 rows of 40 ft containers plus a clearance strip between the rails, stacking 1 over 4 high-cubes (5 tiers of 2.896 m), no cab. Two identical cranes share the block's rails and never pass: gantry_length is the buffer-to-buffer length along the rails. Crane frame (vehicle frame, turn 0): the block / rails run along Unity Z, the span along Unity X; pivot on the floor at the centre between the rails. Nodes: Bridge (travels along Z) > Trolley (along X) > Head (spreader, down) > HookSocket (spreader underside = the container's SpreaderSocket); Head > SpreaderEnd_A / _B (telescopic ends, 40 ft position, telescope_travel each towards the centre for 20 ft); HookSocket_20A / _20B at +-telescope_travel. RailA / RailB = rail centres at ground. Rest pose: trolley at the centre, spreader at the lift height.",
+  "turn": 0,
+  "size": [31.03, 25.37, 16.00],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "HookSocket": [0.0, 15.08, 0.0],
+    "HookSocket_20A": [0.0, 15.08, 3.066],
+    "HookSocket_20B": [0.0, 15.08, -3.066],
+    "RailA": [-13.5, 0.0, 0.0],
+    "RailB": [13.5, 0.0, 0.0]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [12000, 4200, 700], "renderers": [8, 8, 8]},
+  "values": {
+    "span": [27.0, 0.001],
+    "rows": [9, 0],
+    "row_gap": [0.30, 0.0],
+    "row_pitch": [2.738, 0.002],
+    "lane_width": [1.458, 0.005],
+    "tiers": [5, 0],
+    "lift_clearance": [0.60, 0.0],
+    "lift_height": [15.08, 0.003],
+    "girder_underside": [19.0, 0.001],
+    "gantry_length": [16.0, 0.01],
+    "trolley_x_min": [-11.531, 0.003],
+    "trolley_x_max": [10.373, 0.003],
+    "trolley_range": [21.904, 0.003],
+    "spreader_corner_pitch_z": [11.985, 0.002],
+    "spreader_corner_pitch_z_20": [5.853, 0.002],
+    "telescope_travel": [3.066, 0.002],
+    "highest_point": [25.37, 0.05]
+  }
+}

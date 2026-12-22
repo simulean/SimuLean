@@ -557,7 +557,7 @@ def baked_sheet(name, blend, out_dir, piece=None, quick=False, distances=(5.0, 2
     scene.collection.objects.link(sun)
     sun.rotation_euler = (math.radians(50), 0, math.radians(30))
     fl = K.Part('NeutralFloor')
-    fl.box((0, 0, -0.01), (400, 400, 0.02), 'NeutralFloor')
+    fl.box((0, 0, -0.01), (max(400.0, 6.0 * max(distances)),) * 2 + (0.02,), 'NeutralFloor')
     fm = bpy.data.materials.new('NeutralFloor')
     K.finalize_material(K.NB(fm, period={}), (0.18, 0.18, 0.18), 0.8, 0.0)
     floor = fl.build({'NeutralFloor': fm})
@@ -585,6 +585,7 @@ def baked_sheet(name, blend, out_dir, piece=None, quick=False, distances=(5.0, 2
             floor.hide_render = False
             lens = 18.0 / math.tan(math.atan(1.15 * r / d))
             cam = _camera(scene, f'B_{d}_{lvl}', V(c) + direction * d, V(c), lens)
+            cam.data.clip_end = max(cam.data.clip_end, 2.0 * (d + r))
             tiles.append(_render(scene, cam, tmp, (BAKED_TILE, BAKED_TILE), spp)[..., :3])
             labels.append(f'LOD{lvl} at {d:g} m (mip {k}, {t:.0f} texels/m)')
     use_mip(0)
@@ -645,9 +646,11 @@ def _print_means(name, stats, mips, distances):
             print(f'      {label[:14]:<14} {share:4.0%} {vals}')
 
 
-def baked_main(name, out='', build_dir=None, piece=None, quick=False):
-    """--baked: the sheet of the bake in `out` (a test bake) or else in `build_dir` (the production .blend)."""
+def baked_main(name, out='', build_dir=None, piece=None, quick=False, distances=(5.0, 25.0)):
+    """--baked: the sheet of the bake in `out` (a test bake) or else in `build_dir` (the production .blend).
+    distances: the two viewing distances (m); a model far larger than a vehicle (a quay crane, a ship) is seen from
+    where its whole length fits, e.g. (60, 200)."""
     blend = os.path.join(out or build_dir or os.path.join(KIT, 'build'), f'{name}.blend')
     if not os.path.exists(blend):
         raise FileNotFoundError(f'[baked] {blend} not found: bake first (a test bake: --quick --out DIR)')
-    return baked_sheet(name, blend, out, piece, quick)
+    return baked_sheet(name, blend, out, piece, quick, distances)

@@ -17,7 +17,7 @@ namespace SimuLean.Unity
         Description = "In a run, the network's tracks coloured by their traffic (occupancy, waits, time waited), with a legend; " +
                       "toggled with a key.", Order = 44)]
     [AddComponentMenu("SimuLean/Congestion Heat Map")]
-    public sealed class UnityCongestionHeatMap : MonoBehaviour, IShotSwitchableView
+    public sealed class UnityCongestionHeatMap : MonoBehaviour, IShotSwitchableView, IHeatMapLegend
     {
         public enum TrafficStatistic
         {
@@ -81,7 +81,7 @@ namespace SimuLean.Unity
         /// <summary>The enabled heat maps (a picture composites the legends of those shown).</summary>
         public static IReadOnlyList<UnityCongestionHeatMap> Active => active;
         private static readonly List<UnityCongestionHeatMap> active = new List<UnityCongestionHeatMap>();
-        private void OnEnable() { if (!active.Contains(this)) active.Add(this); }
+        private void OnEnable() { if (!active.Contains(this)) active.Add(this); HeatMapLegend.Register(this); }
 
         /// <summary>True while its tracks are drawn (built, coloured, shown).</summary>
         public bool Drawn => visual != null && visual.activeSelf && mesh != null;
@@ -118,6 +118,7 @@ namespace SimuLean.Unity
         private void OnDisable()
         {
             active.Remove(this);
+            HeatMapLegend.Unregister(this);
             Clear();
         }
 
@@ -232,29 +233,23 @@ namespace SimuLean.Unity
         {
             if (given > 0f) return given;
             bool occupancy = statistic == TrafficStatistic.Occupancy || statistic == TrafficStatistic.CurrentOccupancy;
-            var busy = new List<float>();
-            if (trackValues != null) foreach (float v in trackValues) if (v > 0f) busy.Add(v);
-            if (busy.Count == 0) return occupancy ? OccupancyFloor : 1f;
-            busy.Sort();
-            if (!occupancy) return busy[busy.Count - 1];
-            // the nearest-rank percentile
-            int rank = Mathf.Clamp(Mathf.CeilToInt(OccupancyPercentile * busy.Count) - 1, 0, busy.Count - 1);
-            return Mathf.Clamp(busy[rank], OccupancyFloor, 1f);
+            if (!occupancy)
+            {
+                float largest = 0f;
+                if (trackValues != null) foreach (float v in trackValues) largest = Mathf.Max(largest, v);
+                return largest > 0f ? largest : 1f;
+            }
+            float busiest = HeatMapLegend.PercentileOfBusy(trackValues, OccupancyPercentile);
+            return busiest > 0f ? Mathf.Clamp(busiest, OccupancyFloor, 1f) : OccupancyFloor;
         }
 
         /// <summary>The colour of a value over the scale (0 green, 0.5 yellow, 1 and over red).</summary>
-        public static Color HeatColor(float t)
-        {
-            t = Mathf.Clamp01(t);
-            Color green = new Color(0.20f, 0.75f, 0.30f), yellow = new Color(0.98f, 0.85f, 0.15f), red = new Color(0.90f, 0.15f, 0.12f);
-            return t < 0.5f ? Color.Lerp(green, yellow, t * 2f) : Color.Lerp(yellow, red, (t - 0.5f) * 2f);
-        }
+        public static Color HeatColor(float t) => HeatMapLegend.HeatColor(t);
 
         // ── the legend: one picture for the screen, the captures and the takes ──
 
         /// <summary>The legend's size on a 720-pixel-high picture (scaled with the picture's height) and its margin.</summary>
-        public const float LegendWidth = 220f, LegendHeight = 58f, LegendMargin = 12f;
-        private const int LegendPixelsPerUnit = 2;   // rasterised at twice that size: sharp when scaled up
+        public const float LegendWidth = HeatMapLegend.Width, LegendHeight = HeatMapLegend.Height, LegendMargin = HeatMapLegend.Margin;
 
         private Texture2D legend;
         private string legendFor;
@@ -278,69 +273,29 @@ namespace SimuLean.Unity
             string key = title + "|" + top;
             if (legend != null && key == legendFor) return;
             legendFor = key;
-            int k = LegendPixelsPerUnit, w = (int)LegendWidth * k, h = (int)LegendHeight * k;
-            var px = new Color[w * h];   // top-down here, flipped into the texture
-            var panel = new Color(0.043f, 0.12f, 0.165f, 0.72f);
-            for (int i = 0; i < px.Length; i++) px[i] = panel;
-            void Blend(int x, int y, Color c, float a)
-            {
-                if (x < 0 || y < 0 || x >= w || y >= h || a <= 0f) return;
-                a = Mathf.Min(1f, a);
-                var d = px[y * w + x];
-                float oa = a + d.a * (1f - a);
-                Color o = oa > 0f ? (c * a + d * d.a * (1f - a)) / oa : c;
-                o.a = oa;
-                px[y * w + x] = o;
-            }
-            for (int y = 24 * k; y < 34 * k; y++)
-                for (int x = 8 * k; x < w - 8 * k; x++) Blend(x, y, HeatColor((x - 8f * k) / (w - 16f * k - 1)), 1f);
-            var bold = SimuLean.Results.Charts.ChartFonts.SemiBold;
-            var regular = SimuLean.Results.Charts.ChartFonts.Regular;
-            float ts = 13f * k, vs = 12f * k;
-            bold.Draw(title, 8 * k, 4 * k + bold.AscentPx(ts), ts, (x, y, c) => Blend(x, y, Color.white, c));
-            regular.Draw("0", 8 * k, 37 * k + regular.AscentPx(vs), vs, (x, y, c) => Blend(x, y, Color.white, c));
-            regular.Draw(top, w - 8 * k - regular.Measure(top, vs), 37 * k + regular.AscentPx(vs), vs, (x, y, c) => Blend(x, y, Color.white, c));
-            if (legend == null)
-                legend = new Texture2D(w, h, TextureFormat.RGBA32, false)
-                { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear, hideFlags = HideFlags.HideAndDontSave, name = "CongestionLegend" };
-            var rows = new Color[px.Length];
-            for (int y = 0; y < h; y++) System.Array.Copy(px, y * w, rows, (h - 1 - y) * w, w);
-            legend.SetPixels(rows);
-            legend.Apply(false);
+            HeatMapLegend.Draw(ref legend, title, top, "CongestionLegend");
         }
+
+        bool IHeatMapLegend.LegendWanted => Visible && showLegend;
+        string IHeatMapLegend.LegendTitle => LegendTitle(statistic);
+        string IHeatMapLegend.LegendTop => LegendTop(statistic, ScaleMax);
 
         /// <summary>True when its legend is to be drawn now (shown, drawn, its legend on).</summary>
         public bool LegendShown => showLegend && Visible && Drawn && legend != null;
 
-        /// <summary>Draws the legends of the heat maps shown now over <paramref name="target"/> (a capture's or a take's frame
-        /// of <paramref name="width"/> × <paramref name="height"/>): bottom left, sized with the frame's height, stacked
-        /// upwards. Read-only for the model.</summary>
-        public static int CompositeLegends(RenderTexture target, int width, int height)
+        /// <summary>Draws the legends of the heat maps shown now (every kind) over a capture's or a take's frame
+        /// (<see cref="HeatMapLegend.Composite"/>).</summary>
+        public static int CompositeLegends(RenderTexture target, int width, int height) => HeatMapLegend.Composite(target, width, height);
+
+        /// <summary>Set by the runtime HUD: true while its legend bar shows the heat maps' legends
+        /// (<see cref="HeatMapLegend.ShownElsewhere"/>).</summary>
+        public static System.Func<bool> LegendShownElsewhere
         {
-            int drawn = 0;
-            float u = height / 720f;
-            RenderTexture prev = null;
-            foreach (var map in active)
-            {
-                if (map == null || !map.LegendShown) continue;
-                if (drawn == 0) { prev = RenderTexture.active; RenderTexture.active = target; GL.PushMatrix(); GL.LoadPixelMatrix(0, width, height, 0); }
-                float y = height - (LegendMargin + LegendHeight) * u * (drawn + 1) - LegendMargin * u * drawn;
-                Graphics.DrawTexture(new Rect(LegendMargin * u, y, LegendWidth * u, LegendHeight * u), map.legend);
-                drawn++;
-            }
-            if (drawn > 0) { GL.PopMatrix(); RenderTexture.active = prev; }
-            return drawn;
+            get => HeatMapLegend.ShownElsewhere;
+            set => HeatMapLegend.ShownElsewhere = value;
         }
 
-        /// <summary>Set by the runtime HUD: true while its legend bar shows the heat map's legend, so the screen corner shows
-        /// none (it would sit under the HUD's left rail). Captures and takes still composite theirs.</summary>
-        public static System.Func<bool> LegendShownElsewhere;
-
-        private void OnGUI()
-        {
-            if (!LegendShown || (LegendShownElsewhere != null && LegendShownElsewhere())) return;
-            GUI.DrawTexture(new Rect(LegendMargin, Screen.height - LegendHeight - LegendMargin, LegendWidth, LegendHeight), legend);
-        }
+        private void OnGUI() => HeatMapLegend.OnGui(this);
 
         private void Clear()
         {

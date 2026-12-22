@@ -31,6 +31,9 @@ namespace SimuLean
         /// <summary>The destinations, in order (read-only).</summary>
         public IReadOnlyList<Element> Outputs => outputs;
 
+        /// <summary>The elements that send through it (read only).</summary>
+        public IReadOnlyList<Element> Origins => origins;
+
         // Add destination element
         public void AddOutput(Element output)
         {

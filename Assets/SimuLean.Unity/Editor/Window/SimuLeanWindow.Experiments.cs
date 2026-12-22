@@ -18,8 +18,12 @@ namespace SimuLean.Unity.Editor
             GroupHeader("Experimenter", "Experiments", "scenarios × replications");
             var experimenters = InScenes<Experimenter>().ToList();
             foreach (var e in experimenters)
+            {
                 RunBlock(e, e.Status, e.IsRunning, e.StartExperiments, e.CancelExperiments,
                          $"{e.Scenarios.Count} scenario(s) · {e.Parameters.Count} parameter(s) · {e.Metrics.Count} metric(s)", null);
+                if (GUILayout.Button(new GUIContent("Open Table", "Scenarios × parameters, parameters, metrics and results in the Experimenter window.")))
+                    SimuLean.Experimentation.Editor.ExperimenterWindow.Open(e, 0);
+            }
             CreateButton(typeof(Experimenter), "Experimenter", experimenters.Count == 0);
 
             GroupHeader("Optimizer", "Experiments", "search for the best parameters");
@@ -88,7 +92,10 @@ namespace SimuLean.Unity.Editor
         {
             var go = new GameObject(GameObjectUtility.GetUniqueNameForSibling(null, name));
             Undo.RegisterCreatedObjectUndo(go, "Create " + name);
-            Select(Undo.AddComponent(go, type));
+            var added = Undo.AddComponent(go, type);
+            Select(added);
+            // an experiment is set up in its table (scenarios × parameters), not in the narrow inspector
+            if (added is Experimenter experimenter) SimuLean.Experimentation.Editor.ExperimenterWindow.Open(experimenter, 0);
         }
     }
 }

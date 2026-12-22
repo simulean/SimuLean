@@ -1,0 +1,29 @@
+{
+  "name": "ContainerAgv",
+  "description": "Container-container AGV: battery-powered, driverless, no cab, flat deck with container guides for one 40 ft or two 20 ft boxes, bi-directional with all-wheel steer. Vehicle frame: front = travel = Unity +Z (both ends alike), pivot on the floor at the deck centre. Charging contact plate on the left side (Unity -X) at mid-length.",
+  "turn": 0,
+  "size": [3.0, 1.85, 14.5],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "LoadSocket": [0.0, 1.6, 0.0],
+    "LoadSocket_20A": [0.0, 1.6, 3.067],
+    "LoadSocket_20B": [0.0, 1.6, -3.067],
+    "ChargeSocket": [-1.47, 0.9, 0.0]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [6000, 2000, 300], "renderers": [10, 10, 2]},
+  "values": {
+    "length": [14.5, 0.01],
+    "width": [3.0, 0.01],
+    "deck_top": [1.6, 0.002],
+    "lift_stroke": [0.35, 0.0],
+    "wheel_radius": [0.62, 0.002],
+    "wheelbase": [8.8, 0.01],
+    "track": [2.4, 0.01],
+    "guide_height": [0.25, 0.002],
+    "guide_clearance": [0.015, 0.002],
+    "charge_contact_height": [0.9, 0.002],
+    "highest_point": [1.85, 0.01]
+  }
+}

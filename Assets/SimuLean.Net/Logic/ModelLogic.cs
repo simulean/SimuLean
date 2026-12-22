@@ -425,16 +425,33 @@ namespace SimuLean.Logic
                     if (c.ConnectionType == "PullFromList" && c.SourceId == l.Id)
                         o.UsedBy.Add("pulled by " + NameOf(c.TargetId) + (string.IsNullOrWhiteSpace(c.Query) ? "" : " where " + c.Query));
                 }
+                // a storage advertising its stock here while delivering by its output (publishTo: a list's id, else its name,
+                // as the build resolves it)
+                foreach (var e in model.Elements)
+                    if (e?.Type == "StorageSystem" && e.Settings is StorageSystemSettings ss && !string.IsNullOrWhiteSpace(ss.PublishTo))
+                    {
+                        string to = ss.PublishTo.Trim();
+                        var named = model.Lists.Find(x => x?.Id == to) ?? model.Lists.Find(x => x?.Name == to);
+                        if (named == l) o.UsedBy.Add("published by " + NameOf(e.Id));
+                    }
                 report.Owners.Add(o);
             }
 
-            // reactions
+            // reactions; an element's type by id, else by its name (as the reaction's build resolves them)
+            var typesById = new Dictionary<string, string>(StringComparer.Ordinal);
+            var typesByName = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var e in model.Elements)
+            {
+                if (e.Id != null) typesById[e.Id] = e.Type;
+                if (e.Name != null && !typesByName.ContainsKey(e.Name)) typesByName[e.Name] = e.Type;
+            }
+            string TypeOf(string id) => id == null ? null : typesById.TryGetValue(id, out var t) ? t : typesByName.TryGetValue(id, out t) ? t : null;
             var propertyWriters = new Dictionary<string, List<string>>(StringComparer.Ordinal);
             var retries = new Dictionary<string, List<string>>(StringComparer.Ordinal);
             var propertyReactions = new Dictionary<string, List<string>>(StringComparer.Ordinal);
             foreach (var r in model.Reactions)
             {
-                var o = Reaction(r, NameOf);
+                var o = Reaction(r, NameOf, TypeOf);
                 report.Owners.Add(o);
                 var rs = r.Settings ?? new ReactionSettings();
                 int k = 0;
@@ -458,7 +475,9 @@ namespace SimuLean.Logic
             foreach (var t in model.Downtimes)
             {
                 var o = new LogicOwner { Kind = "downtime", Name = t.Id, Id = t.Id, Type = t.Kind };
-                o.Next.AddRange(t.TargetIds.Select(NameOf));
+                // a group of a team's members (Team[condition]) by its team's name
+                o.Next.AddRange(t.TargetIds.Select(id => !names.ContainsKey(id ?? "") && DowntimeBuilder.TrySplitMemberGroup(id, out string team, out string condition)
+                                                         && names.ContainsKey(team) ? DowntimeBuilder.MemberGroupTarget(NameOf(team), condition) : NameOf(id)));
                 if (t.Settings != null) Walk(t.Settings, typeof(DowntimeSettings), "", o.Sites);
                 report.Owners.Add(o);
             }
@@ -671,7 +690,7 @@ namespace SimuLean.Logic
 
         // ── reactions ────────────────────────────────────────────────────
 
-        private static LogicOwner Reaction(ReactionConfig r, Func<string, string> nameOf)
+        private static LogicOwner Reaction(ReactionConfig r, Func<string, string> nameOf, Func<string, string> typeOf)
         {
             var rs = r.Settings ?? new ReactionSettings();
             var o = new LogicOwner { Kind = "reaction", Name = r.Id, Id = r.Id, Type = rs.Signal.ToString() };
@@ -680,7 +699,9 @@ namespace SimuLean.Logic
                         : SignalKinds.IsTime(rs.Signal) ? ExpressionContext.ReactionTime : ExpressionContext.ReactionElement;
             string R = Name(LogicSite.Reaction);
             string signal = rs.Signal == SignalKind.Every ? $"every {Num(rs.Period)}" + (rs.FirstTime != null ? $" from {Num(rs.FirstTime)}" : "")
-                          : rs.Signal == SignalKind.AtTime ? $"at {Num(rs.AtTime)}" : rs.Signal.ToString();
+                          : rs.Signal == SignalKind.AtTime ? $"at {Num(rs.AtTime)}"
+                          : rs.Signal == SignalKind.AtTimes ? "at " + (rs.AtTimes == null || rs.AtTimes.Length == 0 ? "?" : string.Join(", ", rs.AtTimes.OrderBy(t => t).Select(t => Num(t))))
+                          : rs.Signal == SignalKind.Message ? $"message '{rs.Message?.Trim()}'" : rs.Signal.ToString();
             if (!string.IsNullOrWhiteSpace(rs.State)) signal += " (state " + rs.State.Trim() + ")";
             if (o.Next.Count > 0) signal += " of " + string.Join(", ", o.Next);
             if (rs.Timing != SignalDelivery.NextEvent) signal += ", " + rs.Timing;
@@ -725,12 +746,48 @@ namespace SimuLean.Logic
                         s.Writes.Add("state of " + (members ?? where)); break;
                     case ReactionActionKind.PushToList:
                         s.Value = $"push {value} to list {a.Name}"; s.Writes.Add("list " + a.Name); break;
+                    case ReactionActionKind.SendMessage:
+                        s.Value = $"send message '{a.Message?.Trim()}'" + (target != null || team != null ? " to " + (target ?? team) : " to anyone listening")
+                                  + (string.IsNullOrEmpty(value) ? "" : $" with {value}");
+                        s.Writes.Add("message " + a.Message?.Trim()); break;
+                    case ReactionActionKind.WaitForSignal:
+                    {
+                        string of = a.WaitSignal == SignalKind.Message ? $"message '{a.Message?.Trim()}'" : $"{a.WaitSignal} of {target ?? team ?? "?"}";
+                        s.Value = "wait for " + of + (string.IsNullOrWhiteSpace(a.Until) ? "" : $" until {a.Until.Trim()}")
+                                  + (a.Duration > 0 ? $", at most {Num(a.Duration)}" : "");
+                        if (!string.IsNullOrWhiteSpace(a.Until)) ExpressionReads(a.Until, ExpressionContext.ReactionWait, s);
+                        break;
+                    }
+                    case ReactionActionKind.Hold:
+                        s.Value = $"hold {where} as {(string.IsNullOrWhiteSpace(a.State) ? "HELD" : a.State.Trim())} until released";
+                        s.Writes.Add("state of " + where); break;
+                    case ReactionActionKind.ReleaseHold:
+                        s.Value = $"release the hold of {where}"; s.Writes.Add("state of " + where); break;
                     case ReactionActionKind.Release:
+                        // a Stacker's stacks: the target, else the reaction's sources when every one is a Stacker (a message's
+                        // element is its sender)
+                        if (target != null ? typeOf(a.Target.Trim()) == "Stacker"
+                                           : rs.Signal != SignalKind.Message && r.Sources.Count > 0 && r.Sources.All(id => typeOf(id) == "Stacker"))
+                        {
+                            s.Value = string.IsNullOrEmpty(value) ? $"release every open stack of {where}" : $"release the stack on position {value} of {where}";
+                            s.Writes.Add($"stacks of {where} (closed and sent on)");
+                            break;
+                        }
                         s.Value = $"release {(string.IsNullOrEmpty(value) ? "1" : value)} item(s) of {where}"; s.Writes.Add($"items held by {where} (released)"); break;
+                    case ReactionActionKind.SetRate:
+                        s.Value = $"set the rate of {where} to {value}"; s.Writes.Add($"rate of {where}"); break;
+                    case ReactionActionKind.SetFractions:
+                        s.Value = $"set the fractions of {where} to [{(a.Fractions == null ? "" : string.Join(", ", a.Fractions.Select(f => Num(f))))}]";
+                        s.Writes.Add($"fractions of {where}"); break;
+                    case ReactionActionKind.Bypass:
+                        s.Value = $"bypass {where} " + (string.IsNullOrEmpty(value) ? "on" : number ? (double.Parse(value, CultureInfo.InvariantCulture) != 0 ? "on" : "off") : $"while {value}");
+                        s.Writes.Add($"bypass of {where}"); break;
                     case ReactionActionKind.Retry:
                         s.Value = $"retry {where}: offer its waiting items again"; s.Writes.Add($"{where} (its admission is evaluated again)"); break;
                     case ReactionActionKind.SetItemLook:
-                        s.Value = "item look" + (string.IsNullOrWhiteSpace(a.Color) ? "" : " " + a.Color.Trim()) + (a.Scale != null ? $" ×{Num(a.Scale)}" : "");
+                        s.Value = "item look" + (string.IsNullOrWhiteSpace(a.Color) ? "" : " " + a.Color.Trim()) + (a.Scale != null ? $" ×{Num(a.Scale)}" : "")
+                                  + (string.IsNullOrWhiteSpace(a.FillLabel) ? "" : " fill " + a.FillLabel.Trim() + " / "
+                                     + (a.FillCapacity != null ? Num(a.FillCapacity) : ItemFill.CapacityLabel));
                         s.ViewOnly = true; break;
                     case ReactionActionKind.SetItemModel:
                         s.Value = (a.ModelMode == ItemModelMode.AddInside ? "add inside the item " : "item model ")
@@ -755,7 +812,7 @@ namespace SimuLean.Logic
 
         private static string Num(double? x) => x == null ? "?" : x.Value.ToString("R", CultureInfo.InvariantCulture);
 
-        // a visual action in words: "move item to WorkSocket via Path_* (0.25 of the stay)", "animate part Table rotate 90 (2 s, return)"
+        // a visual action in words: "move item to Place_Occupant_Stand_0 via Path_* (0.25 of the stay)", "animate part Table rotate 90 (2 s, return)"
         private static string VisualText(ReactionActionSettings a)
         {
             string Or(string t) => string.IsNullOrWhiteSpace(t) ? "?" : t.Trim();
@@ -827,6 +884,11 @@ namespace SimuLean.Logic
         /// <summary>A <see cref="SettingAttribute.LogicWhen"/> holds for <paramref name="group"/>: every condition
         /// <c>key=v1|v2</c> (the sibling has one of the values; empty = not given) or <c>key!=v1|v2</c> (none of them).</summary>
         internal static bool Applies(string when, Type type, object group)
+            => Applies(when, type, group == null ? (Func<SettingsPaths.Member, object>)null : sibling => sibling.Get(group));
+
+        /// <summary>A <see cref="SettingAttribute.LogicWhen"/> holds with the siblings' values read by <paramref name="valueOf"/>
+        /// (null: none given) — the catalog reads them from a config's keys.</summary>
+        internal static bool Applies(string when, Type type, Func<SettingsPaths.Member, object> valueOf)
         {
             foreach (string part in when.Split(';'))
             {
@@ -836,7 +898,7 @@ namespace SimuLean.Logic
                 bool not = part[eq - 1] == '!';
                 string key = part.Substring(0, not ? eq - 1 : eq).Trim();
                 var sibling = SettingsPaths.Find(type, key) ?? throw new FormatException($"LogicWhen '{when}' of {type.Name}: no setting '{key}'.");
-                string sv = group == null ? "" : BuilderChoices.Built(sibling, Text(sibling.Get(group))).Trim();
+                string sv = valueOf == null ? "" : BuilderChoices.Built(sibling, Text(valueOf(sibling))).Trim();
                 bool any = part.Substring(eq + 1).Split('|').Any(x => SameText(x, sv));
                 if (any == not) return false;
             }

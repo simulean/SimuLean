@@ -121,8 +121,15 @@ namespace SimuLean.Unity
         [Tooltip("For Discrete Uniform: Minimum value")]
         public int discreteUniformMin = 3;
 
-        [Tooltip("For Discrete Uniform: Minimum valuess")]
+        [Tooltip("For Discrete Uniform: Maximum value")]
         public double discreteUniformMax = 7;
+
+        // ── Discrete (empirical) ──────────────────────────────────────
+        [Tooltip("For Discrete: the values (any numbers: a lot size, a time), each drawn with its weight.")]
+        public double[] discreteValues = new double[0];
+
+        [Tooltip("For Discrete: the weight of each value, in the same order (observed frequencies or shares; empty = equal).")]
+        public double[] discreteWeights = new double[0];
 
         /// <summary>The engine settings of this distribution (<see cref="SimuLean.Serialization.SamplerSettings"/>: its type
         /// and the chosen distribution's fields only; the build side is <c>ElementBuildHelpers.BuildRandomProcess</c>).</summary>
@@ -147,6 +154,10 @@ namespace SimuLean.Unity
                 case RandomProcessType.Poisson: s.PoissonLambda = poissonLambda; break;
                 case RandomProcessType.Binomial: s.BinomialN = binomialN; s.BinomialP = binomialP; break;
                 case RandomProcessType.DiscreteUniform: s.DiscreteUniformMin = discreteUniformMin; s.DiscreteUniformMax = (int)discreteUniformMax; break;
+                case RandomProcessType.Discrete:
+                    s.DiscreteValues = discreteValues != null ? (double[])discreteValues.Clone() : new double[0];
+                    s.DiscreteWeights = discreteWeights != null && discreteWeights.Length > 0 ? (double[])discreteWeights.Clone() : null;
+                    break;
             }
             return s;
         }
@@ -182,6 +193,8 @@ namespace SimuLean.Unity
         // Discrete
         Poisson,
         Binomial,
-        DiscreteUniform
+        DiscreteUniform,
+        // values with weights (appended: a scene stores the type by its index)
+        Discrete
     }
 }

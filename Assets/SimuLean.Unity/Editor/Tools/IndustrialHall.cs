@@ -9,7 +9,7 @@ namespace SimuLean.Unity.Editor
     /// <see cref="UnityModularWall"/>s run counter-clockwise on the kit's 2 m grid with their doors, a portal frame at most
     /// <see cref="Spec.Bay"/> apart along the long sides — two <see cref="UnitySteelColumn"/>s and an IPE roof beam
     /// (<see cref="UnityModularStrip"/>) across — and gable columns on the short sides. One builder for the
-    /// <i>GameObject ▸ SimuLean ▸ Building ▸ Workshop</i> menu and the dressing of a scene (<c>simulean_place_model
+    /// <i>GameObject ▸ SimuLean ▸ Visuals ▸ Building ▸ Workshop with Crane</i> menu and the dressing of a scene (<c>simulean_place_model
     /// action=dress kits=building</c>): the kit draws, this only sizes and places its pieces. Editor only (the kit's pieces
     /// are loaded from the asset database).
     /// </summary>

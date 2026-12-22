@@ -199,6 +199,13 @@ namespace SimuLean
             SimLog.Warning(message);
         }
 
+        /// <summary>An item left the model: (where, item) — absorbed by a sink, or consumed by a Combiner without batch mode.
+        /// What waits for an item to get somewhere listens to it: resources released at an element
+        /// (<c>processBy.release = AtElement</c>) come back here when their item never reaches that element.</summary>
+        public event System.Action<Element, Item> ItemLeftModel;
+
+        internal void RaiseItemLeftModel(Element where, Item item) => ItemLeftModel?.Invoke(where, item);
+
         /// <summary>Forgets the warnings (a model built again on this context).</summary>
         public void ClearWarnings() { lock (sync) modelWarnings.Clear(); }
 

@@ -1,0 +1,19 @@
+{
+  "name": "Pasteuriser",
+  "description": "HTST pasteuriser skid: balance tank, feed pump, plate heat exchanger, holding tube, flow-diversion valve, hot-water set and control cabinet on one stainless frame. The visual of a Continuous FlowStation (a continuous unit with a hold-up). Station frame: flow along Unity +X (inlet into the balance tank on -X, outlet on +X), front (cabinet, stack light) on Unity -Z; pivot on the floor at the skid centre.",
+  "turn": 180,
+  "size": [4.21, 2.49, 1.63],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "InletSocket": [-2.10, 1.55, 0.0],
+    "OutletSocket": [2.10, 0.55, 0.0]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [30000, 9000, 2500], "renderers": [6, 6, 6]},
+  "values": {
+    "skid_length": [4.00, 0.002],
+    "skid_width": [1.60, 0.002],
+    "phe_height": [1.95, 0.002]
+  }
+}

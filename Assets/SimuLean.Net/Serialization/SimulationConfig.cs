@@ -63,6 +63,17 @@ namespace SimuLean.Serialization
         /// KPI of <see cref="Kpis"/> or a metric path (<c>Exit.output</c>, <c>team:Ops.utilization</c>). Presentation only:
         /// no run reads them. Checked at build.</summary>
         public List<string> KpiDisplay { get; set; } = new List<string>();
+        /// <summary>The technical levers the runtime interface offers (<see cref="SimuLean.Optimization.LeverRecord"/>):
+        /// <c>path: label="…" unit=… min=… max=… step=… options=a|b group=… load=true</c>, where <c>path</c> is a factor path
+        /// of a study (<c>Box 1.capacity</c>, <c>team:Ops.members</c>, <c>data:Arrivals.from</c>, <c>data:Arrivals</c>).
+        /// Its base is the model's own value. Experiment metadata: no run reads them, and they are not checked at build
+        /// (<see cref="SimuLean.Optimization.ExperimentCheck"/>).</summary>
+        public List<string> Levers { get; set; } = new List<string>();
+        /// <summary>The named scenarios the runtime interface offers and compares (<see cref="ScenarioConfig"/>). Experiment
+        /// metadata: no run reads them.</summary>
+        public List<ScenarioConfig> Scenarios { get; set; } = new List<ScenarioConfig>();
+        /// <summary>The replications a comparison of the scenarios starts with (0 = <see cref="ScenarioConfig.DefaultReplications"/>).</summary>
+        public int ExperimentReplications { get; set; }
         /// <summary>End condition: the run ends when the element <see cref="StopAt"/> has counted this many items (0 = off).</summary>
         public int StopAtCount { get; set; }
         /// <summary>End condition: the run stops when nothing is left to do — no event can move items and every
@@ -281,6 +292,64 @@ namespace SimuLean.Serialization
     }
 
     /// <summary>
+    /// A named scenario of the model (<see cref="SimulationConfig.Scenarios"/>): what the runtime interface shows and what
+    /// a comparison runs. Its values are factor levels of a study, <c>path=value</c> (<c>Box 1.capacity=3</c>,
+    /// <c>team:Doctors.members[roster=Day]=5</c>, <c>data:Arrivals.from=Arrivals_Winter</c>); a path it does not set keeps
+    /// the model's value.
+    /// </summary>
+    [Serializable]
+    public class ScenarioConfig
+    {
+        /// <summary>Replications of a comparison when the model gives none.</summary>
+        public const int DefaultReplications = 10;
+        /// <summary>The longest description shown on one line.</summary>
+        public const int MaxDescription = 140;
+
+        /// <summary>Its id: letters, digits, '_' and '-', unique in the model; the scenario's name in the results.</summary>
+        public string Name { get; set; }
+        /// <summary>What the interface shows ("Winter peak").</summary>
+        public string Title { get; set; }
+        /// <summary>One line on what it changes.</summary>
+        public string Description { get; set; }
+        /// <summary>The scenario the others are compared with (at most one; none = the model as built).</summary>
+        public bool Base { get; set; }
+        /// <summary>Its values, <c>path=value</c> each (<see cref="SplitValue"/>).</summary>
+        public List<string> Values { get; set; } = new List<string>();
+
+        /// <summary>
+        /// A value as (path, value), split at the first '=' outside brackets — a path may hold '=' inside a member
+        /// selector (<c>team:Doctors.members[roster=Day]=5</c>); quotes inside brackets are skipped. Both sides trimmed; an
+        /// unbalanced bracket or an empty side fails, naming the value.
+        /// </summary>
+        public static (string path, string value) SplitValue(string text)
+        {
+            string t = (text ?? "").Trim();
+            int depth = 0, split = -1;
+            bool quoted = false;
+            char quote = '"';
+            for (int i = 0; i < t.Length && split < 0; i++)
+            {
+                char c = t[i];
+                if (quoted) { if (c == quote) quoted = false; continue; }
+                if (depth > 0 && (c == '\'' || c == '"')) { quote = c; quoted = true; continue; }
+                if (c == '[') depth++;
+                else if (c == ']')
+                {
+                    if (--depth < 0) throw new FormatException($"Scenario value '{t}': a ']' without its '['.");
+                }
+                else if (c == '=' && depth == 0) split = i;
+            }
+            if (split < 0)
+                throw new FormatException(depth > 0 || quoted ? $"Scenario value '{t}': a '[' is not closed."
+                                                                        : $"Scenario value '{t}': write path=value (Box 1.capacity=3).");
+            string path = t.Substring(0, split).Trim(), value = t.Substring(split + 1).Trim();
+            if (path.Length == 0) throw new FormatException($"Scenario value '{t}': the path before '=' is empty.");
+            if (value.Length == 0) throw new FormatException($"Scenario value '{t}': the value after '=' is empty.");
+            return (path, value);
+        }
+    }
+
+    /// <summary>
     /// A named data table: its source and the snapshot the run uses. The Unity layer takes the
     /// snapshot when it extracts the scene (every run start); a config written in code may leave <see cref="Columns"/>
     /// null and the factory reads the source when it builds the model (CSV / <c>.data</c> / SQL). Never read during a run.
@@ -386,8 +455,19 @@ namespace SimuLean.Serialization
         /// stays available on the way — any request takes it there and then (default off; it replaces
         /// <see cref="ReturnHome"/>'s walk when both are on).</summary>
         [Setting("Park when idle", Logic = L.Resources)] public bool ParkWhenIdle;
+        /// <summary>Spatial teams: a task already given to a member that must wait before it starts (a hold before its first
+        /// travel) is waited for where it starts — the member travels there empty at once (default off: it waits where it
+        /// is).</summary>
+        [Setting("Approach before start", Logic = L.Resources)] public bool ApproachBeforeStart;
         /// <summary>The members' batteries and the team's charging policy (absent = no energy: no battery, no charging).</summary>
         public EnergySettings Energy;
+        /// <summary>The members share one rail (absent = none): they never pass or come closer than its gap, each move waits
+        /// for the stretch it sweeps (<see cref="SimuLean.Resources.RailZone"/>). Axes or Straight travel.</summary>
+        public RailSettings Rail;
+        /// <summary>After each task a member completes it is not free until it has been turned round (a bay or a bed cleaned,
+        /// a vehicle readied): the turnaround's time, optionally with a crew of another team (absent = free at once;
+        /// <see cref="SimuLean.Resources.MemberTurnaround"/>).</summary>
+        public TurnaroundSettings Turnaround;
         /// <summary>What a station's job does when an Immediate stop (a breakdown, a shift) of a member interrupts it
         /// (<see cref="SimuLean.Resources.ResourceStopPolicy"/>: HandOver — the default — or WaitForSame). Only jobs
         /// whose use has a preemption mode take part.</summary>
@@ -406,6 +486,30 @@ namespace SimuLean.Serialization
         /// <summary>Traffic control: the time a member takes to turn 90° on the spot at a node where its heading changes (in
         /// proportion for other angles); 0 = turning takes no time.</summary>
         [Setting("Turn time per 90°", Min = 0)] public double TurnTime;
+        /// <summary>Traffic control: the members drive either end first (a container AGV with all-wheel steer): a turn takes
+        /// the smaller angle of the track to either end, so a member backs out of a dead end without turning round. Off (the
+        /// default): the front leads, a reversal is a 180° turn.</summary>
+        [Setting("Drives either end first")] public bool Bidirectional;
+        /// <summary>Traffic control on reserved nodes: the length of a member's body behind its point, in the network's
+        /// distance units (0, the default: a point). A member holds every node behind it within its length plus
+        /// <see cref="VehicleGap"/> and gives each up as its tail clears it, so vehicles queue nose to tail. A member's own
+        /// <see cref="ResourceMemberConfig.VehicleLength"/> goes first.</summary>
+        [Setting("Vehicle length", Min = 0)] public double VehicleLength;
+        /// <summary>Traffic control on reserved nodes: the clear distance a member keeps behind its tail to the next
+        /// vehicle (0, the default).</summary>
+        [Setting("Gap between vehicles", Min = 0)] public double VehicleGap;
+        /// <summary>Traffic control: a member whose route meets a closed level crossing takes another way round it when there
+        /// is one (at its next step, or at a branch before it), else waits and looks again when a crossing opens or closes
+        /// (off by default). Counted as <c>reroutes</c>.</summary>
+        [Setting("Re-route around closed crossings", Logic = L.Resources)] public bool RerouteAtCrossings;
+        /// <summary>With <see cref="RerouteAtCrossings"/>: a member still waiting at a closed crossing after this time looks for
+        /// another way again even if no crossing changed (0, the default: only when one changes).</summary>
+        [Setting("Re-route retry time", Min = 0, Units = "time")] public double RerouteRetry;
+        /// <summary>Spatial teams: a member carrying to or fetching from an element that rides on another member (a crane's
+        /// platform) goes to the element's place when it sets off for it, and under traffic control re-plans on its way to
+        /// the new place when the ridden member moves (off by default: the place of when the move was given, then on from
+        /// there). Counted as <c>retargets</c>.</summary>
+        [Setting("Follow riding elements", Logic = L.Resources)] public bool FollowRiders;
         /// <summary>Matrix travel: id of a <see cref="SimulationConfig.TravelMatrices"/> entry.</summary>
         [Setting(Role = R.Structural)] public string Matrix;
         /// <summary>Grid travel: id of a <see cref="SimulationConfig.WalkGrids"/> entry.</summary>
@@ -449,6 +553,22 @@ namespace SimuLean.Serialization
         public IEnumerable<(string path, object value)> Values() => SettingsPaths.Values(this);
     }
 
+    /// <summary>A team's turnaround (<c>turnaround.*</c>): after each task a member completes it is busy for
+    /// <see cref="Time"/> (SETUP) before it is free again, with a crew of another team when <see cref="Team"/> or
+    /// <see cref="Requirements"/> name one (the member waits for it in WAITING_FOR_RESOURCE).</summary>
+    [Serializable]
+    public sealed class TurnaroundSettings : SettingsGroup
+    {
+        /// <summary>The turnaround's time, drawn for each turnaround from the member's own stream (absent = none).</summary>
+        [Setting("Turnaround time", Logic = L.Resources)] public SamplerSettings Time;
+        /// <summary>The crew's team (by id or name; empty = no crew, unless a requirement names its team). Not the team itself.</summary>
+        [Setting(Role = R.Structural, Logic = L.Resources)] public string Team;
+        /// <summary>The kinds of crew members needed, all at once (records; absent = one member of the team).</summary>
+        [Setting(Logic = L.Resources)] public List<RequirementSettings> Requirements;
+        /// <summary>The priority of the crew's requests: an expression over the member (empty = 1).</summary>
+        [Setting(Role = R.Expression, Logic = L.Resources, Context = "priority", LogicDefaultValue = "1")] public string Priority;
+    }
+
     /// <summary>A member of a resource team (<c>members[i]</c>).</summary>
     [Serializable]
     public sealed class ResourceMemberConfig : SettingsGroup
@@ -465,6 +585,50 @@ namespace SimuLean.Serialization
         /// <summary>Spatial teams: the node it starts at and goes back to (<see cref="ResourceTeamConfig.ReturnHome"/>);
         /// empty = the team's next free parking node, else the team's <see cref="ResourceTeamConfig.HomeNode"/>.</summary>
         [Setting(Role = R.Structural)] public string HomeNode;
+        /// <summary>A rail team (<see cref="ResourceTeamConfig.Rail"/>): the stretch of rail it serves, from / to along the rail's
+        /// axis (<c>zoneTo</c> not above <c>zoneFrom</c> = the whole rail); with <c>rail.assignByZone</c> it gets only the work
+        /// whose pick-up (and known drop) lies there.</summary>
+        [Setting(Role = R.Structural)] public double ZoneFrom, ZoneTo;
+        /// <summary>Traffic control: its own body length (0 = the team's <see cref="ResourceTeamConfig.VehicleLength"/>).</summary>
+        [Setting(Role = R.Structural)] public double VehicleLength;
+        /// <summary>A rail team with level crossings: its own legs, pairs (from, to) of offsets along the rail's axis from its
+        /// position (empty = the team's <see cref="RailSettings.Legs"/>).</summary>
+        [Setting(Role = R.Structural)] public double[] Legs;
+    }
+
+    /// <summary>A team's rail (<c>rail.*</c>): its members stand along one axis in a fixed order, never pass and keep
+    /// <see cref="Gap"/> apart; a move waits (ZONE_WAIT) for the stretch it sweeps, a free neighbour in the way drives aside
+    /// (<see cref="SimuLean.Resources.RailZone"/>).</summary>
+    [Serializable]
+    public sealed class RailSettings : SettingsGroup
+    {
+        /// <summary>The axis of the model the rail runs along (X, Y or Z): its design.</summary>
+        [Setting(Role = R.Structural, Logic = L.None)] public SimuLean.Resources.RailAxis Axis = SimuLean.Resources.RailAxis.X;
+        /// <summary>The smallest distance between two neighbours' positions (their bodies and the safety distance), in model
+        /// distance units.</summary>
+        [Setting("Rail safety gap", Min = 0)] public double Gap;
+        /// <summary>The rail's ends along its axis (<c>to</c> not above <c>from</c> = open ends).</summary>
+        [Setting(Role = R.Structural)] public double From, To;
+        /// <summary>A member gets only the work whose pick-up (and known drop) lies in its zone (<c>members[i].zoneFrom</c> /
+        /// <c>zoneTo</c>; default on).</summary>
+        [Setting("Members serve their zone", Logic = L.Resources)] public bool AssignByZone = true;
+        /// <summary>At the run's start each member stands at a point drawn uniformly in its zone (within the rail's ends,
+        /// the members kept <see cref="Gap"/> apart in rail order) instead of at its home, from its own stream
+        /// (<c>&lt;member&gt;/start</c>); off (the default) draws nothing.</summary>
+        [Setting("Start spread over the zones")] public bool StartInZone;
+        /// <summary>Level crossings: nodes of the network where a vehicle lane crosses this rail (their position along the
+        /// axis is the node's). A member's leg over one closes it to the vehicles (<see cref="SimuLean.Resources.LevelCrossing"/>);
+        /// a move that would bring a leg over one a vehicle holds waits (CROSSING_WAIT).</summary>
+        [Setting(Role = R.Structural)] public List<string> Crossings;
+        /// <summary>The members' legs: pairs (from, to) of offsets along the axis from a member's position, in model distance
+        /// units (a quay crane's land legs: −9, −7, 7, 9; widen them by half a vehicle's width). Empty: no legs.</summary>
+        [Setting(Role = R.Structural)] public double[] Legs;
+        /// <summary>Lanes: the name of a member property (<c>members[i].properties</c>, e.g. <c>level</c>) whose value is the
+        /// member's lane. Members with different values run on separate tracks of this rail's geometry (one shuttle per level
+        /// of an aisle) and never block, wait for or push each other; those with the same value keep their order and the
+        /// gap. Every member needs the property. It does not route work: requests of a lane go to its members by a requirement
+        /// on the same property. Empty (the default): one track for all.</summary>
+        [Setting(Role = R.Structural)] public string LaneKey;
     }
 
     /// <summary>A team's energy (<c>energy.*</c>): every member has a battery of <see cref="Capacity"/>, used by distance
@@ -541,6 +705,9 @@ namespace SimuLean.Serialization
         public double CellSize { get; set; } = 0.5;
         /// <summary>The rows of cells (row = z index, char = x index; '#' blocked, '.' free).</summary>
         public List<string> Rows { get; set; } = new List<string>();
+        /// <summary>The side of the cells its footfall is counted in (the grid's cells grouped to about this size);
+        /// default 1.</summary>
+        public double FootfallCellSize { get; set; } = 1.0;
     }
 
     /// <summary>A distance matrix: its entries (<see cref="TravelMatrixEntryConfig"/>); <see cref="Symmetric"/> = a missing
@@ -587,6 +754,32 @@ namespace SimuLean.Serialization
         /// members too) and reserves the next track and its end node together. A node's own
         /// <see cref="NetworkNodeConfig.Capacity"/> goes first.</summary>
         public int NodeCapacity { get; set; }
+        /// <summary>Traffic: how long a standing vehicle whose step has no end the traffic can see is waited for by the
+        /// vehicles of avoiding teams (<see cref="SimuLean.Resources.TrafficControl.Patience"/>); 0 (the default) = for good.
+        /// In the model's time units.</summary>
+        public double TrafficPatience { get; set; }
+        /// <summary>Traffic zones: groups of nodes holding at most a number of vehicles at once (<c>zones[i]</c>; the nodes are
+        /// reserved). None by default.</summary>
+        public List<NetworkZoneConfig> Zones { get; set; } = new List<NetworkZoneConfig>();
+    }
+
+    /// <summary>A traffic zone of the network: a group of nodes (a station's loop, a lane link) that holds at most
+    /// <see cref="Capacity"/> vehicles at once. A vehicle enters only when there is room and holds the zone until its tail
+    /// has left the last of its nodes; deadlock avoidance takes the zone as one resource.</summary>
+    [Serializable]
+    public sealed class NetworkZoneConfig
+    {
+        /// <summary>Its id (unique; not a node's or a track's name; no '.' or ':'): the factor path is
+        /// <c>network:&lt;id&gt;.capacity</c>, its results <c>traffic.zone:&lt;id&gt;:&lt;statistic&gt;</c>.</summary>
+        public string Id;
+        /// <summary>Its nodes (ids of the network).</summary>
+        public List<string> Nodes = new List<string>();
+        /// <summary>Vehicles in it at once (1 or more).</summary>
+        public int Capacity = 1;
+
+        /// <summary>A zone.</summary>
+        public static NetworkZoneConfig Of(string id, int capacity, params string[] nodes)
+            => new NetworkZoneConfig { Id = id, Capacity = capacity, Nodes = new List<string>(nodes) };
     }
 
     /// <summary>A node of the transport network: its id and coordinates.</summary>
@@ -627,7 +820,7 @@ namespace SimuLean.Serialization
     /// <summary>
     /// A reaction (built by <see cref="ReactionBuilder"/>): its source elements (ids) and its typed settings
     /// (<see cref="ReactionSettings"/>), read and written by path — <c>reactionEnabled</c>, <c>signal</c>,
-    /// <c>state</c>, <c>condition</c>, <c>period</c> / <c>firstTime</c> / <c>atTime</c>, <c>timing</c> and the actions
+    /// <c>state</c>, <c>condition</c>, <c>period</c> / <c>firstTime</c> / <c>atTime</c> / <c>atTimes</c>, <c>timing</c> and the actions
     /// <c>actions[0].kind</c>, <c>actions[0].target</c>, <c>actions[0].value</c>…; an undeclared path or an unknown option fails
     /// when written.
     /// </summary>
@@ -679,7 +872,9 @@ namespace SimuLean.Serialization
                              string model = null, bool keepScale = false, string modelMode = null,
                              string durationMode = null, string place = null, string via = null, string part = null,
                              string motion = null, double? amount = null, string axis = null, string ease = null,
-                             bool returnAfter = false, bool withPrevious = false, string effect = null)
+                             bool returnAfter = false, bool withPrevious = false, string effect = null,
+                             string message = null, string waitSignal = null, string until = null,
+                             string fillLabel = null, double fillCapacity = 0)
         {
             if (Settings == null) Settings = new ReactionSettings();
             if (Settings.Actions == null) Settings.Actions = new List<ReactionActionSettings>();
@@ -699,15 +894,20 @@ namespace SimuLean.Serialization
                 Scale = scale != 0 ? scale : (double?)null,
                 Model = string.IsNullOrWhiteSpace(model) ? null : model.Trim(),
                 KeepScale = keepScale ? true : (bool?)null,
+                FillLabel = string.IsNullOrWhiteSpace(fillLabel) ? null : fillLabel.Trim(),
+                FillCapacity = fillCapacity != 0 ? fillCapacity : (double?)null,
                 Place = string.IsNullOrWhiteSpace(place) ? null : place.Trim(),
                 Via = string.IsNullOrWhiteSpace(via) ? null : via.Trim(),
                 Part = string.IsNullOrWhiteSpace(part) ? null : part.Trim(),
                 Effect = string.IsNullOrWhiteSpace(effect) ? null : effect.Trim(),
+                Message = string.IsNullOrWhiteSpace(message) ? null : message.Trim(),
+                Until = string.IsNullOrWhiteSpace(until) ? null : until.Trim(),
                 Amount = amount,
                 ReturnAfter = returnAfter ? true : (bool?)null,
                 WithPrevious = withPrevious ? true : (bool?)null,
             };
             if (mode != null) a.Mode = (StopMode)SettingsPaths.Convert(mode, typeof(StopMode), Owner, at + ".mode");
+            if (waitSignal != null) a.WaitSignal = (SimuLean.Signals.SignalKind)SettingsPaths.Convert(waitSignal, typeof(SimuLean.Signals.SignalKind), Owner, at + ".waitSignal");
             if (modelMode != null) a.ModelMode = (ItemModelMode)SettingsPaths.Convert(modelMode, typeof(ItemModelMode), Owner, at + ".modelMode");
             if (durationMode != null) a.DurationMode = (SimuLean.Signals.VisualDuration)SettingsPaths.Convert(durationMode, typeof(SimuLean.Signals.VisualDuration), Owner, at + ".durationMode");
             if (motion != null) a.Motion = (SimuLean.Signals.VisualMotion)SettingsPaths.Convert(motion, typeof(SimuLean.Signals.VisualMotion), Owner, at + ".motion");
@@ -729,16 +929,26 @@ namespace SimuLean.Serialization
         [Setting("Enabled")] public bool ReactionEnabled = true;
         /// <summary>What it listens to (an element's signal or a time signal).</summary>
         [Setting(Role = R.Structural, Logic = L.Reaction)] public SimuLean.Signals.SignalKind Signal = SimuLean.Signals.SignalKind.ItemEntered;
+        /// <summary>A resource team whose every member it listens to as well (absent = none): their loads and unloads
+        /// (<c>Loading</c> / <c>Unloading</c>), state changes and stops.</summary>
+        [Setting(Role = R.Structural, Logic = L.Reaction)] public string SourceTeam;
         /// <summary>StateChanged: the state it reacts to (absent = any).</summary>
         [Setting(Role = R.Structural, Logic = L.Reaction)] public string State;
+        /// <summary>Message: the message it listens to (its name); its sources / team say whom it listens for (none = every
+        /// message of that name).</summary>
+        [Setting(Role = R.Structural, Logic = L.Reaction)] public string Message;
         /// <summary>The condition that must hold for the actions to run (an expression; absent = always).</summary>
         [Setting(Role = R.Structural, Logic = L.Reaction)] public string Condition;
+        /// <summary>A photo-eye signal (EyeBlocked / EyeCleared / EyeJammed): only the sensor so named on its lanes (absent = any).</summary>
+        [Setting(Role = R.Structural, Logic = L.Reaction)] public string Sensor;
         /// <summary>Every: the period (required) and the first time (absent = one period after the start).</summary>
         [Setting("Every: period", Units = "time", Min = 0)] public double? Period;
         /// <summary>See <see cref="Period"/>.</summary>
         [Setting("Every: first time", Units = "time", Min = 0)] public double? FirstTime;
         /// <summary>AtTime: the time (required).</summary>
         [Setting("At time", Units = "time", Min = 0)] public double? AtTime;
+        /// <summary>AtTimes: the times (required, each ≥ 0; e.g. the carrier cut-offs), fired in time order.</summary>
+        [Setting("At times", Units = "time", Min = 0)] public double[] AtTimes;
         /// <summary>When the actions run (<see cref="SimuLean.Signals.SignalDelivery"/>).</summary>
         [Setting(Role = R.Structural, Logic = L.Reaction)] public SimuLean.Signals.SignalDelivery Timing = SimuLean.Signals.SignalDelivery.NextEvent;
         /// <summary>The actions, in order (<c>actions[i]</c>).</summary>
@@ -770,13 +980,22 @@ namespace SimuLean.Serialization
         [Setting(Role = R.Structural, Logic = L.Reaction)] public StopMode Mode = StopMode.Immediate;
         /// <summary>See <see cref="State"/>. A visual action: its duration, read by <see cref="DurationMode"/> — never a study
         /// factor (the catalog leaves out a visual action's duration: it changes only what is drawn).</summary>
-        [Setting("Action: stop duration", Units = "time", Min = 0)] public double? Duration;
+        [Setting("Action: duration (stop / wait timeout)", Units = "time", Min = 0)] public double? Duration;
+        /// <summary>Set Fractions: the split's fractions, one per output (normalised).</summary>
+        [Setting("Action: split fractions", Min = 0)] public double[] Fractions;
         /// <summary>Stop / resume members of a team: the team and how many (0 = all).</summary>
         [Setting(Role = R.Structural)] public string Team;
         /// <summary>See <see cref="Team"/>.</summary>
         [Setting("Action: members", Min = 0)] public int? Count;
         /// <summary>Stop / resume: the group of stops a resume ends.</summary>
         [Setting(Role = R.Structural)] public string Group;
+        /// <summary>Send Message / Wait For Signal: the message's name.</summary>
+        [Setting(Role = R.Structural, Logic = L.Reaction)] public string Message;
+        /// <summary>Wait For Signal: the signal waited for (of the target element, or of the team's members; a Message of anyone).</summary>
+        [Setting(Role = R.Structural, Logic = L.Reaction)] public SimuLean.Signals.SignalKind? WaitSignal;
+        /// <summary>Wait For Signal: the condition the waited signal must meet (an expression: item / element = the waiting
+        /// firing's, waited = the waited signal's item, signal = what it carries; absent = any).</summary>
+        [Setting(Role = R.Structural, Logic = L.Reaction)] public string Until;
         /// <summary>Set Item Look: the colour given to the item's visual (<c>#RRGGBB</c>, <c>#RRGGBBAA</c>, <c>#RGB</c> or a name;
         /// absent = its own). View-only, so not a parameter.</summary>
         [Setting("Action: item colour", Role = R.Structural,
@@ -803,6 +1022,15 @@ namespace SimuLean.Serialization
         [Setting("Action: keep the item's scale", Role = R.Structural,
                  Description = "Set Item Model, Replace: the new model keeps the scale of the item's former visual (false = the model's own). View only.")]
         public bool? KeepScale;
+        /// <summary>Set Item Look: the label whose value is drawn as a fill inside the item (a container whose content is
+        /// counted in labels), or a prefix ending in <c>*</c> whose numeric labels are added up (<c>stock_*</c>); absent = no fill.</summary>
+        [Setting("Action: fill label", Role = R.Structural,
+                 Description = "Set Item Look: draws a fill level inside the item from a label (or the sum of the labels with a prefix: stock_*) against fillCapacity, following the label as it changes; absent = no fill. View only.")]
+        public string FillLabel;
+        /// <summary>Set Item Look with <see cref="FillLabel"/>: the value drawn full (absent = the item's <c>capacity</c> label).</summary>
+        [Setting("Action: fill capacity", Role = R.Structural, Min = 0,
+                 Description = "Set Item Look with fillLabel: the value drawn full (absent = the item's capacity label). View only.")]
+        public double? FillCapacity;
 
         // The visual actions (Move / Turn Item, Animate Part, Attach / Detach Item, Show / Hide Part, Effect) are view only,
         // so every field of theirs is structural: a design of the picture, never a study factor.
@@ -815,7 +1043,7 @@ namespace SimuLean.Serialization
         /// <summary>Move Item / Turn Item / Animate Part: the place, a socket or node of the element's model, <c>Exit</c>,
         /// <c>MySlot</c>, <c>Next.Take</c>, or an expression (<c>item.bay</c>); Animate Part also <c>Rest</c>.</summary>
         [Setting("Action: place", Role = R.Structural,
-                 Description = "Move Item / Turn Item / Animate Part: the place, a socket or node of the element's model (WorkSocket, Exit, MySlot = the item's slot, Next.Take) or an expression (item.bay, item.lane == 1 ? 'Slot_1' : 'Slot_2'); Animate Part also Rest (its rest pose). View only.")]
+                 Description = "Move Item / Turn Item / Animate Part: the place, a socket or node of the element's model (Place_Occupant_Stand_0, Exit, MySlot = the item's slot, Next.Take) or an expression (item.bay, item.lane == 1 ? 'Slot_1' : 'Slot_2'); Animate Part also Rest (its rest pose). View only.")]
         public string Place;
         /// <summary>Move Item: the waypoints in order (<c>Path_*</c>, or names separated by <c>|</c>); absent = straight.</summary>
         [Setting("Action: via", Role = R.Structural,

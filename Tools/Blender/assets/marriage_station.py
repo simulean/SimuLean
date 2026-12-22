@@ -44,7 +44,7 @@ Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD
     |                       unit, springs and dampers; traction battery between them; HV cables), pivot =
     |                       PowertrainSocket.  Hide it (or swap it for a Powertrain item) when the body has
     |                       taken it or when no carrier is in the station.
-    |- StaffSocket          (0, 0, -1.85): the operator's place, in front of the lift
+    |- Place_Staff_Work_0          (0, 0, -1.85): the operator's place, in front of the lift
     '- Beacon               stack light on the control cabinet, (2.36, 1.90, -2.55) > Lamp_Green / _Amber / _Red
 
 Powertrain.fbx (kit piece, vehicle frame: Unity +Z = the car's nose, +X its right): pivot = the fixture plane =
@@ -62,6 +62,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 from mathutils import Matrix, Vector        # noqa: E402
@@ -73,7 +74,7 @@ import station_parts as SP                  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
 NAME = 'MarriageStation'
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', NAME)
+OUT_DIR = library_dir(NAME)
 BUILD_DIR = os.path.join(KIT, 'build')
 PREVIEW_DIR = os.path.join(KIT, 'previews')
 
@@ -406,7 +407,7 @@ TEXEL_WEIGHTS = {'Body': 0.45, 'Lift': 0.8, 'Powertrain': 1.5, 'Hanger': 0.7, 'B
 BEACON_BASE = (2.36, -2.55, 1.90)
 NODES = {'Body': ((0, 0, 0), NAME), 'Hanger': ((0, 0, RAIL_Z), NAME), 'BodySocket': ((0, 0, BODY_Z), 'Hanger'),
          'Lift': ((0, 0, PLAT_Z), NAME), 'PowertrainSocket': ((0, 0, PT_Z), 'Lift'),
-         'Powertrain': ((0, 0, PT_Z), 'Lift'), 'StaffSocket': ((0, -1.85, 0), NAME)}
+         'Powertrain': ((0, 0, PT_Z), 'Lift'), 'Place_Staff_Work_0': ((0, -1.85, 0), NAME)}
 NODES.update(SP.beacon_nodes(BEACON_BASE, NAME))
 YAWED = ('BodySocket', 'PowertrainSocket')
 

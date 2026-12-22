@@ -54,7 +54,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(StationModel.Look.Virtual, agenda.GetComponent<StationModel>().look);
             Assert.IsTrue(agenda.GetComponent<UnityElementLabel>().hideItems, "patients at home drawn as a count");
 
-            var list = Place("Waiting List (at home)");
+            var list = Place("Home Waiting List");
             Assert.IsNotNull(list.GetComponent<UnityQueue>());
             Assert.IsTrue(list.GetComponent<UnityElementLabel>().hideItems);
 
@@ -69,12 +69,13 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsNotNull(home.GetComponent<UnityDelay>());
             Assert.AreEqual(StationModel.Look.Virtual, home.GetComponent<StationModel>().look);
 
-            Assert.AreEqual(StationModel.Look.Virtual, Place("Report (not face to face)").GetComponent<StationModel>().look);
+            Assert.AreEqual(StationModel.Look.Virtual, Place("Remote Report").GetComponent<StationModel>().look);
             Assert.IsNotNull(Place("Treatment at Home").GetComponent<UnityDelay>());
             CollectionAssert.AreEqual(new[] { "time_in_system = age" }, Place("Discharge").GetComponent<UnitySink>().tallies);
             Assert.AreEqual(3, Place("Equipment Pool").GetComponent<UnityResourceTeam>().members.Count);
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void PatientsComeInAndLeaveThroughHospitalDoors()
         {
@@ -88,9 +89,10 @@ namespace SimuLean.Unity.Editor.Tests
                 Assert.IsNotNull(go.GetComponentsInChildren<Transform>().FirstOrDefault(t => t.name == "Door_L"), name);
             }
             var src = Place("Patient Arrivals").GetComponent<UnitySource>();
-            Assert.AreEqual("ItemSocket", src.itemPosition != null ? src.itemPosition.name : null, "patients appear inside the door");
+            Assert.AreEqual("Place_Occupant_Stand_0", src.itemPosition != null ? src.itemPosition.name : null, "patients appear inside the door");
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void TheWaitingRoomHasASeatPerPlace()
         {
@@ -101,6 +103,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(9, q.Seats().Count, "the chairs follow the capacity");
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void DecorationIsPlacedWithoutElements()
         {
@@ -117,6 +120,7 @@ namespace SimuLean.Unity.Editor.Tests
             }
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void TheHospitalWingKitBuildsWallsAndRooms()
         {
@@ -132,6 +136,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual("HWall_Door", front.center != null ? front.center.name : null, "a door in the front wall");
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void ThePlaceModelCommandPlacesALibraryModel()
         {
@@ -139,11 +144,12 @@ namespace SimuLean.Unity.Editor.Tests
             var go = GameObject.Find("Decor/Bed 1");
             Assert.IsNotNull(go, $"placed under the Decor group ({bed})");
             Assert.AreEqual(new Vector3(2f, 0f, 3f), go.transform.position);
-            Assert.IsNotNull(SimuLeanCommands.ModelAsset("WaitingChairs/Seat_Table"), "a file of a kit");
-            Assert.IsNull(SimuLeanCommands.ModelAsset("WaitingChairs"), "a kit of several models needs the file");
+            Assert.IsNotNull(LibraryModels.Load("WaitingChairs/Seat_Table"), "a file of a kit");
+            Assert.IsNull(LibraryModels.Load("WaitingChairs"), "a kit of several models needs the file");
             Assert.Throws<System.ArgumentException>(() => SimuLeanCommands.PlaceModel("NoSuchModel"));
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void RoomsHaveSignsAndCompositesTheirPathway()
         {
@@ -160,17 +166,18 @@ namespace SimuLean.Unity.Editor.Tests
             var door = clinic.GetComponentInChildren<UnitySource>();
             Assert.AreEqual(1f, Vector3.Dot(door.transform.forward, clinic.transform.forward), 1e-4f, "the entrance is not turned");
             Assert.Greater(door.transform.InverseTransformPoint(door.itemPosition.position).x, 0.5f, "patients appear on the door's +X side");
-            var waiting = clinic.GetComponentsInChildren<UnityQueue>().First(q => q.layoutMode == QueueLayoutMode.Seats);
+            var waiting = clinic.GetComponentsInChildren<UnityQueue>().First(q => q.Seats().Count > 0);
             var seats = waiting.Seats();
             Assert.Greater(waiting.transform.InverseTransformPoint(seats[seats.Count - 1].position).x,
                            waiting.transform.InverseTransformPoint(seats[0].position).x + 1f, "the chairs run along the flow (+X)");
-            Assert.AreEqual(-1f, Vector3.Dot(seats[0].right, waiting.transform.forward), 1e-3f, "the seats (the kit's +X) face the queue's front, −Z");
+            Assert.AreEqual(1f, Vector3.Dot(ServiceRule.Facing(seats[0]), -waiting.transform.forward), 1e-3f,
+                            "a seated patient faces the queue's front, −Z");
         }
 
         [Test]
         public void TheHealthcareDashboardChartsAClinicRun()
         {
-            var dash = Place("Healthcare Dashboard").GetComponent<UnityDashboard>();
+            var dash = Place("Patient Dashboard").GetComponent<UnityDashboard>();
             Assert.AreEqual(4, dash.charts.Count);
             var clinic = Place("Outpatient Clinic");
             var run = Run(clinic, 24 * 14);
@@ -201,7 +208,7 @@ namespace SimuLean.Unity.Editor.Tests
         {
             var triage = Place("Triage").GetComponent<UnityMultiServer>();
             StringAssert.StartsWith("triage = pick(", triage.entryLabels[0]);
-            var test = Place("Diagnostic Test (hospital)").GetComponent<UnityMultiServer>();
+            var test = Place("Diagnostic Test Room").GetComponent<UnityMultiServer>();
             Assert.IsNotNull(test.processBy.team, "its devices");
             Assert.AreEqual(2, test.processBy.team.members.Count);
         }
@@ -219,7 +226,7 @@ namespace SimuLean.Unity.Editor.Tests
         [Test]
         public void TheHomeDiagnosticTestLendsItsDevices()
         {
-            var root = Place("Home Diagnostic Test");
+            var root = Place("Home Test Pathway");
             var result = Run(root, 24 * 30);
             Assert.Greater(result.model.Find("Report").GetStatsInputCount(), 0, "valid tests reach the report");
             Assert.LessOrEqual(result.model.Find("Home Test").GetStatsContentMax(), 3, "never more patients at home than devices");
@@ -241,6 +248,20 @@ namespace SimuLean.Unity.Editor.Tests
             model.StartModel();
             clock.AdvanceClock(hours);
             return (model, clock);
+        }
+
+        // the Healthcare pack's team presets (the porters) and the kinds its room presets staff with: hospital clothing,
+        // never the industrial operator's
+        [RequiresPack(SimuLeanPacks.Healthcare)]
+        [TestCase("bed porter"), TestCase("stretcher porter"), TestCase("wheelchair porter"), TestCase("doctor"), TestCase("nurse")]
+        public void AHealthcareTeamPresetDressesItsMembersForAHospital(string kind)
+        {
+            var prefab = LibraryPresets.KindOf(kind)?.Load();
+            Assert.IsNotNull(prefab, kind);
+            var look = prefab.GetComponentInChildren<OperatorAppearance>(true);
+            Assert.IsNotNull(look, kind + ": a person with a look");
+            CollectionAssert.Contains(new[] { "Doctor", "Nurse", "Paramedic", "ScrubsGreen", "ScrubsBlue", "ScrubsMaroon", "Cleaner" },
+                                      look.look, kind);
         }
     }
 }

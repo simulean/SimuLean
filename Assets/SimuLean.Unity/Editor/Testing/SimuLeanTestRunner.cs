@@ -42,23 +42,107 @@ namespace SimuLean.Unity.Editor
         private static TestRunnerApi api;
         private static Collector collector;
 
-        // A domain reload (the editor entering Play, a recompile) drops the collector and Unity's runner stops the run without
-        // a callback: a status still 'running' after a reload belongs to a run that is gone, so it is marked aborted (it
-        // waited as 'running' for good). The wait for the runner's build marks its own reload 'interrupted' first.
+        private const string SavedRunKey = "SimuLean.TestRunner.SavedRun";
+        /// <summary>After a reload, a run Unity's runner no longer has is reported aborted once it has been gone this long (s).</summary>
+        // Unity's runner lists no run for a while after the reload, before it goes on (seconds on a focused editor)
+        private const double GoneSeconds = 90.0;
+        /// <summary>When Unity's runner cannot be asked, a resumed run without a callback for this long (s) is gone.</summary>
+        internal const double NoCallbackSeconds = 120.0;
+        /// <summary>A run Unity's runner still lists but that gave no callback for this long (s) is stuck.</summary>
+        internal const double StuckSeconds = 1800.0;
+        /// <summary>A run that gave no callback for this long (s) and that Unity's runner does not have is lost.</summary>
+        private const double LostSeconds = 10.0;
+
+        // A domain reload (a recompile, the editor entering Play) drops the collector and its callbacks, but Unity's runner
+        // keeps its job and goes on with an EditMode run after a recompile: marking every run 'aborted' at the reload
+        // reported runs that then finished. So the run's state crosses the reload (SessionState), the callbacks are
+        // registered again and the run stays 'running'; it is aborted only when Unity's runner has no run any more (Play
+        // mode ended it) — or when nothing of it was saved (a status file left by another editor session).
         [InitializeOnLoadMethod]
-        private static void AbortRunLostInReload()
+        private static void ResumeRunAfterReload()
         {
+            // an asset import worker is an editor process of its own on the same project: it loads this class, has no run
+            // and must not judge the main editor's (its domain loading mid-run wrote 'aborted' over a run in progress)
+            if (AssetDatabase.IsAssetImportWorkerProcess()) return;
+            string saved = SessionState.GetString(SavedRunKey, "");
+            SessionState.EraseString(SavedRunKey);
+            AssemblyReloadEvents.beforeAssemblyReload += SaveRunBeforeReload;
             try
             {
                 if (!File.Exists(ResultsPath)) return;
                 string text = File.ReadAllText(ResultsPath);
                 const string running = "{\"status\":\"running\",\"message\":\"";
                 if (!text.StartsWith(running, StringComparison.Ordinal)) return;
-                text = "{\"status\":\"aborted\",\"message\":\"a domain reload (Play mode or a recompile) ended the run before its end: " +
-                       "check what entered Play, then start the run again; filter: " + text.Substring(running.Length);
-                File.WriteAllText(ResultsPath, text);
+                var c = Collector.Restore(saved);
+                if (c == null)
+                {
+                    text = "{\"status\":\"aborted\",\"message\":\"a domain reload (Play mode or a recompile) ended the run before its end" +
+                           (saved.Length == 0 ? "" : " (its saved state could not be read)") +
+                           ": check what entered Play, then start the run again; filter: " + text.Substring(running.Length);
+                    File.WriteAllText(ResultsPath, text);
+                    return;
+                }
+                collector = c;
+                if (c.Finishing)
+                {
+                    // the run had ended and only the wait for the user's scenes was cut short
+                    c.Running = false;
+                    Write("completed", c.Filter, c);
+                    return;
+                }
+                api = ScriptableObject.CreateInstance<TestRunnerApi>();
+                api.RegisterCallbacks(c);
+                ExternalRunner.Suspended = true;
+                c.LastCallback = EditorApplication.timeSinceStartup;
+                Write("running", c.Filter, null, c, "resumed after a domain reload");
+                WatchResumedRun(c);
             }
             catch (IOException) { }
+        }
+
+        private static void SaveRunBeforeReload()
+        {
+            if (collector != null && collector.Running && collector.Executing) SessionState.SetString(SavedRunKey, collector.Save());
+        }
+
+        // a resumed run ends by its own callbacks; when Unity's runner has dropped it instead, it is reported aborted
+        private static void WatchResumedRun(Collector c)
+        {
+            double goneSince = -1;
+            EditorApplication.CallbackFunction tick = null;
+            tick = () =>
+            {
+                if (collector != c || !c.Running || c.Finishing) { EditorApplication.update -= tick; return; }
+                double now = EditorApplication.timeSinceStartup;
+                if (StillRunning(RunActive(), EditorApplication.isPlayingOrWillChangePlaymode, now - c.LastCallback)) { goneSince = -1; return; }
+                if (goneSince < 0) goneSince = now;
+                if (now - goneSince < GoneSeconds) return;
+                EditorApplication.update -= tick;
+                c.OnError("a domain reload (Play mode or a recompile) ended the run before its end");
+            };
+            EditorApplication.update += tick;
+        }
+
+        /// <summary>Whether a run that crossed a domain reload is still Unity's to finish: not in Play mode (it ends an
+        /// EditMode run), and Unity's runner lists a run (<paramref name="runActive"/>; null when it cannot be asked: then
+        /// a callback within <see cref="NoCallbackSeconds"/> is the sign) that is not stuck.</summary>
+        internal static bool StillRunning(bool? runActive, bool playMode, double sinceLastCallback)
+        {
+            if (playMode) return false;
+            if (runActive == null) return sinceLastCallback < NoCallbackSeconds;
+            return runActive.Value && sinceLastCallback < StuckSeconds;
+        }
+
+        private static readonly System.Reflection.MethodInfo isRunActive = typeof(TestRunnerApi).GetMethod("IsRunActive",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic,
+            null, Type.EmptyTypes, null);
+
+        /// <summary>Whether Unity's Test Runner has a run in progress (its own job data, which crosses a domain reload);
+        /// null when this version of the test framework cannot be asked.</summary>
+        internal static bool? RunActive()
+        {
+            try { return isRunActive != null ? (bool?)(bool)isRunActive.Invoke(null, null) : null; }
+            catch (Exception) { return null; }
         }
 
         /// <summary>
@@ -118,7 +202,14 @@ namespace SimuLean.Unity.Editor
         {
             // "blocked" never writes the results files: the last run's results (and a passing full run) stay readable
             if (EditorApplication.isPlayingOrWillChangePlaymode) return "blocked: the editor is in play mode";
-            if (collector != null && collector.Running) return "already running";
+            if (collector != null && collector.Running)
+            {
+                // a run Unity's runner dropped without a callback would refuse every later run for good
+                bool lost = collector.Executing && !collector.Finishing && RunActive() == false &&
+                            EditorApplication.timeSinceStartup - collector.LastCallback > LostSeconds;
+                if (!lost) return "already running";
+                collector.OnError("it has no run in progress any more");
+            }
             if (EditorApplication.isCompiling || EditorApplication.isUpdating) return "blocked: the editor is compiling / importing";
             // the unfocused editor does not import edited scripts: never test assemblies older than the sources
             AssetDatabase.Refresh();
@@ -169,6 +260,7 @@ namespace SimuLean.Unity.Editor
         {
             var f = new Filter { testMode = TestMode.EditMode };
             if (!string.IsNullOrEmpty(filter)) f.groupNames = new[] { Escape(filter) };
+            if (collector != null) { collector.Executing = true; collector.LastCallback = EditorApplication.timeSinceStartup; }
             api.Execute(new ExecutionSettings(f));
         }
 
@@ -279,8 +371,10 @@ namespace SimuLean.Unity.Editor
 
         // IErrorCallbacks: when Unity's runner aborts (e.g. the editor entered Play mode mid-run) RunFinished never comes, so
         // without OnError the status stayed "running" for good and a caller waited blind
-        private class Collector : IErrorCallbacks
+        internal sealed class Collector : IErrorCallbacks
         {
+            private const char Separator = '\u0001';
+
             /// <summary>After the run, the open scenes must keep the same root objects this long before they are checked.</summary>
             private const double SettleSeconds = 3.0;
             /// <summary>The longest the check waits for the scenes to come back and settle.</summary>
@@ -289,23 +383,64 @@ namespace SimuLean.Unity.Editor
             private readonly string filter;
             public readonly long StartedUtc;
             public readonly string TreeFp;
+            public string Filter => filter;
             public bool Full => filter.Length == 0;
             public bool Running = true;
+            /// <summary>Unity's runner was given the run (false while the external runner is built first).</summary>
+            public bool Executing;
+            /// <summary>Unity's runner ended the run; only the wait for the user's scenes is left.</summary>
+            public bool Finishing;
+            /// <summary>The editor time of the last callback of Unity's runner (of the start, before the first).</summary>
+            public double LastCallback;
             public int Passed, Failed, Skipped;
             public readonly List<string> Failures = new List<string>();
 
-            private readonly UserScenes userScenes = UserScenes.Take();   // the editor's scenes before the Test Runner swaps them
+            // the editor's scenes before the Test Runner swaps them (null after a domain reload: they are not checked then)
+            private readonly UserScenes userScenes;
 
-            public Collector(string filter, long startedUtc, string treeFp) { this.filter = filter; StartedUtc = startedUtc; TreeFp = treeFp; }
+            public Collector(string filter, long startedUtc, string treeFp, bool resumed = false)
+            {
+                this.filter = filter; StartedUtc = startedUtc; TreeFp = treeFp;
+                userScenes = resumed ? null : UserScenes.Take();
+            }
+
+            /// <summary>The run so far as one text, to cross a domain reload (<see cref="Restore"/>).</summary>
+            public string Save()
+            {
+                var parts = new List<string> { filter, StartedUtc.ToString(System.Globalization.CultureInfo.InvariantCulture), TreeFp,
+                                               Passed.ToString(), Failed.ToString(), Skipped.ToString(), Finishing ? "1" : "0" };
+                foreach (string f in Failures) parts.Add(f.Replace(Separator, ' '));
+                // base64: the store it crosses the reload in (SessionState) is not trusted with control characters
+                return Convert.ToBase64String(Encoding.UTF8.GetBytes(string.Join(Separator.ToString(), parts)));
+            }
+
+            /// <summary>The run <see cref="Save"/> wrote, given to Unity's runner already; null when the text is not one.</summary>
+            public static Collector Restore(string saved)
+            {
+                if (string.IsNullOrEmpty(saved)) return null;
+                string[] p;
+                try { p = Encoding.UTF8.GetString(Convert.FromBase64String(saved)).Split(Separator); }
+                catch (FormatException) { return null; }
+                if (p.Length < 7 || !long.TryParse(p[1], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long started) ||
+                    !int.TryParse(p[3], out int passed) || !int.TryParse(p[4], out int failed) || !int.TryParse(p[5], out int skipped)) return null;
+                // without its tree fingerprint: tests before the reload may have run on the assemblies before a recompile, so
+                // the commit gate never counts a run that crossed one
+                var c = new Collector(p[0], started, "", resumed: true) { Passed = passed, Failed = failed, Skipped = skipped, Finishing = p[6] == "1", Executing = true };
+                for (int i = 7; i < p.Length; i++) c.Failures.Add(p[i]);
+                return c;
+            }
 
             private OpenScenes beforeRun, beforeTest;
 
             // the tests run studies in the editor (results that do not depend on whether the runner is built yet); the runner's
             // own tests turn it on themselves
-            public void RunStarted(ITestAdaptor testsToRun) { beforeRun = OpenScenes.Take(); ExternalRunner.Suspended = true; }
+            public void RunStarted(ITestAdaptor testsToRun) { LastCallback = EditorApplication.timeSinceStartup; beforeRun = OpenScenes.Take(); ExternalRunner.Suspended = true; }
 
             public void RunFinished(ITestResultAdaptor result)
             {
+                if (!Running) return;   // reported aborted already
+                Finishing = true;
+                if (userScenes == null) Reconcile(result);
                 ExternalRunner.Suspended = false;
                 string left = beforeRun?.Restore();
                 if (left != null) { Failed++; Failures.Add("The EditMode run: " + left); }
@@ -334,6 +469,31 @@ namespace SimuLean.Unity.Editor
                 EditorApplication.update += check;
             }
 
+            // A run that crossed a domain reload: Unity's runner may go on where it was or start the tests again, so the
+            // callbacks counted before and after it can miss tests or count them twice. Its final result has every test:
+            // the counts are taken from it, and a failed test not in the list yet is added (the failures found by this
+            // class — objects left in a scene, no external runner — are kept).
+            private void Reconcile(ITestResultAdaptor result)
+            {
+                var kept = new List<string>();
+                foreach (string f in Failures) if (!kept.Contains(f)) kept.Add(f);
+                Failures.Clear();
+                Failures.AddRange(kept);
+                AddFailed(result);
+                Passed = result.PassCount;
+                Skipped = result.SkipCount + result.InconclusiveCount;
+                Failed = Failures.Count;
+            }
+
+            private void AddFailed(ITestResultAdaptor result)
+            {
+                if (result.HasChildren) { foreach (var child in result.Children) AddFailed(child); return; }
+                if (result.TestStatus != TestStatus.Failed) return;
+                string prefix = result.FullName + ": ";
+                foreach (string f in Failures) if (f.StartsWith(prefix, StringComparison.Ordinal)) return;
+                Failures.Add(prefix + result.Message);
+            }
+
             public void OnError(string message)
             {
                 if (!Running) return;
@@ -345,10 +505,11 @@ namespace SimuLean.Unity.Editor
                 Write("aborted", filter, this);
             }
 
-            public void TestStarted(ITestAdaptor test) { if (!test.HasChildren) beforeTest = OpenScenes.Take(); }
+            public void TestStarted(ITestAdaptor test) { LastCallback = EditorApplication.timeSinceStartup; if (!test.HasChildren) beforeTest = OpenScenes.Take(); }
 
             public void TestFinished(ITestResultAdaptor result)
             {
+                LastCallback = EditorApplication.timeSinceStartup;
                 if (result.HasChildren) return;
                 string left = beforeTest?.Restore();
                 beforeTest = null;

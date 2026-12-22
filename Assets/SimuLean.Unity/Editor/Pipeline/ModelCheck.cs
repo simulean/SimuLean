@@ -40,7 +40,7 @@ namespace SimuLean.Unity.Editor
             string source;
             if (hasAsset)
             {
-                root = SimuLeanCommands.ModelAsset(asset) ?? throw new ArgumentException($"No library model '{asset}' (simulean_place_model without an asset lists them).");
+                root = LibraryModels.Load(asset) ?? throw new ArgumentException($"No library model '{asset}' (simulean_place_model without an asset lists them).");
                 source = AssetDatabase.GetAssetPath(root);
             }
             else

@@ -24,8 +24,11 @@ namespace SimuLean.Unity
     [DefaultExecutionOrder(-90)]   // after the inspector (-100), before the clock: an Esc that closes a menu does not quit
     public partial class SimHud : MonoBehaviour
     {
+        [Tooltip("The clock whose run the HUD shows and controls (empty = found in the scene).")]
         public UnitySimClock simClock;
+        [Tooltip("The camera controller the HUD's view controls drive (empty = found in the scene).")]
         public SimCameraController cameraController;
+        [Tooltip("What the HUD shows and how: preset, panels on / off, theme, density, rows and pins (saved with the scene).")]
         public HudProfile profile = new HudProfile();
         [Tooltip("Speed presets (model time per real second).")]
         public double[] speedPresets = { 1, 60, 600, 3600, 40000 };
@@ -73,6 +76,7 @@ namespace SimuLean.Unity
             if (elements.Length > 40) profile.names = false;   // a large model: names on demand (N)
             CreatePanel();
             if (ForVideo) return;   // a take's HUD: no pointer, no connections drawn in the scene
+            ReadSmokeArgument();
             picker = OverPanel;
             HudScreen.AddPicker(picker);
             heatLegendHost = HeatLegendInHud;
@@ -92,6 +96,7 @@ namespace SimuLean.Unity
 
         private void OnDisable()
         {
+            comparisonCancel?.Cancel();   // a comparison never outlives its HUD
             if (ForVideo)
             {
                 if (documentHost != null) Destroy(documentHost);
@@ -158,6 +163,10 @@ namespace SimuLean.Unity
             UpdateTopBar();
             UpdateNames();
             UpdateHeadless();
+            UpdateExperimentTabs();
+            UpdateComparison();
+            UpdateTableCheck();
+            UpdateSmoke();
             UpdateDrawer();
             UpdateStrip();
             UpdateHeatLegend();

@@ -194,7 +194,7 @@ namespace SimuLean.Results.Live
         public IReadOnlyList<string> LegendStates { get; private set; } = Array.Empty<string>();
 
         /// <summary>States in which a station waits for work or room or is not scheduled: everything else is active.</summary>
-        public static readonly IReadOnlyList<string> WaitingStates = new[] { "IDLE", "STARVED", "BLOCKED", "OFF_SHIFT", "SCHEDULED_DOWN", "WAITING_DEPARTURE" };
+        public static readonly IReadOnlyList<string> WaitingStates = new[] { "IDLE", "STARVED", "BLOCKED", "OFF_SHIFT", "SCHEDULED_DOWN", "WAITING_DEPARTURE", "STARVED_VEHICLE" };
         /// <summary>States in which an element counts as stopped (the active stops).</summary>
         public static readonly IReadOnlyList<string> DownStates = new[] { "STOPPED", "BREAKDOWN", "WAITING_FOR_REPAIR", "SCHEDULED_DOWN" };
 

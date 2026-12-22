@@ -158,6 +158,13 @@ namespace SimuLean.Unity
                 case SimuLean.Signals.SignalKind.ItemReady: return "an item is ready";
                 case SimuLean.Signals.SignalKind.ItemBlocked: return "an item is blocked";
                 case SimuLean.Signals.SignalKind.Indexed: return "the line indexes";
+                case SimuLean.Signals.SignalKind.Loading: return "a member starts to load an item";
+                case SimuLean.Signals.SignalKind.Unloading: return "a member starts to set an item down";
+                case SimuLean.Signals.SignalKind.Message: return "a message arrives";
+                case SimuLean.Signals.SignalKind.RunStarted: return "the run starts";
+                case SimuLean.Signals.SignalKind.Every: return "every period";
+                case SimuLean.Signals.SignalKind.AtTime: return "at a time";
+                case SimuLean.Signals.SignalKind.AtTimes: return "at its times";
                 default: return "a stop ends";
             }
         }

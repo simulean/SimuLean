@@ -126,7 +126,7 @@ namespace SimuLean.Unity.Editor
             }
 
             GroupHeader("Maintenance", "Presets");
-            if (GUILayout.Button(new GUIContent("Reimport 3D Model Library", "Re-applies the import settings of Art/Models (materials, LODs).")))
+            if (GUILayout.Button(new GUIContent("Reimport 3D Model Library", "Re-applies the import settings of the 3D model library (materials, LODs).")))
                 EditorApplication.ExecuteMenuItem("Tools/SimuLean/Reimport 3D Model Library");
             // the checks a modeller uses here; the developers' (test runs, camera measurements) in a closed foldout
             var checks = new System.Collections.Generic.List<string>();

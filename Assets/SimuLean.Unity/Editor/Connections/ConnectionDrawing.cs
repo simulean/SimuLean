@@ -16,6 +16,7 @@ namespace SimuLean.Unity.Editor
         static ConnectionDrawing()
         {
             SceneView.duringSceneGui += OnSceneGUI;
+            EditorApplication.hierarchyChanged += () => renderers.Clear();
         }
 
         private static void OnSceneGUI(SceneView view)
@@ -98,7 +99,7 @@ namespace SimuLean.Unity.Editor
         }
 
         /// <summary>A ring around an object (a valid drop target, the hovered object, the drag source).</summary>
-        public static void Ring(Component c, Color col, float scale = 1f)
+        public static void Ring(Component c, Color col, float scale = 1f, float thickness = 3f)
         {
             Vector3 p = Anchor(c);
             float r = HandleUtility.GetHandleSize(p) * 0.2f * scale;
@@ -107,30 +108,74 @@ namespace SimuLean.Unity.Editor
             if (rend != null) r = Mathf.Max(r, rend.bounds.extents.magnitude * 0.8f);
             var cam = Camera.current;
             Handles.color = col;
-            Handles.DrawWireDisc(p, cam != null ? -cam.transform.forward : Vector3.up, r, 3f);
+            Handles.DrawWireDisc(p, cam != null ? -cam.transform.forward : Vector3.up, r, thickness);
         }
 
         // ── picking (no colliders needed) ────────────────────────────────────
 
-        private const float HandlePickPixels = 14f;
+        // an endpoint's own renderers (not those of a nested endpoint), cached until the hierarchy changes: the pick
+        // rects are rebuilt at every Layout and a GetComponentsInChildren per endpoint each time would be wasteful
+        private static readonly Dictionary<Component, Renderer[]> renderers = new Dictionary<Component, Renderer[]>();
 
-        /// <summary>The SimuLean object under the mouse: a drawn marker first, then a rendered object.</summary>
-        public static Component PickEndpoint(Vector2 mouse, List<Component> endpoints)
+        private static Renderer[] RenderersOf(Component e)
         {
-            Component best = null;
-            float bestD = HandlePickPixels;
-            foreach (var e in endpoints)
+            if (renderers.TryGetValue(e, out var cached)) return cached;
+            var own = new List<Renderer>();
+            foreach (var r in e.GetComponentsInChildren<Renderer>())
+                if (ConnectionModel.EndpointOf(r.gameObject) == e) own.Add(r);
+            var arr = own.ToArray();
+            renderers[e] = arr;
+            return arr;
+        }
+
+        /// <summary>The pick areas of <paramref name="endpoints"/> in the current Scene view (GUI points): a meshed
+        /// element's renderers' bounds projected to a screen rect; a marker a minimum-size square around its anchor.</summary>
+        public static void ScreenRects(List<Component> endpoints, Camera cam, List<AimRect> into)
+        {
+            into.Clear();
+            foreach (var e in endpoints) into.Add(e == null ? default : ScreenRect(e, cam));
+        }
+
+        private static readonly Vector3[] corners = new Vector3[8];
+
+        public static AimRect ScreenRect(Component e, Camera cam)
+        {
+            bool marker = ConnectionModel.NeedsHandle(e);
+            if (!marker)
             {
-                if (e == null || !ConnectionModel.NeedsHandle(e)) continue;
-                float d = Vector2.Distance(HandleUtility.WorldToGUIPoint(Anchor(e)), mouse);
-                if (d < bestD) { bestD = d; best = e; }
+                bool any = false;
+                Bounds b = default;
+                foreach (var r in RenderersOf(e))
+                {
+                    if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
+                    if (!any) { b = r.bounds; any = true; }
+                    else b.Encapsulate(r.bounds);
+                }
+                if (any)
+                {
+                    Vector3 mn = b.min, mx = b.max;
+                    for (int i = 0; i < 8; i++)
+                        corners[i] = new Vector3((i & 1) == 0 ? mn.x : mx.x, (i & 2) == 0 ? mn.y : mx.y, (i & 4) == 0 ? mn.z : mx.z);
+                    bool front = false;
+                    Vector2 lo = new Vector2(float.MaxValue, float.MaxValue), hi = new Vector2(float.MinValue, float.MinValue);
+                    foreach (var c in corners)
+                    {
+                        if (cam != null && cam.WorldToViewportPoint(c).z <= 0f) continue;   // behind the camera
+                        Vector2 g = HandleUtility.WorldToGUIPoint(c);
+                        lo = Vector2.Min(lo, g); hi = Vector2.Max(hi, g);
+                        front = true;
+                    }
+                    if (!front) return new AimRect(default, false, false);
+                    return new AimRect(Rect.MinMaxRect(lo.x, lo.y, hi.x, hi.y), false);
+                }
             }
-            if (best != null) return best;
-            return ConnectionModel.EndpointOf(HandleUtility.PickGameObject(mouse, false));
+            Vector3 p = Anchor(e);
+            if (cam != null && cam.WorldToViewportPoint(p).z <= 0f) return new AimRect(default, true, false);
+            return new AimRect(ConnectAiming.MarkerRect(HandleUtility.WorldToGUIPoint(p)), true);
         }
 
         /// <summary>The connection whose line is closest to the mouse, within a few pixels.</summary>
-        public static int PickConnection(Vector2 mouse, List<Connection> shown, float maxPixels = 6f)
+        public static int PickConnection(Vector2 mouse, List<Connection> shown, float maxPixels = ConnectAiming.LinePickPixels)
         {
             int best = -1;
             float bestD = maxPixels;

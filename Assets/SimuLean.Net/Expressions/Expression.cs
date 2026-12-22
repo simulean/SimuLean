@@ -469,7 +469,7 @@ namespace SimuLean.Expressions
         private static string ReadText(Call c)
         {
             string Q(string name) => name == null ? "…" : "'" + name + "'";
-            return c.Fn + "(" + Q(c.FirstName) + (c.Fn == "get" || c.Fn == "param" ? ", " + Q(c.SecondName) : "") + ")";
+            return c.Fn + "(" + Q(c.FirstName) + (c.Fn == "get" || c.Fn == "param" || c.Fn == "eye" ? ", " + Q(c.SecondName) : "") + ")";
         }
 
         /// <summary>What it reads, as texts for the logic viewer (<see cref="SimuLean.Logic.ModelLogic"/>), each
@@ -497,7 +497,7 @@ namespace SimuLean.Expressions
         public IEnumerable<string> NamedElements()
         {
             foreach (var c in callNodes)
-                if ((c.Fn == "content" || c.Fn == "free" || c.Fn == "get" || c.Fn == "stat" || c.Fn == "param") && c.FirstName != null) yield return c.FirstName;
+                if ((c.Fn == "content" || c.Fn == "free" || c.Fn == "get" || c.Fn == "stat" || c.Fn == "param" || c.Fn == "eye") && c.FirstName != null) yield return c.FirstName;
         }
 
         internal static bool PropertyKnown(Element e, string name, ICollection<string> reactionProperties)
@@ -721,6 +721,7 @@ namespace SimuLean.Expressions
                     {
                         case "content": case "free": case "get": case "stat": case "param": return "element";
                         case "count": return "element or list";
+                        case "eye": return "lane";
                         case "team": return "resource team";
                         case "list": return "list";
                         case "table": case "cell": case "rows": case "sum": return "data table";
@@ -738,6 +739,15 @@ namespace SimuLean.Expressions
                     case "content": case "free": case "get": case "stat": case "param":
                         if (model.FindElement(name) != null) return null;
                         return $"no element '{name}' in the model" + (model.GetList(name) != null ? $" ('{name}' is a list)" : "") + Suggest(name, ElementNames(model));
+                    case "eye":
+                    {
+                        var e = model.FindElement(name);
+                        if (e is LengthLimitedQueue lane && lane.Sensors.Count > 0) return null;
+                        if (e != null) return $"'{name}' is not a lane with photo-eyes (a Length-Limited Queue with sensors)";
+                        var lanes = new List<string>();
+                        foreach (var x in model.Elements) if (x is LengthLimitedQueue q && q.Sensors.Count > 0 && x.Name != null) lanes.Add(x.Name);
+                        return $"no lane with photo-eyes '{name}' in the model" + Suggest(name, lanes);
+                    }
                     case "count":
                     {
                         if (model.GetList(name) != null || model.FindElement(name) != null) return null;
@@ -792,6 +802,15 @@ namespace SimuLean.Expressions
                         string p = Fn == "get" ? ConstText(1) : null;
                         if (p != null && !PropertyKnown(e, p, reactionProperties))
                             error($"'get': element '{first}' has no property '{p}'" + Suggest(p, PropertyNames(e, reactionProperties)));
+                        return;
+                    }
+                    case "eye":
+                    {
+                        var lane = (LengthLimitedQueue)model.FindElement(first);
+                        target = new Target { Model = model, Element = lane };
+                        string sensor = ConstText(1);
+                        if (sensor != null && lane.SensorIndex(sensor) < 0)
+                            error($"'eye': lane '{first}' has no sensor '{sensor}'" + Suggest(sensor, LaneSensorNames(lane)));
                         return;
                     }
                     case "stat":
@@ -946,6 +965,7 @@ namespace SimuLean.Expressions
                     }
                     case "count": return Count(s);
                     case "param": return Param(s);
+                    case "eye": return Eye(s);
                 }
                 double x = args.Length > 0 ? Arg(s, 0) : 0;
                 switch (Fn)
@@ -1047,6 +1067,25 @@ namespace SimuLean.Expressions
                 var v = text != null ? ExprValue.Of(text) : ExprValue.Of(number);
                 if (Constant && args[1] is Const) target = new Target { Model = model, Value = v, HasValue = true };
                 return v;
+            }
+
+            // eye(lane, sensor): 1 while the photo-eye is blocked, 0 when clear — read-only (the lane's own sensor state)
+            private ExprValue Eye(IExpressionScope s)
+            {
+                var lane = Other(s) as LengthLimitedQueue;
+                if (lane == null || lane.Sensors.Count == 0)
+                    throw new InvalidOperationException($"'eye': '{args[0].Eval(s)}' is not a lane with photo-eyes (a Length-Limited Queue with sensors).");
+                string sensor = args[1].Eval(s).ToString();
+                int k = lane.SensorIndex(sensor);
+                if (k < 0) throw new InvalidOperationException($"'eye': lane '{lane.Name}' has no sensor '{sensor}'" + Suggest(sensor, LaneSensorNames(lane)) + ".");
+                return ExprValue.Of(lane.EyeBlocked(k) ? 1 : 0);
+            }
+
+            private static List<string> LaneSensorNames(LengthLimitedQueue lane)
+            {
+                var names = new List<string>();
+                foreach (var x in lane.Sensors) names.Add(x.Name);
+                return names;
             }
 
             // count(X, field, value): the items X holds (its link-layer content) whose label / built-in equals the value, or
@@ -1213,7 +1252,7 @@ namespace SimuLean.Expressions
         /// <summary>The random functions (they draw from the use's stream; <see cref="ExpressionContext.Random"/>).</summary>
         public static readonly IReadOnlyList<string> RandomFunctions = new[] { "rand", "uniform", "exponential", "normal", "triangular", "lognormal", "pick" };
         /// <summary>The functions that read the model (<see cref="ExpressionContext.Model"/>).</summary>
-        public static readonly IReadOnlyList<string> ModelFunctions = new[] { "content", "free", "get", "stat", "param", "team", "list", "count" };
+        public static readonly IReadOnlyList<string> ModelFunctions = new[] { "content", "free", "get", "stat", "param", "team", "list", "count", "eye" };
         /// <summary>The data-table functions (<see cref="ExpressionContext.Data"/>).</summary>
         public static readonly IReadOnlyList<string> DataFunctions = new[] { "table", "cell", "rows", "sum" };
 
@@ -1224,7 +1263,7 @@ namespace SimuLean.Expressions
             ["ln"] = (1, 1), ["exp"] = (1, 1), ["clamp"] = (3, 3),
             ["rand"] = (0, 0), ["uniform"] = (2, 2), ["exponential"] = (1, 1), ["normal"] = (2, 2), ["pick"] = (2, 64),
             ["triangular"] = (3, 3), ["lognormal"] = (2, 2),
-            ["content"] = (1, 1), ["free"] = (1, 1), ["get"] = (2, 2), ["stat"] = (2, 2), ["param"] = (2, 2), ["team"] = (2, 2), ["list"] = (2, 2), ["count"] = (3, 3),
+            ["content"] = (1, 1), ["free"] = (1, 1), ["get"] = (2, 2), ["stat"] = (2, 2), ["param"] = (2, 2), ["team"] = (2, 2), ["list"] = (2, 2), ["count"] = (3, 3), ["eye"] = (2, 2),
             ["table"] = (3, 4), ["cell"] = (3, 3), ["rows"] = (1, 3), ["sum"] = (2, 4),
         };
 

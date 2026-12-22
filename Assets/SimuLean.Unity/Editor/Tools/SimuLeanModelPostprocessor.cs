@@ -10,7 +10,7 @@ namespace SimuLean.Unity.Editor
 {
     /// <summary>
     /// Import conventions for the script-built 3D asset library
-    /// (Tools/Blender -> Assets/SimuLean.Unity/Art/Models/&lt;Name&gt;/).
+    /// (Tools/Blender -> the library folder &lt;Name&gt;/ under a root of <see cref="LibraryModels"/>).
     ///
     /// Each model folder holds &lt;Name&gt;.fbx plus a baked PBR set
     /// &lt;Name&gt;_Albedo / _MetallicSmoothness / _Normal / _Occlusion / _Emission .png.
@@ -34,8 +34,6 @@ namespace SimuLean.Unity.Editor
     /// </summary>
     public class SimuLeanModelPostprocessor : AssetPostprocessor
     {
-        public const string ModelsRoot = "Assets/SimuLean.Unity/Art/Models/";
-
         // Screen-relative height at which each level stops being used (LOD0 > 25 %, LOD1 > 7 %;
         // the LAST level, whichever it is, stays until 1 % and is culled below). Tuned for
         // scenes with dozens of vehicles. ModularKit.Combine uses the same policy.
@@ -49,14 +47,14 @@ namespace SimuLean.Unity.Editor
             { "_Albedo", "_MetallicSmoothness", "_Normal", "_Occlusion", "_Emission" };
 
         /// <summary>
-        /// A library asset: under <see cref="ModelsRoot"/> AND in a folder that holds its own baked texture set
-        /// (<c>&lt;Folder&gt;/&lt;Folder&gt;_Albedo.png</c>). Older hand-made models in the same root (AGV_Mouse,
-        /// BufferBox, SourceFiles, ...) have no such set and keep their import settings untouched.
+        /// A library asset: under a library root (<see cref="LibraryModels.IsLibraryPath"/>) AND in a folder that holds
+        /// its own baked texture set (<c>&lt;Folder&gt;/&lt;Folder&gt;_Albedo.png</c>). Older hand-made models in the same
+        /// root (AGV_Mouse, BufferBox, SourceFiles, ...) have no such set and keep their import settings untouched.
         /// </summary>
         static bool InLibrary(string path)
         {
             path = path.Replace('\\', '/');
-            if (!path.StartsWith(ModelsRoot)) return false;
+            if (!LibraryModels.IsLibraryPath(path)) return false;
             string dir = Dir(path);
             return File.Exists($"{dir}/{Path.GetFileName(dir)}_Albedo.png");
         }
@@ -163,8 +161,9 @@ namespace SimuLean.Unity.Editor
             return $"{dir}/{FolderName(modelPath)}.mat";
         }
 
-        /// Creating assets is only safe after import, so materials are made here; a model
-        /// imported before its material existed is reimported once to pick it up.
+        /// Creating assets is only safe after import, so materials are made here. A model imported
+        /// before its material could be loaded — the material made here after it, or, in a fresh
+        /// checkout, the committed .mat imported after the model — is reimported once to pick it up.
         static void OnPostprocessAllAssets(string[] imported, string[] deleted, string[] moved, string[] movedFrom)
         {
             var modelsToReimport = new HashSet<string>();
@@ -175,18 +174,26 @@ namespace SimuLean.Unity.Editor
                 string stem = Path.GetFileNameWithoutExtension(path);
                 string dir = Path.GetDirectoryName(path).Replace('\\', '/');
 
-                if (ext == ".png" && stem.EndsWith("_Albedo"))
+                string suffix = ext == ".png" ? MapSuffixes.FirstOrDefault(s => stem.EndsWith(s)) : null;
+                if (suffix != null)
                 {
-                    string baseName = stem.Substring(0, stem.Length - "_Albedo".Length);
-                    // a kit's shared material appearing after its pieces: reassign it to them
-                    if (EnsureMaterial(dir, baseName) && baseName == Path.GetFileName(dir))
-                        foreach (var fbx in Directory.GetFiles(dir, "*.fbx"))
-                            if (IsKitPiece(fbx)) modelsToReimport.Add(fbx.Replace('\\', '/'));
+                    // any map completes the material (the maps may import in any order); a new material goes to the
+                    // models already imported without it: the model of that name, or a kit's pieces
+                    string baseName = stem.Substring(0, stem.Length - suffix.Length);
+                    if (EnsureMaterial(dir, baseName))
+                    {
+                        string own = $"{dir}/{baseName}.fbx";
+                        if (File.Exists(own)) modelsToReimport.Add(own);
+                        if (baseName == Path.GetFileName(dir))
+                            foreach (var fbx in Directory.GetFiles(dir, "*.fbx"))
+                                if (IsKitPiece(fbx)) modelsToReimport.Add(fbx.Replace('\\', '/'));
+                    }
                 }
                 else if (ext == ".fbx")
                 {
                     bool created = EnsureMaterial(dir, IsKitPiece(path) ? FolderName(path) : stem);
                     if (created) modelsToReimport.Add(path);
+                    else if (LacksItsMaterial(path) && reimported.Add(path)) modelsToReimport.Add(path);   // once per session: never a loop
                 }
             }
             if (modelsToReimport.Count > 0)
@@ -197,6 +204,65 @@ namespace SimuLean.Unity.Editor
                 };
         }
 
+        // the models this session reimported to pick up their material (main process: the import workers never get here)
+        static readonly HashSet<string> reimported = new HashSet<string>();
+
+        /// Marks a project's Library as checked for models imported without their material (<see cref="HealLibrary"/>).
+        const string HealedMarker = "Library/SimuLeanModelMaterials.checked";
+
+        /// A Library imported before this postprocessor reimported such models keeps them without their material (white)
+        /// until each is reimported: once per Library, after the editor loads, every library model lacking its material is
+        /// reimported. New imports are handled as they come (<see cref="OnPostprocessAllAssets"/>).
+        [InitializeOnLoadMethod]
+        static void HealLibraryOnce()
+        {
+            if (File.Exists(HealedMarker)) return;
+            EditorApplication.delayCall += HealLibrary;
+        }
+
+        static void HealLibrary()
+        {
+            if (EditorApplication.isCompiling || EditorApplication.isUpdating || EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                EditorApplication.delayCall += HealLibrary;   // after the import / compile in progress
+                return;
+            }
+            if (File.Exists(HealedMarker)) return;
+            var white = AssetDatabase.FindAssets("t:Model", LibraryModels.Roots().Select(r => r.TrimEnd('/')).ToArray())
+                .Select(AssetDatabase.GUIDToAssetPath).Where(LacksItsMaterial).ToList();
+            foreach (var p in white)
+                if (reimported.Add(p)) AssetDatabase.ImportAsset(p, ImportAssetOptions.ForceUpdate);
+            if (white.Count > 0) Debug.Log($"[SimuLean] Reimported {white.Count} library model(s) imported without their material.");
+            File.WriteAllText(HealedMarker, "checked\n");
+        }
+
+        /// A library model whose renderers do not carry its material although the material loads now: it was imported
+        /// before the material (a fresh checkout may import a model before its committed .mat).
+        internal static bool LacksItsMaterial(string modelPath)
+        {
+            if (!InLibrary(modelPath) || !modelPath.EndsWith(".fbx", System.StringComparison.OrdinalIgnoreCase)) return false;
+            var material = AssetDatabase.LoadAssetAtPath<Material>(MaterialPath(modelPath));
+            var model = AssetDatabase.LoadAssetAtPath<GameObject>(modelPath);
+            if (material == null || model == null) return false;
+            foreach (var r in model.GetComponentsInChildren<Renderer>(true))
+                foreach (var m in r.sharedMaterials)
+                    if (m != material) return true;
+            return false;
+        }
+
+        /// A map of the set whose file is there but not imported yet: the material waits for it (that map's own import
+        /// completes it) instead of being saved without it.
+        static bool MapPending(string dir, string baseName)
+        {
+            foreach (var s in MapSuffixes)
+                if (File.Exists($"{dir}/{baseName}{s}.png") && LoadMap(dir, baseName, s) == null)
+                {
+                    Debug.LogWarning($"[SimuLean] {dir}/{baseName}{s}.png is not imported yet: {baseName}.mat waits for it (reimport the map if this stays).");
+                    return true;
+                }
+            return false;
+        }
+
         /// The library's materials: the project renders with the Universal Render Pipeline.
         const string LitShader = "Universal Render Pipeline/Lit";
 
@@ -204,7 +270,7 @@ namespace SimuLean.Unity.Editor
         static bool EnsureMaterial(string dir, string baseName)
         {
             var albedo = LoadMap(dir, baseName, "_Albedo");
-            if (albedo == null) return false;
+            if (albedo == null || MapPending(dir, baseName)) return false;
 
             string matPath = $"{dir}/{baseName}.mat";
             var mat = AssetDatabase.LoadAssetAtPath<Material>(matPath);
@@ -276,7 +342,7 @@ namespace SimuLean.Unity.Editor
         [MenuItem("Tools/SimuLean/Reimport 3D Model Library")]
         static void ReimportLibrary()
         {
-            var paths = AssetDatabase.FindAssets("", new[] { ModelsRoot.TrimEnd('/') })
+            var paths = AssetDatabase.FindAssets("", LibraryModels.Roots().Select(r => r.TrimEnd('/')).ToArray())
                 .Select(AssetDatabase.GUIDToAssetPath)
                 .Where(InLibrary)
                 .Where(p => MapSuffixes.Any(s => Path.GetFileNameWithoutExtension(p).EndsWith(s))

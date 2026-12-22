@@ -1,0 +1,21 @@
+{
+  "name": "RotaryFiller",
+  "description": "Rotary filler for bottles or cartons inside a glazed guard: base cabinet, carousel of filling valves under a product bowl, in- and outfeed star wheels, container conveyor through the machine, HMI on a swing arm, stack light. The visual of a Continuous FlowSink (a filling demand) and later of the filler that makes items from the flow. Station frame: flow along Unity +X (product in from the top -X side, containers along the front conveyor from -X to +X), front (doors, HMI) on Unity -Z; pivot on the floor at the carousel axis.",
+  "turn": 180,
+  "size": [3.90, 2.63, 1.98],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "InletSocket": [-1.30, 2.45, 0.0],
+    "Way_In": [-1.90, 1.00, -0.48],
+    "Way_Out": [1.90, 1.00, -0.48]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [30000, 9000, 2500], "renderers": [7, 7, 6]},
+  "values": {
+    "valves": [16, 0],
+    "carousel_radius": [0.48, 0.002],
+    "conveyor_top": [1.00, 0.002],
+    "guard_top": [2.20, 0.002]
+  }
+}

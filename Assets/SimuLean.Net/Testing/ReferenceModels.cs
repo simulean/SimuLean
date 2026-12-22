@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using SimuLean.Serialization;
 
 namespace SimuLean.Testing
@@ -15,8 +16,23 @@ namespace SimuLean.Testing
     /// </summary>
     public static partial class ReferenceModels
     {
-        /// <summary>All reference models, by name (stable order).</summary>
+        /// <summary>All reference models, by name (stable order): the core's, then each engine module's
+        /// (<see cref="EngineModule.ReferenceModels"/>).</summary>
         public static IReadOnlyList<KeyValuePair<string, SimulationConfig>> All()
+        {
+            var all = Core();
+            var names = new HashSet<string>(all.Select(kv => kv.Key), StringComparer.Ordinal);
+            foreach (var module in EngineModules.All)
+                foreach (var kv in module.ReferenceModels())
+                {
+                    if (!names.Add(kv.Key))
+                        throw new InvalidOperationException($"Engine module '{module.Name}': the reference model '{kv.Key}' is already another model's name.");
+                    all.Add(kv);
+                }
+            return all;
+        }
+
+        private static List<KeyValuePair<string, SimulationConfig>> Core()
         {
             return new List<KeyValuePair<string, SimulationConfig>>
             {
@@ -63,6 +79,10 @@ namespace SimuLean.Testing
                 Pair("finish_with_surplus", FinishWithSurplus()),
                 Pair("end_at_storage", EndAtStorage()),
                 Pair("storage_stock_list_pull", StorageStockListPull()),
+                Pair("quay_work_sequence", QuayWorkSequence()),
+                Pair("crossing_reroute", CrossingReroute()),
+                Pair("riding_follow", RidingFollow()),
+                Pair("zone_station_loop", ZoneStationLoop()),
                 Pair("line_side_unpacker", LineSideUnpacking()),
                 Pair("combiner_separator", CombinerSeparator()),
                 Pair("separator_split", SeparatorSplit()),
@@ -85,6 +105,15 @@ namespace SimuLean.Testing
                 Pair("walking_patients", WalkingPatients()),
                 Pair("automotive_plant", AutomotivePlant()),
                 Pair("amr_warehouse", AmrWarehouse(AmrWarehouseGateHorizon)),
+                Pair("container_terminal", ContainerTerminal(ContainerTerminalGateHorizon)),
+                Pair("fulfilment_centre", FulfilmentCentre(FulfilmentCentreGateHorizon, warmup: 0)),
+                Pair("emergency_department", EmergencyDepartment(EmergencyDepartmentGateHorizon, warmup: 0)),
+                Pair("surgical_block", SurgicalBlock(SurgicalBlockGateHorizon, warmup: 0)),
+                Pair("agenda_booking", AgendaBooking()),
+                Pair("lost_arrivals_list_timeouts", LostArrivalsListTimeouts()),
+                Pair("end_no_progress", EndNoProgress()),
+                Pair("reaction_handover", ReactionHandover()),
+                Pair("tote_transfer_loop", ToteTransferLoop()),
             };
         }
 
@@ -95,6 +124,12 @@ namespace SimuLean.Testing
             return new List<KeyValuePair<string, SimulationConfig>>
             {
                 Pair("amr_warehouse_8h", AmrWarehouse()),   // the scene's shift
+                Pair("container_terminal_24h", ContainerTerminal()),                   // the whole call, single cycles
+                Pair("container_terminal_24h_dual", ContainerTerminal(dualCycle: true)),   // the same call with dual cycling
+                Pair("fulfilment_centre_s1", FulfilmentCentre()),                      // the design point: 5 h, 1 h warm-up
+                Pair("fulfilment_centre_s2_late", FulfilmentCentre(17 * 3600, day: true)),   // the day, last waves late
+                Pair("emergency_department_16d", EmergencyDepartment()),               // the design study: 16 days, 2 warm-up
+                Pair("surgical_block_5w", SurgicalBlock()),                            // the design study: 5 weeks, 1 warm-up
             };
         }
 
@@ -1217,6 +1252,109 @@ namespace SimuLean.Testing
             return c;
         }
 
+        /// <summary>An outpatient agenda over two weeks (hours, from a Monday; load about 0.9): routine referrals and urgent ones
+        /// (<c>priority = 1</c>) book 30-minute slots in morning sessions, one slot per session reserved for the urgent ones,
+        /// up to one extra slot per session when the urgent ones find none; one in ten routine patients cancels once and books
+        /// again, one in twelve does not show up.</summary>
+        public static SimulationConfig AgendaBooking()
+        {
+            var c = New(1081, 336);
+            c.StartDateTime = "2025-01-06 00:00";
+            c.TimeUnitSeconds = 3600;
+            Add(c, Source("routine", 6.0));
+            var urgent = Source("urgent", 24.0);
+            urgent.Set("createLabels", new List<string> { "priority = 1" });
+            Add(c, urgent);
+            var ag = El("agenda", "Agenda");
+            ag.Set("sessions", "Mon-Fri 08:00-12:00");
+            ag.Set("slotMinutes", 30.0);
+            ag.Set("reservedPerSession", 1);
+            ag.Set("overflow", "Overbook");
+            ag.Set("overbookPerSession", 1);
+            ag.Set("cancel", "priority < 1 && rescheduled < 1 ? 0.1 : 0");
+            ag.Set("noShow", "1 / 12");
+            Add(c, ag);
+            Add(c, Sink("visit"));
+            Connect(c, "routine", "agenda"); Connect(c, "urgent", "agenda"); Connect(c, "agenda", "visit");
+            return c;
+        }
+
+        /// <summary>A source whose arrivals are lost while it is stopped (a gate that closes now and then:
+        /// <c>arrivalsOnStop</c> = Lose) pushes to a list a station pulls from; the station gives up a wait after 3 and
+        /// counts it (<c>pullMaxWait</c>, KeepWaiting), which happens whenever the gate is closed.</summary>
+        public static SimulationConfig LostArrivalsListTimeouts()
+        {
+            var c = New(1082, 3000);
+            var src = Source("gate", 4.0);
+            src.Set("arrivalsOnStop", "Lose");
+            Add(c, src);
+            var srv = Server("station", 1, "Uniform", ("uniformMin", 1.0), ("uniformMax", 3.0));
+            srv.Set("pullMaxWait", "3");
+            Add(c, srv);
+            Add(c, Sink("sink"));
+            c.Lists.Add(new ListConfig { Id = "waiting", Name = "waiting" });
+            Push(c, "gate", "waiting");
+            Pull(c, "waiting", "station", "");
+            Connect(c, "station", "sink");
+            var closed = new DowntimeConfig("gateClosed", "MtbfMttr", "gate");
+            closed.Set("timeToFailure", "ExponentialMean~60");
+            closed.Set("timeToRepair", "ExponentialMean~15");
+            c.Downtimes.Add(closed);
+            return c;
+        }
+
+        /// <summary>A starved kit that never completes (a Combiner needs 2 components per main item: 3 mains, 4
+        /// components) while the sink's periodic stops keep events scheduled, so the clock never goes idle; the run ends 50
+        /// after the last movement (<c>StopWhenNoProgressFor</c>), long before its horizon.</summary>
+        public static SimulationConfig EndNoProgress()
+        {
+            var c = New(1083, 5000);
+            Add(c, ScheduleSource("main", 3, 10.0, ("kind", "m")));
+            Add(c, ScheduleSource("comp", 4, 1.0, ("kind", "c")));
+            var comb = El("comb", "Combiner");
+            comb.Set("requirements", new[] { 2 });
+            comb.Set("delayStrategy.strategyType", "Constant");
+            comb.Set("delayStrategy.constantValue", 1.0);
+            comb.Set("inputOrder", new List<string> { "main", "comp" });
+            Add(c, comb);
+            Add(c, Sink("sink"));
+            Connect(c, "main", "comb"); Connect(c, "comp", "comb"); Connect(c, "comb", "sink");
+            var stops = new DowntimeConfig("sinkStops", "MtbfMttr", "sink");
+            stops.Set("timeToFailure", "ExponentialMean~30");
+            stops.Set("timeToRepair", "ExponentialMean~5");
+            c.Downtimes.Add(stops);
+            c.StopWhenNoProgressFor = 50;
+            return c;
+        }
+
+        /// <summary>
+        /// A hand-over coordinated by reactions that wait: the crew carries m1's items to a buffer; a carrier that starts to
+        /// set one down is held where it is (WAITING_HANDOVER) and announces it ("arrived"); a clearance reaction answers
+        /// "cleared" for that item at once when m2 is empty, else when m2's current item leaves — which releases the carrier;
+        /// or the carrier's wait runs out after 3 and it sets the item down anyway. Exercises Hold / Release Hold, Send Message, a Message signal and
+        /// Wait For Signal on an element's signal and on a message, with its timeout.
+        /// </summary>
+        public static SimulationConfig ReactionHandover()
+        {
+            var c = ResourceTransport();
+            c.Seed = 1091;
+            var drop = new ReactionConfig("handover_hold");
+            drop.Set("signal", "Unloading");
+            drop.Set("sourceTeam", "crew");
+            drop.AddAction("Hold", state: "WAITING_HANDOVER");
+            drop.AddAction("SendMessage", message: "arrived", value: "item.id");
+            drop.AddAction("WaitForSignal", waitSignal: "Message", message: "cleared", until: "signal.value == item.id", duration: 3);
+            drop.AddAction("ReleaseHold");
+            c.Reactions.Add(drop);
+            var clear = new ReactionConfig("handover_clearance");
+            clear.Set("signal", "Message");
+            clear.Set("message", "arrived");
+            clear.AddAction("WaitForSignal", target: "m2", waitSignal: "ItemExited", condition: "content('m2') > 0");
+            clear.AddAction("SendMessage", message: "cleared", value: "signal.value");
+            c.Reactions.Add(clear);
+            return c;
+        }
+
         /// <summary>A walk-in clinic whose arrivals follow a rate table (a Poisson process with a rate per period:
         /// 0.1 / min for 2 h, 0.25 / min for 2 h, the door closed after 4 h), two doctors; the run ends when the model is empty,
         /// at its last exit.</summary>
@@ -1419,7 +1557,7 @@ namespace SimuLean.Testing
         /// <summary>
         /// A pick face of SKU P (kanban of one load of 3 pieces) pulls its loads from the published stock (instant
         /// moves); a station (2 per piece) takes single pieces; emptied loads leave through port <c>empties</c>. The
-        /// replenisher (Warehousing pack) orders 3 loads once 3 have been consumed (lead time 20).
+        /// replenisher (Intralogistics pack) orders 3 loads once 3 have been consumed (lead time 20).
         /// </summary>
         public static SimulationConfig PickFaceKanban()
         {

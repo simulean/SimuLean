@@ -16,8 +16,7 @@ namespace SimuLean.Unity.Editor.Automotive
     /// </summary>
     public static class AutomotivePresets
     {
-        private const string Menu = "GameObject/SimuLean/Automotive/";
-        private const string Models = LibraryPresets.Models;
+        private const string Menu = SimuLeanRoles.MenuRoot + SimuLeanPacks.Automotive + "/";
 
         public const string DipEntry = "DipTank/DipTank_Entry.fbx", DipModule = "DipTank/DipTank_Module.fbx", DipExit = "DipTank/DipTank_Exit.fbx";
         public const string OvenEntry = "CuringOven/Oven_Entry.fbx", OvenExit = "CuringOven/Oven_Exit.fbx", OvenModule = "CuringOven/Oven_Module_6m.fbx",
@@ -74,91 +73,95 @@ namespace SimuLean.Unity.Editor.Automotive
 
         // ------------------------------------------------------------------ the presets
 
-        [SimuLeanPresetIcon(Models + DipModule)]
+        [SimuLeanPresetIcon(DipModule)]
         [SimuLeanVariantOf(typeof(UnityDelay))]
         [SimuLeanPresetDescription("Pretreatment dip tank: a Delay of 600 s drawn with its kit (13 modules, roof open), " +
                                    "holding as many bodies as its kit takes a skid gap apart (15).")]
-        [MenuItem(Menu + "Dip Tank", false, 10)]
+        [MenuItem(Menu + SimuLeanRoles.Stations + "/Dip Tank", false, 10)]
         private static void DipTankMenu(MenuCommand cmd) => DipTank(cmd, "Dip Tank", DipModules);
 
-        [SimuLeanPresetIcon(Models + OvenWindow)]
+        [SimuLeanPresetIcon(OvenWindow)]
         [SimuLeanVariantOf(typeof(UnityDelay))]
         [SimuLeanPresetDescription("Curing oven: a Delay of 900 s drawn with a U-turn oven (2 rows of 11 modules, " +
                                    "crossover, roofs open), its bodies 5.4 m apart.")]
-        [MenuItem(Menu + "Curing Oven", false, 12)]
+        [MenuItem(Menu + SimuLeanRoles.Stations + "/Curing Oven", false, 12)]
         private static void CuringOvenMenu(MenuCommand cmd) => CuringOven(cmd, "Curing Oven", OvenRowModules);
 
-        [SimuLeanPresetIcon(Models + Tunnel)]
+        [SimuLeanPresetIcon(Tunnel)]
         [SimuLeanVariantOf(typeof(UnityMultiServer))]
         [SimuLeanPresetDescription("Body paint booth: a Multi-Server (38-42-48 s) in the paint tunnel, roof and glazing hidden, a " +
                                    "setup on a colour change (20 s) and a reaction painting each body its colour as it enters.")]
-        [MenuItem(Menu + "Body Paint Booth", false, 11)]
+        [MenuItem(Menu + SimuLeanRoles.Stations + "/Body Paint Booth", false, 11)]
         private static void PaintBoothMenu(MenuCommand cmd) => BodyPaintBooth(cmd, "Body Paint Booth");
 
-        [SimuLeanPresetIcon(Models + "InspectionStation/InspectionStation.fbx")]
+        [SimuLeanPresetIcon("InspectionStation/InspectionStation.fbx")]
         [SimuLeanVariantOf(typeof(UnityMultiServer))]
         [SimuLeanPresetDescription("Paint inspection: a Multi-Server (30 s) in the paint tunnel, roof and glazing hidden; about 5 % " +
                                    "are marked defect = 1 and sent to output 1 (sanding), the rest to output 0.")]
-        [MenuItem(Menu + "Paint Inspection", false, 13)]
+        [MenuItem(Menu + SimuLeanRoles.Stations + "/Paint Inspection", false, 13)]
         private static void InspectionMenu(MenuCommand cmd) => PaintInspection(cmd, "Paint Inspection");
 
-        [SimuLeanPresetIcon(Models + RollerBed)]
+        [SimuLeanPresetIcon(RollerBed)]
         [SimuLeanVariantOf(typeof(UnityLengthLimitedQueue))]
         [SimuLeanPresetDescription("Skid conveyor: a Conveyor (12 m, 0.25 m/s) of bodies a skid gap apart on roller beds.")]
-        [MenuItem(Menu + "Skid Conveyor", false, 15)]
+        [MenuItem(Menu + SimuLeanRoles.Queues + "/Skid Conveyor", false, 15)]
         private static void SkidConveyorMenu(MenuCommand cmd) => SkidConveyor(cmd, "Skid Conveyor", 12f);
 
-        [SimuLeanPresetIcon(Models + Turntable)]
+        [SimuLeanPresetIcon(Turntable)]
         [SimuLeanVariantOf(typeof(UnityMultiServer))]
         [SimuLeanPresetDescription("Skid turntable: a one-body Multi-Server (12 s) whose deck turns the body 90°.")]
-        [MenuItem(Menu + "Skid Turntable", false, 16)]
+        [MenuItem(Menu + SimuLeanRoles.Stations + "/Skid Turntable", false, 16)]
         private static void SkidTurntableMenu(MenuCommand cmd) => SkidTurntable(cmd, "Skid Turntable");
 
-        [SimuLeanPresetIcon(Models + Skid)]
+        [SimuLeanPresetIcon(Skid)]
         [SimuLeanVariantOf(typeof(UnityQueue))]
         [SimuLeanPresetDescription("Body-shop buffer: a Queue of 6 bodies in a line 5 m apart; " +
                                    "each body is put on a skid as it enters and keeps it downstream.")]
-        [MenuItem(Menu + "Body Buffer", false, 1)]
+        [MenuItem(Menu + SimuLeanRoles.Queues + "/Body Buffer", false, 1)]
         private static void BodyBufferMenu(MenuCommand cmd) => BodyBuffer(cmd, "Body Buffer");
 
-        [SimuLeanPresetIcon(Models + Skid)]
+        [SimuLeanPresetIcon(Skid)]
         [SimuLeanVariantOf(typeof(UnityQueue))]
         [SimuLeanPresetDescription("Final-line buffer: a Queue of 3 bodies in a line 5.5 m apart, " +
                                    "in front of the final assembly line.")]
-        [MenuItem(Menu + "Line Buffer", false, 2)]
+        [MenuItem(Menu + SimuLeanRoles.Queues + "/Line Buffer", false, 2)]
         private static void LineBufferMenu(MenuCommand cmd) => LineBuffer(cmd, "Line Buffer");
 
-        [SimuLeanPresetIcon(Models + Skillet)]
+        [SimuLeanPresetIcon(Skillet)]
         [SimuLeanVariantOf(typeof(UnityPacedLine))]
+        [SimuLeanRequires(SimuLeanPacks.Manufacturing)]
         [SimuLeanPresetDescription("Final assembly: a Paced Line of 20 positions 6 m apart, takt 60 s, six stations (trim, wiring, " +
                                    "marriage, glazing, seats, wheels), skillets with a hanger section, fitted parts hidden.")]
-        [MenuItem(Menu + "Final Assembly Line", false, 30)]
+        [MenuItem(Menu + SimuLeanRoles.Stations + "/Final Assembly Line", false, 30)]
         private static void FinalLineMenu(MenuCommand cmd) => FinalAssemblyLine(cmd, "Final Assembly Line");
 
-        [SimuLeanPresetIcon(Models + "BufferBox/BufferBox.fbx")]
+        [SimuLeanPresetIcon("BufferBox/BufferBox.fbx")]
         [SimuLeanVariantOf(typeof(UnityResequencingBuffer))]
+        [SimuLeanRequires(SimuLeanPacks.Manufacturing)]
         [SimuLeanPresetDescription("Part sequencer: 4 lanes of 3 putting a supplier's parts back in vehicle order for a line station.")]
-        [MenuItem(Menu + "Part Sequencer", false, 32)]
+        [MenuItem(Menu + SimuLeanRoles.Queues + "/Part Sequencer", false, 32)]
         private static void SequencerMenu(MenuCommand cmd) => PartSequencer(cmd, "Part Sequencer");
 
-        [SimuLeanPresetIcon(Models + StoreCrane)]
+        [SimuLeanPresetIcon(StoreCrane)]
         [SimuLeanVariantOf(typeof(UnityResequencingBuffer))]
+        [SimuLeanRequires(SimuLeanPacks.Manufacturing)]
         [SimuLeanPresetDescription("Selectivity bank: 6 lanes of 8 painted bodies restoring the sequence; a high-bay store " +
                                    "with its stacker crane team.")]
-        [MenuItem(Menu + "Selectivity Bank", false, 20)]
+        [MenuItem(Menu + SimuLeanRoles.Queues + "/Selectivity Bank", false, 20)]
         private static void BankMenu(MenuCommand cmd) => SelectivityBank(cmd, "Selectivity Bank");
 
-        [SimuLeanPresetIcon(Models + RollerBed)]
+        [SimuLeanPresetIcon(RollerBed)]
         [SimuLeanVariantOf(typeof(UnityResequencingBuffer))]
+        [SimuLeanRequires(SimuLeanPacks.Manufacturing)]
         [SimuLeanPresetDescription("Colour bank: conveyor lanes forming colour runs.")]
-        [MenuItem(Menu + "Colour Bank", false, 22)]
+        [MenuItem(Menu + SimuLeanRoles.Queues + "/Colour Bank", false, 22)]
         private static void ColourBankMenu(MenuCommand cmd) => ColourBank(cmd, "Colour Bank");
 
-        [SimuLeanPresetIcon(Models + StoreCrane)]
+        [SimuLeanPresetIcon(StoreCrane)]
         [SimuLeanVariantOf(typeof(UnityResourceTeam), "Cranes")]
         [SimuLeanPresetDescription("Body store crane: one stacker crane carrying a body store's bodies.")]
-        [MenuItem(Menu + "Body Store Crane", false, 21)]
-        private static void StoreCraneMenu(MenuCommand cmd) => BodyStoreCrane(cmd, "Body Store Crane");
+        [MenuItem(Menu + SimuLeanRoles.Resources + "/Body Store Cranes", false, 21)]
+        private static void StoreCraneMenu(MenuCommand cmd) => BodyStoreCrane(cmd, "Body Store Cranes");
 
         // ------------------------------------------------------------------ builders (public: tests and agents' recipes)
 
@@ -322,7 +325,7 @@ namespace SimuLean.Unity.Editor.Automotive
         /// <summary>
         /// A skid turntable: a Multi-Server of one body, <see cref="TurntableTime"/> s, drawn as the library's skid turntable
         /// (its deck's rails along the element's +X at rest, the flow coming in), the body put on the deck's
-        /// <c>WorkSocket</c>. One view-only reaction under it, on <c>ProcessStarted</c> (<see cref="TurnReaction"/>): once the
+        /// <c>Place_Occupant_Stand_0</c>. One view-only reaction under it, on <c>ProcessStarted</c> (<see cref="TurnReaction"/>): once the
         /// body before it has rolled off the deck (it leaves on the conveyor after it, its rear over the deck for a while), the
         /// deck turns back to the incoming rails as the body starts to ride on, then the body is attached and turned 90° (to
         /// the right; a negative amount turns left) over the rest of the turn time and let go there. The deck stays turned
@@ -335,13 +338,12 @@ namespace SimuLean.Unity.Editor.Automotive
             m.capacity = 1;
             m.delayStrategy = Constant(TurntableTime);
             var sm = go.AddComponent<StationModel>();
-            var model = Load(Turntable);
+            var model = LibraryModels.LoadOrWarn(Turntable, "automotive presets");
             if (model != null) sm.options.Add(new StationModel.Option { name = "Skid turntable", model = model });
-            else Debug.LogWarning($"[SimuLean] Library model {Models + Turntable} not found.");
             sm.selected = 0;
             sm.modelYaw = 90f;   // the deck's rails (its local Z) along the element's +X: in line with the conveyor coming in
             sm.Rebuild();
-            m.inItemPosition = sm.Instance != null ? Part(sm.Instance, "WorkSocket") : null;
+            m.inItemPosition = sm.Instance != null ? Part(sm.Instance, "Place_Occupant_Stand_0") : null;
             TurntableReactions(go, m, 90f);
             Done(go);
             return go;
@@ -369,7 +371,7 @@ namespace SimuLean.Unity.Editor.Automotive
             {
                 // the ride on waits until the body before it has cleared the work socket (it rolls off on the conveyor after
                 // it); the deck turns back with it, quickly (the body is still at the deck's edge), never under the one before
-                new UnityReaction.ActionSpec { kind = K.Move, place = "WorkSocket",
+                new UnityReaction.ActionSpec { kind = K.Move, place = "Place_Occupant_Stand_0",
                                                durationMode = SimuLean.Signals.VisualDuration.Fraction, duration = TurntableRideIn },
                 new UnityReaction.ActionSpec { kind = K.Animate, part = "Table", motion = SimuLean.Signals.VisualMotion.ToPlace, place = "Rest",
                                                durationMode = SimuLean.Signals.VisualDuration.Seconds, duration = Seconds(TurntableReturn),
@@ -576,8 +578,7 @@ namespace SimuLean.Unity.Editor.Automotive
             team.units = SimuLean.Serialization.ResourceUnits.Physical;
             team.speed = StoreCraneSpeed;
             team.speedLoaded = 0f;
-            team.memberPrefab = Load(StoreCrane);
-            if (team.memberPrefab == null) Debug.LogWarning($"[SimuLean] Library model {Models + StoreCrane} not found.");
+            team.memberPrefab = LibraryModels.LoadOrWarn(StoreCrane, "automotive presets");
             team.members.Clear();
             team.AddMembers(1);
             team.members[0].loadTime = StoreCraneForkTime;
@@ -589,7 +590,7 @@ namespace SimuLean.Unity.Editor.Automotive
         /// body store crane team (<see cref="StoreCraneName"/>, a child of the bank, <see cref="ConfigureStoreCrane"/>) at rest
         /// at the infeed, its aisle along the bank's +X; the bank's output carried by it (each body taken from its compartment,
         /// the slots being points of the model); and the points where it takes a body in and hands one out
-        /// (<see cref="StoreInfeedPoint"/> at the <c>EntrySocket</c>, <see cref="StoreOutfeedPoint"/> at the <c>ExitSocket</c>) —
+        /// (<see cref="StoreInfeedPoint"/> at the <c>Way_In</c>, <see cref="StoreOutfeedPoint"/> at the <c>Way_Out</c>) —
         /// the Location of the infeed lane (capacity 1, carried by the same team into the bank) and of the outfeed. Applied
         /// again, the bank's crane and points are kept (what refers to them stays wired), set up and moved to the sockets.
         /// Returns the team.
@@ -597,8 +598,8 @@ namespace SimuLean.Unity.Editor.Automotive
         public static UnityResourceTeam AddStoreCrane(UnityResequencingBuffer bank)
         {
             var go = bank.gameObject;
-            var entry = go.transform.Find(StationModel.EntrySocket);
-            var exit = go.transform.Find(StationModel.ExitSocket);
+            var entry = go.transform.Find(ServicePlaces.WayInName);
+            var exit = go.transform.Find(ServicePlaces.WayOutName);
             Vector3 entryAt = entry != null ? entry.localPosition : Vector3.zero, exitAt = exit != null ? exit.localPosition : Vector3.zero;
 
             var team = Own<UnityResourceTeam>(go.transform, StoreCraneName);
@@ -668,8 +669,8 @@ namespace SimuLean.Unity.Editor.Automotive
         /// Draws <paramref name="bank"/> as a high-bay body store, without touching its model parameters: one bay per lane (a
         /// lane's positions are its bay's compartments, <c>Slot_1..8</c>: wall A bottom up, then wall B; positions beyond
         /// <see cref="StoreBaySlots"/> stay on the straight lanes) in a row along the element's +X that ends
-        /// <see cref="StoreApron"/> before the element's origin; there the outfeed (<c>ExitSocket</c>), as far before the first
-        /// bay the infeed (<c>EntrySocket</c>), both at <see cref="StoreSeat"/>; the floor rail under the whole aisle. The
+        /// <see cref="StoreApron"/> before the element's origin; there the outfeed (<c>Way_Out</c>), as far before the first
+        /// bay the infeed (<c>Way_In</c>), both at <see cref="StoreSeat"/>; the floor rail under the whole aisle. The
         /// pieces go under the <see cref="StoreRoot"/> child, the bank's slots root. The crane is not drawn here: it is the
         /// member of the bank's crane team (<see cref="AddStoreCrane"/>). An earlier store look of the bank (its root and
         /// sockets) is replaced; its own model (a station model) is switched off. Returns the store root.
@@ -678,7 +679,7 @@ namespace SimuLean.Unity.Editor.Automotive
         {
             var go = bank.gameObject;
             foreach (Transform c in go.transform.Cast<Transform>().ToList())
-                if (c.name == StoreRoot || c.name == StationModel.EntrySocket || c.name == StationModel.ExitSocket)
+                if (c.name == StoreRoot || c.name == ServicePlaces.WayInName || c.name == ServicePlaces.WayOutName)
                     Undo.DestroyObjectImmediate(c.gameObject);
             var sm = go.GetComponent<StationModel>();
             if (sm == null) sm = Undo.AddComponent<StationModel>(go);
@@ -701,8 +702,8 @@ namespace SimuLean.Unity.Editor.Automotive
             float railStart = (from + to) * 0.5f - rails * StoreRailLength * 0.5f;
             for (int i = 0; i < rails; i++)
                 StorePiece(root, $"Rail {i + 1}", StoreRail, new Vector3(railStart + StoreRailLength * i, 0f, 0f));
-            Socket(go.transform, StationModel.EntrySocket, new Vector3(entry, StoreSeat, 0f));
-            Socket(go.transform, StationModel.ExitSocket, new Vector3(0f, StoreSeat, 0f));
+            Socket(go.transform, ServicePlaces.WayInName, new Vector3(entry, StoreSeat, 0f));
+            Socket(go.transform, ServicePlaces.WayOutName, new Vector3(0f, StoreSeat, 0f));
             bank.slotsRoot = root;
             return root;
         }
@@ -710,8 +711,8 @@ namespace SimuLean.Unity.Editor.Automotive
         // a body store piece under the store root: the kit's run (its +Z) along the element's +X
         private static void StorePiece(Transform root, string name, string path, Vector3 local)
         {
-            var asset = Load(path);
-            if (asset == null) { Debug.LogWarning($"[SimuLean] Library model {Models + path} not found."); return; }
+            var asset = LibraryModels.LoadOrWarn(path, "automotive presets");
+            if (asset == null) return;
             var piece = (GameObject)PrefabUtility.InstantiatePrefab(asset);
             piece.name = name;
             piece.transform.SetParent(root, false);
@@ -753,9 +754,8 @@ namespace SimuLean.Unity.Editor.Automotive
             var sm = go.AddComponent<StationModel>();
             foreach (var (label, path) in new[] { ("Paint tunnel", Tunnel), other })
             {
-                var model = Load(path);
+                var model = LibraryModels.LoadOrWarn(path, "automotive presets");
                 if (model != null) sm.options.Add(new StationModel.Option { name = label, model = model });
-                else Debug.LogWarning($"[SimuLean] Library model {Models + path} not found.");
             }
             sm.selected = 0;
             sm.hiddenParts = new List<string>(OpenTunnel);
@@ -765,8 +765,8 @@ namespace SimuLean.Unity.Editor.Automotive
         // a kit piece under the element (decoration that moves with it), turned about the vertical, its roof hidden
         private static void KitPiece(GameObject owner, string name, string path, Vector3 local, float yaw)
         {
-            var asset = Load(path);
-            if (asset == null) { Debug.LogWarning($"[SimuLean] Library model {Models + path} not found."); return; }
+            var asset = LibraryModels.LoadOrWarn(path, "automotive presets");
+            if (asset == null) return;
             var piece = (GameObject)PrefabUtility.InstantiatePrefab(asset);
             piece.name = name;
             piece.transform.SetParent(owner.transform, false);
@@ -802,7 +802,7 @@ namespace SimuLean.Unity.Editor.Automotive
             };
         }
 
-        // a tunnel station's ride-in reaction (view only): a body rides in to the WorkSocket in 8 s turning to the flow over 6 s
+        // a tunnel station's ride-in reaction (view only): a body rides in to the Place_Occupant_Stand_0 in 8 s turning to the flow over 6 s
         // (fixed times: its stay is not known at entry when a setup comes first); it leaves from there (the next element takes it from where it is drawn)
         private static void RideReactions(GameObject station, UnityMultiServer m, string label)
         {
@@ -818,9 +818,9 @@ namespace SimuLean.Unity.Editor.Automotive
             }
             Make("Ride In", SimuLean.Signals.SignalKind.ItemEntered).actions = new List<UnityReaction.ActionSpec>
             {
-                new UnityReaction.ActionSpec { kind = SimuLean.Signals.ReactionActionKind.MoveItem, place = "WorkSocket",
+                new UnityReaction.ActionSpec { kind = SimuLean.Signals.ReactionActionKind.MoveItem, place = "Place_Occupant_Stand_0",
                                                durationMode = SimuLean.Signals.VisualDuration.Seconds, duration = Seconds(8) },
-                new UnityReaction.ActionSpec { kind = SimuLean.Signals.ReactionActionKind.TurnItem, place = "WorkSocket",
+                new UnityReaction.ActionSpec { kind = SimuLean.Signals.ReactionActionKind.TurnItem, place = "Place_Occupant_Stand_0",
                                                durationMode = SimuLean.Signals.VisualDuration.Seconds, duration = Seconds(6), withPrevious = true },
             };
         }
@@ -860,6 +860,6 @@ namespace SimuLean.Unity.Editor.Automotive
             strategyType = RandomProcessType.Triangular, triangularMin = Seconds(min), triangularMode = Seconds(mode), triangularMax = Seconds(max),
         };
 
-        private static GameObject Load(string path) => AssetDatabase.LoadAssetAtPath<GameObject>(Models + path);
+        private static GameObject Load(string path) => LibraryModels.Load(path);
     }
 }

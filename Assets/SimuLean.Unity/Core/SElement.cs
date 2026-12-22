@@ -54,6 +54,18 @@ namespace SimuLean.Unity
         /// <summary>The element sends items to next elements (false: sinks).</summary>
         public virtual bool HasOutput => true;
 
+        /// <summary>Why it cannot send to <paramref name="next"/> through its Next Elements (null = it can): an element whose
+        /// connections carry something other than items (material in a pipe) says which ends fit. Read by the editor's Connect
+        /// tool and <c>simulean_connect</c>.</summary>
+        public virtual string RefusesConnectionTo(SElement next) => null;
+
+        /// <summary>Why it cannot take <paramref name="previous"/> as an input (null = it can); see <see cref="RefusesConnectionTo"/>.</summary>
+        public virtual string RefusesConnectionFrom(SElement previous) => null;
+
+        /// <summary>Why <paramref name="from"/> cannot send to <paramref name="to"/> (null = it can): either end may refuse.</summary>
+        public static string ConnectionRefusal(SElement from, SElement to)
+            => from == null || to == null ? null : from.RefusesConnectionTo(to) ?? to.RefusesConnectionFrom(from);
+
         /// <summary>Where this element sends its items.</summary>
         public enum SendMode { Elements, List }
 
@@ -101,6 +113,10 @@ namespace SimuLean.Unity
         [Tooltip("Where the resources that process here stand (network nodes around the element), apart from Location where " +
                  "items are picked up and dropped — e.g. the welders' places beside a block. Each takes a free one; empty = Location.")]
         public List<UnityTransportNode> workNodes = new List<UnityTransportNode>();
+
+        [Tooltip("Models whose places this element's items and staff take besides its own model's and those under it (e.g. the " +
+                 "bay models of a Multi-Server, the chair rows of a waiting Queue). A view: results unchanged.")]
+        public List<Transform> placeModels = new List<Transform>();
 
         [Tooltip("Resources that carry this element's items to its Next Elements (load + travel + unload).")]
         public TransportResourceUse transportBy = new TransportResourceUse();

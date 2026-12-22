@@ -1,0 +1,101 @@
+{
+  "name": "PreOpBay",
+  "description": "Pre-op holding bay 2.5 W x 3.0 D, curtained front 2.2 (0.15 returns); bed-head panel 2.3 x 1.6; side screens 1.60 capped; curtain track 2.60 on slim posts, closed = the +X half drawn, open = bunched; IV pole, parent / visitor chair; the bay's own HospitalBed (deck 0.66) parked on Place_Carrier_0. Station frame: front (curtain, corridor) local -Z, head-wall local +Z; origin on the floor at the bay centre; exported turned 180 like every station script. Place_Carrier_0 is the parked carrier's origin on the floor; a carrier on it takes the bay's yaw + 180 (head to the head-wall). Script: Tools/Blender/assets/ed_treatment_bay.py --variant preop.",
+  "turn": 180,
+  "size": [
+    2.5,
+    2.66,
+    3.0
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "Place_Carrier_0": [
+      0,
+      0,
+      0
+    ],
+    "Place_Staff_Work_0": [
+      0.8,
+      0,
+      0.05
+    ],
+    "Place_Companion_Sit_0": [
+      -0.85,
+      0,
+      -0.25
+    ],
+    "Way_In": [
+      0,
+      0,
+      -1.8
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      17000,
+      7000,
+      2300
+    ],
+    "renderers": [
+      10,
+      10,
+      4
+    ]
+  },
+  "values": {
+    "bay_width": [
+      2.5,
+      0.02
+    ],
+    "bay_depth": [
+      3.0,
+      0.02
+    ],
+    "curtain_opening": [
+      2.2,
+      0.01
+    ],
+    "track_height": [
+      2.6,
+      0.005
+    ],
+    "curtain_drop": [
+      2.5,
+      0.02
+    ],
+    "curtain_mesh_band": [
+      0.5,
+      0.005
+    ],
+    "curtain_floor_gap": [
+      0.085,
+      0.02
+    ],
+    "curtain_closed_width": [
+      1.09,
+      0.02
+    ],
+    "curtain_open_width": [
+      0.32,
+      0.03
+    ],
+    "screen_height": [
+      1.6,
+      0.015
+    ],
+    "headwall_width": [
+      2.3,
+      0.01
+    ],
+    "headwall_height": [
+      1.6,
+      0.01
+    ],
+    "carrier_deck": [
+      0.66,
+      0.005
+    ]
+  }
+}

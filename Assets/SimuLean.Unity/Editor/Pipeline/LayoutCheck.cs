@@ -286,7 +286,7 @@ namespace SimuLean.Unity.Editor
             foreach (var r in UnityCompat.FindAll<Renderer>())
             {
                 if (!ModelLayout.IsSolid(r) || !r.gameObject.activeInHierarchy || r.gameObject.scene != sc) continue;
-                if ((r.gameObject.hideFlags & HideFlags.HideInHierarchy) != 0) continue;
+                if (ModelLayout.IsHiddenView(r.transform, null)) continue;
                 var owner = ModelLayout.OwnerOf(r.transform);
                 var box = r.bounds;
                 if (SceneFloor.IsFloor(r, owner)) { layout.Floors.Add(box); continue; }
@@ -366,7 +366,7 @@ namespace SimuLean.Unity.Editor
         }
 
         /// <summary>The 3D model an object shows: its station model's choice, else the first library model under it (a
-        /// prefab instance of <c>Art/Models</c>) that is not an element nested in it, else null.</summary>
+        /// prefab instance of a library model) that is not an element nested in it, else null.</summary>
         internal static string ModelName(GameObject go)
         {
             var station = go.GetComponent<StationModel>();
@@ -379,7 +379,7 @@ namespace SimuLean.Unity.Editor
                 var source = PrefabUtility.GetCorrespondingObjectFromOriginalSource(t.gameObject);
                 if (source == null) continue;
                 string path = AssetDatabase.GetAssetPath(source);
-                if (path.StartsWith(LibraryPresets.Models, StringComparison.Ordinal)) return source.name;
+                if (LibraryModels.IsLibraryPath(path)) return source.name;
             }
             return null;
         }

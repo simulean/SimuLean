@@ -11,6 +11,7 @@ namespace SimuLean.Unity
     /// SimuLean window's Presets from these menu items).
     /// </summary>
     [CustomEditor(typeof(UnityStorageRack))]
+    [CanEditMultipleObjects]
     public class UnityStorageRackEditor : SimuLean.Unity.Editor.SElementInspector
     {
         private static readonly string[] Layout =
@@ -70,7 +71,7 @@ namespace SimuLean.Unity
             DrawRemaining(false, All);
 
             EditorGUILayout.Space();
-            EditorGUILayout.HelpBox(Rack.GetLayoutSummary() +
+            EditorGUILayout.HelpBox((Multi ? $"{targets.Length} racks selected (the layout is each rack's own)." : Rack.GetLayoutSummary()) +
                 "\nParameters only take effect after a rebuild. Do not scale the object — set the pitches and rebuild instead.",
                 MessageType.Info);
             RebuildButton();
@@ -142,7 +143,7 @@ namespace SimuLean.Unity
             DrawRemaining(true, All);
 
             EditorGUILayout.Space();
-            EditorGUILayout.HelpBox(Rack.GetVisualSummary(), MessageType.None);
+            if (!Multi) EditorGUILayout.HelpBox(Rack.GetVisualSummary(), MessageType.None);
             RebuildButton();
         }
 
@@ -155,22 +156,27 @@ namespace SimuLean.Unity
 
         private void RebuildButton()
         {
-            if (!GUILayout.Button("Rebuild Storage Locations")) return;
+            if (!GUILayout.Button(Multi ? $"Rebuild Storage Locations of the {targets.Length} racks" : "Rebuild Storage Locations")) return;
             serializedObject.ApplyModifiedProperties();
-            UnityStorageRack rack = Rack;
-            Undo.RegisterFullObjectHierarchyUndo(rack.gameObject, "Rebuild Storage Locations");
-            rack.Rebuild();
-            EditorUtility.SetDirty(rack);
-            if (!Application.isPlaying)
-                UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(rack.gameObject.scene);
+            int group = Undo.GetCurrentGroup();
+            foreach (var t in targets)
+            {
+                var rack = (UnityStorageRack)t;
+                Undo.RegisterFullObjectHierarchyUndo(rack.gameObject, "Rebuild Storage Locations");
+                rack.Rebuild();
+                EditorUtility.SetDirty(rack);
+                if (!Application.isPlaying)
+                    UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(rack.gameObject.scene);
+            }
+            Undo.CollapseUndoOperations(group);
             serializedObject.Update();
         }
 
         // ── storage element library ──────────────────────────────────────────
 
-        [SimuLeanPresetIcon("Assets/SimuLean.Unity/Art/Models/ASRS/Rack_Bay.fbx")]
+        [SimuLeanPresetIcon("ASRS/Rack_Bay.fbx")]
         [SimuLeanVariantOf(typeof(UnityStorageRack))]
-        [MenuItem("GameObject/SimuLean/Storage/Pallet Rack", false, 10)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Storage + "/Pallet Rack", false, 10)]
         private static void CreatePalletRack(MenuCommand cmd)
         {
             UnityStorageRack rack = Create(cmd, "PalletRack", StorageRackStyle.ConventionalRack);
@@ -180,9 +186,9 @@ namespace SimuLean.Unity
             rack.Rebuild();
         }
 
-        [SimuLeanPresetIcon("Assets/SimuLean.Unity/Art/Models/ASRS/Rack_Bay.fbx")]
+        [SimuLeanPresetIcon("ASRS/Rack_Bay.fbx")]
         [SimuLeanVariantOf(typeof(UnityStorageRack))]
-        [MenuItem("GameObject/SimuLean/Storage/Carton Flow Rack", false, 11)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Storage + "/Carton Flow Rack", false, 11)]
         private static void CreateCartonFlowRack(MenuCommand cmd)
         {
             UnityStorageRack rack = Create(cmd, "CartonFlowRack", StorageRackStyle.CartonFlowRack);
@@ -194,9 +200,9 @@ namespace SimuLean.Unity
             rack.Rebuild();
         }
 
-        [SimuLeanPresetIcon("Assets/SimuLean.Unity/Art/Models/WarehouseLoadUnits/EuroPallet.fbx")]
+        [SimuLeanPresetIcon("WarehouseLoadUnits/EuroPallet.fbx")]
         [SimuLeanVariantOf(typeof(UnityStorageRack))]
-        [MenuItem("GameObject/SimuLean/Storage/Floor Storage", false, 12)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Storage + "/Floor Storage", false, 12)]
         private static void CreateFloor(MenuCommand cmd)
         {
             UnityStorageRack rack = Create(cmd, "FloorStorage", StorageRackStyle.FloorStorage);
@@ -205,9 +211,9 @@ namespace SimuLean.Unity
             rack.Rebuild();
         }
 
-        [SimuLeanPresetIcon("Assets/SimuLean.Unity/Art/Models/ASRS/Rack_Bay.fbx")]
+        [SimuLeanPresetIcon("ASRS/Rack_Bay.fbx")]
         [SimuLeanVariantOf(typeof(UnityStorageRack))]
-        [MenuItem("GameObject/SimuLean/Storage/Drive-In Rack (DIN)", false, 13)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Storage + "/Drive-In Rack", false, 13)]
         private static void CreateDriveIn(MenuCommand cmd)
         {
             UnityStorageRack rack = Create(cmd, "DriveInRack", StorageRackStyle.DriveInRack);
@@ -216,9 +222,9 @@ namespace SimuLean.Unity
             rack.Rebuild();
         }
 
-        [SimuLeanPresetIcon("Assets/SimuLean.Unity/Art/Models/ASRS/Rack_Bay.fbx")]
+        [SimuLeanPresetIcon("ASRS/Rack_Bay.fbx")]
         [SimuLeanVariantOf(typeof(UnityStorageRack))]
-        [MenuItem("GameObject/SimuLean/Storage/Push-Back Rack", false, 14)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Storage + "/Push-Back Rack", false, 14)]
         private static void CreatePushBack(MenuCommand cmd)
         {
             UnityStorageRack rack = Create(cmd, "PushBackRack", StorageRackStyle.PushBackRack);

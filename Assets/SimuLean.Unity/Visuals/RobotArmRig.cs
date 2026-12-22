@@ -3,7 +3,7 @@ using UnityEngine;
 namespace SimuLean.Unity
 {
     /// <summary>
-    /// The mechanics of the library's 6-axis robot model (<c>Art/Models/IndustrialRobot</c>, script
+    /// The mechanics of the library's 6-axis robot model (<c>IndustrialRobot</c>, script
     /// <c>Tools/Blender/assets/industrial_robot.py</c>): joints <c>A1</c>…<c>A6</c> found by name, link lengths measured
     /// from their rest positions, and an analytic inverse kinematics that puts <c>ToolSocket</c> (the flange face plus
     /// <see cref="toolLength"/>) at a point with the tool pointing in a direction. Used by <see cref="RobotArmView"/>.
@@ -18,7 +18,7 @@ namespace SimuLean.Unity
     /// <item><b>Mount:</b> everything is solved in the frame of the model root (the parent of <c>A1</c>), so the same
     /// solution serves a floor robot and a ceiling robot (<see cref="mount"/> = Ceiling turns that root 180° about its
     /// forward axis; this transform is then the mount point on the ceiling).</item>
-    /// <item><b>Tool:</b> <see cref="tool"/> (e.g. <c>Art/Models/RobotTools</c>: <c>Gripper</c>, <c>VacuumGripper</c>) is
+    /// <item><b>Tool:</b> <see cref="tool"/> (e.g. <c>RobotTools</c>: <c>Gripper</c>, <c>VacuumGripper</c>) is
     /// mounted on <c>ToolSocket</c> at run start; its <c>TCP</c> node is the tool centre point the kinematics place (a
     /// tool already placed under the socket, with a <c>TCP</c>, is used as it is). Without a tool the TCP is the flange
     /// plus <see cref="toolLength"/>.</item>

@@ -466,6 +466,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsFalse(Test.Scene.GetRootGameObjects().Any(g => g.name == "Decor"), "a refused placement places nothing");
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void CountAndStepPlaceARowOfCopiesAlongTheSideInOneUndoStep()
         {

@@ -166,10 +166,10 @@ namespace SimuLean.Unity
 
         private void StartHeadless()
         {
-            if (headless != null && headless.IsRunning) return;
+            if ((headless != null && headless.IsRunning) || ComparisonRunning) return;
             try
             {
-                headlessConfig = HeadlessSceneRun.Extract();
+                headlessConfig = simClock.ExtractWithSelection();   // the model as the next run would build it (the user's selection)
                 if (simClock.SimOn && !simClock.SimPaused) { simClock.PauseSim(); pausedForHeadless = true; }
                 headless = HeadlessSceneRun.Start(headlessConfig, simClock.SeriesInterval, false);
                 showingHeadless = false;

@@ -18,7 +18,7 @@ namespace SimuLean.Results.Charts
         public static readonly string[] StateOrder =
         {
             "PROCESSING", "RECEIVING", "TRAVELING", "TRAVELING_LOADED", "LOADING", "UNLOADING", "TRAVELING_EMPTY",
-            "SETUP", "WAITING_FOR_RESOURCE", "BLOCKED", "STOPPED", "WAITING_FOR_REPAIR", "BREAKDOWN", "SCHEDULED_DOWN", "OFF_SHIFT", "WAITING_DEPARTURE", "IDLE",
+            "SETUP", "WAITING_FOR_RESOURCE", "BLOCKED", "STARVED_VEHICLE", "STOPPED", "WAITING_FOR_REPAIR", "BREAKDOWN", "SCHEDULED_DOWN", "OFF_SHIFT", "WAITING_DEPARTURE", "IDLE",
         };
 
         /// <summary>A state's colour (known states fixed, others from a stable hash of the name).</summary>
@@ -33,6 +33,8 @@ namespace SimuLean.Results.Charts
                 case "SETUP": return Rgb(0.95f, 0.80f, 0.25f);
                 case "WAITING_FOR_RESOURCE": return Rgb(0.80f, 0.60f, 0.85f);
                 case "BLOCKED": return Rgb(0.97f, 0.56f, 0.18f);
+                // a crane waiting for a vehicle (its platform full, its next load not there): a paler orange, next to BLOCKED
+                case "STARVED_VEHICLE": return Rgb(0.96f, 0.76f, 0.50f);
                 case "STOPPED": case "BREAKDOWN": return Rgb(0.88f, 0.28f, 0.24f);
                 // down and waiting for the repair crew: a darker red, told apart from the repair itself
                 case "WAITING_FOR_REPAIR": return Rgb(0.62f, 0.16f, 0.20f);

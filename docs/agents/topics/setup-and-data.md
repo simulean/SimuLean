@@ -17,6 +17,16 @@ process crew, which is requested when the setup ends. A study sets it with facto
 `Station.setup.time.strategyType = Expression`, `Station.setup.time.expression`). A stop of the station (a shift)
 pauses a setup, so the wait then counts working time.
 
+A turnover after each item (cleaning a room, resetting a fixture): `setup.when = EachItem` with `setup.after = true`
+(Multi-Server, Combiner). The setup starts when the item leaves its server / assembly, which shows SETUP and takes no item
+until it ends — also after the last item, so an AfterCurrent stop (a session's end) waits for it. Its time may read the
+item that left (`Expression~max(0, item.tv - min(item.ind, 15))`). `setup.readyAhead = 15`: an upstream station with
+`reserveExit = true` may reserve the place once no more than 15 of the turnover are left, so its job (a preparation)
+overlaps the end of the turnover; the item waits in its slot until the turnover ends. An item without a reservation
+waits for the end. Refused by the build (`simulean_validate` errors): `after` with `LabelChange`, a matrix,
+`keepForProcess` or another station type; `readyAhead` without `after`. A turnover crew (`setup.setupBy`) comes while
+the station is stopped too.
+
 A setup matrix is a data table `from` / `to` / `time`, loaded with `simulean_load_table object=Station file=matrix.csv`:
 
 ```csv
@@ -59,6 +69,21 @@ shows each row as it was taken — `(first setup) → any: 10`, `A → B: 5`, `a
 and `Q` are case-sensitive (`time` is a label column: the answer's `notes` say so); `read` sums up how the rows are
 taken (arrivals, the first and last time, the labels). A study varies the file with `Src.table` or a query with
 `Src.tableSource`.
+
+## A storage's stock at time 0
+
+`simulean_load_table object=Storage file=stock.csv` gives a Storage System (a rack, a yard block, a ship's bays) its
+initial contents: a Data Table `<Storage> contents` read into `contentsFrom`, one row per load — `lane` (the lane id),
+`position` (optional: 1 = stored first, the bottom tier or the far end of a deep lane; without it, the row order),
+`type` (optional: the item type, else `Item`), `labels` (optional: label records `name=value; name=value`, for labels each
+load has its own of — a tote's stock of its one SKU among hundreds) and any label columns. Other column names:
+`contentsLaneColumn`, `contentsPositionColumn`, `contentsTypeColumn`, `contentsLabelsColumn`. The table is checked against the lanes when it is loaded and at every
+build: an unknown lane, a position past the lane's places or taken twice, more loads than places, two types in a
+single-SKU lane or a load larger than its position is refused, naming the rows. The loads enter through a link at the
+start of each run: `input` and `content` count them from time 0, `putaways` does not. Only the loads present at time 0
+go in the table (a manifest's loading rows belong elsewhere: an SQL data table can select them). A study varies the
+stock with files as levels, `<Storage>.contentsFrom=A.csv|B.csv` (each file becomes that run's table; a level naming
+a data table of the model selects it), or the table's own file with `data:<Storage> contents.file`.
 
 ## A database and fitting
 

@@ -96,7 +96,13 @@ namespace SimuLean.Expressions
             ("destination", "where it goes"), ("entry", "the request (its fields)"));
         /// <summary>A reaction's condition / value on an item signal.</summary>
         public static readonly ExpressionContext ReactionItem = new ExpressionContext("reaction", "a reaction (item signal)",
-            "item", true, true, true, false, ("item", "the signal's item"), ("element", "the signalling element"), ("signal", "what the signal carries"));
+            "item", true, true, true, false, ("item", "the signal's item"), ("element", "the signalling element"), ("signal", "what the signal carries"),
+            ("waited", "after a Wait For Signal: the item of the signal that released it"));
+        /// <summary>A reaction's Wait For Signal condition: the waiting firing's item and element, the signal waited for
+        /// (<c>signal.x</c>: its time, stay, message, value, source) and its item (<c>waited.x</c>).</summary>
+        public static readonly ExpressionContext ReactionWait = new ExpressionContext("reactionWait", "a reaction's wait condition",
+            "item", true, true, true, false, ("item", "the waiting firing's item"), ("element", "the waiting firing's element"),
+            ("signal", "what the waited signal carries"), ("waited", "the waited signal's item"));
         /// <summary>A reaction's condition / value on an element signal (no item).</summary>
         public static readonly ExpressionContext ReactionElement = new ExpressionContext("reactionElement", "a reaction (element signal)",
             null, true, true, true, false, ("element", "the signalling element"), ("signal", "what the signal carries"));
@@ -113,14 +119,14 @@ namespace SimuLean.Expressions
         /// <summary>Code that evaluates an expression over its own scope (tests, custom elements): every root and family.</summary>
         public static readonly ExpressionContext Any = new ExpressionContext("any", "an expression", "item", true, true, true, true,
             ("item", "the item"), ("element", "the element"), ("origin", "where the item comes from"), ("destination", "where it goes"),
-            ("entry", "a list entry"), ("signal", "what a signal carries"), ("out", "an output scored"),
+            ("entry", "a list entry"), ("signal", "what a signal carries"), ("waited", "a waited signal's item"), ("out", "an output scored"),
             ("lane", "a storage lane scored"), ("top", "the load at a lane's face"));
 
         /// <summary>Every context, in the order of the docs' table.</summary>
         public static readonly IReadOnlyList<ExpressionContext> All = new[]
         {
             Time, Priority, Crew, Routing, Score, StorageScore, OfferSort, Admission, Label, Tally, MaxWait, Agenda, CallOff, Sequencing, MilkRunFilter, MemberProperty,
-            ListField, RequestField, ReactionItem, ReactionElement, ReactionTime, Fitness, Study, Kpi,
+            ListField, RequestField, ReactionItem, ReactionWait, ReactionElement, ReactionTime, Fitness, Study, Kpi,
         };
 
         /// <summary>The context of <paramref name="key"/> (<see cref="Key"/>), or null.</summary>

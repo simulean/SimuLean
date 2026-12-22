@@ -9,7 +9,7 @@ Arguments in full: [commands.md](commands.md); errors: [errors.md](errors.md). C
 | Modelling … | Read |
 |---|---|
 | teams (operators, vehicles, cranes), travel and home nodes, request order and priority, preemption, two-team jobs, wait limits, token pools, downtimes, shifts, repair crews, member breakdowns | [topics/resources.md](topics/resources.md) |
-| a warehouse or line supply: storage racks and lanes, stock lists and pulls, pick faces, replenishment, packing, goods-to-person picking with shelf-lifting robots, milk runs and empties, line-side unpacking | [topics/warehouse.md](topics/warehouse.md) |
+| a warehouse or line supply: storage racks and lanes, stock lists and pulls, pick faces, replenishment, packing, goods-to-person picking with shelf-lifting robots, milk runs and empties, line-side unpacking, conveyor lines (corners, junctions, the joint check) | [topics/warehouse.md](topics/warehouse.md) |
 | decisions: routing by a rule, admission, release order, gates, reactions, item looks, C# choice rules (the escalation ladder) | [topics/logic.md](topics/logic.md) |
 | sequence-dependent setups, data tables, arrivals from a schedule, a database, distributions fitted to data | [topics/setup-and-data.md](topics/setup-and-data.md) |
 | replaying a recorded history through the model (each job's real start, station and crew) and forecasting from now: the backward / forward mode | [topics/history.md](topics/history.md) |
@@ -19,7 +19,9 @@ Arguments in full: [commands.md](commands.md); errors: [errors.md](errors.md). C
 
 1. **Orient** — an existing scene: `simulean_model` (one answer, all by name; `info` is the model card); its decisions:
    `simulean_model section=logic`. An empty project: `simulean_types` (the Core entries, one line per other pack;
-   `pack=Warehousing`, `pack=all`). Never edit an example scene: copy it
+   `pack=Intralogistics`, `pack=all`; every entry has a `pack` and a `role`, its section of the Library). A pack marked *not installed* lacks its content
+   (models, example scenes): its presets are refused until `simulean_packs action=install pack=<Pack>` — an explicit
+   download, so run it only when the brief needs that pack; its bare element types still place. Never edit an example scene: copy it
    (`simulean_models action=copy_example example=…`) or start one (`simulean_models action=new model=… timeUnit=min`).
    A copy has its own copies of the example's assets: never write it back over the example — the example's maintainer
    edits it in place (`simulean_models action=open example=… maintain=true`, then `action=save`).
@@ -49,6 +51,9 @@ for the rest (`offset=`) — read until a page has no `next`, or ask one object 
 
 Elements connected by their **Next Elements** (`simulean_connect from=A to=B`). Names are unique; name objects so a
 study path reads well (`Welding.capacity`). Every answer carries `errors` and `warnings`: read them.
+Conveyor lanes that meet: `simulean_connect` joins them and adds a corner or side Transfer where one is needed
+(*Laying conveyors*, [warehouse](topics/warehouse.md)); a lane with corners is one shaped lane
+(`simulean_add_element type=Conveyor route=`) — never place corner pieces by hand (`laneWidth=0.56` sets the tote width).
 
 **Many edits, one call** — `simulean_apply operations=[…]`: `add`, `set`, `connect`, `disconnect`, `reorder`, `remove`,
 `rename`, `move`, `add_team`, `invoke`, `repeat`; all or nothing; every bad operation is named at once; `validateOnly=true`
@@ -82,7 +87,9 @@ a transport node (its tracks' lengths). Undoable.
   `rebuilt` — and `simulean_validate` names overlapping footprints in `info`.
 - **A distribution is one text:** `Triangular~min~mode~max`, `Uniform~a~b`, `Normal~mean~sd`, `Expression~item.t * 2`,
   `Gamma~shape~scale` (mean shape × scale), `LogNormal~mu~sigma` (of ln x: mean e^(mu + sigma²/2)),
-  `Weibull~shape~scale`, or a number (a constant); `simulean_fit` writes any of them with `into`. **A new station's
+  `Weibull~shape~scale`, `Discrete~1:0.6~2:0.3~5:0.1` (values with their weights — a lot size, a rounded time; a value
+  alone weighs 1; `simulean_fit` answers the data's own as `discrete` when it has at most 20 distinct values), or a
+  number (a constant); `simulean_fit` writes any fitted family with `into`. **A new station's
   process time (`delayStrategy`) is `Constant~5` until set.** **The exponential has two forms:** `Exponential~x` takes a
   **rate** (`Exponential~0.2` = a mean of 5), `ExponentialMean~x` a **mean** (`ExponentialMean~5`, as in the example
   above): a mean of 5 written `Exponential~5` is a mean of 0.2. The scene stores the mean as its rate, so
@@ -116,13 +123,26 @@ a transport node (its tracks' lengths). Undoable.
 - **Kitting / assembly (one main item + parts):** a Combiner, `inputOrder = Totes,Cartons,Bins` (the main input
   first), `requirements = 2,2` (parts per other input, in that order), `delayStrategy` the packing time; the parts
   travel inside the main item (`topics/warehouse.md` for line-side and packing variants).
-- **A preset** (`simulean_types pack=Healthcare`, `pack=Manufacturing`…) is its element type with a look and
+- **A preset** (`simulean_types pack=Healthcare`, `pack=Manufacturing`…; a role lists across packs:
+  `pack=Templates`, `pack=Stations`) is its element type with a look and
   demonstration values: set the times and capacities of your model on it (`delayStrategy`, `capacity`, a source's
   `interArrivalDistribution`); `simulean_types type=<preset>` lists its fields.
+- **A room preset** places a whole room as a plain group: its one element (the child to connect: *Waiting Room*,
+  *Consultation*, *Majors*…), the models with their places, the kit walls with a door (bay rows open at the front), a
+  floor zone, the sign and the team that serves it. Healthcare: *Small* / *Large Waiting Room* (12 / 24 seats),
+  *Consultation Box*, *Triage Room*, *Majors Bay Row*, *Resus Bay*, *Imaging Room*, *Operating Theatre*, *Pre-op Bay
+  Row*, *Recovery Bay Row*, *Ward Bed Row* (4 bays, 6 beds); Core: *Operator Workstation*, *Inspection Bench*. Place
+  them with `simulean_add_element type=<room>` (doors to a corridor at −Z), rename an element that repeats (two
+  waiting rooms) and connect the elements: patients take the seats, couches, trolleys and beds by themselves. Times
+  are hours in the healthcare rooms (the clock's unit), seconds in the Core ones.
 - **A list item's field:** `actions[0].kind`, `stops[0].emptiesOrigins` (an index past the end adds an item). **Items by
   id:** in place of the index, an item's id (`laneId`, `id`, `name` or `sku`) or a pattern — `lanes[B0_S0_L0].node` one
   lane, `lanes[B0_*].node` every lane of bay 0, `lanes[B0_*|B1_*]`, `lanes[*]` every item (`*` any text, `?` one
-  character); the answer gives `matched` and the `items`.
+  character); the answer gives `matched` and the `items`. **Items by a field:** `field=pattern` (an object field by
+  its name, `&` between terms that must all hold): `edges[nodeA=In 1a.*].capacity`. **Taking items out:**
+  `simulean_set object=Net key=edges[nodeA=In 1a.*|nodeB=In 1a.*] remove=true` (no value; the key's last index is a
+  number, an id or pattern, or a field match; the answer lists `removed`, the `items` and how many are `left`; a match
+  of nothing is refused). In `simulean_apply`: `{"op": "set", "object": …, "key": …, "remove": true}`.
 - **A pull query is one text:** `pullQuery = sku == 'A'; qty > 0 | due desc` (conditions `;`, then `|` and the order).
 - **An unlimited Queue:** there is no unlimited value (default 100, minimum 1): give a capacity no run reaches,
   `capacity = 1000000`. A run that fills a Queue left at 100 says so in `warnings` ("Queue 'Depot' reached its capacity
@@ -131,7 +151,8 @@ a transport node (its tracks' lengths). Undoable.
   of 0 included (`stay_min` 0). Stays count only the items that left: under overload read them with `content` at the
   end and `Src.state:BLOCKED` (items still inside are not in `stay_avg`).
 - **Repeated cells:** build one, then `simulean_repeat group=Q1;S1 count=7 offset=0,0,6 connectFrom=Router>Q1 connectTo=S1>Exit`.
-- **Mistakes:** `simulean_disconnect`, `simulean_remove`, `simulean_rename`, `simulean_reorder`, `simulean_move`. Component actions
+- **Mistakes:** `simulean_disconnect`, `simulean_remove`, `simulean_rename`, `simulean_reorder`, `simulean_move`, list
+  items out with `simulean_set … remove=true`. Component actions
   (rebuild, fill a matrix): `simulean_invoke object=… action=…`.
 
 ## Run settings — the time unit
@@ -156,7 +177,9 @@ keeps it running (close a rate table with rate 0, or use `stopAt`); a momentaril
 - Short run: `simulean_run_headless horizon=480 replications=3 metrics=out=Exit.input;wip=Buf.content_avg` — each metric
   `{mean, halfWidth, n}` to 6 significant digits; the `model` block (end time, makespan, deadlock / stall times) only
   when a run deadlocked, stalled or ended on no progress. Without `metrics` (or with `detail=full`) every digit, the
-  `model` block, every element's and resource's KPIs and `perRun` (each run's seed, end reason and metric values).
+  `model` block, every element's and resource's KPIs (an element's tallies too, `tally:cycle[late]:p95`: the names a
+  metric takes; a split's 20 values with the most items, the others counted under `tallySplitsLeftOut`) and `perRun`
+  (each run's seed, end reason and metric values).
 - **A large study** (≈ 0.45 KB per scenario, more with `detail=full`): an answer over ~40 KB comes as `table` — the first
   25 scenarios by the first metric, mean and half-width — and `page`, which says it is cut and gives `next`, the exact
   call of the first page. Every scenario is a page away, without running again: `simulean_results action=read
@@ -186,6 +209,7 @@ keeps it running (close a rate table with rate 0, or use `stopAt`); a momentaril
 | Values computed from metrics and factors | `derived=rate=out/480;profit=10*out-100*Buf_capacity` — a factor is named as in `where`, at the run's scenario level; a metric is one path, so a sum (L = Lq + Ls) is `metrics=lq=Line.content_avg;ls=Clerk.content_avg derived=L=lq+ls` |
 | A statistic per label value | `metrics=tis=Exit.tally:time_in_system[*]:mean` |
 | Confidence, warm-up | `confidence=0.9`, `warmup=100` (counts, stays, tallies and states restart at it) |
+| Screen many factors without the full factorial | `design=fractional` (two levels per factor; `fractional:III` / `IV` / `V`, IV by default): the smallest regular 2^(k−p) of that resolution, its generators in `settings`; `design=lhs:20`: a Latin hypercube of 20 scenarios over each factor's range `min|max` (integers when both bounds are) |
 | Compare scenarios on common seeds | `compareTo=base` (a scenario's name, or its position `1`): every other scenario gets `paired`, per metric `{diff, halfWidth, n}` = its runs minus the reference's runs of the same seed — far tighter than two means' half-widths |
 | Spread over the replications | `detail=full`: each metric also `min` / `max` (two runs or more) |
 
@@ -207,7 +231,7 @@ shorthand `path=levels` splits at the first `=` outside `[…]`, so a level may 
 half-widths — or, better, compare with `compareTo`: the replications of one seed share their random numbers, so a
 `paired` difference whose `diff ± halfWidth` excludes 0 is real even when the two means' intervals overlap.
 
-**Factor paths:** `Owner.key` (an element's catalog key), `network:network.nodeCapacity` / `segmentCapacity`, a
+**Factor paths:** `Owner.key` (an element's catalog key), `network:network.nodeCapacity` / `segmentCapacity` / `trafficPatience`, a list's default order `list:L.orderBy=|pushTime` / `list:L.descending=false|true`, a
 node's `network:<node>.capacity`, a track's `network:<From>-<To>.capacity` (`length`, `bidirectional`, `type`), `team:T.members`, `team:T.members[skill=weld]`,
 `team:T.requestOrder=Urgent|Oldest`, `downtime:Id.key`, `downtime:Id.enabled=true|false` (a downtime on / off), `reaction:Name.reactionEnabled=true|false`,
 `Name.properties.key`, `Src.table`, and a text setting by its texts — a priority expression or a request order written in
@@ -235,7 +259,8 @@ stops `STOPPED`, `BREAKDOWN`, `WAITING_FOR_REPAIR`, `SCHEDULED_DOWN`, `OFF_SHIFT
 team members (`team:T.state:…`) `IDLE`, `PROCESSING` (working a station's process; `simulean_diagnose` shows a busy
 member so), `SETUP`, `HELD` (assigned but kept waiting: for the part, the other members of the job, room downstream, or
 until its item leaves), `WAITING`, `TRAVELING_EMPTY`, `TRAVELING_LOADED`, `LOADING`, `UNLOADING`, `TRAFFIC_WAIT`,
-`WAITING_DEPARTURE` (a train at the depot, not busy) and the stop states. A run with `detail=full` shows each object's
+`WAITING_DEPARTURE` (a train at the depot, not busy), `STARVED_VEHICLE` (a crane of a storage's work sequence waiting for
+a vehicle, not busy) and the stop states. A run with `detail=full` shows each object's
 states.
 
 ## Optimise, results, present

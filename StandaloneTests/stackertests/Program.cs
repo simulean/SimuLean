@@ -34,6 +34,7 @@ static class Program
         Run("StackerBuilder round trip + headless factory", TestBuilder);
         Run("Compound exit is opt-in", TestOptIn);
         Run("Combiner load height: layers per count or by footprint; unknown = no label", TestCombinerLoadHeight);
+        Run("Copy component labels: the main item takes each label it lacks, the first component wins; off by default", TestCopyComponentLabels);
         Run("Item size from the model only where the labels set none", TestSizeWhereMissing);
 
         Console.WriteLine($"\n{passed} passed, {failed} failed");
@@ -244,6 +245,38 @@ static class Program
         Check(size.Length == 4 && Math.Abs(size[3] - 0.014) < 1e-12, "the load floor round-trips");
         SimuLean.Serialization.ReplenishmentBuilders.EncodeModelSize(back = new SimuLean.Serialization.ElementConfig("y", "Source", "Y"), "", new[] { 0.4, 0.28, 0.6 });
         Check(SimuLean.Serialization.ReplenishmentBuilders.DecodeModelSize(back, "").Length == 3, "none: three sides");
+    }
+
+    static void TestCopyComponentLabels()
+    {
+        foreach (bool copy in new[] { true, false })
+        {
+            var clock = new SimClock(1);
+            var mains = new Feeder(clock, 1, 1.0, (it, n) => it.SetLabelText("type", "A"));
+            var parts = new Feeder(clock, 2, 0.0, (it, n) =>
+            {
+                it.SetLabelText("type", "X");
+                it.SetLabelText("bay", n == 1 ? "B7" : "B9");
+                if (n == 2) it.SetLabelValue("extra", 3);
+            });
+            var comb = new Combiner(new[] { 2 }, null, "Match", clock) { CopyComponentLabels = copy };
+            var sink = new Collector(clock);
+            GeneralLink.CreateLink(mains, new List<Element> { comb });
+            GeneralLink.CreateLink(parts, new List<Element> { comb });
+            GeneralLink.CreateLink(comb, new List<Element> { sink });
+            mains.Start(); parts.Start(); comb.Start(); sink.Start();
+            mains.Begin(); parts.Begin();
+            clock.AdvanceClock(5);
+            Check(sink.Got.Count == 1, "the main item left");
+            var m = sink.Got[0];
+            Check(m.GetLabelText("type") == "A", $"the main item keeps its own label ({m.GetLabelText("type")})");
+            if (copy)
+            {
+                Check(m.GetLabelText("bay") == "B7", $"the first component's label wins ({m.GetLabelText("bay")})");
+                Near(m.GetLabelOrDefault("extra"), 3, "a label only the second component carries is copied");
+            }
+            else Check(!m.HasLabel("bay") && !m.HasLabel("extra"), "off: no component label copied");
+        }
     }
 
     static void TestCombinerLoadHeight()

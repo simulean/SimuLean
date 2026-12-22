@@ -13,13 +13,14 @@ from math import pi
 from mathutils import Matrix
 
 import simulean_kit as K
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 import simulean_materials as M
 from simulean_kit import NB, finalize_material
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
 BUILD_DIR = os.path.join(KIT, 'build')
-CARBODY_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'CarBody')
+CARBODY_DIR = library_dir('CarBody')
 
 # the skid conveyor these kits connect to (skid_conveyor.py)
 ROLLER_TOP = 0.50          # roller top above the floor = a skid root on a bed

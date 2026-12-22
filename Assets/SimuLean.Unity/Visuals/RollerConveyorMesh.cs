@@ -62,6 +62,15 @@ namespace SimuLean.Unity
 
         public RollerDriveSide driveSide = RollerDriveSide.None;
 
+        /// <summary>A guide rail along each side above the conveying surface, on posts from the frame (bottles, cans).</summary>
+        public bool guideRails;
+        /// <summary>Height of the guide rails' centre above the conveying surface.</summary>
+        public float guideRailHeight = 0.10f;
+        /// <summary>The guide rails' posts (off for a short section joined to others: its neighbours carry the rail).</summary>
+        public bool guideRailPosts = true;
+        /// <summary>A post at the start (−Z) too; off when the section before it already has one at the joint.</summary>
+        public bool guideRailPostAtStart = true;
+
         public int RollerCount => Mathf.Max(1, Mathf.RoundToInt(length / Mathf.Max(0.02f, rollerPitch)));
         public float ActualPitch => length / RollerCount;
         public RollerConveyorSpec Clone() => (RollerConveyorSpec)MemberwiseClone();
@@ -359,6 +368,25 @@ namespace SimuLean.Unity
                         Vector3 dir = (b - a).normalized;
                         var rot = Quaternion.LookRotation(dir, Vector3.Cross(dir, Vector3.right));
                         g.Box(FrameSub, (a + b) / 2f, new Vector3(0.012f, 0.035f, (b - a).magnitude), rot, Faces.All);
+                    }
+                }
+            }
+
+            // ---- guide rails: a bar along each side over the frame, on flat posts from the frame top
+            if (s.guideRails)
+            {
+                float yr = s.bedHeight + Mathf.Max(0.02f, s.guideRailHeight);
+                float bar = 0.012f, xb = hw - d / 2f;
+                int posts = Mathf.Max(1, Mathf.CeilToInt(L / 0.6f));
+                foreach (int side in new[] { -1, 1 })
+                {
+                    g.Box(FrameSub, new Vector3(side * xb, yr, (z0 + z1) / 2f), new Vector3(bar, bar, L), Quaternion.identity,
+                          Faces.All);
+                    if (!s.guideRailPosts) continue;
+                    for (int i = s.guideRailPostAtStart ? 0 : 1; i <= posts; i++)
+                    {
+                        float z = Mathf.Lerp(z0 + 0.03f, z1 - 0.03f, (float)i / posts);
+                        g.Box(FrameSub, new Vector3(side * xb, (top + yr) / 2f, z), new Vector3(0.006f, yr - top, 0.025f), Quaternion.identity, Faces.Sides);
                     }
                 }
             }

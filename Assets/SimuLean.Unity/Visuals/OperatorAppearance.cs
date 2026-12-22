@@ -9,12 +9,14 @@ namespace SimuLean.Unity
     /// operator that only set it (the patient item and the porters' and pallet truck's drivers use the same component).
     /// Each look comes male and female — the same height and joint names, so <see cref="UnityVehicleAnimator"/> walks and
     /// carries both alike — and with the hard hat on or off.
-    /// <para>The look's models are built as children when the object is enabled (a member spawned by its team, an item,
-    /// a scene object) and rebuilt when <see cref="look"/> changes; in the editor they are not saved (nothing is dirtied
-    /// by opening a scene or a prefab). The look not chosen is deactivated. <see cref="Gender.Mixed"/> alternates by
-    /// member: <see cref="UnityResourceTeam"/> calls <see cref="ForMember"/> when it spawns a member; an item look
-    /// alternates by instance. Without a catalog the children are the looks (the male parts, and
-    /// <see cref="femaleModel"/>) — a hand-made person. View only.</para>
+    /// <para>The look's model is built as a child when the object is enabled (a member spawned by its team, an item,
+    /// a scene object) and rebuilt when <see cref="look"/> changes; in the editor it is not saved (nothing is dirtied
+    /// by opening a scene or a prefab). Only the model shown is built: the other gender's is built the first time it is
+    /// shown and then kept, deactivated while the other one shows — an item made by the hundred (the hospital's patient)
+    /// instantiates one person, not two. <see cref="Gender.Mixed"/> alternates by member: <see cref="UnityResourceTeam"/>
+    /// calls <see cref="ForMember"/> when it spawns a member; an item look alternates by instance, its index taken as it
+    /// is first enabled in Play so that it builds the right model at once. Without a catalog the children are the looks
+    /// (the male parts, and <see cref="femaleModel"/>) — a hand-made person. View only.</para>
     /// </summary>
     [ExecuteAlways]
     [AddComponentMenu("SimuLean/Visuals/Operator Appearance")]
@@ -63,15 +65,15 @@ namespace SimuLean.Unity
 
         private void OnEnable()
         {
+            // an item look (e.g. the hospital's patient) is not a team member: Mixed alternates by instance, its index
+            // taken before the build so the model shown is the only one built (a team's ForMember may still change it)
+            if (Application.isPlaying && !indexed && gender == Gender.Mixed)
+            {
+                memberIndex = itemCounter++;
+                indexed = true;
+            }
             Build();
             Apply();
-        }
-
-        // an item look (e.g. the hospital's patient) is not a team member: Mixed alternates by instance
-        private void Start()
-        {
-            if (!Application.isPlaying || indexed || gender != Gender.Mixed) return;
-            ForMember(itemCounter++);
         }
 
 #if UNITY_EDITOR
@@ -87,20 +89,25 @@ namespace SimuLean.Unity
 #endif
         }
 
-        /// <summary>Builds the catalog look's male and female models as children (once per look).</summary>
+        /// <summary>Builds the catalog look's model shown (male or female) as a child, if not built yet; a change of
+        /// <see cref="look"/> drops the models built before.</summary>
         public void Build()
         {
             var l = CurrentLook;
             if (l == null || l.male == null) return;
-            if (builtLook == look && builtMale != null) return;
+            bool female = Shown == Gender.Female && l.female != null;
+            if (builtLook == look && (female ? femaleModel != null : builtMale != null)) return;
 #if UNITY_EDITOR
             // a prefab asset (not an instance in a scene or a prefab stage) is never edited
             if (!Application.isPlaying && UnityEditor.EditorUtility.IsPersistent(this)) return;
 #endif
-            Clear();
-            builtMale = Spawn(l.male, look + "_Male");
-            femaleModel = l.female != null ? Spawn(l.female, look + "_Female") : null;
-            builtLook = look;
+            if (builtLook != look)
+            {
+                Clear();
+                builtLook = look;
+            }
+            if (female) femaleModel = Spawn(l.female, look + "_Female");
+            else builtMale = Spawn(l.male, look + "_Male");
         }
 
         private GameObject Spawn(GameObject model, string name)
@@ -125,11 +132,13 @@ namespace SimuLean.Unity
                 UnityCompat.DestroyObject(c, hideNow: true);
             }
             builtMale = null;
+            femaleModel = null;
         }
 
-        /// <summary>Shows the chosen look and hat.</summary>
+        /// <summary>Shows the chosen look (built now if it was not) and hat.</summary>
         public void Apply()
         {
+            if (catalog != null) Build();
             bool female = Shown == Gender.Female && femaleModel != null;
             foreach (Transform c in transform)
             {

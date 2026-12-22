@@ -10,7 +10,7 @@ namespace SimuLean.Unity.Editor.Healthcare
     /// Presets), built on the existing elements: each preset is an element with its
     /// default behaviour and its look — a waiting list at home is a Queue drawn as a count, a home test a Delay with the
     /// virtual look, a consultation room a Multi-Server in the consultation box — plus the <see cref="UnityAgenda"/>. The
-    /// <i>Outpatient Clinic</i> and the <i>Home Diagnostic Test</i> are composite presets: several elements placed already
+    /// <i>Outpatient Clinic</i> and the <i>Home Test Pathway</i> are composite presets: several elements placed already
     /// connected under one parent. Times are in model time units (set the clock's unit, e.g. hours). The pack's decoration
     /// rules (what dressing a scene puts beside an element by its role) are written on it.
     /// </summary>
@@ -20,8 +20,7 @@ namespace SimuLean.Unity.Editor.Healthcare
                    Count = 4, RotY = 90f)]
     public static class HealthcarePresets
     {
-        private const string Menu = "GameObject/SimuLean/Healthcare/";
-        private const string Models = LibraryPresets.Models;
+        private const string Menu = SimuLeanRoles.MenuRoot + SimuLeanPacks.Healthcare + "/";
         private const string Consultation = "ConsultationBox/ConsultationBox.fbx";
         private const string Desk = "ReceptionDesk/ReceptionDesk.fbx";
         private const string Door = "HospitalDoor/HospitalDoor.fbx";   // entrances and exits: the hospital door
@@ -31,86 +30,86 @@ namespace SimuLean.Unity.Editor.Healthcare
         // Consultation Room, the steps away from the hospital under the Home Test, the pathways under the Outpatient Clinic,
         // the decoration under its first piece — [SimuLeanVariantOf(type, family)]: a family's first preset is its tile)
 
-        [SimuLeanPresetIcon(Models + Door)]
-        [MenuItem(Menu + "Patient Arrivals", false, 1)]
+        [SimuLeanPresetIcon(Door)]
+        [MenuItem(Menu + SimuLeanRoles.Arrivals + "/Patient Arrivals", false, 1)]
         private static void ArrivalsMenu(MenuCommand cmd) => Arrivals(cmd, "Arrivals");
 
-        [SimuLeanPresetIcon(Models + Desk)]
-        [MenuItem(Menu + "Clinic Agenda", false, 4)]
+        [SimuLeanPresetIcon(Desk)]
+        [MenuItem(Menu + SimuLeanRoles.Arrivals + "/Clinic Agenda", false, 4)]
         private static void AgendaMenu(MenuCommand cmd) => Agenda(cmd, "Agenda");
 
-        [SimuLeanPresetIcon(LibraryPresets.Models + "HospitalPeople/Patient.fbx")]
+        [SimuLeanPresetIcon("HospitalPeople/Patient.fbx")]
         [SimuLeanVariantOf(typeof(UnityQueue), "Waiting")]
-        [MenuItem(Menu + "Waiting List (at home)", false, 12)]
+        [MenuItem(Menu + SimuLeanRoles.Queues + "/Home Waiting List", false, 12)]
         private static void WaitingListMenu(MenuCommand cmd) => WaitingList(cmd, "Waiting List");
 
         // ------------------------------------------------------------------ waiting areas
 
-        [SimuLeanPresetIcon(Models + "WaitingChairs/Seat_Row.fbx")]
+        [SimuLeanPresetIcon("WaitingChairs/Seat_Row.fbx")]
         [SimuLeanVariantOf(typeof(UnityQueue), "Waiting")]
-        [MenuItem(Menu + "Waiting Room", false, 10)]
+        [MenuItem(Menu + SimuLeanRoles.Queues + "/Waiting Room", false, 10)]
         private static void WaitingRoomMenu(MenuCommand cmd) => WaitingRoom(cmd, "Waiting Room", 6);
 
-        [SimuLeanPresetIcon(LibraryPresets.Models + "HospitalPeople/Patient.fbx")]
+        [SimuLeanPresetIcon("HospitalPeople/Patient.fbx")]
         [SimuLeanVariantOf(typeof(UnityQueue), "Waiting")]
-        [MenuItem(Menu + "Waiting Line", false, 11)]
+        [MenuItem(Menu + SimuLeanRoles.Queues + "/Waiting Line", false, 11)]
         private static void WaitingLineMenu(MenuCommand cmd) => WaitingLine(cmd, "Waiting Line");
 
         // ------------------------------------------------------------------ stations
 
-        [SimuLeanPresetIcon(Models + Desk)]
-        [MenuItem(Menu + "Reception Desk", false, 20)]
+        [SimuLeanPresetIcon(Desk)]
+        [MenuItem(Menu + SimuLeanRoles.Stations + "/Reception Desk", false, 20)]
         private static void Reception(MenuCommand cmd) =>
             Sign(LibraryPresets.Station<UnityMultiServer>(cmd, "Reception Desk", s => s.capacity = 2, ("Reception desk", Desk)));
 
-        [SimuLeanPresetIcon(Models + Consultation)]
+        [SimuLeanPresetIcon(Consultation)]
         [SimuLeanVariantOf(typeof(UnityMultiServer), "Rooms")]
-        [MenuItem(Menu + "Consultation Room", false, 21)]
+        [MenuItem(Menu + SimuLeanRoles.Stations + "/Consultation Room", false, 21)]
         private static void ConsultationMenu(MenuCommand cmd) => ConsultationRoom(cmd, "Consultation Room");
 
-        [SimuLeanPresetIcon(Models + Consultation)]
+        [SimuLeanPresetIcon(Consultation)]
         [SimuLeanVariantOf(typeof(UnityDelay), "Away")]
-        [MenuItem(Menu + "Home Test", false, 22)]
+        [MenuItem(Menu + SimuLeanRoles.Stations + "/Home Test", false, 22)]
         private static void HomeTestMenu(MenuCommand cmd) => Virtual<UnityDelay>(cmd, "Home Test", "Home test (at home)",
             d => Constant(d.delayStrategy, 24));
 
-        [SimuLeanPresetIcon(Models + Consultation)]
-        [SimuLeanVariantOf(typeof(UnityDelay), "Away")]
-        [MenuItem(Menu + "Report (not face to face)", false, 23)]
+        [SimuLeanPresetIcon(Consultation)]
+        [SimuLeanVariantOf(typeof(UnityMultiServer), "Away")]
+        [MenuItem(Menu + SimuLeanRoles.Stations + "/Remote Report", false, 23)]
         private static void ReportMenu(MenuCommand cmd) => Virtual<UnityMultiServer>(cmd, "Report", "Report — not face to face",
             s => { s.capacity = 1; Constant(s.delayStrategy, 0.5f); });
 
-        [SimuLeanPresetIcon(Models + Consultation)]
+        [SimuLeanPresetIcon(Consultation)]
         [SimuLeanVariantOf(typeof(UnityDelay), "Away")]
-        [MenuItem(Menu + "Treatment at Home", false, 24)]
+        [MenuItem(Menu + SimuLeanRoles.Stations + "/Treatment at Home", false, 24)]
         private static void TreatmentMenu(MenuCommand cmd) => Virtual<UnityDelay>(cmd, "Treatment at Home", "Treatment at home",
             d => Constant(d.delayStrategy, 2160));
 
-        [SimuLeanPresetIcon(Models + Consultation)]
+        [SimuLeanPresetIcon(Consultation)]
         [SimuLeanVariantOf(typeof(UnityMultiServer), "Rooms")]
-        [MenuItem(Menu + "Triage", false, 25)]
+        [MenuItem(Menu + SimuLeanRoles.Stations + "/Triage", false, 25)]
         private static void TriageMenu(MenuCommand cmd) => Triage(cmd, "Triage");
 
-        [SimuLeanPresetIcon(Models + Consultation)]
+        [SimuLeanPresetIcon(Consultation)]
         [SimuLeanVariantOf(typeof(UnityMultiServer), "Rooms")]
-        [MenuItem(Menu + "Diagnostic Test (hospital)", false, 26)]
+        [MenuItem(Menu + SimuLeanRoles.Stations + "/Diagnostic Test Room", false, 26)]
         private static void DiagnosticTestMenu(MenuCommand cmd) => DiagnosticTest(cmd, "Diagnostic Test");
 
-        [SimuLeanPresetIcon(Models + Door)]
-        [MenuItem(Menu + "Discharge", false, 2)]
+        [SimuLeanPresetIcon(Door)]
+        [MenuItem(Menu + SimuLeanRoles.Arrivals + "/Discharge", false, 2)]
         private static void DischargeMenu(MenuCommand cmd) => Discharge(cmd, "Discharge");
 
         // ------------------------------------------------------------------ equipment
         // (staff: the Operators team with the Doctor / Nurse look — a role is a look of the operator, not a preset)
 
-        [SimuLeanPresetIcon(Models + Consultation)]
-        [MenuItem(Menu + "Equipment Pool", false, 42)]
+        [SimuLeanPresetIcon(Consultation)]
+        [MenuItem(Menu + SimuLeanRoles.Resources + "/Equipment Pool", false, 42)]
         private static void EquipmentMenu(MenuCommand cmd) => EquipmentPool(cmd, "Equipment Pool", 3);
 
         // ------------------------------------------------------------------ dashboard
 
-        [SimuLeanPresetIcon(Models + Desk)]
-        [MenuItem(Menu + "Healthcare Dashboard", false, 50)]
+        [SimuLeanPresetIcon(Desk)]
+        [MenuItem(Menu + SimuLeanRoles.Analysis + "/Patient Dashboard", false, 50)]
         private static void DashboardMenu(MenuCommand cmd) => Dashboard(cmd);
 
         /// <summary>The library's healthcare charts (created once in <see cref="ChartFolder"/>): patients waiting per list,
@@ -153,7 +152,7 @@ namespace SimuLean.Unity.Editor.Healthcare
         /// <summary>A live dashboard with the healthcare charts (shown in the HUD's charts strip).</summary>
         public static GameObject Dashboard(MenuCommand cmd)
         {
-            var go = Group(cmd, "Healthcare Dashboard");
+            var go = Group(cmd, "Patient Dashboard");
             var d = go.AddComponent<UnityDashboard>();
             d.charts = HealthcareCharts();
             d.refreshSeconds = 2f;
@@ -163,49 +162,40 @@ namespace SimuLean.Unity.Editor.Healthcare
 
         // ------------------------------------------------------------------ decoration (no element: the hospital around the model)
 
-        [SimuLeanPresetIcon(Models + "WaitingChairs/Seat_Table.fbx")]
-        [SimuLeanVariantOf(typeof(SElement), "Decor")]
-        [MenuItem(Menu + "Decor/Floor Zone", false, 80)]
+        [SimuLeanPresetIcon("WaitingChairs/Seat_Table.fbx")]
+        [MenuItem(Menu + SimuLeanRoles.Visuals + "/Floor Zone", false, 80)]
         private static void FloorZoneMenu(MenuCommand cmd) => FloorZone(cmd, "Waiting area", new Vector2(6f, 4f));
 
-        [SimuLeanPresetIcon(Models + "HospitalBed/HospitalBed.fbx")]
-        [SimuLeanVariantOf(typeof(SElement), "Decor")]
-        [MenuItem(Menu + "Decor/Hospital Bed", false, 81)]
+        [SimuLeanPresetIcon("HospitalBed/HospitalBed.fbx")]
+        [MenuItem(Menu + SimuLeanRoles.Visuals + "/Hospital Bed", false, 81)]
         private static void BedMenu(MenuCommand cmd) => Decor(cmd, "Hospital Bed", "HospitalBed/HospitalBed.fbx");
 
-        [SimuLeanPresetIcon(Models + "Stretcher/Stretcher.fbx")]
-        [SimuLeanVariantOf(typeof(SElement), "Decor")]
-        [MenuItem(Menu + "Decor/Stretcher", false, 82)]
+        [SimuLeanPresetIcon("Stretcher/Stretcher.fbx")]
+        [MenuItem(Menu + SimuLeanRoles.Visuals + "/Stretcher", false, 82)]
         private static void StretcherMenu(MenuCommand cmd) => Decor(cmd, "Stretcher", "Stretcher/Stretcher.fbx");
 
-        [SimuLeanPresetIcon(Models + "Wheelchair/Wheelchair.fbx")]
-        [SimuLeanVariantOf(typeof(SElement), "Decor")]
-        [MenuItem(Menu + "Decor/Wheelchair", false, 83)]
+        [SimuLeanPresetIcon("Wheelchair/Wheelchair.fbx")]
+        [MenuItem(Menu + SimuLeanRoles.Visuals + "/Wheelchair", false, 83)]
         private static void WheelchairMenu(MenuCommand cmd) => Decor(cmd, "Wheelchair", "Wheelchair/Wheelchair.fbx");
 
-        [SimuLeanPresetIcon(Models + "WaitingChairs/Seat_Table.fbx")]
-        [SimuLeanVariantOf(typeof(SElement), "Decor")]
-        [MenuItem(Menu + "Decor/Side Table", false, 84)]
+        [SimuLeanPresetIcon("WaitingChairs/Seat_Table.fbx")]
+        [MenuItem(Menu + SimuLeanRoles.Visuals + "/Side Table", false, 84)]
         private static void TableMenu(MenuCommand cmd) => Decor(cmd, "Side Table", "WaitingChairs/Seat_Table.fbx");
 
-        [SimuLeanPresetIcon(Models + "HospitalWall/HWall_Panel.fbx")]
-        [SimuLeanVariantOf(typeof(SElement), "Decor")]
-        [MenuItem(Menu + "Decor/Partition Wall", false, 85)]
+        [SimuLeanPresetIcon("HospitalWall/HWall_Panel.fbx")]
+        [MenuItem(Menu + SimuLeanRoles.Visuals + "/Partition Wall", false, 85)]
         private static void PartitionMenu(MenuCommand cmd) => Wall(cmd, "Partition Wall", 6f, Panel, null);
 
-        [SimuLeanPresetIcon(Models + "HospitalWall/HWall_Glass.fbx")]
-        [SimuLeanVariantOf(typeof(SElement), "Decor")]
-        [MenuItem(Menu + "Decor/Glass Partition", false, 86)]
+        [SimuLeanPresetIcon("HospitalWall/HWall_Glass.fbx")]
+        [MenuItem(Menu + SimuLeanRoles.Visuals + "/Glass Partition", false, 86)]
         private static void GlassMenu(MenuCommand cmd) => Wall(cmd, "Glass Partition", 6f, GlassPanel, null);
 
-        [SimuLeanPresetIcon(Models + "HospitalWall/HWall_Door.fbx")]
-        [SimuLeanVariantOf(typeof(SElement), "Decor")]
-        [MenuItem(Menu + "Decor/Wall with Door", false, 87)]
+        [SimuLeanPresetIcon("HospitalWall/HWall_Door.fbx")]
+        [MenuItem(Menu + SimuLeanRoles.Visuals + "/Wall with Door", false, 87)]
         private static void DoorWallMenu(MenuCommand cmd) => Wall(cmd, "Wall with Door", 5f, Panel, DoorPanel);
 
-        [SimuLeanPresetIcon(Models + "HospitalWall/HWall_Door.fbx")]
-        [SimuLeanVariantOf(typeof(SElement), "Decor")]
-        [MenuItem(Menu + "Decor/Room Walls", false, 88)]
+        [SimuLeanPresetIcon("HospitalWall/HWall_Door.fbx")]
+        [MenuItem(Menu + SimuLeanRoles.Visuals + "/Room Walls", false, 88)]
         private static void RoomMenu(MenuCommand cmd) => RoomWalls(cmd, "Room", 6f, 4f);
 
         private const string Panel = "HospitalWall/HWall_Panel.fbx", GlassPanel = "HospitalWall/HWall_Glass.fbx",
@@ -263,8 +253,8 @@ namespace SimuLean.Unity.Editor.Healthcare
         /// <summary>A library model placed as decoration (nothing in the model), keeping its own import rotation / scale.</summary>
         public static GameObject Decor(MenuCommand cmd, string name, string model)
         {
-            var asset = Load(model);
-            if (asset == null) { Debug.LogWarning($"[SimuLean] Library model {Models + model} not found."); return null; }
+            var asset = LibraryModels.LoadOrWarn(model, "healthcare presets");
+            if (asset == null) return null;
             var go = (GameObject)PrefabUtility.InstantiatePrefab(asset);
             GameObjectUtility.SetParentAndAlign(go, cmd?.context as GameObject);
             go.transform.localRotation = asset.transform.localRotation;
@@ -277,9 +267,8 @@ namespace SimuLean.Unity.Editor.Healthcare
 
         // ------------------------------------------------------------------ composites
 
-        [SimuLeanPresetIcon(Models + Consultation)]
-        [SimuLeanVariantOf(typeof(SElement), "Pathways")]
-        [MenuItem(Menu + "Outpatient Clinic", false, 60)]
+        [SimuLeanPresetIcon(Consultation)]
+        [MenuItem(Menu + SimuLeanRoles.Templates + "/Pathways/Outpatient Clinic", false, 60)]
         private static void OutpatientClinicMenu(MenuCommand cmd) => OutpatientClinic(cmd);
 
         /// <summary>Arrivals → agenda (patients wait at home) → waiting room → consultation room (a doctor) → discharge.</summary>
@@ -301,9 +290,8 @@ namespace SimuLean.Unity.Editor.Healthcare
             return root;
         }
 
-        [SimuLeanPresetIcon(Models + Consultation)]
-        [SimuLeanVariantOf(typeof(SElement), "Pathways")]
-        [MenuItem(Menu + "Home Diagnostic Test", false, 61)]
+        [SimuLeanPresetIcon(Consultation)]
+        [MenuItem(Menu + SimuLeanRoles.Templates + "/Pathways/Home Test Pathway", false, 61)]
         private static void HomeDiagnosticTestMenu(MenuCommand cmd) => HomeDiagnosticTest(cmd);
 
         /// <summary>
@@ -313,7 +301,7 @@ namespace SimuLean.Unity.Editor.Healthcare
         /// </summary>
         public static GameObject HomeDiagnosticTest(MenuCommand cmd)
         {
-            var root = Group(cmd, "Home Diagnostic Test");
+            var root = Group(cmd, "Home Test Pathway");
             var sub = new MenuCommand(root);
             var arrivals = At(Arrivals(sub, "Arrivals"), -5f);
             var line = At(WaitingLine(sub, "Device Desk Line"), 0f);
@@ -338,9 +326,8 @@ namespace SimuLean.Unity.Editor.Healthcare
             return root;
         }
 
-        [SimuLeanPresetIcon(Models + Consultation)]
-        [SimuLeanVariantOf(typeof(SElement), "Pathways")]
-        [MenuItem(Menu + "Follow-up Loop", false, 62)]
+        [SimuLeanPresetIcon(Consultation)]
+        [MenuItem(Menu + SimuLeanRoles.Templates + "/Pathways/Follow-up Loop", false, 62)]
         private static void FollowUpLoopMenu(MenuCommand cmd) => FollowUpLoop(cmd);
 
         /// <summary>
@@ -399,7 +386,7 @@ namespace SimuLean.Unity.Editor.Healthcare
         public static GameObject Arrivals(MenuCommand cmd, string name)
         {
             var go = Element<UnitySource>(cmd, name, out var src);
-            var patient = AssetDatabase.LoadAssetAtPath<GameObject>(LibraryPresets.Items + "Patient.prefab");
+            var patient = LibraryModels.Load(LibraryPresets.Items + "Patient.prefab");
             if (patient != null) src.itemPrefab = patient;
             src.separation = 0.7f;
             src.mode = SourceMode.InterArrival;          // referrals keep arriving (a schedule table is one click away)
@@ -434,7 +421,6 @@ namespace SimuLean.Unity.Editor.Healthcare
             const float seatPitch = 0.6f, endCap = 0.06f;
             var go = Element<UnityQueue>(cmd, name, out var q);
             q.capacity = seats;
-            q.layoutMode = QueueLayoutMode.Seats;
             var row = new GameObject("Chairs");
             row.transform.SetParent(go.transform, false);
             // the kit runs along its +Z (a strip) with the seats facing its +X: turned +90 so the row runs along the queue's
@@ -443,7 +429,7 @@ namespace SimuLean.Unity.Editor.Healthcare
             row.transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
             row.transform.localPosition = new Vector3(-length * 0.5f, 0f, 0f);
             var strip = row.AddComponent<UnityModularStrip>();
-            strip.combine = false;                       // keeps each seat's Seat node
+            strip.combine = false;                       // keeps each seat's seat place
             strip.segmentLength = seatPitch;
             strip.length = length;
             strip.segment = Load("WaitingChairs/Seat_Row.fbx");
@@ -559,9 +545,8 @@ namespace SimuLean.Unity.Editor.Healthcare
             sm.modelYaw = yaw;
             foreach (var (label, path) in models)
             {
-                var model = Load(path);
+                var model = LibraryModels.LoadOrWarn(path, "healthcare presets");
                 if (model != null) sm.options.Add(new StationModel.Option { name = label, model = model });
-                else Debug.LogWarning($"[SimuLean] Library model {Models + path} not found.");
             }
             sm.selected = 0;
             sm.Rebuild();
@@ -606,6 +591,6 @@ namespace SimuLean.Unity.Editor.Healthcare
             r.constantValue = value;
         }
 
-        private static GameObject Load(string path) => AssetDatabase.LoadAssetAtPath<GameObject>(Models + path);
+        private static GameObject Load(string path) => LibraryModels.Load(path);
     }
 }

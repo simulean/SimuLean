@@ -118,6 +118,9 @@ namespace SimuLean.Unity
             [Min(0f)] public float glideSeconds;
             [Tooltip("Field of view (0 = the recorder's).")]
             [Range(0f, 90f)] public float fieldOfView;
+            [Tooltip("Clock speed while the shot lasts, in model time units per second of video (0 = the take's speed, or its " +
+                     "Speed Profile's). The next shot without one goes back to the take's speed.")]
+            [Min(0f)] public float speed;
             [Tooltip("Caption title while the shot lasts (placeholders as the live values).")]
             public string title = "";
             [Tooltip("Caption subtitle.")]
@@ -226,6 +229,7 @@ namespace SimuLean.Unity
         [Header("Output")]
         [Tooltip("Folder of the takes (relative = to the project folder); each take in <scene>_<timestamp>.")]
         public string outputFolder = "Recordings";
+        [Tooltip("What a take produces. Mp4: a video by Unity's encoder (default; a player build falls back to ffmpeg). Ffmpeg: JPG frames encoded into an MP4 by ffmpeg. Frames: only the JPG frames.")]
         public VideoOutput output = VideoOutput.Mp4;
         [Tooltip("Video quality: the bitrate of the Mp4 output (by the frame size and rate), ffmpeg's crf. Higher = sharper, bigger files.")]
         public VideoQuality quality = VideoQuality.High;
@@ -237,6 +241,10 @@ namespace SimuLean.Unity
 
         /// <summary>True while a recorder drives the clock to its start (a <see cref="SimSpeedProfile"/> waits).</summary>
         public static bool Approaching { get; private set; }
+
+        /// <summary>True while a shot of the running take sets the clock's speed (<see cref="Shot.speed"/>; a
+        /// <see cref="SimSpeedProfile"/> waits).</summary>
+        public static bool ShotSetsSpeed => Current != null && Current.Recording && Current.shotSpeedSet;
 
         /// <summary>Unity's video encoder (the editor sets it; null in a player build: the Mp4 output then uses ffmpeg).</summary>
         public static Func<string, int, int, int, uint, IVideoWriter> UnityVideoWriter { get; set; }
@@ -289,6 +297,30 @@ namespace SimuLean.Unity
             catch (ArgumentException e) { Debug.LogWarning($"[SimuLean] Recorder: shot '{shot.name}': {e.Message}"); }
         }
 
+        private int speedShot = -2;   // the shot whose speed is applied now
+        private bool shotSpeedSet;    // that shot set the clock's speed
+        private double takeSpeed;     // the take's own speed, given back when a shot without one comes
+
+        // the clock speed of shot i: its own, or the take's back after a shot that set one
+        private void TakeShotSpeed(int i)
+        {
+            speedShot = i;
+            var sim = UnitySimClock.Instance;
+            if (sim == null) return;
+            var shot = i >= 0 && i < shots.Count ? shots[i] : null;
+            if (shot != null && shot.speed > 0f)
+            {
+                if (!shotSpeedSet) takeSpeed = sim.TimeScale;
+                sim.TimeScale = shot.speed;
+                shotSpeedSet = true;
+            }
+            else if (shotSpeedSet)
+            {
+                sim.TimeScale = takeSpeed;
+                shotSpeedSet = false;
+            }
+        }
+
         private void RestoreShotViews()
         {
             ShotViews.Restore(shotViews);
@@ -308,7 +340,12 @@ namespace SimuLean.Unity
 
         private void SaveClock(UnitySimClock sim) => approach.Save(sim);
 
-        private void RestoreClock() => approach.Restore(UnitySimClock.Instance);
+        private void RestoreClock()
+        {
+            shotSpeedSet = false;
+            speedShot = -2;
+            approach.Restore(UnitySimClock.Instance);
+        }
 
         // A Recorder is placed switched off: an enabled one turns every Play by hand into a take (the clock driven to Start
         // At, slowing as it nears it, then frames written to disk). A take from simulean_record_start switches it on for

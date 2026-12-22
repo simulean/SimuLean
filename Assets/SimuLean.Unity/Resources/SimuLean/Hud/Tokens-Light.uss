@@ -27,6 +27,7 @@
     --sl-state-setup: rgb(242, 204, 64);
     --sl-state-waiting-for-resource: rgb(204, 153, 217);
     --sl-state-blocked: rgb(247, 143, 46);
+    --sl-state-starved-vehicle: rgb(245, 194, 128);
     --sl-state-stopped: rgb(224, 71, 61);
     --sl-state-waiting-for-repair: rgb(158, 41, 51);
     --sl-state-breakdown: rgb(224, 71, 61);

@@ -31,8 +31,8 @@ Turntable       6.0 m turntable (fixed piece) that turns a skid between lanes.  
                                  Rest pose: its rails along local Z (Unity), in line with a RollerBed_6m;
                                  rotate it about local Y (90 deg puts the rails along local X)
                     SkidSocket   under Table, (0, 0.50, 0): a Skid root (turns with the deck)
-                    WorkSocket   under Table, (0, 0.50, 0): the deck centre at roller top (turns with it)
-                No EntrySocket / ExitSocket: a skid comes onto and leaves the deck at its centre (WorkSocket), and
+                    Place_Occupant_Stand_0   under Table, (0, 0.50, 0): the deck centre at roller top (turns with it)
+                No Way_In / Way_Out: a skid comes onto and leaves the deck at its centre (Place_Occupant_Stand_0), and
                 a turntable placed under a transfer Delay would otherwise give that Delay its ends.
                 Place it so a lane's beds end at local z = +-3.0.
 Skid            the steel carrier a body rides on (the carried item: one renderer per LOD, LOD1 / LOD2
@@ -54,6 +54,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 from mathutils import Matrix, Vector        # noqa: E402
@@ -63,7 +64,7 @@ import simulean_modular as KM               # noqa: E402
 from simulean_kit import Part, NB, finish, finalize_material  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'SkidConveyor')
+OUT_DIR = library_dir('SkidConveyor')
 BUILD_DIR = os.path.join(KIT, 'build')
 PREVIEW_DIR = os.path.join(KIT, 'previews')
 PREFIX = 'SkidConveyor'
@@ -314,8 +315,8 @@ def build_turntable():
     return KM.Piece('Turntable', 'fixed', {None: [b0, b1, b2], 'Table': [t0, t1, t2]}, levels=3,
                     lod={'TT_Base': (0.45, 0.2), 'TT_Rail': (0.5, 0.25), 'TT_Ring': (0.5, 0.25),
                          'TT_Frame': (0.4, 0.15), 'TT_Rollers': (0.35, None), 'TT_Drive': (0.4, None)},
-                    pivots={'Table': (0, 0, 0)}, parents={'SkidSocket': 'Table', 'WorkSocket': 'Table'},
-                    sockets={'SkidSocket': (0, 0, ROLLER_TOP), 'WorkSocket': (0, 0, ROLLER_TOP)})
+                    pivots={'Table': (0, 0, 0)}, parents={'SkidSocket': 'Table', 'Place_Occupant_Stand_0': 'Table'},
+                    sockets={'SkidSocket': (0, 0, ROLLER_TOP), 'Place_Occupant_Stand_0': (0, 0, ROLLER_TOP)})
 
 
 # ---- skid (bulk item: proxy LODs) -------------------------------------------
@@ -464,7 +465,7 @@ def build_lods(pieces):
 def load_body():
     """A car body for the previews: the CarBody model's LOD0 from the Unity folder, in plain body-in-white
     grey (render only; the FBX comes back in Blender's frame, nose on -Y, turned to the kit frame here)."""
-    fbx = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'CarBody', 'CarBody.fbx')
+    fbx = os.path.join(library_dir('CarBody'), 'CarBody.fbx')
     if not os.path.exists(fbx):
         return None
     before = set(bpy.data.objects)

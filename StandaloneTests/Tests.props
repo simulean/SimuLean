@@ -7,6 +7,7 @@
   <ItemGroup>
     <Compile Remove="$(EngineRoot)\**\*.cs" />
     <Compile Remove="$(UserLogicRoot)\**\*.cs" />
+    <Compile Remove="$(ContinuousRoot)\**\*.cs" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)Engine\Engine.csproj" />
   </ItemGroup>
 </Project>

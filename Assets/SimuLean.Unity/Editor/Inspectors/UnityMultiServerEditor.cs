@@ -6,11 +6,12 @@ namespace SimuLean.Unity.Editor
 {
     /// <summary>Multi-Server inspector (<see cref="SElementInspector"/>).</summary>
     [CustomEditor(typeof(UnityMultiServer))]
+    [CanEditMultipleObjects]
     public class UnityMultiServerEditor : SElementInspector
     {
         protected override string[] DrawnFields => new[]
         {
-            "capacity", "delayStrategy", "offerOrder", "offerScan", "reserveExit",
+            "capacity", "delayStrategy", "offerOrder", "offerScan", "reserveExit", "slotLabel",
             "inItemPosition", "outItemPosition", "separation", "serverAnimator", "outputItemPrefab",
         };
 
@@ -28,6 +29,7 @@ namespace SimuLean.Unity.Editor
             }
             var reserve = Prop("reserveExit");
             EditorGUILayout.PropertyField(reserve, new GUIContent("Reserve Exit", reserve.tooltip));
+            EditorGUILayout.PropertyField(Prop("slotLabel"), new GUIContent("Slot label", Prop("slotLabel").tooltip));
         }
 
         protected override void DrawVisual()
@@ -43,14 +45,17 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.PropertyField(Prop("outputItemPrefab"), new GUIContent("Output look", Prop("outputItemPrefab").tooltip));
         }
 
-        protected override void CollectIssues(List<InspectorIssue> issues)
+        protected override void CollectIssues(SElement element, List<InspectorIssue> issues)
         {
-            if (Prop("capacity").intValue < 1)
+            var server = (UnityMultiServer)element;
+            if (server.capacity < 1)
                 issues.Add(new InspectorIssue(MessageType.Error, "Servers must be at least 1.", "Set to 1", () =>
                 {
-                    serializedObject.Update();
-                    Prop("capacity").intValue = 1;
-                    serializedObject.ApplyModifiedProperties();
+                    using (var so = new SerializedObject(server))
+                    {
+                        so.FindProperty("capacity").intValue = 1;
+                        so.ApplyModifiedProperties();
+                    }
                 }));
         }
     }

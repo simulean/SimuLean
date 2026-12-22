@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using SimuLean.Resources;
 using SimuLean.Serialization;
 using SimuLean.Storage;
@@ -7,7 +9,7 @@ using SimuLean.Transport;
 
 namespace SimuLean.Testing
 {
-    // The AMR goods-to-person warehouse showcase (Assets/Scenes/Showcases/AMR_Warehouse.unity) as a headless reference
+    // The AMR goods-to-person warehouse showcase (Assets/SimuLean.Packs/Showcases/Scenes/AMR_Warehouse.unity) as a headless reference
     // model: the scene's structure and parameters, written in code. Time unit: seconds; distances in metres.
     public static partial class ReferenceModels
     {
@@ -42,16 +44,8 @@ namespace SimuLean.Testing
             AmrNetwork(c);
 
             // ── pods and their storage ──────────────────────────────────────
-            c.Tables.Add(PodTable("Pod Supply", PodFill));
-            c.Tables.Add(PodTable("Pod Supply Sparse", PodFillSparse));
-            foreach (var (id, table) in new[] { ("Pod Supply", "Pod Supply"), ("Pod Supply Sparse", "Pod Supply Sparse") })
-            {
-                var src = El(id, "Source");
-                src.Set("mode", "Schedule");
-                src.Set("dataTable", table);
-                src.Set("createLabels", new List<string>());
-                Add(c, src);
-            }
+            // the pods stand in their cells at time 0 (the storage's initial contents): no supply, no fill moves
+            c.Tables.Add(InitialPods());
             var storage = El("Pod Storage", "StorageSystem");
             var ss = storage.SettingsAs<StorageSystemSettings>();
             ss.Lanes = new List<StorageLaneSettings>();
@@ -65,11 +59,10 @@ namespace SimuLean.Testing
             ss.RetrievalScore = "-lane.distance";
             ss.ScorePulls = true;
             ss.RefX = 15.75; ss.RefY = 0; ss.RefZ = 9.0;
+            ss.ContentsFrom = InitialPodsTable;
             storage.Set("location", AmrNode(0, 0));
             Fleet(storage, true);
             Add(c, storage);
-            Connect(c, "Pod Supply", "Pod Storage");
-            Connect(c, "Pod Supply Sparse", "Pod Storage");
             c.Lists.Add(new ListConfig { Id = "Pod Stock", Name = "Pod Stock", DefaultOrderBy = "pushTime", DefaultDescending = true });
             c.Connections.Add(new ConnectionConfig("Pod Storage", "Pod Stock", "PushToList"));
 
@@ -102,7 +95,7 @@ namespace SimuLean.Testing
                 Fleet(q, true);
                 Add(c, q);
                 var decant = Queue("Decant " + j, 6);
-                AmrPoint(c, decant, j == 1 ? 1.05 : 9.45, 26.65);
+                decant.Set("location", "Decant " + j + " Drop");
                 Add(c, decant);
                 var bay = El("Replen " + j, "Combiner");
                 bay.Set("requirements", new[] { 1 });
@@ -228,7 +221,7 @@ namespace SimuLean.Testing
             var staging = Queue("Inbound Staging", 1000);
             staging.Set("outputStrategy.strategyType", "ShortestQueue");
             staging.Set("transportBy.team", "Inbound Crew");
-            AmrPoint(c, staging, -4.9, 21.5);
+            staging.Set("location", "Inbound Pickup");
             Add(c, staging);
             Connect(c, "Inbound Staging", "Decant 1");
             Connect(c, "Inbound Staging", "Decant 2");
@@ -245,7 +238,9 @@ namespace SimuLean.Testing
                 Add(c, dock);
                 Connect(c, "Inbound Dock " + d, "Inbound Staging");
             }
-            AmrPersonTeam(c, "Inbound Crew", 1, -4.0, 17.0, speed: 1.0);
+            var crew = new ResourceTeamConfig { Id = "Inbound Crew", Name = "Inbound Crew", Travel = TravelKind.Network, Units = ResourceUnits.Physical, Speed = 1.0, HomeNode = "Inbound Pickup" };
+            crew.Members.Add(new ResourceMemberConfig { Name = "Inbound Crew_1" });
+            c.ResourceTeams.Add(crew);
 
             // ── the fleet ───────────────────────────────────────────────────
             var parking = new List<string>();
@@ -403,6 +398,13 @@ namespace SimuLean.Testing
             for (int r = 1; r <= 11; r++) Track(0, r, -1, r, true);
             for (int r = 1; r <= 11; r++) Track(21, r, 22, r, true);
             foreach (int k in new[] { 0, 7, 8, 13, 14, 19, 20, 21 }) Track(k, 13, k, 14, true);
+            // the inbound crew's own way, apart from the robots': up the dock side, round the fence's corner and along the
+            // wall behind the replenishment stations, so the cartons are set down from outside the robot field
+            var walk = new[] { ("Inbound Pickup", -3.9, 23.4), ("Crew Way 1", -3.9, 26.0), ("Crew Way 2", -1.2, 26.0), ("Crew Way 3", -1.2, 28.2),
+                               ("Decant 1 Drop", 1.05, 28.2), ("Decant 2 Drop", 9.45, 28.2) };
+            foreach (var (id, x, z) in walk) net.Nodes.Add(NetworkNodeConfig.Of(id, x, 0, z));
+            for (int i = 1; i < walk.Length; i++)
+                net.Tracks.Add(NetworkTrackConfig.Of(walk[i - 1].Item1, walk[i].Item1, -1, true, TrackType.TravelPath));
             c.Network = net;
         }
 
@@ -432,24 +434,38 @@ namespace SimuLean.Testing
             if (staysWithLoad) e.Set("transportBy.release", "WhenItemLeaves");
         }
 
-        // The pods: a schedule table of the scene's fill (time 0, one pod a row, the stock of the 8 SKU families — −1 = the
-        // pod does not hold it — and the face each one is stored with).
-        private static DataTableConfig PodTable(string name, string[] rows)
+        /// <summary>The data table of the pods' initial places (<c>contentsFrom</c> of the pod storage).</summary>
+        public const string InitialPodsTable = "Pod Storage contents";
+
+        // The pods at time 0 (Assets/SimuLean.Packs/Showcases/Scenes/AMR_Warehouse/initial_pods.csv): one pod a row — its cell (lane), its
+        // type, the stock of the 8 SKU families (−1 = the pod does not hold it) and the face it is stored with. The 90 full
+        // pods, then the 30 sparse ones, take the cells nearest the storage's reference point (15.75, 9) in that order, the
+        // cells' own order breaking ties; 24 cells stay free for the returns.
+        private static DataTableConfig InitialPods()
         {
-            var cols = new Dictionary<string, List<string>> { ["Time"] = new List<string>(), ["Name"] = new List<string>(), ["Q"] = new List<string>() };
+            var cells = new List<(string id, double d, int order)>();
+            foreach (int r in new[] { 1, 2, 4, 5, 7, 8, 10, 11 })
+                foreach (int k in StorageColumns())
+                {
+                    double dx = 1.5 * k - 15.75, dz = 1.5 * r - 9.0;
+                    cells.Add(("C" + k + "_" + r, Math.Sqrt(dx * dx + dz * dz), cells.Count));
+                }
+            cells.Sort((a, b) => a.d != b.d ? a.d.CompareTo(b.d) : a.order.CompareTo(b.order));
+            var cols = new Dictionary<string, List<string>> { ["lane"] = new List<string>(), ["type"] = new List<string>() };
             foreach (char s in Skus) cols["stock_" + s] = new List<string>();
             cols["face"] = new List<string>();
-            foreach (string row in rows)
+            int i = 0;
+            foreach (string row in PodFill.Concat(PodFillSparse))
             {
                 var v = row.Split(' ');
-                cols["Time"].Add("0"); cols["Name"].Add("POD"); cols["Q"].Add("1");
-                for (int i = 0; i < Skus.Length; i++) cols["stock_" + Skus[i]].Add(v[i]);
+                cols["lane"].Add(cells[i++].id); cols["type"].Add("POD");
+                for (int j = 0; j < Skus.Length; j++) cols["stock_" + Skus[j]].Add(v[j]);
                 cols["face"].Add(v[Skus.Length]);
             }
-            return new DataTableConfig { Name = name, Source = DataSourceKind.Inline, Columns = cols };
+            return new DataTableConfig { Name = InitialPodsTable, Source = DataSourceKind.Inline, Columns = cols };
         }
 
-        // Assets/Scenes/Showcases/AMR_Warehouse/pod_fill.csv: stock_A … stock_H, face
+        // the full pods: stock_A … stock_H, face
         private static readonly string[] PodFill =
         {
             "6 -1 -1 6 -1 -1 6 -1 1", "-1 18 -1 -1 18 -1 -1 18 2", "20 -1 15 -1 -1 15 -1 -1 3", "-1 -1 14 -1 9 -1 -1 9 1", "11 -1 -1 11 -1 6 -1 -1 2", "-1 8 -1 -1 8 -1 18 -1 3",
@@ -469,7 +485,7 @@ namespace SimuLean.Testing
             "10 -1 -1 10 -1 -1 10 -1 1", "-1 7 -1 -1 7 -1 -1 7 2", "9 -1 19 -1 -1 19 -1 -1 3", "-1 -1 18 -1 13 -1 -1 13 1", "15 -1 -1 15 -1 10 -1 -1 2", "-1 12 -1 -1 12 -1 7 -1 3",
         };
 
-        // Assets/Scenes/Showcases/AMR_Warehouse/pod_fill_sparse.csv
+        // the sparse pods
         private static readonly string[] PodFillSparse =
         {
             "-1 17 -1 12 -1 -1 12 -1 4", "-1 -1 20 -1 -1 20 -1 15 4", "-1 13 -1 8 -1 -1 8 -1 4", "-1 -1 16 -1 -1 16 -1 11 4", "-1 9 -1 19 -1 -1 19 -1 4", "-1 -1 12 -1 -1 12 -1 7 4",

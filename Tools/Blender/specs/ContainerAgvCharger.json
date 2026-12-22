@@ -1,0 +1,24 @@
+{
+  "name": "ContainerAgvCharger",
+  "description": "Automatic opportunity-charging station for the container AGV: cabinet on a kerbed island beside the lane, a telescopic side arm whose contact head meets the AGV's side contact plate (ChargeSocket). Station frame: front (the lane, the arm) on Unity -Z; the AGV passes along the flow (+X), left side to the charger. Pivot = floor centre of the cabinet. DockSocket is computed from specs/ContainerAgv.json (not listed here); dock_gap checks the meet.",
+  "turn": 180,
+  "size": [2.6, 2.0, 1.70],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "Lamp": [0.0, 1.78, -0.31]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [3000, 1000, 200], "renderers": [3, 3, 3]},
+  "values": {
+    "cabinet_width": [1.2, 0.003],
+    "cabinet_depth": [0.6, 0.003],
+    "cabinet_height": [1.8, 0.003],
+    "island_height": [0.15, 0.002],
+    "arm_stroke": [0.65, 0.0],
+    "bollard_height": [1.2, 0.003],
+    "bollard_x": [0.95, 0.002],
+    "dock_gap": [0.0, 0.003],
+    "agv_side_clearance": [0.34, 0.01]
+  }
+}

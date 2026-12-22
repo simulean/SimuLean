@@ -55,6 +55,10 @@ static class Program
         Run("A batch past its run limit is refused before its runs are listed", TestBatchRunLimit);
         Run("An optimisation past the limits (a population, all its runs) is refused before it starts", TestSearchLimits);
         Run("A structural key is refused as a factor naming why", TestStructuralKeyRefused);
+        Run("A fractional factorial is the smallest regular design of its resolution", TestFractionalDesigns);
+        Run("A Latin hypercube uses every stratum of every range once, reproducibly", TestLatinHypercube);
+        Run("A study with a design counts, names and refuses its scenarios as a factorial does", TestStudyWithDesign);
+        Run("A list's default order and direction are study factors (list scope), written back and run; an unknown list is named", TestListFactors);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
@@ -90,6 +94,112 @@ static class Program
         .Add(DecisionVariable.Real("y", -5, 5))
         .Add(DecisionVariable.Permutation("order", 5))
         .Add(DecisionVariable.Binary("bits", 6));
+
+    // every pair of columns of a two-level design: each of the four level pairs equally often (main effects orthogonal)
+    static bool Orthogonal(List<int[]> rows, int k)
+    {
+        for (int a = 0; a < k; a++)
+            for (int b = a + 1; b < k; b++)
+            {
+                var counts = new int[4];
+                foreach (var r in rows) counts[r[a] * 2 + r[b]]++;
+                if (counts.Distinct().Count() != 1) return false;
+            }
+        return true;
+    }
+
+    static void TestFractionalDesigns()
+    {
+        foreach (var (k, res, runs, minRes) in new[] { (4, 4, 8, 4), (5, 5, 16, 5), (7, 3, 8, 3), (6, 4, 16, 4), (8, 4, 16, 4), (3, 3, 4, 3), (3, 5, 8, int.MaxValue) })
+        {
+            var plan = StudyDesign.FractionalPlanOf(k, res);
+            Check(plan.Runs == runs, $"{k} factors, resolution {res}: {runs} runs ({plan.Runs})");
+            Check(plan.Resolution >= minRes, $"{k} factors: resolution {plan.Resolution} >= {minRes}");
+            var rows = Enumerable.Range(0, plan.Runs).Select(plan.Levels).ToList();
+            Check(rows.Select(r => string.Concat(r)).Distinct().Count() == plan.Runs, $"{k} factors: no run repeated");
+            Check(Orthogonal(rows, k), $"{k} factors: every pair of columns balanced");
+        }
+        var four = StudyDesign.FractionalPlanOf(4, 4);
+        Check(four.GeneratorText().SequenceEqual(new[] { "D = ABC" }), "2^(4-1): D = ABC (" + string.Join(", ", four.GeneratorText()) + ")");
+        Check(StudyDesign.Parse("fractional").Resolution == 4 && StudyDesign.Parse("fractional:III").Resolution == 3
+              && StudyDesign.Parse("Fractional:5").Resolution == 5 && StudyDesign.Parse("full") == null && StudyDesign.Parse("") == null,
+              "design arguments: fractional (IV), fractional:III, fractional:5, full / empty = none");
+        foreach (string bad in new[] { "fractional:II", "lhs", "lhs:1", "plackett" })
+        {
+            bool threw = false;
+            try { StudyDesign.Parse(bad); } catch (ArgumentException) { threw = true; }
+            Check(threw, $"design '{bad}' refused");
+        }
+    }
+
+    static void TestLatinHypercube()
+    {
+        var factors = new List<(string label, List<string> levels)>
+        {
+            ("cap", new List<string> { "1", "10" }), ("rate", new List<string> { "0.5", "1.5" }),
+        };
+        var design = StudyDesign.Parse("lhs:10");
+        var rows = design.Rows(factors, 7).ToList();
+        Check(rows.Count == 10, "lhs:10 gives 10 scenarios");
+        var rates = rows.Select(r => double.Parse(r[1], System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        var strata = rates.Select(v => (int)Math.Floor((v - 0.5) / 1.0 * 10)).OrderBy(x => x).ToList();
+        Check(strata.SequenceEqual(Enumerable.Range(0, 10)), "every stratum of the range used once: " + string.Join(",", strata));
+        Check(rows.All(r => int.TryParse(r[0], out int c) && c >= 1 && c <= 10), "integer bounds give integers within them");
+        Check(design.Rows(factors, 7).Select(r => string.Join("|", r)).SequenceEqual(rows.Select(r => string.Join("|", r))), "same seed, same scenarios");
+        Check(!design.Rows(factors, 8).Select(r => string.Join("|", r)).SequenceEqual(rows.Select(r => string.Join("|", r))), "another seed pairs the strata otherwise");
+        var bad = new List<(string label, List<string> levels)> { ("rule", new List<string> { "FIFO", "LIFO" }) };
+        Check(design.Problem(bad) != null, "a non-numeric range is refused: " + design.Problem(bad));
+    }
+
+    static void TestListFactors()
+    {
+        var model = ReferenceModels.SequencingStationLot();
+        var keys = ModelParameterCatalog.ForList(model, "stockList").Select(k => k.Key).OrderBy(k => k).ToList();
+        Check(keys.SequenceEqual(new[] { "descending", "orderBy" }), "a list's keys: " + string.Join(", ", keys));
+        Check(ModelParameterCatalog.Undecided(model).All(k => !k.StartsWith("list.")), "every list key is decided");
+        var study = new Study(model) { Threads = 1, RunTime = 2000 }
+            .Factor("list:stockList.orderBy", "", "pushTime").Factor("list:stockList.descending", "false", "true");
+        var check = study.Check();
+        Check(check.Ok && study.ScenarioCount == 4, $"two list factors make 4 scenarios ({study.ScenarioCount}): " + string.Join(" | ", check.Errors));
+        var set = study.Run();
+        Check(set.Runs.Count == 4 && set.Runs.All(r => r.Error == null),
+              "every scenario runs: " + string.Join(" | ", set.Runs.Where(r => r.Error != null).Select(r => r.Error)));
+        var applied = model.Clone();
+        var p = (ModelParameter)new Study(model).ParameterOf("list:stockList.descending", "false", "true");
+        p.Apply(applied, new Candidate(new SearchSpace().Add(p.Variable)).SetNumber(0, 1), 0);
+        Check(applied.Lists[0].DefaultDescending, "the direction written back");
+        string bad = new Study(model).Factor("list:stokList.orderBy", "", "pushTime").Validate();
+        Check(bad != null && bad.Contains("stockList"), "an unknown list is refused with the closest name: " + bad);
+    }
+
+    static void TestStudyWithDesign()
+    {
+        Study Make(string design, params (string path, string[] levels)[] factors)
+        {
+            var spec = new StudySpec { Factors = string.Join(";", factors.Select(f => f.path + "=" + string.Join("|", f.levels))), Design = design, Horizon = 50 };
+            var study = new Study(ReferenceModels.MultiServer3()) { Threads = 1 };
+            spec.ApplyTo(study);
+            return study;
+        }
+        var frac = Make("fractional:III", ("ms.capacity", new[] { "2", "4" }), ("q.capacity", new[] { "5", "50" }), ("src.interArrivalDistribution.exponentialRate", new[] { "0.5", "1" }));
+        Check(frac.ScenarioCount == 4, $"3 two-level factors, resolution III: 4 scenarios counted ({frac.ScenarioCount})");
+        var plan = frac.Plan();
+        Check(plan.Count == 4 && plan.Select(s => s.Name).Distinct().Count() == 4, "the plan has them, each named by its levels");
+        var settings = StudySpec.Settings(frac);
+        Check((string)settings["design"] == "fractional:III" && (string)settings["resolution"] == "III", "the settings name the design and its resolution");
+        var results = frac.Run();
+        Check(results.Runs.Count == 4 && results.Runs.All(r => r.Error == null), "the design's scenarios run");
+
+        var lhs = Make("lhs:6", ("ms.capacity", new[] { "1", "6" }));
+        Check(lhs.ScenarioCount == 6 && lhs.Plan().Select(s => s.Values[0]).OrderBy(v => v).SequenceEqual(new[] { "1", "2", "3", "4", "5", "6" }),
+              "lhs:6 over 1..6: one capacity per stratum");
+
+        bool threw = false;
+        try { Make("fractional", ("ms.capacity", new[] { "1", "2", "3" })).Plan(); } catch (ArgumentException e) { threw = e.Message.Contains("two levels"); }
+        Check(threw, "a three-level factor is refused by a fractional design");
+        var big = Make("lhs:50000", ("ms.capacity", new[] { "1", "6" }));
+        Check(big.SizeProblem() != null, "a design past the scenario limit is refused before it is enumerated");
+    }
 
     static void TestSpace()
     {

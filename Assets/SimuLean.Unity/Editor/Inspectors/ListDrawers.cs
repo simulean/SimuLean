@@ -118,9 +118,16 @@ namespace SimuLean.Unity.Editor
                 float w = row.width;
                 FieldPopup(new Rect(row.x, row.y, w * 0.4f, row.height), c.FindPropertyRelative("field"), fields, null);
                 var op = c.FindPropertyRelative("op");
-                op.enumValueIndex = EditorGUI.Popup(new Rect(row.x + w * 0.41f, row.y, w * 0.14f, row.height), op.enumValueIndex, OpLabels);
+                EditorGUI.showMixedValue = op.hasMultipleDifferentValues;
+                EditorGUI.BeginChangeCheck();
+                int opIndex = EditorGUI.Popup(new Rect(row.x + w * 0.41f, row.y, w * 0.14f, row.height), op.enumValueIndex, OpLabels);
+                if (EditorGUI.EndChangeCheck()) op.enumValueIndex = opIndex;
                 var value = c.FindPropertyRelative("value");
-                value.stringValue = EditorGUI.TextField(new Rect(row.x + w * 0.56f, row.y, w * 0.36f, row.height), value.stringValue);
+                EditorGUI.showMixedValue = value.hasMultipleDifferentValues;
+                EditorGUI.BeginChangeCheck();
+                string valueText = EditorGUI.TextField(new Rect(row.x + w * 0.56f, row.y, w * 0.36f, row.height), value.stringValue);
+                if (EditorGUI.EndChangeCheck()) value.stringValue = valueText;
+                EditorGUI.showMixedValue = false;
                 if (GUI.Button(new Rect(row.x + w * 0.93f, row.y, w * 0.07f, row.height), "−")) remove = i;
             }
             if (remove >= 0) conditions.DeleteArrayElementAtIndex(remove);
@@ -144,14 +151,33 @@ namespace SimuLean.Unity.Editor
         {
             EditorGUI.LabelField(new Rect(row.x, row.y, 60, row.height), "Order by");
             FieldPopup(new Rect(row.x + 62, row.y, row.width * 0.5f, row.height), orderBy, fields, ListDefault);
-            using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(orderBy.stringValue)))
-                descending.boolValue = EditorGUI.ToggleLeft(new Rect(row.x + 70 + row.width * 0.5f, row.y, row.width * 0.5f - 70, row.height),
-                                                            "Highest first", descending.boolValue);
+            using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(orderBy.stringValue) && !orderBy.hasMultipleDifferentValues))
+            {
+                EditorGUI.showMixedValue = descending.hasMultipleDifferentValues;
+                EditorGUI.BeginChangeCheck();
+                bool high = EditorGUI.ToggleLeft(new Rect(row.x + 70 + row.width * 0.5f, row.y, row.width * 0.5f - 70, row.height),
+                                                 "Highest first", descending.boolValue);
+                if (EditorGUI.EndChangeCheck()) descending.boolValue = high;
+                EditorGUI.showMixedValue = false;
+            }
         }
 
-        // Popup over the list's fields (+ an optional empty choice); a value not in the list is edited as text.
+        // Popup over the list's fields (+ an optional empty choice); a value not in the list is edited as text. Several
+        // objects with different values show "—" and are written only when a value is chosen.
         private static void FieldPopup(Rect r, SerializedProperty prop, List<string> fields, string emptyChoice)
         {
+            if (prop.hasMultipleDifferentValues)
+            {
+                var choices = new List<string>();
+                if (emptyChoice != null) choices.Add(emptyChoice);
+                choices.AddRange(fields);
+                EditorGUI.showMixedValue = true;
+                EditorGUI.BeginChangeCheck();
+                int pick = EditorGUI.Popup(r, -1, choices.ToArray());
+                EditorGUI.showMixedValue = false;
+                if (EditorGUI.EndChangeCheck() && pick >= 0) prop.stringValue = emptyChoice != null && pick == 0 ? "" : choices[pick];
+                return;
+            }
             var options = new List<string>();
             if (emptyChoice != null) options.Add(emptyChoice);
             options.AddRange(fields);

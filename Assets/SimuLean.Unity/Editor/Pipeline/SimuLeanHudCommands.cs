@@ -25,19 +25,29 @@ namespace SimuLean.Unity.Editor
                                     "Logistics, Service), panels 'flow=off;teams=on' (topBar, kpiStrip, flow, queues, teams, downtime, " +
                                     "legend, charts, names, connections), pins 'oee;Exit.output' (the KPI strip's tiles, in that order; 'element:Name' pins " +
                                     "an element), display 'oee: label=OEE format=P1 target=0.85;…' (the KPI display records, replaced; " +
-                                    "append=true adds), theme (Dark, Light), badges (None, Stations, All), bottleneck (Auto, On, Off). " +
-                                    "Undoable as one step.", Tags = new[] { Tag })]
+                                    "append=true adds), theme (Dark, Light), badges (None, Stations, All), bottleneck (Auto, On, Off); " +
+                                    "levers 'path: label=… min=… max=…;…' (the parameters the runtime interface lets its user change), " +
+                                    "scenarios (a JSON array of the study's scenario objects plus title, description, base), replications " +
+                                    "(a comparison's starting replications) — the answer checks each lever and scenario against the model " +
+                                    "and counts the comparison's runs. Undoable as one step.", Tags = new[] { Tag })]
         public static object Hud(
             [CliArg("preset", "Standard, Minimal, Analyst or Presentation (sets the panels and the rows; pins, theme and what is drawn over the model are kept).")] string preset = "",
             [CliArg("kind", "The model kind the panels are laid out for: Auto (from the model), Basic, Manufacturing, Logistics, Service.")] string kind = "",
             [CliArg("panels", "Panels on / off: 'flow=off;teams=on' (topBar, kpiStrip, flow, queues, teams, downtime, legend, charts, names, connections).")] string panels = "",
             [CliArg("pins", "KPI names or metric paths the KPI strip shows, in that order ('oee;Exit.output'; none = chosen automatically); 'element:Name' pins an element; '-' clears.")] string pins = "",
             [CliArg("display", "KPI display records 'name: key=value …' separated by ';' (replace the clock's list; with append=true, add).")] string display = "",
-            [CliArg("append", "With display: add the records instead of replacing the list.")] bool append = false,
+            [CliArg("append", "With display, levers or scenarios: add the records instead of replacing the list (a lever of the same path, a scenario of the same name is replaced).")] bool append = false,
             [CliArg("theme", "Dark or Light.")] string theme = "",
             [CliArg("badges", "State dots over the model: None, Stations or All.")] string badges = "",
-            [CliArg("bottleneck", "Mark the likely bottleneck: Auto (Manufacturing models), On, Off.")] string bottleneck = "")
-            => AgentReply.Of(() => HudOf(preset, kind, panels, pins, display, append, theme, badges, bottleneck));
+            [CliArg("bottleneck", "Mark the likely bottleneck: Auto (Manufacturing models), On, Off.")] string bottleneck = "",
+            [CliArg("levers", "Lever records separated by ';': 'path: label=\"…\" unit=… min=… max=… step=… group=…' (a number), " +
+                              "'path: options=a|b' (a choice), 'data:Table.from: options=Table|Table_B' (a data set), 'data:Table: load=true' " +
+                              "(a table the user may replace); path = a study factor path. Replaces the list (append=true adds); '-' clears.")] string levers = "",
+            [CliArg("scenarios", "The model's named scenarios, a JSON array: [{\"name\": \"winter\", \"title\": \"Winter peak\", " +
+                                 "\"description\": \"one line\", \"base\": false, \"data:Arrivals.from\": \"Arrivals_Winter\", \"team:Nurses.members\": 9}] " +
+                                 "(every other key a factor path and its value, as simulean_run_headless scenarios). Replaces the list (append=true adds or replaces by name); '-' clears.")] string scenarios = "",
+            [CliArg("replications", "Replications a comparison of scenarios starts with (0 = 10, at most 100; -1 = unchanged).")] int replications = -1)
+            => AgentReply.Of(() => HudOf(preset, kind, panels, pins, display, append, theme, badges, bottleneck, levers, scenarios, replications));
 
         private static T EnumArg<T>(string arg, string value) where T : struct
         {
@@ -46,13 +56,23 @@ namespace SimuLean.Unity.Editor
         }
 
         private static object HudOf(string preset, string kind, string panels, string pins, string display, bool append,
-                                    string theme, string badges, string bottleneck)
+                                    string theme, string badges, string bottleneck, string levers = "", string scenarios = "",
+                                    int replications = -1)
         {
             var scene = SceneManager.GetActiveScene();
             var hud = UnityCompat.FindInScene<SimHud>(scene)
                       ?? throw new ArgumentException("The scene has no runtime HUD: Tools ▸ SimuLean ▸ Set Up Scene adds it with the clock.");
             var clock = hud.simClock != null ? hud.simClock : UnityCompat.FindInScene<UnitySimClock>(scene);
-            bool change = new[] { preset, kind, panels, pins, display, theme, badges, bottleneck }.Any(a => !string.IsNullOrWhiteSpace(a));
+            bool change = new[] { preset, kind, panels, pins, display, theme, badges, bottleneck, levers, scenarios }.Any(a => !string.IsNullOrWhiteSpace(a))
+                          || replications >= 0;
+            bool experiment = !string.IsNullOrWhiteSpace(levers) || !string.IsNullOrWhiteSpace(scenarios) || replications >= 0;
+            if (experiment && clock == null) throw new ArgumentException("levers / scenarios / replications: the scene has no simulation clock to keep them on.");
+            // every record is read before anything changes: a malformed one fails naming it, and nothing is set
+            List<string> leverRecords = string.IsNullOrWhiteSpace(levers) || levers.Trim() == "-" ? null : SplitRecords(levers);
+            if (leverRecords != null) SimuLean.Optimization.LeverRecord.ParseAll(leverRecords);
+            List<ScenarioRecord> scenarioRecords = string.IsNullOrWhiteSpace(scenarios) || scenarios.Trim() == "-" ? null : ScenarioRecordsOf(scenarios);
+            if (replications > SimuLean.Optimization.ExperimentCheck.MaxReplications)
+                throw new ArgumentException($"replications: at most {SimuLean.Optimization.ExperimentCheck.MaxReplications} (0 = {SimuLean.Serialization.ScenarioConfig.DefaultReplications}).");
             if (change)
             {
                 Undo.RecordObjects(clock != null ? new Object[] { hud, clock } : new Object[] { hud }, "SimuLean HUD");
@@ -88,10 +108,147 @@ namespace SimuLean.Unity.Editor
                     clock.KpiDisplay.AddRange(records);
                     EditorUtility.SetDirty(clock);
                 }
+                if (!string.IsNullOrWhiteSpace(levers))
+                {
+                    if (leverRecords == null || !append) clock.Levers.Clear();
+                    if (leverRecords != null)
+                    {
+                        if (append) clock.Levers.RemoveAll(r => leverRecords.Any(n => SameLeverPath(n, r)));   // a lever of the same path is replaced
+                        clock.Levers.AddRange(leverRecords);
+                    }
+                    EditorUtility.SetDirty(clock);
+                }
+                if (!string.IsNullOrWhiteSpace(scenarios))
+                {
+                    if (scenarioRecords == null || !append) clock.Scenarios.Clear();
+                    if (scenarioRecords != null)
+                        foreach (var r in scenarioRecords)
+                        {
+                            int i = clock.Scenarios.FindIndex(x => x != null && x.name == r.name);
+                            if (i >= 0) clock.Scenarios[i] = r; else clock.Scenarios.Add(r);
+                        }
+                    EditorUtility.SetDirty(clock);
+                }
+                if (replications >= 0) { clock.ExperimentReplications = replications; EditorUtility.SetDirty(clock); }
                 EditorUtility.SetDirty(hud);
                 EditorSceneManager.MarkSceneDirty(scene);
             }
             return Describe(hud, clock);
+        }
+
+        // records separated by ';' outside double quotes (a label may hold one)
+        internal static List<string> SplitRecords(string text)
+        {
+            var list = new List<string>();
+            var sb = new System.Text.StringBuilder();
+            bool quoted = false;
+            foreach (char ch in text ?? "")
+            {
+                if (ch == '"') quoted = !quoted;
+                if (ch == ';' && !quoted)
+                {
+                    if (sb.ToString().Trim().Length > 0) list.Add(sb.ToString().Trim());
+                    sb.Clear();
+                    continue;
+                }
+                sb.Append(ch);
+            }
+            if (sb.ToString().Trim().Length > 0) list.Add(sb.ToString().Trim());
+            return list;
+        }
+
+        private static bool SameLeverPath(string a, string b)
+        {
+            try { return SimuLean.Optimization.LeverRecord.Parse(a).Path == SimuLean.Optimization.LeverRecord.Parse(b).Path; }
+            catch (FormatException) { return false; }
+        }
+
+        /// <summary>The scenario records of a JSON array (or an object by name): name, title, description, base, and every
+        /// other key a factor path with its value (a number in the invariant culture).</summary>
+        internal static List<ScenarioRecord> ScenarioRecordsOf(string json)
+        {
+            object parsed;
+            try { parsed = SimuLean.Data.MiniJson.Parse(json.Trim()); }
+            catch (FormatException e)
+            {
+                throw new ArgumentException("scenarios: not valid JSON (" + e.Message + "). Expected e.g. " +
+                                            "[{\"name\": \"winter\", \"title\": \"Winter peak\", \"Buffer.capacity\": 2}].", e);
+            }
+            var items = new List<(string key, Dictionary<string, object> o)>();
+            if (parsed is List<object> array)
+                foreach (var item in array)
+                    items.Add((null, item as Dictionary<string, object>
+                                     ?? throw new ArgumentException("scenarios: each item is an object (name, title, description, base and factor paths).")));
+            else if (parsed is Dictionary<string, object> byName)
+                foreach (var kv in byName)
+                    items.Add((kv.Key, kv.Value as Dictionary<string, object> ?? throw new ArgumentException($"scenarios: '{kv.Key}' is not an object.")));
+            else throw new ArgumentException("scenarios: a JSON array of objects.");
+            var records = new List<ScenarioRecord>();
+            foreach (var (key, o) in items)
+            {
+                var r = new ScenarioRecord { name = key ?? "" };
+                if (o.TryGetValue("name", out object n)) r.name = n as string ?? throw new ArgumentException("scenarios: a name is a text.");
+                foreach (var kv in o)
+                {
+                    string what = $"scenarios: '{r.name}': '{kv.Key}'";
+                    switch (kv.Key)
+                    {
+                        case "name": break;
+                        case "title": r.title = kv.Value as string ?? throw new ArgumentException(what + " is a text."); break;
+                        case "description": r.description = kv.Value as string ?? throw new ArgumentException(what + " is a text."); break;
+                        case "base": r.isBase = kv.Value is bool b ? b : throw new ArgumentException(what + " is true or false."); break;
+                        case "replications":
+                            throw new ArgumentException(what + ": a comparison runs every scenario the same number of times (give replications=).");
+                        default: r.values.Add(kv.Key.Trim() + "=" + SimuLean.Optimization.StudyInputs.LevelText(kv.Value, what)); break;
+                    }
+                }
+                if (string.IsNullOrWhiteSpace(r.name)) throw new ArgumentException($"scenarios: item {records.Count + 1} has no name.");
+                if (records.Exists(x => x.name == r.name)) throw new ArgumentException($"scenarios: '{r.name}' is given twice.");
+                records.Add(r);
+            }
+            return records;
+        }
+
+        /// <summary>The experiment records checked against <paramref name="config"/>: each lever (kind, base value, range or
+        /// options, problems), each scenario (title, values, problems), the problems of the whole, and the comparison's size
+        /// (counted before anything is enumerated).</summary>
+        internal static Dictionary<string, object> ExperimentAnswer(SimuLean.Serialization.SimulationConfig config)
+        {
+            var report = SimuLean.Optimization.ExperimentCheck.Of(config);
+            var answer = new Dictionary<string, object>
+            {
+                ["levers"] = report.Levers.Select(l => new Dictionary<string, object>
+                {
+                    ["path"] = l.Lever?.Path ?? l.Record, ["label"] = l.Lever?.Label, ["kind"] = l.Kind.ToString(), ["base"] = l.Base,
+                    ["min"] = l.Lever != null && l.Lever.HasRange ? (object)l.Lever.Min : null,
+                    ["max"] = l.Lever != null && l.Lever.HasRange ? (object)l.Lever.Max : null,
+                    ["step"] = double.IsNaN(l.Step) ? null : (object)l.Step,
+                    ["options"] = l.Options.Count > 0 ? l.Options.ToList() : null,
+                    ["errors"] = l.Errors, ["warnings"] = l.Warnings,
+                }).ToList(),
+                ["scenarios"] = report.Scenarios.Select(sc => new Dictionary<string, object>
+                {
+                    ["name"] = sc.Scenario.Name, ["title"] = sc.Scenario.Title, ["base"] = sc.Scenario.Base,
+                    ["values"] = sc.Values.Select(kv => kv.Key + "=" + kv.Value).ToList(),
+                    ["errors"] = sc.Errors, ["warnings"] = sc.Warnings,
+                }).ToList(),
+                ["replications"] = report.Replications,
+                ["problems"] = report.General,
+            };
+            if (report.Scenarios.Count > 0)
+                try
+                {
+                    var study = SimuLean.Optimization.ScenarioComparison.StudyFor(config, null, report.Replications, 1);
+                    answer["comparison"] = new Dictionary<string, object>
+                    {
+                        ["scenarios"] = study.ScenarioCount, ["runs"] = study.RunCount, ["metrics"] = study.Metrics.Select(m => m.Name).ToList(),
+                    };
+                }
+                catch (Exception e) when (e is ArgumentException || e is FormatException || e is InvalidOperationException)
+                {
+                    answer["comparison"] = new Dictionary<string, object> { ["problem"] = e.Message };
+                }
+            return answer;
         }
 
         private static void SetPanel(HudProfile p, string panel, bool on)
@@ -138,9 +295,10 @@ namespace SimuLean.Unity.Editor
             var problems = new List<string>();
             var kpiNames = new List<string>();
             SimuLean.Headless.HeadlessModelFactory model = null;
+            SimuLean.Serialization.SimulationConfig config = null;
             try
             {
-                var config = SceneExtractor.Extract(null).Config;
+                config = SceneExtractor.Extract(null).Config;
                 model = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1));
                 model.BuildModel(config);
                 if (model.Kpis != null) kpiNames.AddRange(model.Kpis.Names);
@@ -167,6 +325,8 @@ namespace SimuLean.Unity.Editor
                 bottleneck = p.bottleneck.ToString(), panels, rows = new { stations = p.topStations, queues = p.topQueues, tiles = p.maxTiles },
                 pins = p.pinnedKpis, pinnedElements = p.pinnedElements, kpis = kpiNames.Where(k => !k.StartsWith("_", StringComparison.Ordinal)).ToList(),
                 display = clock != null ? clock.KpiDisplay.ToList() : new List<string>(),
+                // the experiment records as the runtime interface will read them, each with its problems
+                experiment = config != null ? ExperimentAnswer(config) : null,
                 // in Play: what each KPI tile shows now — its value, the text drawn, its target and its state (read-only)
                 live = LiveTiles(hud),
                 problems,

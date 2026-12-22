@@ -1,4 +1,5 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using SimuLean.Serialization;
 
@@ -151,6 +152,17 @@ namespace SimuLean.Unity
                 foreach (string k in simClock.Kpis) if (!string.IsNullOrWhiteSpace(k)) config.Kpis.Add(k.Trim());
                 config.KpiDisplay.Clear();
                 foreach (string k in simClock.KpiDisplay) if (!string.IsNullOrWhiteSpace(k)) config.KpiDisplay.Add(k.Trim());
+                config.Levers.Clear();
+                foreach (string l in simClock.Levers) if (!string.IsNullOrWhiteSpace(l)) config.Levers.Add(l.Trim());
+                config.Scenarios.Clear();
+                foreach (var r in simClock.Scenarios)
+                    if (r != null)
+                        config.Scenarios.Add(new ScenarioConfig
+                        {
+                            Name = (r.name ?? "").Trim(), Title = (r.title ?? "").Trim(), Description = (r.description ?? "").Trim(), Base = r.isBase,
+                            Values = (r.values ?? new List<string>()).Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v.Trim()).ToList(),
+                        });
+                config.ExperimentReplications = simClock.ExperimentReplications;
                 config.StopWhenEmpty = simClock.StopWhenEmpty;
                 config.StopWhenNoProgressFor = simClock.StopWhenNoProgressFor;
                 // Fixed mode → that seed; random each run → the seed the scene used last (UseFixedSeed replays it).
@@ -318,7 +330,7 @@ namespace SimuLean.Unity
                 bool noWorkNodes = se.workNodes == null || !se.workNodes.Exists(n => n != null);
                 if (noWorkNodes && ArmsWorkHere(se))
                 {
-                    var socket = StationModel.Position(se, StationModel.SocketNames);
+                    var socket = ServicePlaces.Of(se).First(PlaceRole.Occupant);
                     if (socket == null) continue;
                     Add(AutoWorkPrefix + kv.Value, socket.position);
                     ec.Set("workNodes", new List<string> { AutoWorkPrefix + kv.Value });
@@ -400,13 +412,14 @@ namespace SimuLean.Unity
                 ExtractorHelpers.ExtractOutputStrategyConfig(element.outputStrategy, ec);
             if (element.HasInput && element.inputStrategy != null && Has(ec, "inputStrategy"))
                 ExtractorHelpers.ExtractInputStrategyConfig(element.inputStrategy, ec);
-            // Labels set on hand-over
-            if (element.HasInput && HasRecords(element.entryLabels))
+            // Labels set on hand-over. Entry labels and item statistics follow the items that enter (TakesConnections): a
+            // Combiner has no admission (HasInput false) but its items enter it like any station's.
+            if (element.TakesConnections && HasRecords(element.entryLabels))
                 ec.Set("entryLabels", new List<string>(element.entryLabels));
             if (element.HasOutput && HasRecords(element.exitLabels))
                 ec.Set("exitLabels", new List<string>(element.exitLabels));
             // Item statistics
-            if (element.HasInput && HasRecords(element.tallies))
+            if (element.TakesConnections && HasRecords(element.tallies))
             {
                 ec.Set("tallies", new List<string>(element.tallies));
                 if (!string.IsNullOrWhiteSpace(element.tallySplit)) ec.Set("tallySplit", element.tallySplit.Trim());
@@ -420,7 +433,8 @@ namespace SimuLean.Unity
             return false;
         }
 
-        private static string SpaceId(Component c) => c.name + "_" + UnityCompat.ObjectId(c);
+        /// <summary>The id a matrix or a walk grid of the scene has in the model's config (and so in its results).</summary>
+        public static string SpaceId(Component c) => c.name + "_" + UnityCompat.ObjectId(c);
 
         /// <summary>The clock of the model: under the root, else in the root's scene (with several scenes open, another
         /// scene's clock is not this model's), else in the active scene, else any.</summary>

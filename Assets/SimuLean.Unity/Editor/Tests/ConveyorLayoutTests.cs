@@ -1,0 +1,243 @@
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using UnityEngine;
+
+namespace SimuLean.Unity.Editor.Tests
+{
+    /// <summary>
+    /// The conveyor check and the route: <c>simulean_model section=conveyors</c> (<see cref="ConveyorLayout"/>) reports the
+    /// joints of lanes drawn by their own bed that are wrong, each with the connect that clears it (the joiner's dry run);
+    /// <c>simulean_add_element route=</c> lays one lane whose bed is shaped by the centre line (<see cref="ConveyorRoute"/>).
+    /// Each test builds its lanes in a scene of its own, far from the origin.
+    /// </summary>
+    public class ConveyorLayoutTests : SceneTestFixture
+    {
+        private const string Root = "ConveyorModel";
+        protected override string RootName => Root;
+
+        private static readonly Vector3 Away = new Vector3(7000f, 0f, 7000f);
+        private const float Mm = 0.003f;
+        private const float Carton = 0.76f, Top = 0.85f;
+
+        private static JObject J(object answer) => (JObject)answer;
+
+        // a Conveyor (the Library's preset) with its exit at Away + exit, its flow turned by yaw (0 = +X, 90 = −Z, −90 = +Z)
+        private UnityLengthLimitedQueue Lane(string name, Vector3 exit, float yaw, float length, float width = Carton)
+        {
+            var entry = SimuLeanWindow.CollectEntries().First(x => x.Name == "Conveyor");
+            var go = SimuLeanWindow.Place(entry, Away + exit, Test.Root.transform);
+            go.name = name;
+            go.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+            var lane = go.GetComponent<UnityLengthLimitedQueue>();
+            lane.laneLengths[0] = length;
+            lane.speed = 0.5f;
+            lane.itemHeight = Top;
+            var bed = go.GetComponentInChildren<UnityRollerConveyor>();
+            bed.width = width;
+            bed.bedHeight = Top;
+            bed.Rebuild();
+            lane.FitLaneViews();
+            return lane;
+        }
+
+        private static JObject Connect(string from, string to, string piece = "auto") => J(SimuLeanCommands.Connect(from, to, piece));
+
+        private static List<ConveyorLayout.Problem> Problems() => ConveyorLayout.Check(ConveyorLayout.Bodies(GameObject.Find(Root)));
+
+        private static string Describe(IEnumerable<ConveyorLayout.Problem> problems) => string.Join(" | ", problems.Select(p => p.ToString()));
+
+        private static string P(float x, float z) => $"{(Away.x + x).ToString(CultureInfo.InvariantCulture)},{(Away.z + z).ToString(CultureInfo.InvariantCulture)}";
+
+        // ── a route ─────────────────────────────────────────────────────────
+
+        [Test]
+        public void ARouteLaysOneLaneWhoseBedTurnsOnAnArcAtEachCorner()
+        {
+            var answer = J(SimuLeanCommands.AddElement("Conveyor", "Rt", parent: Root, route: $"{P(0, 0)};{P(6, 0)};{P(6, -6)};{P(12, -6)}"));
+            Assert.IsEmpty(answer["errors"], answer.ToString());
+            var lane = GameObject.Find("Rt").GetComponent<UnityLengthLimitedQueue>();
+            var bed = ConveyorLayout.StraightOf(lane);
+            float r = ConveyorJoiner.CurveRadius(Carton);
+            CollectionAssert.AreEqual(new[] { ConveyorSegmentKind.Straight, ConveyorSegmentKind.Arc, ConveyorSegmentKind.Straight, ConveyorSegmentKind.Arc, ConveyorSegmentKind.Straight },
+                                      bed.segments.Select(s => s.kind).ToArray());
+            Assert.IsTrue(bed.segments[1].right, "the flow turns right from +X to −Z");
+            Assert.IsFalse(bed.segments[3].right, "then left back to +X");
+            float expected = 18f - 4f * r + Mathf.PI * r;
+            Assert.AreEqual(expected, lane.laneLengths[0], Mm, "the length is the centre line's");
+            Assert.AreEqual(Top, bed.bedHeight, Mm);
+            var body = ConveyorLayout.LaneBody(lane);
+            Assert.AreEqual(Away.x + 12f, body.Exit.x, Mm, "its bed ends at the last point");
+            Assert.AreEqual(Away.z - 6f, body.Exit.z, Mm);
+            Assert.AreEqual(Away.x + 12f, lane.transform.position.x, Mm, "the lane's exit at the last point");
+            Assert.IsEmpty(Problems().Where(p => p.Warning), Describe(Problems()));
+        }
+
+        [Test]
+        public void ARouteTurningAnyAngleLaysAnArcOfThatAngle()
+        {
+            SimuLeanCommands.AddElement("Conveyor", "Ra", parent: Root, route: $"{P(0, 0)};{P(6, 0)};{P(10, 4)}", laneWidth: 0.56f);
+            var bed = ConveyorLayout.StraightOf(GameObject.Find("Ra").GetComponent<UnityLengthLimitedQueue>());
+            var arc = bed.segments.Single(s => s.kind == ConveyorSegmentKind.Arc);
+            Assert.AreEqual(45f, arc.angle, 0.01f);
+            Assert.IsFalse(arc.right, "from +X towards +Z is a left turn");
+            Assert.AreEqual(ConveyorJoiner.CurveRadius(0.56f), arc.radius, Mm, "the joiner's radius for the lane's width");
+            Assert.AreEqual(0.56f, bed.width, Mm);
+        }
+
+        [Test]
+        public void ARouteThatCannotBeLaidIsRefusedAndPlacesNothing()
+        {
+            var tooShort = Assert.Throws<System.ArgumentException>(() =>
+                SimuLeanCommands.AddElement("Conveyor", "Rs", parent: Root, route: $"{P(0, 0)};{P(6, 0)};{P(6, -0.5f)};{P(12, -0.5f)}"));
+            StringAssert.Contains("shorter than the arcs", tooShort.Message);
+            Assert.IsNull(GameObject.Find("Rs"), "a refused route places nothing");
+            var uTurn = Assert.Throws<System.ArgumentException>(() =>
+                SimuLeanCommands.AddElement("Conveyor", "Ru", parent: Root, route: $"{P(0, 0)};{P(6, 0)};{P(0, 0.2f)}"));
+            StringAssert.Contains("U-turn", uTurn.Message);
+            Assert.IsNull(GameObject.Find("Ru"));
+        }
+
+        // ── joints ──────────────────────────────────────────────────────────
+
+        [Test]
+        public void AnInLineGapIsClosedByTheLaneBefore()
+        {
+            var a = Lane("GA", Vector3.zero, 0f, 6f);
+            var b = Lane("GB", new Vector3(4.5f, 0f, 0f), 0f, 4f);
+            Assert.IsTrue(ConveyorLayout.Joint(ConveyorLayout.LaneBody(a), ConveyorLayout.LaneBody(b)).Any(p => p.Kind == ConveyorLayout.ProblemKind.Gap),
+                          "a gap of 0.5 m before");
+            Connect("GA", "GB");
+            Assert.AreEqual(6.5f, a.laneLengths[0], Mm);
+            Assert.IsEmpty(Problems().Where(p => p.Warning), Describe(Problems()));
+        }
+
+        [Test]
+        public void AnInLineSideOffsetIsClosedByMovingTheLaneAfterOntoTheLine()
+        {
+            var a = Lane("OA", Vector3.zero, 0f, 4f);
+            var b = Lane("OB", new Vector3(4.03f, 0f, 0.06f), 0f, 4f);   // 0.03 m apart and 0.06 m to the side
+            Connect("OA", "OB", "none");
+            Assert.IsNotNull(Problems().First(p => p.Kind == ConveyorLayout.ProblemKind.SideOffset).Fix, Describe(Problems()));
+            Connect("OA", "OB");
+            Assert.AreEqual(Away.z, b.transform.position.z, Mm);
+            Assert.AreEqual(4.03f, a.laneLengths[0], Mm);
+            Assert.AreEqual(4f, b.laneLengths[0], Mm, "moved whole: its length kept");
+            Assert.IsEmpty(Problems().Where(p => p.Warning), Describe(Problems()));
+        }
+
+        [Test]
+        public void ALaneWhoseEndLandsOnTheSideOfAnotherLaneIsASideJointWithoutATransfer()
+        {
+            Lane("Run Past", new Vector3(3f, 0f, 0f), 0f, 6f);                 // along +X from x = −3 to 3
+            Lane("Into Side", new Vector3(0f, 0f, Carton / 2f), 90f, 4f);     // along −Z, ending at its side frame
+            var side = Problems().Where(p => p.Kind == ConveyorLayout.ProblemKind.SideJoint).ToList();
+            Assert.AreEqual(1, side.Count, Describe(Problems()));
+            StringAssert.Contains("The end of 'Into Side' lands on the side of 'Run Past'", side[0].Text);
+            Assert.AreEqual("simulean_connect from='Into Side' to='Run Past'", side[0].Fix);
+            Connect("Into Side", "Run Past");
+            Assert.IsNotNull(GameObject.Find("Run Past Merge")?.GetComponent<UnityTransfer>(), "the connect splits the run round a side Transfer");
+            Assert.IsEmpty(Problems().Where(p => p.Warning), Describe(Problems()));
+        }
+
+        [Test]
+        public void TheChecksFixesAreAllAcceptedByConnectAndClearAHandLaidLine()
+        {
+            // a hand-laid line of 0.65 m lanes: a heading change without a Transfer, an in-line joint with a gap and an offset,
+            // and a spur starting on a lane's side
+            const float w = 0.65f;
+            Lane("W1", Vector3.zero, 0f, 5f, w);
+            Lane("W2", new Vector3(0.3f, 0f, -5f), 90f, 4.5f, w);
+            Lane("W3", new Vector3(0.35f, 0f, -9.3f), 90f, 4f, w);
+            Lane("WSpur", new Vector3(3.5f, 0f, -7.3f), 0f, 3f, w);
+            foreach (var (f, t) in new[] { ("W1", "W2"), ("W2", "W3"), ("W3", "WSpur") })
+                Connect(f, t, "none");
+            var kinds = Problems().Where(p => p.Warning).Select(p => p.Kind).ToList();
+            CollectionAssert.IsSubsetOf(new[] { ConveyorLayout.ProblemKind.MissingCorner, ConveyorLayout.ProblemKind.Gap, ConveyorLayout.ProblemKind.SideOffset,
+                                                ConveyorLayout.ProblemKind.SideJoint }, kinds, Describe(Problems()));
+            var fix = new System.Text.RegularExpressions.Regex(@"^simulean_connect from=('(?<from>[^']*)'|(?<from>\S+)) to=('(?<to>[^']*)'|(?<to>\S+))$");
+            var applied = new List<string>();
+            for (int step = 0; step < 10; step++)
+            {
+                var warnings = Problems().Where(p => p.Warning).ToList();
+                if (warnings.Count == 0) break;
+                var p0 = warnings[0];
+                Assert.IsNotNull(p0.Fix, $"every warning of a hand-laid line has a fix: {p0} (applied: {string.Join(" ; ", applied)})");
+                var m = fix.Match(p0.Fix);
+                Assert.IsTrue(m.Success, "a connect: " + p0.Fix);
+                var answer = Connect(m.Groups["from"].Value, m.Groups["to"].Value);   // throws if refused
+                Assert.IsNotNull(answer["conveyor"], $"'{p0.Fix}' lays something: {answer}");
+                applied.Add(p0.Fix);
+            }
+            Assert.IsEmpty(Problems().Where(p => p.Warning), Describe(Problems()) + " (applied: " + string.Join(" ; ", applied) + ")");
+            Assert.AreEqual(2, UnityCompat.FindAll<UnityTransfer>(true).Count(t => t.transform.IsChildOf(Test.Root.transform)), "a corner and a divert");
+        }
+
+        [Test]
+        public void APieceBetweenElementsThatAreNotConveyorsIsRefusedUnchanged()
+        {
+            var q = Test.Make<UnityQueue>("PQ");
+            var sink = Test.Make<UnitySink>("PS");
+            var refused = Assert.Throws<System.ArgumentException>(() => Connect("PQ", "PS", "transfer"));
+            StringAssert.Contains("Nothing changed", refused.Message);
+            Assert.IsFalse(q.nextElements.Contains(sink));
+            Connect("PQ", "PS");
+            Assert.IsTrue(q.nextElements.Contains(sink), "auto connects them only");
+        }
+
+        // ── the check ───────────────────────────────────────────────────────
+
+        [Test]
+        public void TheCheckReportsEachBadJointOnce()
+        {
+            Lane("KA", Vector3.zero, 0f, 4f);
+            Lane("KB", new Vector3(4.5f, 0f, 0f), 0f, 4f);                        // a gap of 0.5
+            Lane("KC", new Vector3(8.2f, 0f, 0.05f), 0f, 4f);                     // overlap 0.3 and 0.05 sideways
+            Lane("KD", new Vector3(12.2f, 0.2f, 0.05f), 0f, 4f);                  // a step of 0.2
+            Connect("KA", "KB", "none");
+            Connect("KB", "KC", "none");
+            Connect("KC", "KD", "none");
+            var all = Problems();
+            Assert.AreEqual(1, all.Count(p => p.Kind == ConveyorLayout.ProblemKind.Gap), Describe(all));
+            Assert.AreEqual(1, all.Count(p => p.Kind == ConveyorLayout.ProblemKind.Overlap), Describe(all));
+            Assert.AreEqual(1, all.Count(p => p.Kind == ConveyorLayout.ProblemKind.SideOffset), Describe(all));
+            Assert.AreEqual(1, all.Count(p => p.Kind == ConveyorLayout.ProblemKind.HeightStep), Describe(all));
+            Assert.AreEqual(4, all.Count(p => p.Warning), Describe(all));
+        }
+
+        [Test]
+        public void TheCheckFindsConveyorsRunningThroughEachOther()
+        {
+            Lane("XA", Vector3.zero, 0f, 6f);
+            Lane("XB", new Vector3(-3f, 0f, -3f), 90f, 6f);
+            var through = Problems().Where(p => p.Kind == ConveyorLayout.ProblemKind.RunsThrough).ToList();
+            Assert.AreEqual(1, through.Count, Describe(Problems()));
+        }
+
+        [Test]
+        public void TheCheckFindsALaneLongerInTheModelThanDrawn()
+        {
+            var a = Lane("LM", Vector3.zero, 0f, 6f);
+            a.laneLengths[0] = 8.17f;   // the model's length changed, its bed left as it was
+            var mismatch = Problems().Where(p => p.Kind == ConveyorLayout.ProblemKind.LengthMismatch).ToList();
+            Assert.AreEqual(1, mismatch.Count, Describe(Problems()));
+        }
+
+        [Test]
+        public void ElementsThatAreNotConveyorsAreNotChecked()
+        {
+            var q = Test.Make<UnityQueue>("NQ");
+            q.transform.position = Away;
+            var lane = Lane("NL", new Vector3(5f, 0f, -3f), 90f, 4f);
+            var sink = Test.Make<UnitySink>("NS");
+            sink.transform.position = Away + new Vector3(8f, 0f, 2f);
+            q.nextElements.Add(lane);
+            lane.nextElements.Add(sink);
+            Assert.IsEmpty(Problems(), Describe(Problems()));
+            var answer = J(SimuLeanCommands.Model(root: Root, section: "conveyors"));
+            StringAssert.Contains("no problems", (string)answer["conveyors"], answer.ToString());
+        }
+    }
+}

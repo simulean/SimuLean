@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Globalization;
 using System.IO;
 using ExcelDataReader;
 using SimuLean.Data;
@@ -32,10 +34,27 @@ namespace SimuLean.Unity
                     foreach (DataRow r in sheet.Rows)
                     {
                         var row = new List<string>();
-                        for (int c = 0; c < sheet.Columns.Count; c++) row.Add(r[c]?.ToString() ?? "");
+                        for (int c = 0; c < sheet.Columns.Count; c++) row.Add(CellText(r[c]));
                         rows.Add(row);
                     }
                 return TableReader.Columns(rows);
+            }
+        }
+
+        /// <summary>A cell as the model's readers parse it, whatever the machine's culture: numbers with a point (2.5, never
+        /// 2,5), dates as ISO (2025-03-01 08:30:00).</summary>
+        public static string CellText(object cell)
+        {
+            switch (cell)
+            {
+                case null: return "";
+                case DBNull _: return "";
+                case DateTime d: return d.TimeOfDay == TimeSpan.Zero ? d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                                                                     : d.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                case double v: return v.ToString("R", CultureInfo.InvariantCulture);
+                case float v: return v.ToString("R", CultureInfo.InvariantCulture);
+                case IFormattable f: return f.ToString(null, CultureInfo.InvariantCulture);
+                default: return cell.ToString();
             }
         }
     }

@@ -6,12 +6,13 @@ namespace SimuLean.Unity.Editor
 {
     /// <summary>Queue inspector (<see cref="SElementInspector"/>).</summary>
     [CustomEditor(typeof(UnityQueue))]
+    [CanEditMultipleObjects]
     public class UnityQueueEditor : SElementInspector
     {
         protected override string[] DrawnFields => new[]
         {
-            "capacity", "offerOrder", "offerSort", "offerRule", "ruleParameters", "gated", "groupBySetup", "groupLimit", "offerScan", "maxWait", "onTimeout",
-            "timeoutTarget", "layoutMode", "separation", "gridArea", "itemPosition", "lineLength", "showFootprint",
+            "capacity", "offerOrder", "offerSort", "offerRule", "ruleParameters", "gated", "slotLabel", "groupBySetup", "groupLimit", "offerScan", "maxWait", "onTimeout",
+            "timeoutTarget", "ridesOn", "rideNodes", "rideSockets", "rideHandOver", "rideLifter", "layoutMode", "separation", "gridArea", "itemPosition", "lineLength", "showFootprint",
         };
 
         protected override void DrawParameters()
@@ -26,6 +27,7 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.PropertyField(Prop("gated"), new GUIContent("Release on command",
                 "Items leave only when released: a reaction's Release (orders every period, a kanban) or the button in Play. " +
                 "A release not used yet is kept for the next items."));
+            EditorGUILayout.PropertyField(Prop("slotLabel"), new GUIContent("Slot label", Prop("slotLabel").tooltip));
             var group = Prop("groupBySetup");
             EditorGUILayout.PropertyField(group, new GUIContent("Group by setup", group.tooltip));
             if (group.boolValue)
@@ -53,6 +55,14 @@ namespace SimuLean.Unity.Editor
                     EditorGUILayout.PropertyField(Prop("timeoutTarget"), new GUIContent("Timeout target", Prop("timeoutTarget").tooltip));
                 EditorGUI.indentLevel--;
             }
+            var ridesOn = Prop("ridesOn");
+            EditorGUILayout.PropertyField(ridesOn, new GUIContent("Rides on", ridesOn.tooltip));
+            if (!string.IsNullOrWhiteSpace(ridesOn.stringValue))
+            {
+                EditorGUI.indentLevel++;
+                EditorGUILayout.PropertyField(Prop("rideNodes"), new GUIContent("Ride nodes", Prop("rideNodes").tooltip), true);
+                EditorGUI.indentLevel--;
+            }
         }
 
         private static int releaseQuantity = 1;
@@ -70,33 +80,46 @@ namespace SimuLean.Unity.Editor
 
         protected override void DrawVisual()
         {
+            if (!string.IsNullOrWhiteSpace(Prop("ridesOn").stringValue))
+            {
+                EditorGUILayout.PropertyField(Prop("rideSockets"), new GUIContent("Ride sockets", Prop("rideSockets").tooltip), true);
+                if (Prop("rideSockets").arraySize > 0)
+                {
+                    EditorGUILayout.PropertyField(Prop("rideHandOver"), new GUIContent("Hand-over", Prop("rideHandOver").tooltip));
+                    if (Prop("rideHandOver").enumValueIndex != (int)RideHandOver.Off)
+                        EditorGUILayout.PropertyField(Prop("rideLifter"), new GUIContent("Lifter part", Prop("rideLifter").tooltip));
+                }
+            }
             var layout = Prop("layoutMode");
             EditorGUILayout.PropertyField(layout,
                 new GUIContent("Layout", "Grid: centred on the queue's footprint, layers on top when full.\nStack: one column upwards.\n" +
-                               "Seats: the queue's Seat nodes.\nLine: a single file behind the head, facing +Z (a waiting line)."));
+                               "Line: a single file behind the head, facing +Z (a waiting line).\nWhen its models have occupant places (chairs), " +
+                               "the items take them instead and the layout is not used."));
             EditorGUILayout.PropertyField(Prop("itemPosition"),
                 new GUIContent("Item position", "Centre of the grid / base of the stack / head of the line. Empty = the top of the queue's footprint."));
             SimuLeanGUI.Field(Prop("separation"),
                 new GUIContent("Item spacing", "Distance between item centres. 0 = automatic, from the size of the items."));
-            if (layout.enumValueIndex == (int)QueueLayoutMode.Line)
+            var mode = (QueueLayoutMode)layout.intValue;
+            if (mode == QueueLayoutMode.Line)
                 SimuLeanGUI.Field(Prop("lineLength"),
                     new GUIContent("Line length", "Length of one run (m) before the line folds back beside itself. 0 = one straight line."));
-            if (layout.enumValueIndex == (int)QueueLayoutMode.Seats)
+            if (!Multi && ((UnityQueue)target).Seats().Count > 0)   // seats and chairs are each queue's own
             {
                 var q = (UnityQueue)target;
                 int seats = q.Seats().Count;
-                EditorGUILayout.LabelField(" ", $"{seats} seat(s) for {q.capacity} place(s): patients sit on them in order" +
-                    (seats < q.capacity ? "; the others stand" : ""), EditorStyles.miniLabel);
+                EditorGUILayout.LabelField(" ", $"{seats} seat(s) for {q.capacity} place(s): each patient keeps the first free one" +
+                    (seats < q.capacity ? "; the others stand in front" : ""), EditorStyles.miniLabel);
                 if (ChairRow(q) != null && GUILayout.Button(new GUIContent("Fit Chairs to Capacity",
                         "Rebuild the row of chairs with one seat per place of the queue.")))
                     FitChairs(q);
             }
             EditorGUILayout.PropertyField(Prop("showFootprint"),
                 new GUIContent("Show pad", "The queue's own model. Off for a waiting line or a list drawn by other means."));
-            if (layout.enumValueIndex == (int)QueueLayoutMode.Grid)
+            if (mode == QueueLayoutMode.Grid)
             {
                 EditorGUILayout.PropertyField(Prop("gridArea"),
                     new GUIContent("Grid area", "Width (X) and depth (Z) of the grid in the queue's axes. 0 = the queue's footprint."));
+                if (Multi) return;   // the footprint below is each queue's own
                 var q = (UnityQueue)target;
                 ItemVisuals.Footprint(q, out Vector3 size, out _);
                 var cells = q.GridCells(Vector3.zero);
@@ -126,21 +149,24 @@ namespace SimuLean.Unity.Editor
             EditorUtility.SetDirty(strip);
         }
 
-        protected override void CollectIssues(List<InspectorIssue> issues)
+        protected override void CollectIssues(SElement element, List<InspectorIssue> issues)
         {
-            var queue = (UnityQueue)target;
-            if (queue.layoutMode == QueueLayoutMode.Seats && queue.Seats().Count < queue.capacity)
+            var queue = (UnityQueue)element;
+            int seatCount = queue.Seats().Count;
+            if (seatCount > 0 && seatCount < queue.capacity)
                 issues.Add(new InspectorIssue(MessageType.Warning,
-                    $"Only {queue.Seats().Count} of {queue.capacity} places have a seat: the others stand.",
+                    $"Only {seatCount} of {queue.capacity} places have a seat: the others stand in front.",
                     ChairRow(queue) != null ? "Fit chairs" : null, ChairRow(queue) != null ? () => FitChairs(queue) : (System.Action)null));
             if (!string.IsNullOrWhiteSpace(queue.maxWait) && queue.onTimeout != SimuLean.TimeoutAction.KeepWaiting && queue.timeoutTarget == null)
                 issues.Add(new InspectorIssue(MessageType.Error, "Items that wait too long need a Timeout Target (e.g. a Sink)."));
-            if (Prop("capacity").intValue < 1)
+            if (queue.capacity < 1)
                 issues.Add(new InspectorIssue(MessageType.Error, "Capacity must be at least 1.", "Set to 1", () =>
                 {
-                    serializedObject.Update();
-                    Prop("capacity").intValue = 1;
-                    serializedObject.ApplyModifiedProperties();
+                    using (var so = new SerializedObject(queue))
+                    {
+                        so.FindProperty("capacity").intValue = 1;
+                        so.ApplyModifiedProperties();
+                    }
                 }));
         }
     }

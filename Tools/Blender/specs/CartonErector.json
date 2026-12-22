@@ -1,0 +1,18 @@
+{
+  "name": "CartonErector",
+  "description": "Prop: semi-automatic carton erector shared by the multi-line benches (design sheet a.2: x 36.65-39.05, z 40.35-41.45, between the two walls' benches, placed like them with yaw 180 so its front faces the packer aisle). Flat blanks stand on edge in the magazine at local -X, the guarded body erects and bottom-tapes them, the open carton waits on the out-table at +X (Way_Out, roller top 0.80), where a packer takes it. HMI, stack light and the air service unit at the front; nothing stands out at the back (the carton line side). Station frame: flow local +X, front local -Z; origin on the floor at the footprint centre. Static; no element drives it. It fills its 1.1 m layout slot (depth) from the front; the model is 1.04 deep (size z), its back 0.06 m short of the slot edge on the carton-line side.",
+  "turn": 180,
+  "size": [2.4, 2.1, 1.04],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "Way_Out": [0.9, 0.8, 0.0]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [6000, 2400, 600], "renderers": [5, 5, 5]},
+  "values": {
+    "length": [2.4, 0.01],
+    "depth": [1.1, 0.01],
+    "out_table": [0.8, 0.005]
+  }
+}

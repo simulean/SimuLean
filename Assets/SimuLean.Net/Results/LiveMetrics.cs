@@ -8,7 +8,7 @@ namespace SimuLean.Results
 {
     /// <summary>
     /// The statistics of one element by their <see cref="ResultMetrics"/> names — the one place their values are read
-    /// <see cref="RunResults.Capture(SimuLean.Headless.HeadlessModelFactory, string, bool)"/> reads every one
+    /// <see cref="RunResults.Capture(SimuLean.Headless.HeadlessModelFactory, string, bool, bool)"/> reads every one
     /// through it, and the expression function <c>stat('M1', 'output')</c> reads one, live, at the current time (warm-up
     /// included until the statistics are reset). Read-only: it reads the trackers the link layer and the state tracker keep
     /// (CLAUDE.md: statistics have two sources), it never computes them again nor changes anything.
@@ -104,6 +104,13 @@ namespace SimuLean.Results
                 return true;
             }
             if (ResultMetrics.IsTally(metric)) return TryTally(sc?.Tallies, metric, out value);
+            if (e is SimuLean.Healthcare.Agenda agenda)
+            {
+                bool found = false; double v = 0;
+                AgendaMetrics.Report(agenda, (name, x) => { if (!found && name == metric) { found = true; v = x; } });
+                value = v;
+                return found;
+            }
             if (e is IElementMetrics own)
             {
                 bool found = false; double v = 0;
@@ -171,6 +178,7 @@ namespace SimuLean.Results
             if (((IList<string>)ResultMetrics.TimeInSystem).Contains(metric)) return e?.StatsCollector?.TimeInSystem != null;
             if (ResultMetrics.IsState(metric)) return ElementState.IsKnown(metric.Substring(ResultMetrics.StatePrefix.Length));
             if (ResultMetrics.IsTally(metric) || metric.StartsWith(ResultMetrics.Timeouts + ":", StringComparison.Ordinal)) return true;
+            if (e is SimuLean.Healthcare.Agenda) return ((IList<string>)AgendaMetrics.Names).Contains(metric);
             if (e is IElementMetrics own)
             {
                 bool found = false;
@@ -191,6 +199,41 @@ namespace SimuLean.Results
         };
     }
 
+    /// <summary>An agenda's statistics (slots, no-shows, cancellations, extra slots, lead times, the booking horizon): one
+    /// source for the results and the live KPI paths. Read-only.</summary>
+    public static class AgendaMetrics
+    {
+        /// <summary>Every statistic an agenda can report, also those that need a seen patient or a free slot first (a KPI
+        /// path is checked before the run).</summary>
+        public static readonly IReadOnlyList<string> Names = new[]
+        {
+            ResultMetrics.SlotsOffered, ResultMetrics.SlotsBooked, ResultMetrics.SlotsReservedUnused, ResultMetrics.NoShows,
+            ResultMetrics.Cancellations, ResultMetrics.Overbooked, ResultMetrics.LeadTimeAvg, ResultMetrics.LeadTimeP90,
+            ResultMetrics.LeadTimeMax, ResultMetrics.LeadTimePriorityAvg, ResultMetrics.BookingHorizon,
+        };
+
+        /// <summary>Reports each statistic it has now: <c>set(name, value)</c>.</summary>
+        public static void Report(SimuLean.Healthcare.Agenda a, Action<string, double> set)
+        {
+            var (offered, booked, unused) = a.SlotCounts();
+            set(ResultMetrics.SlotsOffered, offered);
+            set(ResultMetrics.SlotsBooked, booked);
+            set(ResultMetrics.SlotsReservedUnused, unused);
+            set(ResultMetrics.NoShows, a.NoShows);
+            set(ResultMetrics.Cancellations, a.Cancellations);
+            set(ResultMetrics.Overbooked, a.Overbooked);
+            if (a.LeadTimes.Count > 0)
+            {
+                set(ResultMetrics.LeadTimeAvg, a.LeadTimes.Mean);
+                set(ResultMetrics.LeadTimeP90, a.LeadTimes.Percentile(0.9));
+                set(ResultMetrics.LeadTimeMax, a.LeadTimes.Max);
+            }
+            if (a.PriorityLeadTimes.Count > 0) set(ResultMetrics.LeadTimePriorityAvg, a.PriorityLeadTimes.Mean);
+            double horizon = a.BookingHorizon();
+            if (!double.IsNaN(horizon)) set(ResultMetrics.BookingHorizon, horizon);
+        }
+    }
+
     /// <summary>A team's statistics by their <see cref="ResultMetrics"/> names (results and <c>team('T', …)</c>), plus the
     /// live counts an expression reads: <c>free</c> (members free now), <c>busy</c> (on a task), <c>waiting</c> (requests
     /// waiting). Read-only.</summary>
@@ -205,7 +248,7 @@ namespace SimuLean.Results
             ResultMetrics.RequestWaitAvg, ResultMetrics.RequestWaitStd, ResultMetrics.RequestsWaitingAvg,
             ResultMetrics.Preemptions, ResultMetrics.Interruptions,
             ResultMetrics.Distance, ResultMetrics.DistanceLoaded, ResultMetrics.DistanceEmpty, ResultMetrics.EmptyTrips,
-            ResultMetrics.ChargeAvg, ResultMetrics.ChargingAvg, ResultMetrics.Charges,
+            ResultMetrics.ChargeAvg, ResultMetrics.ChargingAvg, ResultMetrics.Charges, ResultMetrics.Reroutes, ResultMetrics.Retargets,
         };
 
         public static bool TryRead(ResourceDispatcher d, string metric, double now, out double value)
@@ -252,6 +295,24 @@ namespace SimuLean.Results
                              : metric == ResultMetrics.DistanceEmpty ? m.DistanceEmpty : m.EmptyTrips;
                     }
                     value = sum;
+                    return any;
+                }
+                case ResultMetrics.Reroutes:
+                {
+                    // the re-routing members' counters (a team that does not re-route: none)
+                    bool any = false;
+                    int n = 0;
+                    foreach (var m in d.Members) if (m.ReroutesAtCrossings) { any = true; n += m.Reroutes; }
+                    value = n;
+                    return any;
+                }
+                case ResultMetrics.Retargets:
+                {
+                    // the members that follow riding elements (a team that does not: none)
+                    bool any = false;
+                    int n = 0;
+                    foreach (var m in d.Members) if (m.FollowRiders) { any = true; n += m.Retargets; }
+                    value = n;
                     return any;
                 }
                 case ResultMetrics.ChargeAvg: case ResultMetrics.ChargingAvg: case ResultMetrics.Charges:

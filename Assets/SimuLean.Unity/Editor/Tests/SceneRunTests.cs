@@ -77,5 +77,26 @@ namespace SimuLean.Unity.Editor.Tests
                 Assert.AreEqual(4, second.Context.Elements.Count, "the new model's context holds only its own elements");
             }
         }
+
+        [Test]
+        public void SceneBuildTimesTheExtractionBindingAndEveryFactoryPhase()
+        {
+            using (var test = new TestScene("Model"))
+            {
+                var src = test.Make<UnitySource>("Src");
+                src.mode = SourceMode.InterArrival;
+                var sink = test.Make<UnitySink>("Sink");
+                src.nextElements = new List<SElement> { sink };
+
+                var model = SceneModelBuilder.Build(new SimClock(1), new List<SElement>(), test.Root);
+                model.StartModel();
+                var timing = model.Timing;
+                foreach (string phase in StartupTiming.FactoryPhases) Assert.IsTrue(timing.Has(phase), "the breakdown names " + phase);
+                Assert.IsTrue(timing.Has(StartupTiming.Extract) && timing.Has(StartupTiming.Bind), "the scene's own build phases");
+                Assert.AreEqual(StartupTiming.Extract, timing.Phases[0].Phase, "reported in the run's order: the extraction first");
+                StringAssert.Contains(" extract ", timing.Format());
+                StringAssert.Contains(" bind ", timing.Format());
+            }
+        }
     }
 }

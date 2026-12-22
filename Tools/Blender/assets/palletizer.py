@@ -30,7 +30,7 @@ Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD
     |- Beacon / Lamp_*      stack light on the cabinet (station_parts)
     |- PickSocket           the case at the infeed end (-1.30, 0.75, 0): Slew 180, Reach 1.30, Lift so that the
     |                       LoadSocket meets it
-    '- PalletSocket         the pallet place on the floor (1.30, 0, 0)
+    '- Place_Occupant_Stand_0         the pallet place on the floor (1.30, 0, 0)
 """
 
 import os
@@ -196,7 +196,7 @@ NODES = {'Body': ((0, 0, 0), 'Palletizer'),
          'LoadSocket': ((REACH, 0, ARM_Z - GRIP_DROP), 'Reach'),
          **SP.beacon_nodes(BEACON_BASE, 'Palletizer'),
          'PickSocket': ((-REACH, 0, CONV_Z), 'Palletizer'),
-         'PalletSocket': ((REACH, 0, 0), 'Palletizer')}
+         'Place_Occupant_Stand_0': ((REACH, 0, 0), 'Palletizer')}
 
 
 def build_preview():

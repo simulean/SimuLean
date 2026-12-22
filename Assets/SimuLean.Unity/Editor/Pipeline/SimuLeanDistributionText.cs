@@ -31,7 +31,8 @@ namespace SimuLean.Unity.Editor
 
         internal const string DistributionTextHelp =
             "a distribution is set as a whole by text 'Type~p1~p2…' (e.g. 'Triangular~0.6~1~1.6', 'ExponentialMean~5', " +
-            "'Exponential~0.2' (a rate), 'Uniform~1~3', 'Expression~item.t * 2') or a number (a constant), or field by field " +
+            "'Exponential~0.2' (a rate), 'Uniform~1~3', 'Discrete~1:0.6~2:0.3~5:0.1' (values with weights), 'Expression~item.t * 2') " +
+            "or a number (a constant), or field by field " +
             "('<field>.strategyType' then its keys)";
 
         /// <summary>True when <paramref name="p"/> is a distribution (a <see cref="RandomProcessConfig"/>).</summary>
@@ -71,6 +72,12 @@ namespace SimuLean.Unity.Editor
                 p.FindPropertyRelative("expression").stringValue = s.Expression ?? "";
                 return;
             }
+            if (type == "Discrete")
+            {
+                SetNumbers(p.FindPropertyRelative("discreteValues"), s.DiscreteValues);
+                SetNumbers(p.FindPropertyRelative("discreteWeights"), s.DiscreteWeights);
+                return;
+            }
             if (!SamplerSpec.Fields.TryGetValue(type, out var fields)) return;
             foreach (string f in fields)
             {
@@ -94,6 +101,7 @@ namespace SimuLean.Unity.Editor
             int i = strategy.enumValueIndex;
             string type = i >= 0 && i < strategy.enumNames.Length ? strategy.enumNames[i] : "Constant";
             if (type == "Expression") return "Expression~" + (p.FindPropertyRelative("expression")?.stringValue ?? "");
+            if (type == "Discrete") return SamplerSpec.DiscreteText(Numbers(p.FindPropertyRelative("discreteValues")), Weights(p));
             var parts = new List<string> { type };
             if (SamplerSpec.Fields.TryGetValue(type, out var fields))
                 foreach (string f in fields)
@@ -103,6 +111,29 @@ namespace SimuLean.Unity.Editor
                     parts.Add(ValueOf(q));
                 }
             return string.Join("~", parts);
+        }
+
+        // a number array property as numbers, and back
+        private static double[] Numbers(SerializedProperty a)
+        {
+            if (a == null || !a.isArray) return new double[0];
+            var v = new double[a.arraySize];
+            for (int i = 0; i < v.Length; i++) v[i] = a.GetArrayElementAtIndex(i).doubleValue;
+            return v;
+        }
+
+        private static double[] Weights(SerializedProperty p)
+        {
+            var w = Numbers(p.FindPropertyRelative("discreteWeights"));
+            return w.Length > 0 ? w : null;
+        }
+
+        private static void SetNumbers(SerializedProperty a, double[] values)
+        {
+            if (a == null || !a.isArray) return;
+            values = values ?? new double[0];
+            a.arraySize = values.Length;
+            for (int i = 0; i < values.Length; i++) a.GetArrayElementAtIndex(i).doubleValue = values[i];
         }
 
         /// <summary>A serialized path as the user writes it: <c>actions[0].kind</c>, not Unity's

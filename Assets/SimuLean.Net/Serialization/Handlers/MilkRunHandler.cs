@@ -67,6 +67,9 @@ namespace SimuLean.Serialization
             mr.Assignment = s.Assignment;
             mr.OriginAccess = s.OriginAccess;
             mr.FillTimeout = s.FillTimeout;
+            mr.OneStopPerTrip = s.OneStopPerTrip;
+            if (s.OneStopPerTrip && s.TourMode != MilkRunTourMode.Dynamic)
+                SimLog.Warning($"[SimuLean] Milk run '{config.Name}': oneStopPerTrip acts on Dynamic tours only; its fixed tours carry what each tour's flows say.");
             mr.Requests.FieldContext = SimuLean.Expressions.ExpressionContext.RequestField;
             foreach (var f in fields)
                 mr.Requests.DefineFields(new[] { new SimuLean.Collections.ListFieldSpec(f.Name.Trim(),

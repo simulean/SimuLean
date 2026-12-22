@@ -8,6 +8,10 @@ namespace SimuLean.Unity
     /// <summary>How a milk run's carriers on board are shown: coupled as trailers, or riding on the vehicle.</summary>
     public enum MilkRunCarrierView { Trailers, OnBoard }
 
+    /// <summary>What draws a milk run's train (view only): a tractor (a member view or the tractor prefab) or a part of the
+    /// milk run's own model (a lift's carriage).</summary>
+    public enum MilkRunVehicleView { Tractor, ModelPart }
+
     /// <summary>
     /// A milk run in the scene: a tugger train (or any multi-load vehicle) of a resource team — the team is the
     /// <b>Transport</b> block of this element (<see cref="SElement.transportBy"/>; its load / unload overrides are the default
@@ -18,7 +22,7 @@ namespace SimuLean.Unity
     /// It is not part of the item flow: origins and destinations are linked through it (leave their Next Elements empty).
     /// </summary>
     [SimuLeanElement(SimuLeanModules.Transport, "Milk Run",
-        Description = "Tugger train / multi-load vehicle: tours from a depot along stops, deliveries and empties, or dynamic stop-to-stop service", Order = 30, Icon = "Assets/SimuLean.Unity/Art/Models/TuggerTrain/TowTractor.fbx")]
+        Description = "Tugger train / multi-load vehicle: tours from a depot along stops, deliveries and empties, or dynamic stop-to-stop service", Order = 30, Pack = SimuLeanPacks.Intralogistics, Icon = "TuggerTrain/TowTractor.fbx")]
     public class UnityMilkRun : SElement, IVElement
     {
         public override bool HasInput => false;
@@ -100,20 +104,27 @@ namespace SimuLean.Unity
         [Header("Tours")]
         [Tooltip("Fixed: tours of the tour types in the pattern. Dynamic: stop to stop on demand (next stop by the request order).")]
         public MilkRunTourMode tourMode = MilkRunTourMode.Fixed;
+        [Tooltip("Name of the depot where tours start and end; legs and flows refer to it by this name (default Depot).")]
         public string depotName = "Depot";
         [Tooltip("Where the depot is (spatial trains; optional — default: where the first flow's origin stands).")]
         public UnityTransportNode depotNode;
         [Tooltip("Dynamic tours: origins at the depot.")]
         public List<SElement> depotPickups = new List<SElement>();
+        [Tooltip("The stops the train serves, each with a name, an optional node, the empties it collects and (dynamic tours) its pick-ups.")]
         public List<StopSpec> stops = new List<StopSpec>();
+        [Tooltip("The flows of carriers the train moves: each from an origin to a destination at a stop, with its own limits, filter and times.")]
         public List<FlowSpec> flows = new List<FlowSpec>();
+        [Tooltip("Fixed tours: the tour types, each with the flows it serves and the stops it visits in order.")]
         public List<TourTypeSpec> tourTypes = new List<TourTypeSpec>();
         [Tooltip("Order of the tour types (e.g. A, B, B; empty = each type once).")]
         public List<string> pattern = new List<string>();
+        [Tooltip("Cyclic: the tour types follow the pattern in turn. On Demand: the next tour is the first type of the pattern, from the one after the last tour, that is ready.")]
         public MilkRunPatternMode patternMode = MilkRunPatternMode.Cyclic;
 
         [Header("Departure")]
+        [Tooltip("When a train leaves the depot. Ready: as soon as the next tour is ready. Schedule: at the scheduled times, with whatever is ready. Schedule When Ready: at a scheduled time once the tour is also ready. Ready Or Schedule: when ready, or at a scheduled time at the latest.")]
         public MilkRunDeparture departure = MilkRunDeparture.Ready;
+        [Tooltip("A tour is ready when Any / All of its flows have a ready carrier whose destination has room (default Any).")]
         public MilkRunReadyRule readyRule = MilkRunReadyRule.Any;
         [Tooltip("Ready rule All: after waiting this long at the depot the train leaves as soon as any flow is ready (0 = waits for all).")]
         [Min(0)] public float readyMaxWait;
@@ -124,6 +135,7 @@ namespace SimuLean.Unity
         [Min(0)] public float timetableCycle;
 
         [Header("Dynamic tours")]
+        [Tooltip("Dynamic tours. Opportunistic: at each stop unload what is due, then load what fits. Fill Then Deliver: visit origins until full (or nothing more to pick up), then deliver everything.")]
         public MilkRunDynamicPolicy policy = MilkRunDynamicPolicy.Opportunistic;
         [Tooltip("Wait at a loading stop up to this long for more carriers while not full (0 = leave at once).")]
         [Min(0)] public float loadTimeout;
@@ -148,6 +160,9 @@ namespace SimuLean.Unity
         [Tooltip("Fill then deliver: when nothing more can be picked up, wait for more until full or this long after the " +
                  "first load (0 = deliver at once, < 0 = wait until full).")]
         public float fillTimeout;
+        [Tooltip("Dynamic tours: once loaded, a train takes more only from the same origin for the same destination (a lift " +
+                 "carrying the totes of one level per trip). Off: any carrier that fits.")]
+        public bool oneStopPerTrip;
 
         [Header("Train")]
         [Tooltip("Carriers per train (0 = no limit).")]
@@ -163,14 +178,19 @@ namespace SimuLean.Unity
         [Min(1)] public int trains = 1;
 
         [Header("Empties")]
+        [Tooltip("Where collected empties go at the depot, unless their stop has its own (needed when a stop collects empties).")]
         public SElement emptiesDestination;
+        [Tooltip("Use the empties load / unload times below instead of the default per-carrier times (the team's).")]
         public bool overrideEmptiesTimes;
+        [Tooltip("With Override Empties Times: time to load one empty carrier at a stop (s; default 0).")]
         public RandomProcessConfig emptiesLoadTime = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 0 };
+        [Tooltip("With Override Empties Times: time to unload one empty carrier at the depot (s; default 0).")]
         public RandomProcessConfig emptiesUnloadTime = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 0 };
 
         [Header("Legs")]
         [Tooltip("Travel time per leg (from → to, stop names, the depot by its name). Spatial teams use their travel model for legs not listed.")]
         public List<LegSpec> legs = new List<LegSpec>();
+        [Tooltip("Legs Both Ways: a leg defined one way (from → to) also serves the way back (default on).")]
         public bool symmetricLegs = true;
         [Tooltip("View: radius of the rounded corners of the legs' via paths.")]
         [Min(0f)] public float viaCornerRadius = 2f;
@@ -189,6 +209,15 @@ namespace SimuLean.Unity
         public bool alignLanes = true;
         [Tooltip("Share of a load / unload time used for an indexing move at the stop (the rest is the straight transfer).")]
         [Range(0.05f, 0.9f)] public float indexShare = 0.35f;
+        [Tooltip("What draws a train. Tractor: a spatial team's member view, else the Tractor Prefab moved between the stops " +
+                 "(nothing without one: the carriers are shown where they are handed over). Model Part: a node of the milk " +
+                 "run's own model (Vehicle Part, e.g. a lift's Carriage) moved to each stop over the leg's time; the carriers " +
+                 "ride it (its CargoSlot_0… / Place_1… nodes). The depot without a node is the part's rest pose in the model.")]
+        public MilkRunVehicleView vehicleView = MilkRunVehicleView.Tractor;
+        [Tooltip("Model Part: the name of the node under the milk run's object that draws the train (default Carriage).")]
+        public string vehiclePart = "Carriage";
+        [Tooltip("Model Part: the part moves only in height, to each stop's height (a lift); off, it moves to the stop's position.")]
+        public bool vehicleVerticalOnly = true;
         [Tooltip("Tractor shown for an abstract team (a spatial team shows its own member prefab).")]
         public GameObject tractorPrefab;
         [Tooltip("Gap between coupled trailers (m) and the length of a trailer without hitch nodes.")]
@@ -283,6 +312,7 @@ namespace SimuLean.Unity
     [Serializable]
     public class NamedOrder
     {
+        [Tooltip("The order's name, which Request Order Name / Delivery Order Name refer to (default R1).")]
         public string name = "R1";
         [Tooltip("List query text: conditions|orderBy[ desc], e.g. |distance or |priority desc.")]
         public string query = "|pushTime";

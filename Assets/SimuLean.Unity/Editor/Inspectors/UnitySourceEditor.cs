@@ -7,6 +7,7 @@ namespace SimuLean.Unity.Editor
 {
     /// <summary>Source inspector (<see cref="SElementInspector"/>): inter-arrival or schedule table.</summary>
     [CustomEditor(typeof(UnitySource))]
+    [CanEditMultipleObjects]
     public class UnitySourceEditor : SElementInspector
     {
         private bool showDataPreview;
@@ -37,6 +38,15 @@ namespace SimuLean.Unity.Editor
                 EditorGUILayout.PropertyField(Prop("itemsPerArrival"), new GUIContent("Items per arrival",
                     "The items that come together at each arrival (a batch); they leave one after another."));
             }
+            else if (Multi)
+            {
+                // several sources: their table fields, without the buttons and previews that act on one table
+                if (Mode == SourceMode.RateTable)
+                    EditorGUILayout.PropertyField(Prop("ratePeriods"), new GUIContent("Rate periods", Prop("ratePeriods").tooltip), true);
+                EditorGUILayout.PropertyField(Prop("tableSource"), new GUIContent("Table source", Prop("tableSource").tooltip));
+                EditorGUILayout.PropertyField(Prop("tableDatabase"), new GUIContent("Database", "Empty = the project database (the Data tab)"));
+                EditorGUILayout.PropertyField(Prop("dataTable"), new GUIContent("Data table", Prop("dataTable").tooltip));
+            }
             else if (Mode == SourceMode.RateTable)
             {
                 var source = (UnitySource)target;
@@ -60,22 +70,23 @@ namespace SimuLean.Unity.Editor
             SimuLeanGUI.Field(Prop("separation"), new GUIContent("Item spacing", "Spacing of the items waiting to leave."));
         }
 
-        protected override void CollectIssues(List<InspectorIssue> issues)
+        protected override void CollectIssues(SElement element, List<InspectorIssue> issues)
         {
-            var source = (UnitySource)target;
+            var source = (UnitySource)element;
+            var mode = source.mode;
             if (source.ReadsTableSource)
             {
                 if (!source.IsDataLoaded())
                     issues.Add(new InspectorIssue(MessageType.Info, "The table is read from its table source when a run starts; load a preview copy to see it.",
                         "Load data", source.LoadDataInEditor));
             }
-            else if (Mode == SourceMode.RateTable && !source.ReadsDataTable && (source.ratePeriods == null || source.ratePeriods.Count == 0))
+            else if (mode == SourceMode.RateTable && !source.ReadsDataTable && (source.ratePeriods == null || source.ratePeriods.Count == 0))
                 issues.Add(new InspectorIssue(MessageType.Warning, "RateTable mode: add the rate periods (start, rate), or choose a data table " +
                     "with the columns Start and Rate (Parameters)."));
-            else if (Mode == SourceMode.Schedule && !source.ReadsDataTable)
+            else if (mode == SourceMode.Schedule && !source.ReadsDataTable)
                 issues.Add(new InspectorIssue(MessageType.Warning, "Schedule mode: choose the data table with the arrivals (Parameters).",
                     "New data table", () => NewDataTable(source)));
-            if (Prop("itemPrefab").objectReferenceValue == null)
+            if (source.itemPrefab == null)
                 issues.Add(new InspectorIssue(MessageType.Info, "No item prefab: the items are not shown in the scene (Visual)."));
         }
 

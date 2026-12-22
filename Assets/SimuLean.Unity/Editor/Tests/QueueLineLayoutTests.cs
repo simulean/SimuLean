@@ -54,5 +54,30 @@ namespace SimuLean.Unity.Editor.Tests
             }
             finally { Object.DestroyImmediate(go); }
         }
+
+        [Test]
+        public void AHiddenPadLeavesItsItemsOnTheFloor()
+        {
+            // a tall pad (1.4 m) under the queue: shown, the item stands on it; hidden, on the floor under it
+            var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.transform.localScale = new Vector3(1f, 1.4f, 1f);
+            go.transform.position = new Vector3(0f, 0.7f, 0f);   // its base on the floor
+            var box = GameObject.CreatePrimitive(PrimitiveType.Cube);   // 1 m, pivot at its centre
+            try
+            {
+                var q = go.AddComponent<UnityQueue>();
+                var item = new Item(0) { vItem = box };
+                ItemLayout.Arrange(q, new[] { item }, QueueLayoutMode.Grid, 0f, Vector2.zero, null, 0f);
+                Assert.AreEqual(1.9f, box.transform.position.y, 1e-3f, "on top of the pad it shows");
+
+                q.showFootprint = false;
+                Assert.IsTrue(q.PadHidden);
+                ItemLayout.Arrange(q, new[] { item }, QueueLayoutMode.Grid, 0f, Vector2.zero, null, 0f);
+                Assert.AreEqual(0.5f, box.transform.position.y, 1e-3f, "its bottom on the floor, not on the hidden pad");
+                Assert.IsTrue(ItemLayout.PivotOf(q, new[] { item }, item, QueueLayoutMode.Grid, 0f, Vector2.zero, null, out Vector3 pivot));
+                Assert.AreEqual(0.5f, pivot.y, 1e-3f, "where it will rest says the same");
+            }
+            finally { Object.DestroyImmediate(go); Object.DestroyImmediate(box); }
+        }
     }
 }

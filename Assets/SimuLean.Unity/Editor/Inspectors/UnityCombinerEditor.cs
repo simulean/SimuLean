@@ -6,6 +6,7 @@ namespace SimuLean.Unity.Editor
 {
     /// <summary>Combiner inspector (<see cref="SElementInspector"/>).</summary>
     [CustomEditor(typeof(UnityCombiner))]
+    [CanEditMultipleObjects]
     public class UnityCombinerEditor : SElementInspector
     {
         protected override bool DrawsReceive => false;   // the inputs are shown below (Flow)
@@ -15,9 +16,10 @@ namespace SimuLean.Unity.Editor
         protected override string[] DrawnFields => new[]
         {
             "requirements", "capacity", "delayStrategy", "batchMode", "updateRequirements", "updateLabels", "pullModeType",
-            "singleLabelName", "singleLabelValue", "multiLabelPairs", "reserveExit", "heightLabel", "partsPerLayer",
+            "singleLabelName", "singleLabelValue", "multiLabelPairs", "reserveExit", "slotLabel", "heightLabel", "partsPerLayer", "copyComponentLabels",
+            "stockFromComponents", "stockSkuLabel", "stockUnitsLabel", "stockLabelPrefix",
             "inputOrder", "listInputs",
-            "visualMode", "combinedItemPrefab", "itemPosition", "outItemPosition", "separation", "assemblySpacing",
+            "visualMode", "drawMainItem", "combinedItemPrefab", "itemPosition", "outItemPosition", "separation", "assemblySpacing",
             "componentLayout", "componentEntries", "animateAssembly", "serverAnimator",
         };
 
@@ -52,8 +54,20 @@ namespace SimuLean.Unity.Editor
             }
             EditorGUI.indentLevel--;
             EditorGUILayout.PropertyField(Prop("reserveExit"), new GUIContent("Reserve Exit", Prop("reserveExit").tooltip));
+            EditorGUILayout.PropertyField(Prop("slotLabel"), new GUIContent("Slot label", Prop("slotLabel").tooltip));
             EditorGUILayout.PropertyField(Prop("heightLabel"), new GUIContent("Height label", Prop("heightLabel").tooltip));
             EditorGUILayout.PropertyField(Prop("partsPerLayer"), new GUIContent("Parts per layer", Prop("partsPerLayer").tooltip));
+            EditorGUILayout.PropertyField(Prop("copyComponentLabels"), new GUIContent("Copy component labels", Prop("copyComponentLabels").tooltip));
+            var stock = Prop("stockFromComponents");
+            EditorGUILayout.PropertyField(stock, new GUIContent("Components as stock", stock.tooltip));
+            if (stock.boolValue)
+            {
+                EditorGUI.indentLevel++;
+                EditorGUILayout.PropertyField(Prop("stockSkuLabel"), new GUIContent("SKU label", Prop("stockSkuLabel").tooltip));
+                EditorGUILayout.PropertyField(Prop("stockUnitsLabel"), new GUIContent("Units label", Prop("stockUnitsLabel").tooltip));
+                EditorGUILayout.PropertyField(Prop("stockLabelPrefix"), new GUIContent("Stock label prefix", Prop("stockLabelPrefix").tooltip));
+                EditorGUI.indentLevel--;
+            }
         }
 
         protected override void DrawFlowExtra()
@@ -77,6 +91,8 @@ namespace SimuLean.Unity.Editor
             var mode = Prop("visualMode");
             EditorGUILayout.PropertyField(mode, new GUIContent("Assembled look",
                 "Attach: the components ride on top of the main item.\nMainOnly: they disappear.\nNewItem: a new visual replaces them all."));
+            if (mode.enumValueIndex == (int)UnityCombiner.VisualMode.Attach)
+                EditorGUILayout.PropertyField(Prop("drawMainItem"), new GUIContent("Draw main item", Prop("drawMainItem").tooltip));
             if (mode.enumValueIndex == (int)UnityCombiner.VisualMode.NewItem)
                 EditorGUILayout.PropertyField(Prop("combinedItemPrefab"), new GUIContent("Assembled item prefab", "Empty = Attach."));
             EditorGUILayout.PropertyField(Prop("itemPosition"), new GUIContent("Item position", "Where the assembly happens. Empty = the top of the footprint."));
@@ -89,9 +105,9 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.PropertyField(Prop("serverAnimator"), new GUIContent("Animator", "Optional: WorkInProgress while assembling."));
         }
 
-        protected override void CollectIssues(List<InspectorIssue> issues)
+        protected override void CollectIssues(SElement element, List<InspectorIssue> issues)
         {
-            var c = Combiner;
+            var c = (UnityCombiner)element;
             int needed = (c.requirements?.Length ?? 0) + 1, fed = c.FedInputCount();
             if (fed != needed)
                 issues.Add(new InspectorIssue(MessageType.Warning,

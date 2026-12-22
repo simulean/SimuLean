@@ -71,8 +71,10 @@ namespace SimuLean.Unity
         public static float PivotHeight(GameObject item)
         {
             // a person's pivot is at its feet: its bounds change with the pose it plays (sitting, lying), so measuring
-            // them would lift it a little differently every frame
-            if (item != null && item.GetComponent<PersonAnimator>() != null) return 0f;
+            // them would lift it a little differently every frame; one riding a bed has its origin on the bed's patient
+            // socket: the bed alone (which no pose moves) says how high that is above its wheels
+            if (item != null && item.GetComponent<PersonAnimator>() is PersonAnimator person)
+                return person.Rides && Bounds(ItemCarrier.Of(item).gameObject, out Bounds bed) ? item.transform.position.y - bed.min.y : 0f;
             if (!Bounds(item, out Bounds b)) return 0f;
             var root = item.transform;
             Quaternion untilt = Quaternion.Inverse(Tilt(root.rotation));
@@ -81,6 +83,7 @@ namespace SimuLean.Unity
             float min = float.PositiveInfinity;
             foreach (var r in item.GetComponentsInChildren<Renderer>())
             {
+                if (r.TryGetComponent<TextMesh>(out _)) continue;
                 var mf = r is MeshRenderer ? r.GetComponent<MeshFilter>() : null;
                 Bounds lb = mf != null && mf.sharedMesh != null ? mf.sharedMesh.bounds : r.localBounds;
                 Matrix4x4 m = r.transform.localToWorldMatrix;
@@ -159,23 +162,20 @@ namespace SimuLean.Unity
         {
             b = default;
             if (item == null) return false;
-            var rends = item.GetComponentsInChildren<Renderer>();
-            if (rends.Length == 0) return false;
-            b = rends[0].bounds;
-            for (int k = 1; k < rends.Length; k++) b.Encapsulate(rends[k].bounds);
-            return true;
+            bool any = false;
+            foreach (var r in item.GetComponentsInChildren<Renderer>())
+            {
+                // a text over the item (its name, ItemLabelView) is not part of its size: it turns with the camera, and a
+                // long one is wider than the item
+                if (r.TryGetComponent<TextMesh>(out _)) continue;
+                if (any) b.Encapsulate(r.bounds);
+                else { b = r.bounds; any = true; }
+            }
+            return any;
         }
 
-        /// <summary>The size of an item's visual (its renderers' bounds), zero when it has none.</summary>
-        public static Vector3 SizeOf(GameObject item)
-        {
-            if (item == null) return Vector3.zero;
-            var rends = item.GetComponentsInChildren<Renderer>();
-            if (rends.Length == 0) return Vector3.zero;
-            Bounds b = rends[0].bounds;
-            for (int k = 1; k < rends.Length; k++) b.Encapsulate(rends[k].bounds);
-            return b.size;
-        }
+        /// <summary>The size of an item's visual (its renderers' bounds, without the texts over it), zero when it has none.</summary>
+        public static Vector3 SizeOf(GameObject item) => Bounds(item, out Bounds b) ? b.size : Vector3.zero;
 
         /// <summary>The size of a prefab as it is drawn (its meshes, LOD0, times the root's scale), as (width, height,
         /// length) in metres rounded to 0.1 mm, or null when it has no mesh. What an element's extractor writes so that the

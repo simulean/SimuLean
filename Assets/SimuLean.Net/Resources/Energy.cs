@@ -311,8 +311,9 @@ namespace SimuLean.Resources
         bool YieldsNow(TaskSequence task);
     }
 
-    /// <summary>What an executor does between tasks on its own: a charge, an opportunity charge, a drive to parking.</summary>
-    internal enum OwnWorkKind { Charge, OpportunityCharge, Park }
+    /// <summary>What an executor does between tasks on its own: a charge, an opportunity charge, a drive to parking, a move
+    /// aside on its rail, its turnaround after a task (<see cref="MemberTurnaround"/>).</summary>
+    internal enum OwnWorkKind { Charge, OpportunityCharge, Park, GiveWay, Turnaround }
 
     /// <summary>An executor's own work between tasks (<see cref="OwnWorkKind"/>): never taken by priority, paused (not
     /// interrupted) by the executor's stop; an opportunity charge and a drive to parking give way to any request.</summary>

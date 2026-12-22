@@ -186,7 +186,9 @@ namespace SimuLean.Resources
         private bool HasRoom(Element d, Item item, Element source)
         {
             if (d.IsInputBlocked || !d.CheckAvailability(item) || !d.ValidateInput(item, source)) return false;
-            return d.HasRoomBeyondPromises(this);   // room already promised to items on their way, by any link
+            // room already promised to items on their way, by any link; a place promised to this very item (a list pull
+            // that matched it, its puller among these destinations) is its own
+            return d.IsRoomPromised(item) || d.HasRoomBeyondPromises(this);
         }
 
         private Element ChooseDestination(Item item, Element source)

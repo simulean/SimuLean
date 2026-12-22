@@ -119,11 +119,18 @@ A bigger buffer delivers more (about 203, 218 and 233 items in 8 h here) at the 
 Open them from the SimuLean window (*Models* tab), where each has its card: what it represents, its KPIs with their
 expected values, its parameters and assumptions.
 
+The scenes under `Assets/SimuLean.Packs/` come with the **content packs** — the models, prefabs and example scenes of
+a sector (*Automotive*, *Healthcare*, *Shipbuilding*, *Ports*), of the *Continuous* module and the *Showcases* — which
+are not part of this repository's tree: each release attaches them as `SimuLean-<Pack>-<version>.unitypackage`. Install
+one from the SimuLean window (*Library ▸ Pack content ▸ Install*: it downloads the archive of your version, checks it
+and imports it), or with `simulean_packs action=install pack=<Pack>`. Everything else — the elements, the presets'
+logic, the tutorials — works without them.
+
 | Scene | Shows |
 |---|---|
 | **Showcases** | |
-| `Assets/Scenes/Showcases/AMR_Warehouse.unity` | An AMR goods-to-person warehouse (reference model `amr_warehouse`): shelf-lifting robots on a one-way grid with deadlock avoidance, pod storage, picking stations with put walls calling their pods, replenishment, batteries and chargers; with its tour |
-| `Assets/Scenes/Showcases/Automotive_Plant.unity` | An automotive plant (reference model `automotive_plant`): body shop, paint shop with dip tank, colour bank and oven, a body store with its crane, a paced final assembly line with sequenced supply, kit supply by tugger trains; with its tour |
+| `Assets/SimuLean.Packs/Showcases/Scenes/AMR_Warehouse.unity` | An AMR goods-to-person warehouse (reference model `amr_warehouse`): shelf-lifting robots on a one-way grid with deadlock avoidance, pod storage, picking stations with put walls calling their pods, replenishment, batteries and chargers; with its tour |
+| `Assets/SimuLean.Packs/Showcases/Scenes/Automotive_Plant.unity` | An automotive plant (reference model `automotive_plant`): body shop, paint shop with dip tank, colour bank and oven, a body store with its crane, a paced final assembly line with sequenced supply, kit supply by tugger trains; with its tour |
 | **Tutorials**, in reading order | |
 | `Assets/Scenes/Tutorials/01_MM1.unity` | The first model: an M/M/1 queue, checked against queueing theory ([validation](docs/guide/validation.md)) |
 | `Assets/Scenes/Tutorials/02_ChoiceLogic.unity` | Operating logic: routing by family with a BestScore expression, a flex cell opened by a reaction, a priority pack queue with a choice rule, items coloured by family — see it in *Tools ▸ SimuLean ▸ Model Logic* and in its card's *Scripts / Logic* |
@@ -131,8 +138,8 @@ expected values, its parameters and assumptions.
 | `Assets/Scenes/Tutorials/04_Lists.unity` | Lists: prioritised items advertised and pulled by query, and a list that feeds an assembly |
 | `Assets/Scenes/Tutorials/05_Workshop.unity` | Shared resources in a workshop: a lathe with a setup matrix and its setter, machinists shared between machines, a crane that waits for a driver of another team, waits with a limit, repairs and preemption, a results panel |
 | **Sector packs** | |
-| `Assets/Scenes/Packs/Hospital_Emergency.unity` | The healthcare pack: an emergency department |
-| `Assets/Scenes/Packs/Shipyard_Library.unity` | The shipbuilding pack: block assembly, turning and erection |
+| `Assets/SimuLean.Packs/Healthcare/Scenes/Walk_In_Clinic.unity` | The healthcare pack: a walk-in clinic with two consultation boxes |
+| `Assets/SimuLean.Packs/Showcases/Scenes/Shipyard_Block_Workshop.unity` | The shipbuilding pack: a ship block built from plates in three halls — cutting, panel line, sub-blocks, block assembly — with 108 work orders read from tables |
 
 ## Documentation
 
@@ -150,7 +157,8 @@ expected values, its parameters and assumptions.
 | `Assets/SimuLean.Net/` | The engine (namespace `SimuLean`; its own assembly, no Unity reference) |
 | `Assets/SimuLean.Unity/` | The Unity integration: element wrappers, views, editor window, MCP commands, 3D models |
 | `Assets/SimuLean.Optimization/`, `Assets/SimuLean.Experimentation/` | The Optimizer and Experimenter components |
-| `Assets/Scenes/` | Example scenes: `Tutorials/`, `Showcases/` and the sector `Packs/` |
+| `Assets/Scenes/` | Example scenes: the `Tutorials/` |
+| `Assets/SimuLean.Packs/<Pack>/` | A content pack once installed: its models, prefabs and example scenes |
 | `StandaloneTests/` | Headless test suites and the reference models with their baselines (.NET) |
 | `Tools/` | The runner `simulean`, model authoring (Blender scripts, floor plans), documentation generators |
 | `docs/` | Architecture, the modelling guide, the agent documentation |

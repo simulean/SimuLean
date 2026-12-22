@@ -363,6 +363,15 @@ namespace SimuLean
         /// 0-based, the new takt). The reactions' <c>Indexed</c>.</summary>
         public event Action<Element, Item, int, double> ItemIndexed;
 
+        /// <summary>Raised by an element that carries material (an optional module's: a tank, a continuous unit) when a level
+        /// threshold is crossed, it becomes full or empty, or its rate crosses zero or its limit — the reactions'
+        /// <c>LevelReached</c>, <c>Full</c>, <c>Empty</c> and <c>RateChanged</c>. No item-only element raises it.</summary>
+        public event Action<Element, SimuLean.Signals.FlowSignal> FlowSignalled;
+
+        /// <summary>True when the element raises <paramref name="kind"/> (a flow signal, <see cref="FlowSignalled"/>): a reaction
+        /// on a flow signal of an element that never raises it fails the build.</summary>
+        public virtual bool RaisesFlowSignal(SimuLean.Signals.SignalKind kind) => false;
+
         /// <summary>The port elements whose entries are this element's own (a Combiner's component inputs: a case entering a
         /// palletizer enters its input port). The reactions' <c>ItemEntered</c> on this element listens to them too, and a
         /// view counts an item inside them as inside the element. Empty for most elements.</summary>
@@ -389,7 +398,11 @@ namespace SimuLean
         /// choosing instead of making the item wait.
         /// </summary>
         public bool CanAccept(Item theItem, Element origin = null)
-            => !IsInputBlocked && CheckAvailability(theItem) && ValidateInput(theItem, origin) && !RoomReservedForOthers(theItem);
+        {
+            if (IsInputBlocked) return false;
+            if (!CheckAvailability(theItem)) { PriorityNoRoom(origin); return false; }   // the origin waits for room (merge priority)
+            return ValidateInput(theItem, origin) && !RoomReservedForOthers(theItem);
+        }
 
         /// <summary>True when the element secures resources before it takes an item (a Multi-Server's
         /// <c>processBy.acquireBeforeEntry</c>): a link that cannot hand it an item tells it (<see cref="PrepareForEntry"/>).</summary>
@@ -689,6 +702,9 @@ namespace SimuLean
         protected void RaiseItemIndexed(Item item, int pitch, double takt) => ItemIndexed?.Invoke(this, item, pitch, takt);
         /// <summary>True while something listens to <see cref="ItemIndexed"/> (a line skips the per-vehicle loop otherwise).</summary>
         protected bool ItemIndexedHooked => ItemIndexed != null;
+        protected void RaiseFlowSignal(SimuLean.Signals.FlowSignal signal) => FlowSignalled?.Invoke(this, signal);
+        /// <summary>True while something listens to <see cref="FlowSignalled"/> (nothing is computed for the signals otherwise).</summary>
+        protected bool FlowSignalHooked => FlowSignalled != null;
 
         // ── re-entrancy guard for Unblock ─────────────────────────────────────
         // While this element is inside its own SendItem (the destination's Receive is running),

@@ -40,6 +40,55 @@ namespace SimuLean.Serialization
 
     public static class ResourceBuild
     {
+        /// <summary>The ride of a buffer (<c>ridesOn</c> + <c>rideNodes</c>) on a member of one of <paramref name="teams"/>;
+        /// null when it does not ride. Fails the build naming what is wrong: an unknown or ambiguous member, no places, a
+        /// place that is not a location of the model.</summary>
+        internal static ElementRide RideOf(string owner, string ridesOn, IReadOnlyList<string> rideNodes,
+                                           IReadOnlyDictionary<string, ResourceDispatcher> teams, ModelSpace space)
+        {
+            if (string.IsNullOrWhiteSpace(ridesOn)) return null;
+            string name = ridesOn.Trim();
+            TaskExecutor member = null;
+            foreach (var team in teams.Values)
+                foreach (var m in team.Members)
+                    if (m.Name == name)
+                    {
+                        if (member != null && member != m)
+                            throw new FormatException($"{owner}: ridesOn '{name}' names members of several teams; give the members distinct names.");
+                        member = m;
+                    }
+            if (member == null)
+                throw new FormatException($"{owner}: ridesOn '{name}' is not a member of any team." +
+                                          SimuLean.Serialization.NameSuggestions.DidYouMean(name, AllMembers(teams)));
+            var nodes = new List<string>();
+            foreach (var n in rideNodes ?? new List<string>())
+            {
+                if (string.IsNullOrWhiteSpace(n)) continue;
+                if (space != null && !space.IsLocation(n.Trim()))
+                    throw new FormatException($"{owner}: ride node '{n.Trim()}' is neither a network node nor in a travel matrix.");
+                nodes.Add(n.Trim());
+            }
+            if (nodes.Count == 0)
+                throw new FormatException($"{owner}: it rides on '{name}' but has no places (rideNodes): give the nodes it can be at.");
+            return new ElementRide(member, nodes);
+        }
+
+        /// <summary>Pass 1: a riding buffer's places are locations of the model (the member is resolved with the teams).</summary>
+        internal static void CheckRideNodes(string owner, string ridesOn, IReadOnlyList<string> rideNodes, ModelSpace space)
+        {
+            if (string.IsNullOrWhiteSpace(ridesOn) || space == null) return;
+            foreach (var n in rideNodes ?? new List<string>())
+                if (!string.IsNullOrWhiteSpace(n) && !space.IsLocation(n.Trim()))
+                    throw new FormatException($"{owner}: ride node '{n.Trim()}' is neither a network node nor in a travel matrix.");
+        }
+
+        private static List<string> AllMembers(IReadOnlyDictionary<string, ResourceDispatcher> teams)
+        {
+            var names = new List<string>();
+            foreach (var team in teams.Values) foreach (var m in team.Members) names.Add(m.Name);
+            return names;
+        }
+
         /// <summary>The team's config in model units: with <see cref="ResourceUnits.Physical"/>, speeds × seconds per unit,
         /// accelerations × its square, load / unload times ÷ it. A copy; the config is not changed. A travel
         /// calibration is measured in model time already and is left as it is.</summary>
@@ -52,6 +101,7 @@ namespace SimuLean.Serialization
             c.Speed = tc.Speed * u;
             c.SpeedLoaded = tc.SpeedLoaded * u;
             c.TurnTime = tc.TurnTime / u;
+            c.RerouteRetry = tc.RerouteRetry / u;
             var vs = Triple(tc.AxisSpeed, tc.Id); var acc = Triple(tc.AxisAccel, tc.Id);
             c.AxisSpeed = new[] { vs[0] * u, vs[1] * u, vs[2] * u };
             c.AxisAccel = new[] { acc[0] * u * u, acc[1] * u * u, acc[2] * u * u };
@@ -145,6 +195,8 @@ namespace SimuLean.Serialization
                     RecordMoves = travel is ExternalTravel,   // moves timed outside: the calibration's input
                     OnStop = StopPolicyOf(tc),
                     ParkWhenIdle = tc.ParkWhenIdle,
+                    ApproachBeforeStart = onNetwork && tc.ApproachBeforeStart,
+                    FollowRiders = onNetwork && tc.FollowRiders,
                 };
                 if (energy != null)
                 {
@@ -163,13 +215,79 @@ namespace SimuLean.Serialization
                 LabelAssignments.Parse(m.Properties, $"Resource '{ex.Name}' of team '{d.Name}'", "property", ownerIsDescribed: true)?.ApplyTo(ex);
                 d.Add(ex);
                 executors.Add(ex);
-                (travel as TrafficNetworkTravel)?.Traffic.AddMember(ex);   // it stands on its home node from the start
+                if (travel is TrafficNetworkTravel tt)
+                {
+                    tt.Traffic.AddMember(ex);   // it stands on its home node from the start
+                    if (double.IsNaN(m.VehicleLength) || m.VehicleLength < 0)
+                        throw new ArgumentException($"Resource team '{d.Name}': members[{i - 1}].vehicleLength of '{ex.Name}' must be 0 or more.");
+                    double length = m.VehicleLength > 0 ? m.VehicleLength : tc.VehicleLength;
+                    if (double.IsNaN(length) || length < 0 || double.IsNaN(tc.VehicleGap) || tc.VehicleGap < 0)
+                        throw new ArgumentException($"Resource team '{d.Name}': vehicleLength and vehicleGap must be 0 or more.");
+                    if (length > 0 || tc.VehicleGap > 0) tt.Traffic.SetBody(ex, length, tc.VehicleGap);
+                }
             }
+            if (tc.Rail != null) d.Rail = RailOf(tc, d, travel, space);
             clock.Context.RegisterTeam(d.Name, d);
             clock.Context.RegisterTeam(tc.Id, d);
             // a member order reads the members' fields and properties: known once they are built
             d.ResourceOrder = OrderOf(NamedMemberOrder(tc), MemberFieldNames(d), ListFields.MemberRoots, $"Resource team '{tc.Id}', resource order");
             return d;
+        }
+
+        /// <summary>The team's rail (<c>rail.*</c>): its members, their zones and two give-way points each (points of the
+        /// model's network without tracks, <c>rail:&lt;team&gt;:&lt;member&gt;:a</c> / <c>:b</c>, at the member's home). Fails
+        /// on a team that does not travel by axes or in straight lines, a negative gap and rail ends out of order.</summary>
+        public static RailZone RailOf(ResourceTeamConfig tc, ResourceDispatcher d, ITravelModel travel, ModelSpace space)
+        {
+            var r = tc.Rail;
+            string team = "Resource team '" + d.Name + "'";
+            if (!(travel is AxisTravel) && !(travel is StraightTravel))
+                throw new ArgumentException($"{team}: a rail (rail.*) needs travel = Axes or Straight (its members' positions are points of the model).");
+            if (double.IsNaN(r.Gap) || double.IsInfinity(r.Gap) || r.Gap < 0)
+                throw new ArgumentException($"{team}: rail.gap must be 0 or more (the smallest distance between two neighbours).");
+            bool ends = r.To > r.From;
+            var rail = new RailZone(d.Name, space.Network, r.Axis, r.Gap, ends ? r.From : double.NaN, ends ? r.To : double.NaN)
+            {
+                AssignByZone = r.AssignByZone, StartInZone = r.StartInZone,
+            };
+            for (int i = 0; i < d.Members.Count; i++)
+            {
+                var ex = d.Members[i];
+                var m = i < tc.Members.Count ? tc.Members[i] : null;
+                var home = space.Network.GetNode(ex.HomeNode);
+                string a = "rail:" + d.Name + ":" + ex.Name + ":a", b = "rail:" + d.Name + ":" + ex.Name + ":b";
+                foreach (var id in new[] { a, b })
+                {
+                    if (space.Network.GetNode(id) != null)
+                        throw new ArgumentException($"{team}: the give-way point '{id}' of its rail is already a node of the model.");
+                    space.Network.AddNode(id, home?.X ?? 0, home?.Y ?? 0, home?.Z ?? 0);
+                }
+                double zf = m?.ZoneFrom ?? 0, zt = m?.ZoneTo ?? 0;
+                rail.Add(ex, a, b, zt > zf ? zf : double.NaN, zt > zf ? zt : double.NaN);
+                // its own stream for the start point, only when drawn (off: no stream, seeded results unchanged)
+                if (r.StartInZone) rail.SetStartDraw(ex, d.Clock.Context.CreateRandomStream(ex.Name, "start").NextDouble);
+                if (m?.Legs != null && m.Legs.Length > 0) rail.SetLegs(ex, m.Legs);
+                if (!string.IsNullOrWhiteSpace(r.LaneKey))
+                {
+                    // its lane: the value of the named property (members on different lanes never meet)
+                    string key = r.LaneKey.Trim(), lane = ex.GetPropertyText(key);
+                    if (string.IsNullOrWhiteSpace(lane))
+                        throw new ArgumentException($"{team}: rail.laneKey is '{key}', but member '{ex.Name}' has no property '{key}' " +
+                                                    $"(members[{i}].properties, e.g. {key} = 1): every member needs its lane.");
+                    rail.SetLane(ex, lane);
+                }
+                ex.Rail = rail;
+            }
+            rail.SetLegs(r.Legs);
+            if (r.Crossings != null)
+                foreach (var id in r.Crossings)
+                {
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    if (space.Traffic == null || space.Network.GetNode(id.Trim()) == null)
+                        throw new ArgumentException($"{team}: level crossing '{id.Trim()}' (rail.crossings) is not a node of the network.");
+                    rail.AddCrossing(space.Traffic.DeclareCrossing(id.Trim()));
+                }
+            return rail;
         }
 
         /// <summary>The team's charging policy (null without an <c>energy</c> group). Fails on a capacity or a charge rate not
@@ -267,6 +385,43 @@ namespace SimuLean.Serialization
             return use;
         }
 
+        /// <summary>The team's turnaround (<c>turnaround.*</c>, <see cref="MemberTurnaround"/>) on each member: its time drawn
+        /// from the member's own stream (purpose <c>turnaround</c>), its crew a use of its own per member, asking for members
+        /// at the member (an abstract member with a home: there). Built once every team exists (the crew's may come later in
+        /// the list). Fails, naming the team, on a crew without a time and on a crew of the team itself (its last
+        /// free members would wait for each other).</summary>
+        public static void ApplyTurnaround(ResourceTeamConfig tc, ResourceDispatcher d, IReadOnlyDictionary<string, ResourceDispatcher> teams,
+                                           SimClock clock)
+        {
+            var t = tc?.Turnaround;
+            if (t == null || d == null) return;
+            string owner = "Resource team '" + d.Name + "'";
+            bool crew = IsActive(t.Team, t.Requirements);
+            if (t.Time == null)
+            {
+                if (crew || (t.Requirements != null && t.Requirements.Count > 0))
+                    throw new FormatException(owner + ": a turnaround crew (turnaround.team / turnaround.requirements) needs a turnaround " +
+                                              "time (turnaround.time); without one there is no turnaround.");
+                return;
+            }
+            foreach (var m in d.Members)
+            {
+                var sampler = ElementBuildHelpers.SamplerOf(t.Time, clock, m.Name, "turnaround", "turnaround.time");
+                StationResources use = null;
+                if (crew)
+                {
+                    var reqs = Requirements(t.Requirements, teams, owner + ", turnaround");
+                    use = Use(owner + ", turnaround", t.Team ?? "", reqs, t.Priority ?? "", "priority:turnaround.priority", teams, m,
+                              PreemptMode.None, false, AcquireOrder.AllAtOnce);
+                    if (use.Dispatcher == d || reqs.Exists(r => r.Team == d))
+                        throw new FormatException(owner + ": its turnaround crew is a team of its own; a member turned round by members " +
+                                                  "of its own team can wait for ever when every member is turning round. Use another team.");
+                    if (m.Mode == ResourceMode.Abstract && !string.IsNullOrEmpty(m.HomeNode)) use.WorkAt = m.HomeNode;
+                }
+                m.Turnaround = new MemberTurnaround(sampler.NextValue, use);
+            }
+        }
+
         /// <summary>How the items of an element walk by themselves (<c>walkBy.speed</c> &gt; 0), or null: the resources'
         /// travel model (network — the default —, walk grid or matrix) at the walking speed, given in m/s and converted to
         /// model units as a physical team's speed.</summary>
@@ -287,7 +442,9 @@ namespace SimuLean.Serialization
                 Id = ec.Name, Travel = kind, Speed = speed, Units = ResourceUnits.Physical,
                 WalkGrid = w.Grid ?? "", Matrix = w.Matrix ?? "",
             };
-            return TravelOf(InModelUnits(tc, secondsPerUnit), space ?? new ModelSpace());
+            var travel = TravelOf(InModelUnits(tc, secondsPerUnit), space ?? new ModelSpace());
+            if (travel is GridTravel walk) walk.WalkerKind = WalkGridFootfall.Items;   // the footfall of its items, by its name
+            return travel;
         }
 
         // The team's travel model (null = abstract).
@@ -325,7 +482,11 @@ namespace SimuLean.Serialization
                     var nt = new NetworkTravel(space.Network, tc.Speed) { SpeedLoaded = tc.SpeedLoaded };
                     if (!tc.Traffic) return nt;
                     if (space.Traffic == null) space.Traffic = new TrafficControl(space.Network);
-                    return new TrafficNetworkTravel(nt, space.Traffic) { Deadlocks = tc.TrafficDeadlocks, TurnTime = Math.Max(0, tc.TurnTime) };
+                    return new TrafficNetworkTravel(nt, space.Traffic)
+                    {
+                        Deadlocks = tc.TrafficDeadlocks, TurnTime = Math.Max(0, tc.TurnTime), Bidirectional = tc.Bidirectional,
+                        Reroute = tc.RerouteAtCrossings, RerouteRetry = Math.Max(0, tc.RerouteRetry),
+                    };
                 }
                 case TravelKind.Matrix:
                     if (tc.Matrix == null || !space.Matrices.TryGetValue(tc.Matrix, out DistanceMatrix m))
@@ -336,7 +497,7 @@ namespace SimuLean.Serialization
                         throw new ArgumentException("Resource team '" + tc.Id + "': walk grid '" + tc.WalkGrid + "' does not exist.");
                     if (space.Network == null)
                         throw new ArgumentException("Resource team '" + tc.Id + "' walks between points, but the model has none.");
-                    return new GridTravel(grid, space.Network, tc.Speed) { SpeedLoaded = tc.SpeedLoaded };
+                    return new GridTravel(grid, space.Network, tc.Speed) { SpeedLoaded = tc.SpeedLoaded, Walker = string.IsNullOrEmpty(tc.Name) ? tc.Id : tc.Name };
                 case TravelKind.Straight:
                     if (space.Network == null)
                         throw new ArgumentException("Resource team '" + tc.Id + "' travels in straight lines between points, but the model has none.");
@@ -402,7 +563,11 @@ namespace SimuLean.Serialization
         }
 
         public static WalkGrid BuildGrid(WalkGridConfig gc)
-            => WalkGrid.FromRows(gc.OriginX, gc.OriginZ, gc.CellSize, gc.Rows, gc.Y);
+        {
+            var grid = WalkGrid.FromRows(gc.OriginX, gc.OriginZ, gc.CellSize, gc.Rows, gc.Y);
+            grid.UseFootfallCell(gc.FootfallCellSize);
+            return grid;
+        }
 
         /// <summary>A team's request order as a query text: one of its named orders by name, else the text written in
         /// place. A plain name that is none of the named orders fails, naming them.</summary>
@@ -510,6 +675,9 @@ namespace SimuLean.Serialization
             var setup = new StationSetup { When = w, Label = label, First = s.SetupFirst };
             setup.Time = Sampler(s.Time, ec.Name, "setup", clock);
             string matrix = (s.Matrix ?? "").Trim();
+            CheckTurn(ec, s, w, matrix, element);
+            setup.After = s.After;
+            setup.ReadyAhead = s.After ? s.ReadyAhead : 0;
             if (matrix.Length > 0)
             {
                 // a time per from → to pair, from a data table of the model (its snapshot); each cell its own stream
@@ -540,8 +708,33 @@ namespace SimuLean.Serialization
             setup.Resources = Use(crewOwner, crew.Team, Requirements(crew.Requirements, teams, crewOwner), crew.Priority,
                                   "priority:setup.setupBy.priority", teams, element, crew.Preemption, crew.Preemptable, crew.Acquire);
             if (setup.Resources != null) setup.Resources.Task = TaskType.Setup;
+            // a turn is the tail of the job that ended: its crew comes while the station is stopped too (an AfterCurrent
+            // stop waits for the turn, so a crew kept away by that stop would never come)
+            if (setup.Resources != null && setup.After) setup.Resources.ServeWhileDown = true;
             ApplyMaxWait(setup.Resources, crew.MaxWait, crew.OnTimeout, crewOwner, "setup.setupBy.onTimeout", "setup.setupBy.maxWait", element);
             return setup;
+        }
+
+        // A setup after the item (setup.after, setup.readyAhead): EachItem, no matrix, no keepForProcess (the next item is
+        // unknown when the turn starts, and no process job is there to keep), a Multi-Server or a Combiner.
+        private static void CheckTurn(ElementConfig ec, SetupSettings s, SetupWhen w, string matrix, Element element)
+        {
+            if (!s.After)
+            {
+                if (s.ReadyAhead != 0)
+                    throw new FormatException($"'{ec.Name}': setup.readyAhead = {s.ReadyAhead.ToString(CultureInfo.InvariantCulture)} needs a " +
+                                              "setup after the item (setup.after = true).");
+                return;
+            }
+            string why = w != SetupWhen.EachItem ? $"setup.when = {w} (a setup after the item runs after each item: EachItem)"
+                       : matrix.Length > 0 ? "a setup matrix (setup.matrix: the next item is not known when the turn starts)"
+                       : s.KeepForProcess ? "setup.keepForProcess (no process follows the turn to keep the crew for)"
+                       : element != null && !(element is MultiServer) && !(element is Combiner)
+                           ? $"its type {element.GetType().Name} (a setup after the item: Multi-Server or Combiner)"
+                       : s.ReadyAhead < 0 ? "a negative setup.readyAhead"
+                       : null;
+            if (why != null)
+                throw new FormatException($"'{ec.Name}': a setup after the item (setup.after) cannot have {why}.");
         }
 
         /// <summary>
@@ -722,6 +915,8 @@ namespace SimuLean.Serialization
                     if (r.Team != null && r.Team != d)
                         throw new FormatException(owner + ": a transport's requirements are all of its own team (a move of several " +
                                                   "carriers gathers members of one team); requirement team '" + r.Team.Name + "' is not '" + d.Name + "'.");
+            CheckRequestTerms(owner, reqs, d, element, UseGroup(priorityPurpose) == "transportBy");
+            CheckMemberQueries(owner, reqs, d);
             var use = new StationResources(d, reqs.ToArray());
             if (acquire != null) use.Order = acquire.Value;
             if (!string.IsNullOrWhiteSpace(priority)) use.Priority = PriorityOf(priority, element, priorityPurpose);
@@ -789,9 +984,12 @@ namespace SimuLean.Serialization
             if (teams == null || !teams.TryGetValue(team, out var d))
                 throw new ArgumentException(owner + ": the requirement '" + rec + "' names resource team '" + team + "', which does not exist.");
             string q = rec.Split('#').Length > 1 ? rec.Split('#')[1] : "";
+            SplitRequestTerms(ref q);   // what is left reads the members only
             if (!string.IsNullOrWhiteSpace(q))
                 ListFields.Check(ListQuerySpec.Decode(q), q, MemberFieldNames(d), ListFields.MemberRoots, false, owner + ", requirement '" + rec + "'");
-            return new ResourceRequirement(r.Count, r.Query, r.Label, d);
+            var resolved = new ResourceRequirement(r.Count, r.Query, r.Label, d);
+            foreach (var t in r.RequestTerms) resolved.WithRequestTerm(t);
+            return resolved;
         }
 
         public static ResourceRequirement DecodeRequirement(string rec)
@@ -802,8 +1000,87 @@ namespace SimuLean.Serialization
                 throw new FormatException("Resource requirement '" + rec + "': expected 'count#query#label' with count >= 1.");
             string q = p.Length > 1 ? p[1] : "";
             string label = p.Length > 2 ? p[2] : null;
-            return new ResourceRequirement(count, string.IsNullOrWhiteSpace(q) ? null : ListQuerySpec.Decode(q).ToQuery(),
-                                           string.IsNullOrEmpty(label) ? null : label);
+            var terms = SplitRequestTerms(ref q);
+            var requirement = new ResourceRequirement(count, string.IsNullOrWhiteSpace(q) ? null : ListQuerySpec.Decode(q).ToQuery(),
+                                                      string.IsNullOrEmpty(label) ? null : label);
+            foreach (var t in terms) requirement.WithRequestTerm(t);
+            if (!string.IsNullOrWhiteSpace(q)) requirement.QueryText = q.Trim();
+            return requirement;
+        }
+
+        // The member conditions of the requirements that take their members from the use's own team, checked against its
+        // members' fields as those of another team are when decoded: a field no member has, or an expression ('a || b'),
+        // matches no member and the requests would wait for ever with nothing to say why.
+        private static void CheckMemberQueries(string owner, List<ResourceRequirement> reqs, ResourceDispatcher d)
+        {
+            if (reqs == null) return;
+            foreach (var r in reqs)
+                if (r.Team == null && !string.IsNullOrWhiteSpace(r.QueryText))
+                    ListFields.Check(ListQuerySpec.Decode(r.QueryText), r.QueryText, MemberFieldNames(d), ListFields.MemberRoots, false,
+                                     owner + ", requirement '" + r.QueryText + "' of team '" + d.Name + "'");
+        }
+
+        // A term whose member field no member has never holds (its moves would wait for ever), a lane term where no move has a
+        // lane never applies, and a lane field the storage's lanes do not have never holds: each an error at build.
+        private static void CheckRequestTerms(string owner, List<ResourceRequirement> reqs, ResourceDispatcher d, Element element,
+                                              bool transport)
+        {
+            if (reqs == null) return;
+            foreach (var r in reqs)
+                foreach (var t in r.RequestTerms)
+                {
+                    var names = MemberFieldNames(r.Team ?? d);
+                    if (!names.Contains(t.MemberField))
+                        throw new FormatException($"{owner}: the requirement condition '{t}' reads '{t.MemberField}', which no member of team " +
+                                                  $"'{(r.Team ?? d).Name}' has (fields: {string.Join(", ", names)}); give its members that property " +
+                                                  $"(members[i].properties: {t.MemberField} = …).");
+                    if (!t.RequestField.StartsWith("lane.", StringComparison.Ordinal) || element == null) continue;
+                    if (!transport || !(element is SimuLean.Storage.StorageSystem storage))
+                        throw new FormatException($"{owner}: the requirement condition '{t}' reads the move's lane, which only a storage's " +
+                                                  "moves have (the transportBy of a storage).");
+                    string field = t.RequestField.Substring(5);
+                    if (!SimuLean.Storage.StorageLane.HasField(storage.Lanes, field))
+                        throw new FormatException($"{owner}: the requirement condition '{t}' reads '{field}', which is neither a lane field " +
+                                                  $"({string.Join(", ", SimuLean.Storage.StorageLane.Fields)}) nor a property of its lanes.");
+                }
+        }
+
+        // a condition comparing a member's field with an unquoted rooted field of the request (`level == lane.level`)
+        private static readonly System.Text.RegularExpressions.Regex RequestTermPattern =
+            new System.Text.RegularExpressions.Regex(@"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(==|!=|<=|>=|=|<|>)\s*((?:origin|item|destination|lane)\.[A-Za-z_][A-Za-z0-9_]*)\s*$");
+
+        private static readonly System.Text.RegularExpressions.Regex RootedName =
+            new System.Text.RegularExpressions.Regex(@"(?<![A-Za-z0-9_.])(?:origin|item|destination|lane)\.[A-Za-z_]");
+        private static readonly System.Text.RegularExpressions.Regex Quoted =
+            new System.Text.RegularExpressions.Regex(@"'[^']*'|""[^""]*""");
+
+        /// <summary>The conditions of a requirement's query that read the request (<see cref="RequestTerm"/>), taken out of
+        /// <paramref name="query"/>, which keeps the others and its order.</summary>
+        internal static List<RequestTerm> SplitRequestTerms(ref string query)
+        {
+            var terms = new List<RequestTerm>();
+            if (string.IsNullOrWhiteSpace(query)) return terms;
+            var halves = ListQuerySpec.SplitTop(query, '|');
+            var kept = new List<string>();
+            foreach (string cond in ListQuerySpec.SplitTop(halves[0], ';'))
+            {
+                var m = RequestTermPattern.Match(cond);
+                if (m.Success && ListQuerySpec.TryParseOp(m.Groups[2].Value, out ListOp op))
+                    terms.Add(new RequestTerm(m.Groups[1].Value, op, m.Groups[3].Value));
+                else if (cond.Trim().Length > 0)
+                {
+                    // a rooted name left in a member condition would be compared as literal text: the members never match
+                    if (RootedName.IsMatch(Quoted.Replace(cond, "")))
+                        throw new FormatException($"Resource requirement condition '{cond.Trim()}': a condition that reads the request is " +
+                                                  "one whole condition 'field op root.name' (root origin, item, destination or lane), " +
+                                                  "separated from the others by ';' (e.g. 'level == lane.level; aisle == lane.aisle').");
+                    kept.Add(cond);
+                }
+            }
+            if (terms.Count == 0) return terms;
+            query = string.Join(";", kept) + (halves.Count > 1 ? "|" + string.Join("|", halves.GetRange(1, halves.Count - 1)) : "");
+            if (kept.Count == 0 && halves.Count == 1) query = "";
+            return terms;
         }
     }
 }

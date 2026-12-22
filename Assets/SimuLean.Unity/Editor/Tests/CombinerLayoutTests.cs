@@ -11,7 +11,8 @@ namespace SimuLean.Unity.Editor.Tests
     /// laid on the assembly bed instead of half off it; with an entry per input, piled on it. During the process the
     /// components travel onto the main item one after another (<see cref="UnityCombiner.MoveProgress"/>,
     /// <see cref="UnityCombiner.MovePose"/> (straight, eased)). On Load, each goes straight to
-    /// its place in the finished load (<see cref="UnityCombiner.LayOnLoad"/>).
+    /// its place in the finished load (<see cref="UnityCombiner.LayOnLoad"/>), which a crane setting it down is told
+    /// (<see cref="IItemRestPlace"/>); a part with a heading of its own keeps it there.
     /// </summary>
     public class CombinerLayoutTests
     {
@@ -29,6 +30,19 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual((2f + 16f) / 2 + step * 0.15f, first.z, 1e-4f, "behind the main item (+Z: the front is −Z)");
             Assert.AreEqual(0f, first.y, 1e-4f);
             Assert.AreEqual(1.6f * 1.05f, second.y, 1e-4f, "the second of an input on the first");
+        }
+
+        [Test]
+        public void TheMainItemIsOnTheWorkPointWhileItIsSetUpForOrWaitsForItsResources()
+        {
+            // an operating theatre's set-up after the patient came in: the patient lies on the table, not where the
+            // anteroom drew it
+            Assert.IsTrue(UnityCombiner.MainOnWorkPoint(true, ElementState.SETUP, false));
+            Assert.IsTrue(UnityCombiner.MainOnWorkPoint(true, ElementState.WAITING_FOR_RESOURCE, true));
+            Assert.IsTrue(UnityCombiner.MainOnWorkPoint(true, ElementState.RECEIVING, true));
+            Assert.IsTrue(UnityCombiner.MainOnWorkPoint(false, ElementState.PROCESSING, false));
+            Assert.IsFalse(UnityCombiner.MainOnWorkPoint(false, ElementState.PROCESSING, true), "an output point moves it");
+            Assert.IsFalse(UnityCombiner.MainOnWorkPoint(false, ElementState.BLOCKED, false), "done: where its process left it");
         }
 
         [Test]
@@ -125,7 +139,7 @@ namespace SimuLean.Unity.Editor.Tests
 
         private static GameObject Spawn(string path)
         {
-            var asset = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            var asset = LibraryModels.Load(path);
             Assert.IsNotNull(asset, path);
             return Object.Instantiate(asset);
         }
@@ -151,7 +165,7 @@ namespace SimuLean.Unity.Editor.Tests
         public void OnLoadAPartGoesStraightToItsPlaceInTheFinishedLoad()
         {
             var (early, final, main) = Lay(LibraryPresets.Items + "EuroPallet.prefab",
-                LibraryPresets.Models + "WarehouseLoadUnits/CardboardCarton_400x300x250.fbx", 12, 5);
+                "WarehouseLoadUnits/CardboardCarton_400x300x250.fbx", 12, 5);
             try
             {
                 for (int k = 0; k < early.Count; k++)
@@ -175,10 +189,10 @@ namespace SimuLean.Unity.Editor.Tests
         {
             // the tote's LoadSocket is its inside floor (well below its top): its items get the label loadFloor, and the
             // Combiner's load height packs the parts inside it; a pallet's socket is its deck (its top): none
-            var tote = ItemVisuals.ModelSize(UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(LibraryPresets.Items + "Tote.prefab"));
+            var tote = ItemVisuals.ModelSize(LibraryModels.Load(LibraryPresets.Items + "Tote.prefab"));
             Assert.AreEqual(4, tote.Length, "a walled container: width, height, length and its load floor");
             Assert.AreEqual(0.014, tote[3], 2e-3, "the tote's floor");
-            var pallet = ItemVisuals.ModelSize(UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(LibraryPresets.Items + "EuroPallet.prefab"));
+            var pallet = ItemVisuals.ModelSize(LibraryModels.Load(LibraryPresets.Items + "EuroPallet.prefab"));
             Assert.AreEqual(3, pallet.Length, "a pallet: its load rests on its top");
         }
 
@@ -202,9 +216,49 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void TheNameWrittenOverAnItemIsNotPartOfItsSizeSoItIsLaidAsItsModelFits()
+        {
+            // two 12 m x 1.8 m webs side by side on a 12 m x 3.6 m footprint: with the text counted they seemed too wide for
+            // it and were laid across it
+            var floor = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var webs = new List<GameObject>();
+            try
+            {
+                floor.transform.localScale = new Vector3(12f, 0.01f, 3.6f);
+                for (int k = 0; k < 2; k++)
+                {
+                    var web = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    webs.Add(web);
+                    web.transform.localScale = new Vector3(12f, 0.3f, 1.8f);
+                    var text = new GameObject("Label").AddComponent<TextMesh>();
+                    text.font = UnityEngine.Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+                    text.GetComponent<MeshRenderer>().sharedMaterial = text.font.material;
+                    text.text = "B1-S2-P1-PN" + k;
+                    text.characterSize = 1f;
+                    text.transform.rotation = Quaternion.Euler(60f, 90f, 0f);   // as a camera sees it
+                    text.transform.position = Vector3.up * 3f;
+                    text.transform.SetParent(web.transform, true);
+                }
+                Assert.Less(Vector3.Distance(new Vector3(12f, 0.3f, 1.8f), ItemVisuals.SizeOf(webs[0])), 1e-3f, "the model's size alone");
+                Assert.AreEqual(0.15f, ItemVisuals.TopAbovePivot(webs[0]), 1e-3f, "its top, not the text's");
+                UnityCombiner.LayOnLoad(floor, webs, webs.ConvertAll(ItemVisuals.SizeOf), false);
+                foreach (var web in webs)
+                {
+                    Assert.AreEqual(12f, ItemVisuals.SizeOf(web).x, 1e-3f, "lengthwise");
+                    Assert.AreEqual(0.9f, Mathf.Abs(web.transform.position.z), 0.02f, "each on its half");
+                }
+            }
+            finally
+            {
+                foreach (var web in webs) Object.DestroyImmediate(web);
+                Object.DestroyImmediate(floor);
+            }
+        }
+
+        [Test]
         public void OnLoadFourSmallCartonsMakeOneLayerInsideTheTote()
         {
-            var (_, final, main) = Lay(LibraryPresets.Items + "Tote.prefab", LibraryPresets.Models + "SmallCarton/SmallCarton.fbx", 4, 1);
+            var (_, final, main) = Lay(LibraryPresets.Items + "Tote.prefab", "SmallCarton/SmallCarton.fbx", 4, 1);
             try
             {
                 var socket = ItemVisuals.LoadSocket(main);
@@ -221,6 +275,55 @@ namespace SimuLean.Unity.Editor.Tests
                             1e-3f, "on the tote's floor");
             }
             finally { Object.DestroyImmediate(main); }
+        }
+
+        // Reverted (no rest place at a pickup lane, or a lifted box's heading not kept): the stacking crane lowers the box
+        // to the ground beside the truck, then it moves onto the chassis by itself and turns to the truck — the rest-place
+        // and heading checks fail.
+        [RequiresPack(SimuLeanPacks.Ports)]
+        [Test]
+        public void APickupLaneTellsTheCraneTheTrucksLoadSocketAndTheBoxKeepsTheHeadingItWasLiftedWith()
+        {
+            var chassis = Spawn("ContainerChassis/ContainerChassis.fbx");
+            var box = Spawn("Container40/Container40.fbx");
+            var lane = new GameObject("Lane 01 Pickup");
+            var combiner = lane.AddComponent<UnityCombiner>();
+            try
+            {
+                chassis.transform.SetPositionAndRotation(new Vector3(30f, 0f, 5f), Quaternion.identity);   // along Z, as the box
+                box.transform.SetPositionAndRotation(new Vector3(31f, 20f, 7f), Quaternion.Euler(0f, 180f, 0f));   // under the crane
+                var clock = new SimClock(1);
+                var engine = new Combiner(new[] { 1 }, new ConstantRandomProcess(600), "Lane 01 Pickup", clock, batchMode: true)
+                    { Location = "Lane 01 Pickup Bay" };
+                engine.Start();
+                Assert.IsTrue(engine.Receive(new Item(0) { vItem = chassis }), "the truck in the lane");
+                combiner.componentLayout = UnityCombiner.ComponentLayout.OnLoad;
+                combiner.requirements = new[] { 1 };
+                UnityEngine.TestTools.LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("input\\(s\\) are fed"));
+                combiner.Bind(engine);   // no feeders in this test: the combiner says so
+
+                var item = new Item(1) { vItem = box };
+                Transform socket = ItemVisuals.LoadSocket(chassis);
+                Assert.IsNotNull(socket, "the chassis' load socket");
+                Assert.IsTrue(ItemRestPlaces.Find(item, "Lane 01 Pickup Bay", null, out Vector3 pivot), "the crane asks the lane");
+                Assert.Less(Vector2.Distance(new Vector2(pivot.x, pivot.z), new Vector2(socket.position.x, socket.position.z)), 0.05f,
+                            "over the chassis' load socket");
+                Assert.AreEqual(socket.position.y + ItemVisuals.PivotHeight(box), pivot.y, 0.02f, "its bottom on the chassis");
+                Assert.IsFalse(combiner.RestOf(item, "Lane 01 Delivery Bay", null, out _), "not at another point");
+
+                ItemHeading.Set(box, 180f);   // lifted by a crane that keeps its loads' heading
+                UnityCombiner.LayOnLoad(chassis, new List<GameObject> { box }, new List<Vector3> { ItemVisuals.SizeOf(box) }, true);
+                Assert.Less(Mathf.Abs(Mathf.DeltaAngle(box.transform.eulerAngles.y, 180f)), 0.1f, "the heading it came with");
+                Assert.Less(Vector3.Distance(box.transform.position, pivot), 0.02f, "where the crane was told it would rest");
+            }
+            finally
+            {
+                ItemRestPlaces.Unregister(combiner);
+                ItemHeading.Forget(box);
+                Object.DestroyImmediate(lane);
+                Object.DestroyImmediate(chassis);
+                if (box != null) Object.DestroyImmediate(box);
+            }
         }
     }
 }

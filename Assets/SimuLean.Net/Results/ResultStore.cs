@@ -67,6 +67,10 @@ namespace SimuLean.Results
             "CREATE TABLE IF NOT EXISTS rs_segments (set_id INTEGER NOT NULL, run_id INTEGER, node_from TEXT, node_to TEXT, capacity INTEGER, " +
                 "traversals INTEGER, waits INTEGER, wait_total REAL, occupancy_avg REAL)",
             "CREATE INDEX IF NOT EXISTS rs_segments_by_run ON rs_segments (set_id, run_id)",
+            // the walk grids' footfall (RunResults.Footfall): a table of its own too
+            "CREATE TABLE IF NOT EXISTS rs_footfall (set_id INTEGER NOT NULL, run_id INTEGER, grid TEXT, kind TEXT, walker TEXT, x INTEGER, " +
+                "z INTEGER, center_x REAL, center_z REAL, cell_size REAL, passes INTEGER, occupancy_avg REAL)",
+            "CREATE INDEX IF NOT EXISTS rs_footfall_by_run ON rs_footfall (set_id, run_id)",
             "CREATE TABLE IF NOT EXISTS rs_candidates (set_id INTEGER NOT NULL, id INTEGER, iteration INTEGER, fitness REAL, error TEXT)",
             "CREATE TABLE IF NOT EXISTS rs_candidate_values (set_id INTEGER NOT NULL, candidate_id INTEGER, position INTEGER, kind TEXT, name TEXT, text TEXT, value REAL)",
             "CREATE INDEX IF NOT EXISTS rs_runs_by_scenario ON rs_runs (set_id, scenario_id)",
@@ -82,7 +86,7 @@ namespace SimuLean.Results
         private static readonly string[] SetTables =
         {
             "rs_set_meta", "rs_metric_names", "rs_scenarios", "rs_parameters", "rs_runs", "rs_run_metrics", "rs_run_warnings", "rs_objects", "rs_stats",
-            "rs_series", "rs_extra", "rs_candidates", "rs_candidate_values", "rs_timeline", "rs_jobs", "rs_segments",
+            "rs_series", "rs_extra", "rs_candidates", "rs_candidate_values", "rs_timeline", "rs_jobs", "rs_segments", "rs_footfall",
         };
 
         private void EnsureSchema()
@@ -137,6 +141,7 @@ namespace SimuLean.Results
                 var timeline = new List<object[]>();
                 var jobs = new List<object[]>();
                 var segments = new List<object[]>();
+                var footfall = new List<object[]>();
                 int objectId = 0, seriesId = 0;
                 for (int r = 0; r < set.Runs.Count; r++)
                 {
@@ -170,6 +175,8 @@ namespace SimuLean.Results
                     foreach (var j in run.Results.Jobs) jobs.Add(new object[] { id, r, j.Item, j.Element, j.Start, j.End });
                     foreach (var s in run.Results.Segments)
                         segments.Add(new object[] { id, r, s.From, s.To, s.Capacity, s.Traversals, s.Waits, Real(s.WaitTotal), Real(s.OccupancyAvg) });
+                    foreach (var c in run.Results.Footfall)
+                        footfall.Add(new object[] { id, r, c.Grid, c.Kind, c.Walker, c.X, c.Z, Real(c.CenterX), Real(c.CenterZ), Real(c.CellSize), c.Passes, Real(c.OccupancyAvg) });
                 }
                 Batch("INSERT INTO rs_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", runs);
                 Batch("INSERT INTO rs_run_metrics VALUES (?, ?, ?, ?, ?)", runMetrics);
@@ -180,6 +187,7 @@ namespace SimuLean.Results
                 Batch("INSERT INTO rs_timeline VALUES (?, ?, ?, ?, ?, ?, ?)", timeline);
                 Batch("INSERT INTO rs_jobs VALUES (?, ?, ?, ?, ?, ?)", jobs);
                 Batch("INSERT INTO rs_segments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", segments);
+                Batch("INSERT INTO rs_footfall VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", footfall);
 
                 var extra = new List<object[]>();
                 for (int i = 0; i < set.Extra.Count; i++) extra.Add(new object[] { id, i, set.Extra[i].Name, TableJson(set.Extra[i]) });
@@ -352,6 +360,15 @@ namespace SimuLean.Results
                     {
                         From = Str(r["node_from"]), To = Str(r["node_to"]), Capacity = Int(r["capacity"]), Traversals = Int(r["traversals"]),
                         Waits = Int(r["waits"]), WaitTotal = Dbl(r["wait_total"]), OccupancyAvg = Dbl(r["occupancy_avg"]),
+                    });
+
+            foreach (var r in db.Query("SELECT run_id, grid, kind, walker, x, z, center_x, center_z, cell_size, passes, occupancy_avg FROM rs_footfall WHERE set_id = ? ORDER BY rowid", id))
+                if (runs.TryGetValue(Int(r["run_id"]), out var run) && run.Results != null)
+                    run.Results.Footfall.Add(new SimuLean.Resources.WalkGridCellStatistics
+                    {
+                        Grid = Str(r["grid"]), Kind = Str(r["kind"]), Walker = Str(r["walker"]), X = Int(r["x"]), Z = Int(r["z"]),
+                        CenterX = Dbl(r["center_x"]), CenterZ = Dbl(r["center_z"]), CellSize = Dbl(r["cell_size"]),
+                        Passes = Int(r["passes"]), OccupancyAvg = Dbl(r["occupancy_avg"]),
                     });
 
             foreach (var r in db.Query("SELECT name, json FROM rs_extra WHERE set_id = ? ORDER BY position", id))

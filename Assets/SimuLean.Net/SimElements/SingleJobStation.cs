@@ -188,7 +188,7 @@ namespace SimuLean
         void SimuLean.Resources.IInterruptibleStation.JobPaused(SimuLean.Resources.ResourceJob job, bool paused, bool restart)
         {
             var p = job.Slot;
-            if (p == null) return;
+            if (p == null) { OnSlotlessJobPaused(job, paused, restart); return; }
             var state = paused ? ElementState.WAITING_FOR_RESOURCE : p.InSetup ? ElementState.SETUP : ElementState.PROCESSING;
             if (!paused)
             {
@@ -199,6 +199,10 @@ namespace SimuLean
             p.SetState(state);
             SetState(state);
         }
+
+        /// <summary>A job of the station's resources that is not its slot's process (a picking station's line) lost a resource
+        /// or got it back: the subclass shows it (its work is already paused / resumed).</summary>
+        protected virtual void OnSlotlessJobPaused(SimuLean.Resources.ResourceJob job, bool paused, bool restart) { }
 
         /// <summary>Processing starts (after the view unloaded the job).</summary>
         protected virtual void OnProcessingStarted(Item job) { }

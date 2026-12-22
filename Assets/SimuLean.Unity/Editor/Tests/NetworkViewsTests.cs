@@ -1095,5 +1095,104 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsFalse(UnityPickingStation.SourceOnCarrier(ps, ps.GetStockPort()));
             ps.SourceContainers = true;
         }
+
+        // A pallet truck (a 1 m body along its +Z, the tiller end) walked by a person 0.75 m off its centre at the tiller,
+        // facing +Z, on a two-way track A (x 0) → B (x 10) driven either end first; the truck stands facing +X (tiller
+        // first) or -X (forks first) and drives to B. Returns the driver, or null with withDriver off.
+        private (TaskExecutor member, SimClock clock, GameObject truck, Transform driver, UnityVehicleAnimator view) WalkedTruck(
+            float facing, UnityVehicleAnimator.WalkerSide side, bool withDriver = true)
+        {
+            var net = new TransportNetwork();
+            net.AddNode("A", 0, 0, 0);
+            net.AddNode("B", 10, 0, 0);
+            net.AddTrack("A", "B", 10, true, TrackType.TravelPath);
+            var traffic = new TrafficControl(net);
+            var clock = new SimClock(1);
+            var member = new TaskExecutor("Truck", clock, ResourceMode.Spatial)
+            {
+                HomeNode = "A",
+                TravelModel = new TrafficNetworkTravel(new NetworkTravel(net, 1), traffic) { Bidirectional = true },
+            };
+            traffic.AddMember(member);
+            traffic.Reset();
+            member.Start();
+            var truck = Make("PalletTruckOperator");
+            truck.transform.rotation = Quaternion.Euler(0f, facing, 0f);
+            var body = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            body.transform.SetParent(truck.transform, false);
+            body.transform.localScale = new Vector3(0.6f, 0.3f, 1f);
+            Transform driver = null;
+            if (withDriver)
+            {
+                driver = new GameObject("Driver").transform;
+                driver.SetParent(truck.transform, false);
+                driver.localPosition = new Vector3(0f, 0f, 0.75f);
+                driver.gameObject.AddComponent<OperatorAppearance>();
+            }
+            var view = truck.AddComponent<UnityVehicleAnimator>();
+            view.walker = side;
+            view.Bind(member, net, Vector3.zero);
+            member.Execute(new TaskSequence(TaskType.Transport).Travel("B"));
+            return (member, clock, truck, driver, view);
+        }
+
+        private static void Drive(SimClock clock, UnityVehicleAnimator view, double t)
+        {
+            clock.AdvanceClock(t);
+            view.Animate(t, 1);
+        }
+
+        [Test]
+        public void APulledTruckDrivenForksFirstHasItsDriverAheadFacingTheMotion()
+        {
+            var (member, clock, truck, driver, view) = WalkedTruck(-90f, UnityVehicleAnimator.WalkerSide.Pulls);
+            Drive(clock, view, 5);
+            Assert.IsNotNull(member.CurrentLeg, "driving");
+            Assert.Greater(Vector3.Dot(truck.transform.forward, Vector3.left), 0.99f, "forks first: the truck keeps facing -X");
+            Assert.Greater(Vector3.Dot(driver.forward, Vector3.right), 0.99f, "the driver faces the motion (+X)");
+            Assert.AreEqual(0.75f, driver.position.x - truck.transform.position.x, 1e-3f,
+                            "ahead of the forks, as far off the truck as at the tiller");
+
+            Drive(clock, view, 30);
+            Assert.AreEqual("B", member.Location, "arrived");
+            Assert.AreEqual(new Vector3(0f, 0f, 0.75f), driver.localPosition, "parked: back at the tiller");
+            Assert.AreEqual(0f, Quaternion.Angle(Quaternion.identity, driver.localRotation), 1e-3f, "in the prefab's pose");
+        }
+
+        [Test]
+        public void APushedTruckDrivenForksFirstHasItsWalkerBehindFacingTheMotion()
+        {
+            var (_, clock, truck, driver, view) = WalkedTruck(-90f, UnityVehicleAnimator.WalkerSide.Pushes);
+            Drive(clock, view, 5);
+            Assert.Greater(Vector3.Dot(driver.forward, Vector3.right), 0.99f, "facing the motion");
+            Assert.AreEqual(-0.75f, driver.position.x - truck.transform.position.x, 1e-3f, "behind the truck");
+        }
+
+        [Test]
+        public void ATruckDrivenTillerFirstKeepsItsDriverAtTheTiller()
+        {
+            var (_, clock, truck, driver, view) = WalkedTruck(90f, UnityVehicleAnimator.WalkerSide.Pulls);
+            Drive(clock, view, 5);
+            Assert.Greater(Vector3.Dot(truck.transform.forward, Vector3.right), 0.99f, "tiller first");
+            Assert.AreEqual(new Vector3(0f, 0f, 0.75f), driver.localPosition, "the prefab's place");
+            Assert.AreEqual(0f, Quaternion.Angle(Quaternion.identity, driver.localRotation), 1e-3f, "and pose");
+        }
+
+        [Test]
+        public void AVehicleWithoutAWalkerDrivesForksFirstUnchanged()
+        {
+            // the default: a person on board keeps the prefab's pose whichever end leads
+            var (_, clock, truck, driver, view) = WalkedTruck(-90f, UnityVehicleAnimator.WalkerSide.None);
+            Drive(clock, view, 5);
+            Assert.Greater(Vector3.Dot(truck.transform.forward, Vector3.left), 0.99f, "forks first");
+            Assert.AreEqual(new Vector3(0f, 0f, 0.75f), driver.localPosition);
+            Assert.AreEqual(0f, Quaternion.Angle(Quaternion.identity, driver.localRotation), 1e-3f);
+
+            // set, but no person in the vehicle: it drives as a vehicle without the setting
+            var (_, clock2, truck2, _, view2) = WalkedTruck(-90f, UnityVehicleAnimator.WalkerSide.Pulls, withDriver: false);
+            Drive(clock2, view2, 5);
+            Assert.Greater(Vector3.Dot(truck2.transform.forward, Vector3.left), 0.99f, "forks first, as without the setting");
+            Assert.AreEqual(5f, truck2.transform.position.x, 1e-3f, "half-way");
+        }
     }
 }

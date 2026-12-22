@@ -7,6 +7,1009 @@ to do. Seeded results may change between minor versions when a random stream dra
 1.1.0 and 1.2.0 were development milestones, not released separately: 1.3.0 is the first release after 1.0.0 and
 contains all three sections below.
 
+## 1.5.0 — 2026-12-22
+
+- **Breaking change — the content packs are installed from the release.** The repository's tree is the core: the
+  models, prefabs and example scenes of *Automotive*, *Healthcare*, *Shipbuilding*, *Ports*, the *Continuous* module
+  and the *Showcases* are attached to each release as `SimuLean-<Pack>-<version>.unitypackage`. The SimuLean window
+  lists every pack with its state (*Library ▸ Pack content*: installed, not installed, update available) and installs,
+  updates or removes it: *Install* downloads the archive of the project's own version, checks its size and SHA-256
+  against the table the core ships with, and only then imports it into `Assets/SimuLean.Packs/<Pack>/` (*Install from
+  file…* for an archive downloaded by hand). Nothing is downloaded unless you ask; a failed or refused download leaves
+  the project as it was and says why. A pack that is not installed shows its presets greyed — a click offers the
+  install instead of placing a preset without its model — and its example scenes as not installed; the *GameObject ▸
+  SimuLean* menu has *Install the <Pack> Pack…* in place of its presets; its element types still place and run. A
+  later release asks for a pack again only when the pack itself changed (*installed 1.4.0 (unchanged in 1.5.0)*). **What to do:** after cloning or updating, install the packs whose examples or models you use.
+- **Downloads say how far they are and how they end.** A pack's install shows the megabytes received in its progress
+  bar and closes with a message that the pack is installed. The runner's first-use download (or build) is a task of
+  the editor's progress list (the status bar's indicator, *Window ▸ General ▸ Progress*) with the megabytes received,
+  and its outcome is shown in the Scene view as well as in the Console.
+- **Fix: the Hierarchy badges are drawn again.** Unity 6.6's Hierarchy window did not show them: each SimuLean
+  object's library name at the right of its row (*Multi-Server* for a "CNC" object) and, in Play, the dot with the
+  element's state are back (*Tools ▸ SimuLean ▸ Hierarchy Badges* hides them).
+- **`simulean_packs`** lists the content packs with their state, version, size and example scenes, and installs
+  (`action=install pack=…`, optionally `path=` a folder, a file or a `file://` address) or removes one.
+  `simulean_types` marks a pack that is not installed and `simulean_add_element` refuses its presets with the command
+  that installs it.
+- **Continuous is a pack of the Library.** The module's elements and presets are the *Continuous* pack (always shown,
+  like Core: only the sector packs can be hidden) under the ordinary roles — *Flow Source* / *Flow
+  Sink* with the arrivals, *Tank* with storage, *Flow Split* / *Flow Merge* with the queues, the others with the
+  stations — instead of a section of Core. Its presets keep their names; their menu paths are now
+  `GameObject/SimuLean/Continuous/<Role>/…`. The process-equipment models and the *Dairy line* example moved to
+  `Assets/SimuLean.Packs/Continuous/` (same GUIDs: scenes that use them are unchanged).
+- **A preset says which pack it needs.** A preset that places an element of another optional pack (the Automotive
+  *Final Assembly Line*, *Part Sequencer*, *Selectivity Bank* and *Colour Bank* use Manufacturing elements) declares
+  it and is listed only while that pack is in the project.
+- **People stand, sit and lie upright again.** Every person leaned back about 13° standing (16° seated) with the
+  arms turned out, and patients lying on a bed sank their heads into it: the people clips were retargeted from a posed
+  frame instead of the rest they are keyed from. The operator, patient and porter prefabs now hold the operator look's
+  rest; no scene needs changing.
+- **No footfall map left drawn in the editor.** A footfall map painted outside Play (by a test) could leave its quad,
+  hidden and never saved, drawn in every scene opened afterwards; the editor now removes such leftovers after a
+  reload and when a scene opens.
+- **Patients on waiting chairs face out of the seat.** The Healthcare pack's beam seating had its seat place unturned,
+  so seated patients looked along the row; the seat now faces the chair's front (every scene with waiting chairs).
+- **Showcase scenes tidied.** *Emergency Department*: an ambulance waiting to leave stays on its bay, the ambulance
+  crews' idle stretchers are spaced along the yard wall, and a patient leaving the CT is put back on their bed beside
+  the scanner, not inside it. *Fulfilment Centre*: the pallet trucks enter the staging aisles from the south and back
+  out, instead of driving north through the pallet rows. *AMR Warehouse*: the inbound crew has its own path round the
+  robot field's fence and sets the cartons down from behind the replenishment stations (the `amr_warehouse` reference
+  model follows it).
+- **A Combiner's main items in their own places.** `slotLabel` with `workNodes`, as on Queue, Delay and Multi-Server: a
+  main item waiting for its components is drawn, worked on and collected at the work node its label names. In the
+  *Emergency Department* the patients waiting for a ward bed now lie in their bays; they were drawn in a row that ran
+  through the CT room.
+- **New shipyard showcase: *Shipyard Block Workshop*.** One double-bottom block built from 39 plates in three halls:
+  CNC cutting, the panel line, part fitting and welding, sub-blocks with their pre-outfitting and inspection, and the
+  block's assembly, welding, outfitting and control, 390.6 h in all. Its 108 work orders are data tables, the crews
+  (cutters, welders, fitters, pipefitters, inspectors) are shared between stations, and AGVs, bridge cranes, a gantry
+  and an SPMT move the steel. It replaces *Shipyard Library* in the *Showcases* pack. The *Shipbuilding* pack gains its
+  models: the steel of a block at every stage (item prefabs `StagePlate`, `StagePanel`, `StagePart`, `StageSubBlock`,
+  `StageBlock`, `MaterialKit`, chosen by the item's `kind` label) and shop equipment (plasma cutting table, welding
+  set, racks, screens, fume extractor).
+- **Combiner view: a complete set waiting for its crew stays in place.** The last part to arrive was left where its
+  carrier set it down until the process started. With *On Load*, the parts of an input with a *Component Entry* that the
+  process uses up (a kit) now wait at that entry, beside the parts laid out. Views only: results are unchanged.
+- **An item's name no longer counts in its size.** The text of an *Item Label View* made the item look wider and higher
+  than its model, so a combiner could lay its parts across the load and stacks could stand too high.
+- **The healthcare example is now called *Walk-In Clinic*** (it was *Hospital Emergency*: a reception and two
+  consultation boxes; the emergency department is the *Emergency Department* showcase). Same scene, same GUID.
+- **The deadlock check looks only at the robots' own network.** `simulean_validate` no longer warns about two-way paths
+  that a team avoiding deadlocks cannot reach (people walking on paths of their own).
+- **The sector content lies in pack folders.** The models, member and item prefabs and example scenes of *Automotive*,
+  *Shipbuilding*, *Ports* and *Healthcare*, and the showcase scenes (*Showcases*), moved from the core's folders to
+  `Assets/SimuLean.Packs/<Pack>/` (`Art/Models/`, `Prefabs/`, `Scenes/`). Every asset kept its GUID, so scenes and
+  prefabs that use them are unchanged; a path written by hand (a script, a document) needs the new folder, e.g.
+  `Assets/SimuLean.Packs/Showcases/Scenes/Emergency_Department.unity`. The project compiles and passes its tests
+  without the packs folder (`Tools/Packs/core-only-run.ps1`); a pack's presets are then listed without their models.
+- **Breaking change — Library: one order for everything, and the *Warehousing* pack is now *Intralogistics*.** Every entry has one pack
+  and one role, and the role is its section — *Arrivals & exits*, *Queues & conveyors*, *Stations*, *Storage*,
+  *Resources & paths*, *Templates* (several elements placed together), *Visuals* under **Elements**; *Lists*,
+  *Downtimes*, *Logic*, *Data*, *Analysis* under **Tools** — the same in the core and in each pack, and the same
+  folders in the *GameObject ▸ SimuLean* menu (`GameObject/SimuLean/[Pack/]Role/Name`). `simulean_types` gives each
+  entry's `role`, and `pack=<role>` lists a role across the packs. **What moved or was renamed** (scenes are unchanged:
+  objects keep their names and components; a `simulean_add_element type=…` or `simulean_types pack=…` written with an
+  old name needs the new one, and a project that showed the *Warehousing* pack switches *Intralogistics* on again).
+  **What to do:** replace the old names below in your own scripts, command lists and documents; nothing in a scene:
+  - the pack *Warehousing* → *Intralogistics* (`simulean_types pack=Intralogistics`; engine namespace
+    `SimuLean.Intralogistics`); it takes line feeding: *Milk Run* (from Core), *Call-Off Point*, *Line-Side Unpacker*
+    and *Line-Side Rack* (from Manufacturing), beside *Tugger Train*, *Pick Face* and *Base-Stock Replenisher*;
+  - names without parameters in parentheses: *Waiting List (at home)* → *Home Waiting List*, *Report (not face to
+    face)* → *Remote Report*, *Drive-In Rack (DIN)* → *Drive-In Rack*, *Steel Beam (IPE)* → *Steel Beam*, *Workshop
+    (24 x 18 m with crane)* → *Workshop with Crane*, *Robots (Gripper)* → *Gripper Robots*, *Robots (Vacuum)* →
+    *Vacuum Robots*;
+  - *Robots (Welding)* and the Shipbuilding *Welding Robots* are one Core preset, *Welding Robots*;
+  - told apart: *Goods-to-Person Picking Station* → *Pod Picking Station*, *G2P Station* → *Tote Picking Station*;
+    *Diagnostic Test (hospital)* → *Diagnostic Test Room*, *Home Diagnostic Test* → *Home Test Pathway*; *Healthcare
+    Dashboard* → *Patient Dashboard*;
+  - teams in the plural: *Hall Cranes*, *Goliath Cranes*, *Level-Luffing Cranes*, *STS Cranes*, *Welding Gantries*,
+    *Body Store Cranes*;
+  - sections: the hospital porters are in *Healthcare*, the hospital rooms and pathways, the workplaces, *Block
+    Process*, *Panel Line* and *Truck Gate* are *Templates*, *Quay Sequence* and *Patient Dashboard* are tools, the
+    *Dashboard* and *Travel Calibration* are also under Tools ▸ *Analysis*, and the building kit is under *Visuals*.
+- **Library: a variant folds only under a tile of its own pack.** A sector's variant of a core element (the
+  Automotive buffers of the *Queue*, for instance) is a tile of its sector instead of an entry folded under the core
+  element, so a pack shows everything it holds.
+
+- **A tank with no *Max Out* feeding a tank with no *Max In* no longer creates material.** With nothing limiting the
+  flow between them the transfer had an infinite rate: the second tank was filled to its capacity whatever the first
+  held, and the first one's content was counted nowhere (version 1 of the solver), or the run stopped with "the flow
+  can grow without limit" though there was no loop (version 2, used with a loop, a priority or a shared capacity). The
+  first tank now moves what it holds at once, as much as the path and the room in the second allow — also through a
+  split, a merge or a bypassed unit, and down a chain of such tanks — counted in both tanks' *flow in* / *flow out*
+  and grades (a mixed tank takes the blend of what came, a FIFO tank keeps it as a lot). Models without such a path are
+  unchanged: none of the reference models nor the *Dairy Line* example has one, and their results are unchanged.
+- **Footfall map: where people walk.** A walk grid now counts who walks on it — per team (or element whose items walk
+  by themselves) and per cell of about 1 m (*Footfall Cell Size* on the Walk Grid), the walks that crossed it and the
+  mean number of walkers in it. The results carry it as a `footfall` table (a *Footfall* sheet in exports; studies keep
+  it for runs that record their timeline), and the new *Footfall Map* (*Visualization*) paints it on the floor in a
+  run, green to red, with a legend — switched with key G or from the HUD's *Customize* menu, by passes or mean
+  occupancy, for everybody or one walker (one switch for every map of a scene with several walk grids). Only walks
+  that take model time count; no result of a model changes. The `Emergency_Department` and `Surgical_Block` scenes
+  have one (off at the start). `simulean_capture` takes `views=` as a Recorder shot does: `views='Footfall Map'`
+  shows a view for that picture only.
+- **People walk naturally and their clothes no longer clip.** The walk (and the carrying and pushing walks) plants each
+  foot on the floor and rolls it heel to toe, the knee bending in the swing, the body rising over the standing leg; every
+  look plays the clips from its own rest pose, so the female looks and the other bodies keep their feet on the floor
+  standing, walking and sitting. The shirt no longer shows through hi-vis vests, tabards, reflective bands and tool belts,
+  nor the scrubs through the doctor's coat, whose skirt is now open at the front and follows the legs instead of tearing
+  between them. Names, rigs, clips and places are unchanged; results are unchanged.
+- **A tank with no *Max Out* that feeds a tank with no *Max In* is warned about.** The first moves what it holds into
+  the second at once and then only passes on what it is fed, which is rarely what was meant: the model now says so when
+  it is built, naming both tanks (console, a run's notes, `simulean_diagnose`).
+- **`simulean_validate` reports what the model warns while it is built and started** (it showed only the study's own
+  checks).
+- **`simulean_capture` frames a small object closely.** Named objects smaller than a metre were framed with 2 m of
+  floor about them and from at least half a metre, so a small part was a speck low in the picture; they now fill it.
+  Larger objects and the whole model are framed as before. The capture camera is always a perspective one.
+- **An EditMode run started with `simulean_test` survives a recompile.** A domain reload mid-run was reported as
+  `aborted` although Unity's runner went on and finished; the run now stays `running` and ends `completed` with all
+  its counts. A run Unity dropped without a word no longer leaves `already running` behind.
+- **Operating theatres lay the patient on the table from the moment it comes in.** A Combiner now draws its main item
+  on its work point while the assembly waits for its resources or is set up, not where the element before drew it, and
+  a person posed by the element it went to is no longer stood up again by the one it left. Results are unchanged.
+- **Surgical Block and Emergency Department settings.** In the Surgical Block the ICU patients lie in the four ICU beds
+  (the beds are the bays' own, hidden under a patient who brings a bed), the surgeons and theatre nurses wait at a staff
+  base in the corridor instead of inside theatre T1 (their walks change: a few results move slightly) and the supply
+  porter wears hospital clothes. In the Emergency Department the ambulances out on calls are a count on the dispatch
+  area instead of being drawn far away, *Bay Release* is a logic step without a workbench, and the CT waiting patients
+  wait on their beds along the corridor wall.
+- **The view check no longer reports as floating the items an element's label hides** (drawn nowhere on purpose).
+
+- **Staff walk round the walls in the Emergency Department and the Fulfilment Centre.** Both showcases now have a walk
+  grid and their staff travel on it (in the department, through the doors and the bays' curtains); the Surgical Block's
+  grid was baked again so its doors and curtains open. Their travel times, and so some results, change slightly.
+- **Idle staff keep clear of patients.** A team member waiting in the block round its node no longer stands on a bay's
+  bed, trolley or visitor's chair.
+- **Idle staff wait at their places.** Team members with nothing to do no longer pile up on their home node: they wait at
+  the free staff places near it (a staff base, a nurses' station, a desk — seated where the place is a seat) and, when
+  none is free, stand in a spaced block clear of the workers; a member who comes to work at a place takes it. Members
+  whose look is a library person model without an animator are drawn at their places too. Results are unchanged.
+- **The workstation stand-in steps aside.** A Multi-Server, Assembly station or Combiner given its own model, a custom
+  one or none no longer shows the generic workstation beside it (the prefabs keep it under a `StandIn` child).
+- **People move only when the model says they do.** The views animate what takes model time — a walk, a carry, a
+  transfer with a duration — and draw a move the model makes in no time (onto a bed, into a room, out of an ambulance,
+  between two places) and a change of pose at once. The former walks in and out of rooms, between places and the beds'
+  roll to their parks are custom animations, off by default: *Animate Place Moves* on a person's view, *Animate
+  Transfers* on an *Item Carrier*. A bay's own trolley shared by several elements no longer shows under a patient's own
+  bed. Results are unchanged.
+- **Places face one way by convention.** A person at a place looks along its −Z (an unturned place faces its model's
+  front) and lies along its Z, head to +Z; a place that must look elsewhere is turned in the model. The library's models
+  follow it, so patients on couches and tables lie the right way round and staff face the bench or bed they serve.
+  **Breaking:** the *Item Carrier*'s `patientHead` setting is gone (the convention decides) — nothing to do. A staff
+  place of a model of your own that stands behind its bench or beside its bed, unturned, now faces the model's front
+  instead of the person served: turn that place node in the model (its −Z towards the person).
+- **The view check sees more.** Its people figures add a person lying with nothing under it, lying the wrong way round,
+  standing inside furniture, standing in the air, and two carriers on one spot, and its answer gives a `verdict` against
+  the limits a showcase meets.
+- **Emergency Department and Surgical Block put their patients on beds by the `mobility` label.** The ambulance
+  crew takes a patient on a stretcher, a majors patient gets a bed, a surgical patient gets one in pre-op holding and
+  walks out of the discharge lounge; in the theatres the patient lies on the operating table. Results are unchanged.
+- **Recycles, shared capacity and priorities in continuous lines.** A flow network may now contain loops (a screen's
+  rejects sent back to its feed, a second pass): the solver sends as much as the network can take and circulates no
+  more than needed; grades mix through the loop (exactly through a single tank or station on it, closely through
+  several). A loop with no way out is refused at build time, naming its elements. Flow elements get a *Priority*
+  (higher first when they compete for the same material or room) and a *Capacity Group* with its *Group Capacity* (a
+  shared limit, such as the steam of two evaporators) and *Group Use* (what each uses of it per unit of its flow, such as
+  steam per litre). The most throughput always comes first; a priority or a share only chooses among solutions that give
+  it, and neither pushes material round a loop. New reference model `continuous_recycle`. Networks without loops,
+  groups or differing priorities give exactly the same results as before.
+- **Grades and consumables in continuous lines.** Material can carry a grade: a Flow Source supplies one, or a
+  *Campaign* of lots in turn (whole milk, then skimmed…). A Tank keeps grades *Mixed* (agitated: a change-over makes
+  off-spec material at its outlet, for exactly the time and quantity of a perfectly mixed vessel, against its *Grade
+  Tolerance*) or *Fifo* (plug flow: the new grade arrives at the exact instant); a Flow Station's hold-up is plug flow; a
+  Flow Merge blends its inputs or makes a grade of its own (a recipe). A Flow Discharge pours each item's grade (its
+  *Grade Label*), a Flow Batcher or Filler writes it on the items (`off-spec` when they mix grades). With grades, flow
+  elements report `offspec_quantity`, `offspec_time`, `grade_changes` and `grade:<name>`, and the inspector shows the
+  outlet's grade. A Flow Station's *Consumption* (steam, chemicals, energy per unit in) reports `consumed:<name>`. Lines
+  without grades give the same results as before.
+- **Bottles in the dairy example.** The *Dairy line* example now fills 1 L bottles, which ride a bottle conveyor to a
+  packing bench where one packer puts 12 into a tote; the full totes go to Dispatch. Its rates are lower so that one
+  packer keeps up, and its card gives the new results. New in the library: a plain 1 L *Bottle* item model, optional
+  side guide rails on the procedural conveyor (`guideRails`, off by default: existing conveyors are unchanged) and the
+  *Bottle Conveyor* preset in the *Continuous* section (a narrow belt with guide rails).
+- **Fix: an assembly's main item on its work point.** A Combiner whose parts were all waiting when its main item came
+  drew that item where its source left it for the whole process; it now stands on the work point. Results are
+  unchanged.
+- **Room presets.** The Library places a whole room already wired: Healthcare *Small* and *Large Waiting Room*
+  (12 / 24 seats), *Consultation Box*, *Triage Room*, *Majors Bay Row*, *Resus Bay*, *Imaging Room*, *Operating
+  Theatre*, *Pre-op Bay Row*, *Recovery Bay Row* and *Ward Bed Row*; Core *Operator Workstation* and *Inspection
+  Bench*. Each brings its element, its library models with their places, its walls and door, a floor zone, its sign
+  and the team that serves it: place the rooms and connect the flow.
+- **Fix: a finished patient waiting for room downstream keeps its bay.** A Multi-Server drawn by its places no longer
+  gives the bay of an item that is blocked to the next one (two patients drawn on one trolley).
+- **Walk grid: doors, curtains and two lists.** A walk grid lets people through the hospital wall's door piece and the bays' curtains (library metadata), and takes an *Exclude* list (objects that block nothing) and an *Include* list (objects that block their footprint), set in the inspector or with `simulean_set`; a run bakes again when the lists changed. The inspector and `simulean_validate` report the work places, ways in / out and nodes the grid cannot reach (an error when a team on that grid serves them), and *Use this grid for…* puts the scene's teams on it. With a grid in the scene, items moved in no time are drawn walking round the walls along it (view only: results unchanged).
+- **Mobility label for people.** An item label `mobility` = Walk / Wheelchair / Bed / Stretcher gives a person the pack's carrier — seated in a wheelchair, lying on a bed or a stretcher — set at the source or changed by a reaction; the element-level Item Carrier mount is no longer needed for patients. A bay's own trolley now hides by itself while a patient that brought a carrier stands on its slot (the `showOwnCarrier` switch is gone).
+- **People take their places by connection alone.** Every service element — Multi-Server, Queue, Delay, the Agenda —
+  draws the items it holds at the places of its models: each takes the first free one and keeps it until it leaves
+  (seated on a chair row, lying on a couch or a table, a part on a bench), walks in and out by the model's way in / out,
+  and those beyond the places stand spaced in front of the element instead of piling up. Staff take the staff places,
+  one each, seated at a desk. An element can also use the places of models it does not own (`placeModels`: bay models,
+  chair rows). Pose changes are drawn at once at high speed. Results are unchanged.
+- **Breaking: the queue's *Seats* layout is gone.** A Queue over chairs seats its people whatever its layout; scenes
+  that used *Seats* read it as *Grid*. A Multi-Server's, Queue's or Delay's item position is no longer bound to its
+  model's place (its items take the places).
+
+- **Places in the library models.** Where people and items stand at an element is now named the same way in every
+  library model: `Place_<Role>_<Pose>_<n>` (roles Occupant, Staff, Companion, Carrier; poses Stand, Sit, Lie, Work) and
+  `Way_In` / `Way_Out`, read by every view through one API (`ServicePlaces`). The former socket names (`WorkSocket`,
+  `PatientSocket`, `StaffSocket`, `TrolleySocket`, `BedSocket_*`, `EntrySocket`, `ExitSocket`, `Seat`…) are gone from the
+  models, the example scenes and the code; a bed's, stretcher's or wheelchair's rider point is `RiderSocket`. Your own
+  models and scene nodes with the former names need the new ones (an item carrier's `parkAt`, `transferAt`, `remountAt`
+  and a reaction's `place` name them too). The drawing is unchanged.
+
+- **Continuous example scene and Library section.** The example *Dairy line* (`Dairy_Line.unity`, now in the Continuous pack,
+  with its card): tankers poured into a silo through a Flow Discharge, a pasteuriser, a buffer tank whose level band is
+  kept by two reactions, and a rotary filler; it gives the same results in the scene and headless. The Library shows the
+  *Continuous* module as a section of its own, the dairy presets under *Examples* (no longer folded under the Tank,
+  Flow Station and Flow Filler tiles); the pipe tees are now *Splitting Tee* and *Joining Tee*. The pipes between flow
+  elements are drawn in the editor as soon as they are connected (they appeared only when the scene repainted), a
+  tank's level shown before a run is no longer saved into the model's rest size, and the pipe runs no longer count in
+  an element's footprint (`simulean_model section=layout`, framing).
+- **People figures in the view check.** `simulean_capture at=… until=` (and `check=true` at one moment) now answers,
+  when the run draws people, how many stand in an obstacle (the walk grid, else the building's walls), pile up at rest,
+  stand off their element's seats or sockets or beyond them, are drawn in the wrong pose (a patient on a couch standing,
+  someone seated without a seat), jump between frames, and how many items are stacked without a carrier or drawn at a
+  stand-in workstation — per element or team and overall, so a people view is judged by numbers.
+- **Continuous processes in the scene.** The *Continuous* module's elements — Flow Source, Flow Sink, Tank, Flow
+  Station, Flow Split, Flow Merge, Flow Discharge, Flow Batcher, Flow Filler — are now scene components (Library ▸
+  Continuous), with presets that carry their 3D models: Process Tank, Process Silo, Pasteuriser, Rotary Filler and pipe
+  tees. Connecting two flow elements makes a material connection, drawn as a pipe whose markers move with its rate; the
+  Connect tool and `simulean_connect` refuse ends that do not fit and say why. A tank's level shows on its model, a
+  filler's carousel turns with its fill rate, and the element inspector shows rates, levels and quantities. A scene runs
+  exactly as the same model headless. User guide: `Assets/Docs/Continuous_Processes.md`.
+- **A Combiner can copy its components' labels to the main item** (`copyComponentLabels`, off by default): each label
+  the main item lacks is copied from the components, the first one carrying it wins — a patient matched with a bay
+  token takes its `bay`. Every existing model unchanged.
+- **Patients lie down.** A person riding a bed or stretcher is drawn lying on it, head to the head end; a person on a
+  couch or table lies along it (`patientHead = PlusZ` for the operating and imaging tables), and the theatre's drape
+  shows while a patient is on the table. View only: results unchanged.
+- **People cost half as much to create.** A person's look (Operator Appearance) builds only the model it shows, male or
+  female, and the other the first time it is shown, so a patient or member appearing mid-run instantiates one person,
+  not two: fewer long frames when many patients arrive at once. View only: results unchanged.
+- **Patients are drawn in their own bay.** An element with `slotLabel` and `workNodes` (Multi-Server, Queue, Delay) now
+  draws each item whose label names a work node in that bay: its bed or stretcher on the bay model's trolley place,
+  head to the head-wall, or the patient on the couch; items without the label keep the element's own layout. A bay's
+  own trolley is hidden in the bay its patient is drawn in. View only: results unchanged.
+- **Beds and stretchers are pushed, and parked in the rooms.** A person carrying an item on a carrier with a driver
+  socket (a bed, a stretcher) pushes it from that socket, foot end first; an element's `carrierLead = Head` brings the
+  carriers moved into it head first, the person at the foot end. A crew held with its patient (`processBy.release =
+  AtElement`) is drawn pushing the patient's carrier, and walks it back empty when the patient is put on another. The
+  Item Carrier's new **Park** action leaves the carrier at the room's `TrolleySocket` / `BedSocket_In` while the item is
+  there, can roll it to an exit park and brings it back when the item is done (a transfer place, then a remount socket);
+  `showOwnCarrier` shows a bay's own trolley only while its slot is empty. `simulean_validate` reports misused carrier
+  settings as errors. View only: results unchanged.
+- **Emergency department showcase.** A new example scene, *Emergency department*
+  (`Showcases/Emergency_Department`): about 100 attendances a day, walk-ins and a closed fleet of six ambulances,
+  triage, resus, a 14-bay majors area, CT and X-ray trips, fast track and boarding against an offer of ward beds, with
+  the Experiment workspace's named scenarios and staffing levers. It runs the reference model `emergency_department`
+  as a scene and matches its KPIs. The departments are laid out to scale with the library's healthcare models
+  (treatment bays, consultation rooms, CT and X-ray rooms, ambulances, stretchers, waiting seats, staff by role).
+  Each majors and resus bay is a token the patient carries (label `bay`, B1–B14, R1–R2) from its allocation to the
+  exit, so a scene can draw the patient in its own bay; the waiting queues let a patient go for each bay that comes
+  free. The KPIs stay within run-to-run noise.
+- **Surgical block showcase.** A new example scene, *Surgical block* (`Showcases/Surgical_Block`): 12
+  scheduled theatres in three specialty clusters and an emergency theatre, elective lists from a booking table,
+  pre-op holding, anaesthetic rooms, turnover by cleaning crews, sterile sets from a central store, PACU and ICU. The
+  Experiment workspace compares list orders, fewer sterile sets and the emergency-theatre policy. It runs the
+  reference model `surgical_block` as a scene and matches its KPIs, drawn with the library's theatre, anaesthetic-room,
+  pre-op and PACU bay, bed and scrubs models. Patients are the library's animated patient, so they lie on their beds in
+  the pre-op, paediatric, PACU and ICU bays; in *Emergency department* the ambulance patients lie on their stretchers and the majors patients on a bed in their bay.
+- **Staff walk in the healthcare showcases.** In *Emergency department* and *Surgical block* the doctors, nurses,
+  porters, paramedics and theatre teams walk between their homes (staff bases, rooms, anterooms) and the stations, at
+  1.2 m/s (1.0 m/s pushing a bed or stretcher), and the porters' carries take the walk instead of a fixed time. The
+  reference models walk the same way; their KPIs move by minutes (door to doctor +1 min, turnover +1 min, the wait on
+  the table for the PACU now counts the porter's walk to the theatre exit).
+- **A Combiner's labels on entry and item statistics reach the run.** A scene dropped a Combiner's *Labels on Entry*
+  and *Item Statistics* (and hid them in its inspector), because a Combiner has no admission rule; they now apply as on
+  any station. No existing scene set them, so results are unchanged.
+- **Transfer element: a conveyor junction as one module.** A pop-up transfer, corner or angled merge with several
+  inputs and outputs holds one item at a time. Its time depends on the pair it serves: the input leg and the output
+  leg at its speed, plus a lift (`liftTime`) when the heading changes by `liftAngle` (default 60°) or more. With the
+  defaults it takes 0.8 s straight through and 1.5 s sideways. The output is chosen when the item enters and kept: the
+  item waits in the module until that output has room. Back to back, items follow each other at the module's own
+  time when the next lane has room: an item runs its out-leg while the one before clears the lane's entry. Input
+  priority and an admission on `origin.name` work as elsewhere.
+- **Photo-eyes on lanes.** A Length-Limited Queue takes `sensors` (name, distance from the entry, lane, jam time).
+  Each one is blocked while an item covers it, at the lane's own positions, so a stop of the lane shifts its
+  crossings. The sensors raise the signals `EyeBlocked`, `EyeCleared` and `EyeJammed`. A reaction can keep only one
+  sensor's signals (`sensor`) and read `signal.sensor`, and `eye('Lane', 'PE1')` reads a sensor (1 blocked, 0 clear).
+  A lane without sensors runs exactly as before.
+- **A picking station routes its returns.** `returnsStrategy` chooses among the returns port's destinations, as an
+  `outputStrategy` does, so source containers go back by their content with no router after the station. Behaviour
+  change: all of a station's `ReturnsOutput` connections are now used (by default the first that can take the
+  container). Before, the last one replaced the others.
+- **Conveyors with a shape, the Transfer and photo-eyes in a scene.** A roller conveyor takes `segments` (straights,
+  arcs, inclines) and a `surface` (rollers, belt, gravity rollers, slide); its lane then takes its length and drawn path
+  from that centre line. The Transfer element has its scene component: a module with ports whose legs and headings
+  come from the module, a body generated from the ports (or the kit's pop-up where they match it) and items drawn
+  edge to centre to edge, lifted on a side move. A lane's photo-eyes are child markers whose LED shows the eye's
+  state; a reaction filters by photo-eye; a picking station takes several returns destinations and `returnsStrategy`.
+- **Connecting conveyors adds Transfers where they are needed.** `simulean_connect` (and the editor's connect gesture)
+  joins two conveyors drawn by their own rollers: in line it closes the joint; at a heading change it adds a corner
+  Transfer where the centre lines meet (`piece=curve`: an arc on the next lane instead); a lane ending or starting on
+  another's side splits that lane around a side Transfer (a merge or a divert), its photo-eyes and the reactions to them
+  following the part they stand on and anything else that names the lane listed; a lane onto a Transfer gets a port. A
+  joint that cannot be laid is refused with the reason and nothing changes. `piece=merge` is gone: an angled inlet is a
+  side Transfer. The conveyor check reports a lane off its Transfer port, a heading change or a side joint without a
+  Transfer, with the connect that fixes it. The Tote Spur Module preset is built on two Transfers.
+- **A tote turns smoothly on a pop-up side move.** A Transfer's new view option *Item Turn* (`itemTurn`, default
+  *Rotate*) turns an item that lifts for a side move to the output's heading over the lift and the out-leg, so it reaches
+  the next lane already aligned with it and the lane takes it without a turn. *Keep Heading* keeps the old look (the
+  item crosses sideways and the lane turns it). Straight-through items never turn. View only: results unchanged.
+- **Lanes behind a reservation fill by length.** A station that reserves its exit, or a Transfer, now counts a lane's
+  room by the item's length. A 2.3 m lane takes three 0.6 m totes behind it, as behind a queue; before, it took two.
+- **Lanes can admit an item while the one ahead leaves.** A new conveyor lane option, *Admit While Leaving*
+  (`admitWhileLeaving`, off by default), lets a moving lane count the place of the item at its front, the next to
+  leave, as free for an item still on its way. A short zone between two Transfers that holds one tote then lets the
+  module before it set its tote off while the tote on the zone runs off, as a moving belt frees its room, instead of
+  waiting until it has gone. The lane never holds more than its room, and stops and photo-eyes work as before. It is
+  offered as a factor in studies. Models without it are unchanged.
+- **The fulfilment centre showcase runs on Transfers.** Its pop-up modules, corners and carton junctions are Transfers
+  laid by the conveyor joiner, its station swaps one-tote lanes and its stations route their own returns; the hidden
+  gate elements and the merge label are gone. A single-line bench's operator no longer walks the carton to the
+  conveyor (its 27 s already include the carry). Results stay within the reference model's (orders 559.8 / h,
+  goods-to-person utilisation 0.382, 5 seeds).
+- **A conveyor route is one shaped lane; the conveyor kit's lane paths are gone.** `simulean_add_element
+  type=Conveyor route=` lays one lane whose own bed has a straight per leg and an arc at each turn, at any angle up to
+  170° (before: kit corner pieces, right angles only). Breaking: a lane's *Path Points* (`pathPoints`), the *Conveyor
+  Path Piece* component, the kit's two-Delay junctions and the Curve90, Merge45 and Incline12 models are removed; a
+  lane follows a turn or an incline through its bed's `segments`, and junctions are Transfers. Scenes that used them:
+  give the lane a shaped bed (or lay it again with `route=`) and replace kit junctions with Transfers through
+  `simulean_connect`. The fulfilment centre's incline is now a shaped belt lane, with unchanged results.
+- **A picking station's returns destinations are one list.** The scene component's *Returns Destination* and *More
+  Returns Destinations* are now *Returns Destinations*, in order (`returnsDestinations`); the example scenes are
+  migrated.
+- **Destination routing.** A new routing, `TowardDestination`, sends each item to the output on the shortest route to
+  the element its label names (`outputStrategy.destinationLabel`, default `dest`), over the model's connections: a
+  conveyor lane counts its length, a Transfer the legs of the pair an item takes through it, other elements nothing. `loadWeight` adds metres per item already on an output, so
+  traffic spreads over parallel routes; routes of equal length go by fewer hand-overs, then to the first output in
+  order. With `requireRoom` an item takes only an output with room now, or `fallbackOutput` (a recirculation) when none
+  on its route has; without it, the item waits for its best output. An exit reserved before a job, a carrier, a walk or
+  a milk run never sends an item off its route. A combiner is reached through its component inputs, and milk-run flows
+  count as connections. An item whose destination no output reaches takes the fallback output, or waits and the model
+  is warned; the build also warns about destinations known in advance that no routing can reach. Studies offer
+  `loadWeight`, `requireRoom` and `fallbackOutput` only on elements with this routing, the fallback output limited to
+  the element's outputs. No random numbers are drawn, so seeded results of other models are unchanged. Available in
+  model files, the runner and code; not yet in the inspector.
+- **Reference model `tote_transfer_loop`:** a tote loop of conveyor lanes joined by Transfers in the regression net —
+  a merge with priority, a divert by destination with recirculation, a station spur with a photo-eye and a divert
+  that fails.
+- **Reference model `fulfilment_centre` on Transfers.** Its tote loop, corners and carton junctions are Transfers, its
+  station swaps are one-tote lanes and its put walls and benches route their own returns. Recirculation is counted by a
+  tally split by destination. Seeded results of this model change; throughput, station and AS/RS figures stay within
+  noise. About 5 % more totes are on the loop, since a tote counts from the moment it enters a merge and the side legs
+  wait longer for a gap. The one-tote zones between loop modules admit a tote while the one ahead leaves.
+- **Totes cross conveyor transfers without a jump.** A conveyor lane takes a tote over where the element before it
+  left it, and a transfer picks it up where the lane left it, so a kit whose pieces do not quite meet closes the gap
+  over the lane instead of snapping. A tote keeps its heading until it stands at the module centre and turns there. A
+  tote waiting at a lane's end stays out of a transfer that is busy with another one. View only: results unchanged.
+- **Stacks rest on their carrier as drawn.** A Stacker lays items by their drawn height (a look scaled to 0.6× stacks
+  at 0.6× its height), from the deck of a carrier's `LoadSocket`, so cartons fill a roll cage layer on layer from its
+  floor, in the stacker and after the cage is released. View only.
+- **Conveyor pieces must meet end to end.** `simulean_model section=conveyors` (and `simulean_validate`) now reports
+  every piece that does not meet its neighbour end to end. That covers a lane's curve and its straight, a corner facing
+  the wrong way after a lane moved, a loose kit piece or straight near another conveyor's end, and an end that lands
+  on another conveyor's side. They meet when their end faces are within 1 cm and their headings within 2°; pieces side
+  by side are reported as an S-join. The check also reports a lane drawn only by loose pieces, whose joints cannot be
+  checked. Re-running `simulean_connect` now re-lays a corner that no longer fits the next lane's straight, and takes out a corner left on a lane that now runs in line. A
+  corner that would not meet end to end refuses the whole connect, with nothing changed.
+- **Conveyor merge modules.** `simulean_connect` lays a lane onto the side inlet, main inlet or outlet of a Delay drawn as
+  the kit's 45° merge (a curve or straight as needed, a narrower lane allowed), and the conveyor check reports a merge
+  module's inlets and outlet as joints.
+- **Process equipment models.** Five new 3D models for liquid-food and process lines, built for the continuous-flow
+  module: a stainless process tank, an outdoor storage silo, an HTST pasteuriser skid, a rotary filler, and a kit of
+  hygienic pipe pieces (straight, bend, tee, valve, support). Each unit has inlet and outlet connection points. The
+  tank and the silo carry a level indicator, the filler a turning carousel, and the pasteuriser and the filler a stack
+  light. The components that use them follow with the module's Unity side.
+- **Continuous flow: items in and out of the flow (engine).** Three hybrid elements join item lines and flow lines: a
+  *Discharge* pours each item's quantity into the flow (at a rate, or at once into a tank) and sends the empty item on,
+  a *Flow Batcher* cuts the flow into items of a batch size, and a *Flow Filler* fills each container that comes in up
+  to its capacity. Tanks can carry level thresholds with a band, and raise *Level Reached*, *Full* and *Empty*; flow
+  elements raise *Rate Changed*. Reactions can answer with three new actions: *Set Rate*, *Set Fractions* (a split's
+  shares) and *Bypass* (a processing unit passed through). A new reference model pours batches into a buffer feeding a
+  continuous line. Every existing model unchanged.
+- **Continuous flow (engine).** A new optional module, *Continuous*, models material that flows rather than moving as
+  items: sources, sinks, tanks, processing units with a yield and a hold-up, splits and merges, connected by flow. A
+  rate solver keeps every flow at the rate the network allows and finds the exact moments a tank fills or empties.
+  Stops either halt the flow at once or let the unit drain first, and each flow element reports quantities, rates,
+  levels and time full or empty with the other statistics. Two reference models cover it. The Unity components and 3D
+  models follow in a later step.
+
+- **Optional engine modules.** An assembly that references the engine can now add element types without any change to
+  the core: a public `EngineModule` class declares its handlers, settings classes, statistics and reference models,
+  and an `ExtractorModule` declares the Unity extractors. The engine finds both among the loaded assemblies. Model
+  files, the parameter catalog, the statistics vocabulary and the conformance checks then treat the module's types like
+  built-in ones. A type declared twice is refused, naming the module. Models without modules are unchanged. This is the
+  groundwork for the continuous-flow module and for downloadable packs.
+- **Library models found by name, wherever they live.** Presets, icons, commands and the import rules find every 3D
+  model through one resolver, by its folder or `Folder/File` name, never by path. A model that is not in the project
+  is skipped with one warning instead of an error, and the warning names the content pack that provides it. The
+  library's folders, member and item prefabs and example scenes are now classified into packs (Automotive,
+  Shipbuilding, Ports, Healthcare, plus a Showcases pack for the large example scenes; Manufacturing and Warehousing
+  stay in the core), and a test keeps the core free of references to them. This prepares the sector content to ship as
+  separate downloads; nothing moves yet, and scenes are unchanged.
+- **Operating theatre 3D model (Healthcare pack):** a generic 7.4 × 7.4 m operating theatre with its walls cut away
+  at 1.6 m: operating table, two light domes on service beams, an anaesthesia machine and pendant, an equipment
+  pendant, an instrument trolley, a scrub trough, a laminar-flow canopy and a drape. Named sockets mark the surgical
+  team, the patient and the instrument set. Three bed sockets (in, transfer beside the table, out) give the bed's path
+  through the room, and the doors, the canopy and the drape are nodes a view can drive. Three levels of detail stay
+  within budget.
+- **More people looks (Healthcare pack):** `Paramedic` (generic hi-vis vest with reflective bands, no text), theatre
+  scrubs with a skull cap in three colours (`ScrubsGreen`, `ScrubsBlue`, `ScrubsMaroon`) and a `Cleaner` uniform, each in
+  a male and a female look, listed in `PeopleLooks`. They share the existing bodies' texture space; the people atlas is
+  re-baked (still 2048 px), so every HospitalPeople look has new UVs.
+- **Ambulance 3D model (Healthcare pack):** a generic box-body ambulance, 6.50 m long, with no livery text. Its rear
+  doors open 270° against the sides, and a column tail-lift lowers a level 2.15 m deck from the 0.70 m sill to the
+  floor with the stretcher on it. The doors, the two deck leaves and the lift are named nodes a view can drive, and
+  `UnloadSocket` marks the stretcher's place on the deck. Three levels of detail stay within the vehicle budget.
+- **CT scanner and X-ray room 3D models (Healthcare pack):** a generic CT scanner, with a 2.0 m gantry and a 2.5 m
+  table whose cradle slides 1.2 m into the bore, and the equipment of a general X-ray room: a floating 2.2 × 0.8 m table,
+  a ceiling tube stand on rails hung from service beams, and a wall bucky. Both tables are 0.85 m high. Sockets mark
+  where a trolley parks beside the table for a sideways transfer, and where the radiographer and the porter stand. Each
+  model has a status indicator the state view can light. The cradle, the tube stand and the service beams are named
+  nodes.
+- **Treatment bay 3D models (Healthcare pack):** an emergency majors / resus bay (3.6 m), a pre-op holding bay (2.5 m),
+  a recovery bay (2.8 m) and an anteroom trolley wall, with no marks. Each has a bed-head service panel, an IV pole
+  and the bay's own parked trolley or bed, which a view shows while the slot is empty. Low capped screens and a
+  curtain on slim posts keep the patient visible from the corridor. The closed and open curtain, the crash cart (resus),
+  a boarding sign and a status indicator are named nodes. Sockets mark the carrier, staff, visitor and entry places.
+- **Healthcare reference models `emergency_department` and `surgical_block`:** an emergency department (triage,
+  resus, majors bays, imaging, fast track, boarding to ward beds, rostered doctors and nurses) and a surgical block
+  (elective lists, 13 theatres with turnovers and induction during the turnover, sterile sets, recovery, ICU, add-ons
+  and cancellations) join the regression net with their KPIs, levers and scenarios. Both use synthetic data only;
+  their scenes will follow. The full-length runs are `emergency_department_16d` and `surgical_block_5w`
+  (`referencemodels -- --on-demand`).
+- **Smaller model library:** the PNG maps of the 3D models take 285 MB instead of 403 MB. Unity samples exactly the
+  same values, because only unused channels and the encoding changed: occlusion is stored grey, metallic-smoothness
+  stores nothing in G and B, and every map is re-encoded losslessly. `Tools/Blender/texture_diet.py` does this to
+  existing maps, with a dry run first. New bakes are written that way by the Blender kit.
+- **An item's place chosen by its label.** A Multi-Server, Queue or Delay with work nodes can give each item its own
+  place there (`slotLabel`, e.g. `bay`): an item whose label names one of the work nodes is set down, treated and
+  collected at that node — a patient keeps its bay through the stations of a treatment area. Its operators work there
+  and its carrier starts from there. Models without it are unchanged.
+- **A setup after the item leaves (a turnover).** A Multi-Server or Combiner with *Each Item* setups can run its setup
+  after the item leaves (`setup.after`): cleaning a room, resetting a fixture. The server shows SETUP and takes no item
+  until the turnover ends, also after the last item of a day; the time may read the item that left. With *Ready Ahead*
+  (`setup.readyAhead`) an upstream station with *Reserve Exit* may reserve the place during the last minutes of the
+  turnover, so its own job (a preparation) overlaps it. Models without it are unchanged.
+- **Shifts per group of a team (rosters).** A downtime can stop only the members of a team whose properties match a
+  condition: in a scene, the Downtime's *Team Members* (`shift == 'day'`) beside its *Team Targets*; in a config, the
+  target `Nurses[shift == 'day']`. Day and night groups of one team keep their own shifts while the team stays one pool
+  for its requests. A condition that matches no member, reads a field no member has, or overlaps another target of the
+  downtime is a build error that `simulean_validate` names. A group's on-shift utilisation is a model KPI over its
+  members' `utilization` and `state:OFF_SHIFT` (see the resources guide). Models without it are unchanged.
+- **Turnaround of a team member after each task.** A team's *Use Turnaround* (`turnaround.*`): a member released by a
+  task (a bay, a bed, a vehicle) is busy for its turnaround time before it is free again, optionally with a crew from
+  another team that comes to it. The member shows SETUP meanwhile (WAITING_FOR_RESOURCE while its crew comes), the crew
+  PROCESSING. It replaces an element of the flow standing for the cleaning, which kept the item waiting. A crew without
+  a time or of the team itself is a build error that `simulean_validate` names. Teams without it are unchanged.
+- **Fixes: a carried Separator, members held for an item that is gone, requirement queries that match nobody.** A
+  Separator whose items are carried by a team (`transportBy`) no longer stops the run with "did not hand item … over to
+  its transporter" when an idle member loads at once: each piece, and the container leaving by the output, goes on its
+  carrier, with or without an `empties` port. A member held by `processBy` with release *AtElement* comes back when its
+  item leaves the model without reaching that element (a sink, a cancellation, a patient who left without being seen);
+  it used to stay HELD for good. `simulean_validate` warns when a way out of such a station does not pass the release
+  element. A requirement query with `||`, `&&` or a field no member has is now a build error that names the station and
+  the query (`simulean_validate` lists it) instead of a request that waits for ever; to accept either of two kinds,
+  give those members a property and ask for it. In a list of items, a condition with `||` is now an expression over the
+  entry (it compared the field with the whole text). Seeded results of models without these cases are unchanged.
+- **Experiment records in the model.** A model can carry levers (`path: label=… min=… max=… step=…` or `options=a|b`,
+  `load=true` for a table), named scenarios (title, one-line description, `path=value` values, one marked base) and a
+  replication count; they are checked against the model (`ExperimentCheck`) and compared with confidence intervals and
+  paired differences against the base (`ScenarioComparison`). A study can swap a data table for another one of the
+  model with the factor `data:<table>.from`.
+- **The runtime interface's Experiment workspace.** A model with levers or scenarios gets a live *Experiment* tab: pick a
+  scenario, change its parameters (numbers with a field and a slider, choices, data sets), see what differs from the
+  scenario, and apply it — before the first run, or *Apply and restart*; nothing changes mid-run. The HUD's headless run
+  and Data read the model with the selection. Models without records keep the tab greyed.
+- **Load your own data in the runtime interface.** A table the model's author exposes (a parameter
+  `data:<table> load=true`) can be replaced from a CSV or Excel file in the Data workspace (*Browse…* on Windows, or a
+  typed path): the file is previewed and checked against the columns the model reads and a build, then used from the
+  next reset and in every comparison; *Back to bundled* undoes it. Scenario data sets are marked as such.
+- **Excel tables read the same on every machine.** Numbers and dates in an Excel sheet are read in the invariant
+  culture (2.5, ISO dates), not the machine's (2,5).
+- **Compare scenarios from the runtime interface.** The Experiment workspace runs the ticked scenarios (and the current
+  settings) with N replications in the background, the same seeds in every scenario, while the live run waits; the new
+  *Results* tab shows each KPI's mean ± half-width per scenario and the paired difference with the base (better / worse /
+  no clear difference), with Excel / CSV export. A comparison can be cancelled: the finished runs are kept.
+- **`simulean_hud levers= scenarios= replications=`** sets a scene's experiment records on its clock (*Experiment* in the
+  clock's inspector): lever records, the named scenarios as the study's scenario JSON plus `title`, `description` and
+  `base`, and a comparison's starting replications (`append=true` adds, `-` clears). The answer checks each record against
+  the model and counts the comparison's runs; `simulean_validate` reports the records' problems and builds the model with
+  each scenario.
+- **A scene runs as a Windows player.** `SimuLean.Unity.Editor.PlayerBuild.Windows` builds one scene from the command
+  line (`-executeMethod … -scene <scene> -out <folder/Name.exe>`). In the player the results and the settings live in
+  `Documents/SimuLean/<product name>/`, data tables run on the rows stored in the scene (an SQL or file table must be
+  loaded before building; one that was not stops the run naming it), and the HUD's headless run says it ran in the
+  player. `-simulean-smoke [seconds]` checks a build unattended: live run, the HUD's headless run, its export, exit code.
+- **Fulfilment centre showcase** (scene `Assets/Scenes/Showcases/Fulfilment_Centre.unity`, reference model
+  `fulfilment_centre`, the Warehousing pack's fulfilment presets): a tote-based e-commerce fulfilment centre — receiving
+  with decanting at four doors, a four-aisle shuttle AS/RS of 12 levels with level buffers and lifts, a tote loop on the
+  conveyor kit, six goods-to-person stations, two put walls with their packing benches, four single-line benches, a
+  cross-belt sorter of 82 carriers into 22 roll-cage chutes, cage staging and four dispatch trailers released at the
+  cut-offs; 25 people at work, the pallet-truck drivers and cage pushers among them. Synthetic data. About 560 orders
+  an hour, goods-to-person stations 38 % busy, about 570 storage moves per aisle-hour, sorter recirculation 1.6 %.
+- **Fulfilment-centre 3D models** in the library (`Art/Models/`), baked with three LODs and one material each: a shuttle
+  AS/RS kit for totes (`ToteShuttleAsrs`: rack bay and end, lift zone, tote shuttle with telescopic arms, tote lift with
+  its carriage, level buffer, aisle rails, top walkway, zone fence), a cross-belt sorter kit (`CrossBeltSorter`:
+  straight, filler, curve, induction, chute into a roll cage), a goods-to-person station (`G2PStation`) and a put wall
+  of 70 cells with put and complete lights (`PutWall`), a conveyor kit (`ConveyorKit`: 90° curve, 45° merge, pop-up
+  transfer, 12° incline), a decant station, multi-line and single-line packing benches, a carton erector, a pallet lift
+  table, a cage pusher (male and female) with its push walk, a dock leveller and a semi-trailer with its doors open; the
+  totes have a content socket. Generic designs, no marks; their scripts and specs are in `Tools/Blender`.
+- **Reference model `fulfilment_centre`:** an e-commerce fulfilment centre in the regression net — a four-aisle shuttle
+  AS/RS (level-bound shuttles, level buffers, double-load lifts, calls delivered through its output), a tote loop of
+  transfer modules, six goods-to-person stations with two put places each, two put walls and four single-line benches
+  picking from batch totes, a cross-belt sorter of 82 carriers into 22 cage chutes, decanting fed by a base-stock
+  replenisher per receiving door, pallet trucks and cage pushers under traffic, slot-lane staging and the cut-off cage
+  release. Synthetic data generated with a fixed seed; the stationary design point and the late-wave day run on demand.
+- **Warehousing: fulfilment-centre presets.** Nine presets place the pieces of a tote-based fulfilment centre from
+  existing elements, wired inside and with realistic defaults: *Shuttle AS-RS Aisle*, *Tote Spur Module*, *G2P
+  Station*, *Put Wall + Packing Benches*, *Single Bench*, *Decant Station*, *Cross-Belt Sorter* (built with the engine's
+  sorter helper, its carriers drawn moving), *Dispatch Dock* and *Fulfilment Waves*. No element or result changes.
+- **Multi-level storage with one shuttle per level.** A storage's lane grid stacks `countY` levels `pitchY` apart (`{y}`
+  in its pattern) numbered from its `level`, and gives its lanes named values (`properties = "aisle=1"`); a listed lane
+  has `level` and `properties` too. Lane scores read `lane.level` and the lane's properties. A team requirement can
+  compare a member with the move it serves: `transportBy.requirements[0].query = "level == lane.level"` with members
+  whose property `level` is their level binds each shuttle to the lanes of its level (`lane.x` is a new request root for a
+  storage's moves, also in request orders). `placementFilter` (e.g. `lane.level == item.level`) keeps put-aways and
+  blockers moved aside on their level, and `laneLabels` writes lane fields (`level`, a property) on each load as it is
+  placed. All off by default: existing models and their seeded results are unchanged.
+- **Two-stage storage moves (shuttle → level buffer → lift).** `inboundPerIoNode` on a storage counts the inbound
+  capacity at each I/O node, so one level's in-buffer does not wait for another level's shuttle. `reserveExit` now works
+  on a storage too: a retrieval or pass-through release starts only with a place reserved where its routing sends it
+  (a level's out-buffer, e.g. routing `item.level - 1`), and the shuttle carries the load to that element. A dynamic
+  Milk Run's `oneStopPerTrip` makes a loaded train take more only from the same origin for the same destination: a
+  double-load lift serving one level a trip. All off by default; seeded results unchanged.
+- **A storage delivers called stock through its output.** `publishTo` (a model list) publishes a storage's loads while
+  it keeps its output connection: a load a station calls (`callFrom` / `callTo`) or a lane pulls (`pullsInTransit`) leaves
+  the storage the modelled way — out-buffer, lift, spur, conveyors — with its caller's name written on it (`callerLabel`,
+  default `dest`) for the routing on the way, instead of being handed over at the caller. The caller's place stays
+  promised until the load arrives. Off by default; seeded results unchanged. With it: a milk run forgets an origin's
+  per-item routing choice once a train takes the load (a load coming back to that origin is routed anew), and a link
+  or carrier counts a place already promised to the very load it moves as room for it.
+- **Rail lanes: level shuttles on one aisle rail.** A team rail's *Lane Key* (`rail.laneKey`, empty by default) names a
+  member property, e.g. `level`: members with different values run on separate tracks of the same rail and pass each
+  other freely, while members with the same value keep their order and the gap as before. One team of level shuttles per
+  aisle now shares the aisle's rail, each shuttle drawn at its own level and place. Every member needs the property.
+  Unset, nothing changes: seeded results are the same.
+- **Storage initial contents: a label-records column.** A contents table may give a load's labels as records in one
+  column (`labels`, renamed by `contentsLabelsColumn`): `stock_S0042=12; class=A`. A stock of hundreds of SKUs, one per
+  tote, takes one column instead of one per SKU, so the table stays small. Tables without the column read as before; a
+  plain label column named `labels` is now read as records (rename it, or name another records column).
+- **Conveyors with carriers** (`entryPitch`, `entryPhase` on a Length-Limited Lane with a speed): an item enters only as
+  a free carrier passes the entry — a sorter's trays, a chain conveyor's carriers — one item per carrier, and waits
+  upstream in between; lanes of one carrier chain hand items on at the carrier they ride. Off by default: every
+  existing model is unchanged.
+- **Merge priority** (`inputStrategy.priority`, `priorityLimit` on any element; inspector *Inputs served first*): a freed
+  place goes first to the named inputs — a main line before a side spur — with an optional limit of items in a row
+  after which an input that waits takes its turn. Onto a lane with carriers, the side input takes only the carriers the
+  line leaves free. Off by default: every existing model is unchanged.
+- **Cross-belt sorter** (Warehousing; engine `CrossBeltSorter.AddTo`): a sorter loop built from existing elements —
+  lanes with carriers between the induction and the chutes, the ring served before the induction, chutes that admit
+  their route, items that go round while their chute is full and a reject chute after 3 rounds (or with no
+  destination). The **Carrier Chain View** moves a sorter piece's carriers with the ring's speed and phase.
+- **Slot lanes** on the Length-Limited Queue: `slotLane` (*Slot Lane*, no speed only) makes each lane a row of fixed
+  slots (default item length + gap apart) where pallets or roll cages stay where they are set until they leave.
+  `slotAccess = Tail` (the default): a load goes right behind the rearmost one, as a truck driving in from the tail, and
+  the lane's head leaves first; `Side`: every slot is reached from a walkway, a load takes the free slot nearest the head
+  and the oldest leaves first. `slotNodes` (*Slot Nodes*, a transport node per slot): a carrier sets each load down and
+  collects it at its own slot, one carrier per lane at a time. Off by default: results unchanged.
+- **Picking Station: orders on named cells, batch totes as sources, a goods-to-person view; Delay reserving its exit.**
+  `cellLabel` puts each open order on the cell its label names (`side` = 0 / 1 for PUT A / PUT B); an order whose cell
+  is taken waits although another is free. `subItemStock` counts a source container's pieces (its sub-items by type)
+  as its stock besides its `stock_<SKU>` labels, and a line moves those pieces into the order: a put wall or a bench
+  serves from the batch totes a goods-to-person station filled. A `Delay` takes `reserveExit`: an item's delay starts
+  only once its place downstream is reserved — a swap onto a station place starts when the place is free; the source
+  an order on its way needs stays at the station meanwhile. A station model with a `SourceSocket` draws the source
+  being picked from there and the next on `PreSource`, the open orders on their cells; on a model without a
+  `WorkSocket` an order being closed stays on its cell instead of the station's top. All off by default: models and
+  seeded results unchanged.
+- **Picking Station: complete orders keep their cell while they wait downstream; cell lights.** With several open
+  orders, *Hold Cell Until* (`holdCellUntil`) names the element downstream — the queue complete orders wait in for a
+  packer — until whose exit a complete order keeps its put-wall cell: it counts among the open orders and stays drawn on
+  its cell, so no new order takes a cell that still shows a complete one, and the packer collecting it lifts it from
+  there. The view option *Cell Lights* switches the model's `PutLight_k` (the cell a line is being picked into) and
+  `CompleteLight_k` (a complete order waiting); the node names are settings. Both off by default: models and seeded
+  results unchanged.
+- **Picking Station: order lines take the picker.** *Line Resources* (`lineResources`, off by default; source
+  containers) makes each order line — its turn and pick — ask the station's Process resources (`processBy`), hold them
+  for the line and release them after it, besides the order's own process. A picker standing at the station starts at
+  once, so throughput does not change and the picker's utilisation is the station's processing share (a goods-to-person
+  picker or a put-wall putter no longer reads 0). Unset, results do not change.
+- **Decanting into stock:** a Combiner takes `stockFromComponents` (*Components as stock*): when an assembly's process
+  ends, each component's units (label `units`, else 1) are added to the main item's `stock_<SKU>` (SKU = label `sku`,
+  else the component's type; `stockSkuLabel`, `stockUnitsLabel` and `stockLabelPrefix` rename them). A case decanted
+  into a tote fills the tote's stock, which a Picking Station with source containers picks from. Off by default:
+  results unchanged.
+- **Base-Stock Replenisher: a reorder point per SKU, consumption from picks, an initial pipeline and loads drawn with
+  their pieces.** Each SKU can order at a reorder point (*Use Reorder Point*, `skus[i].reorderPoint`, in stock units):
+  whenever stock on hand + on order falls to it, loads are requested one at a time. A load holds `piecesPerLoad` ×
+  `unitsPerPiece` units (`unitsPerPiece` also labels each piece `units`). *Observe Picks* lists Picking Stations whose
+  picks count as consumption, a unit per piece (SKUs not in the table are ignored, so one replenisher per supplier can
+  watch every station). `initialOnOrder` loads are on order at the start, ordered at time 0 in trucks of
+  `truckloadSize`. *Draw Pieces* draws each load with its pieces on it, so a line-side unpacker takes them off one by
+  one. The SKU table file takes the new columns. Without them nothing changes: base stock, as before. The pick face
+  and the replenisher share the piece layout, which now fits a piece exactly as wide as a load's share (four 0.3 m
+  cartons across a 1.2 m pallet) instead of losing a column to rounding.
+- **Expressions: `item.content`,** the items an item carries (a container's sub-items: a batch tote's pieces, a pallet's
+  cases; 0 for none). A routing can tell an emptied container from one with parts left. A label named `content` still
+  hides it. `content` joins the names a storage's `laneLabels` or a caller label cannot write.
+- **Timed release of a Stacker's open stacks.** A reaction's *Release* action now also acts on a Stacker: it closes every
+  open stack, or the one on a given position, even if partial, and sends it on (roll cages released at the carrier
+  cut-offs). The new clock signal *At Times* fires a reaction at each time of a list (`atTimes`). Nothing changes in a
+  model without such a reaction.
+- **Tallies in the full study answer.** A `detail=full` answer (`simulean_run_headless`, `simulean_results`, the runner)
+  gives each element's item statistics with its other statistics, under the names a metric takes
+  (`tally:cycle:p95`, `tally:cycle[late]:count`; per tally the 20 split values with the most items, the others counted
+  under `tallySplitsLeftOut`): a cycle time or a split by cut-off no longer has to be asked for as a named metric.
+  Across replications a split's `count` is now 0 in a run without a value, as the metric reads it — the summaries of a
+  study's export (`summary` table, *Elements* sheet) change where a split value was missing from some runs (before,
+  averaged over the runs that saw it); single runs and the baselines are unchanged.
+- **Conveyor corners, junctions and transfers laid by the commands, and a conveyor joint check.** `simulean_connect`
+  between two conveyor lanes that meet at a right angle places the conveyor kit's 90° curve (carton lanes) or a pop-up
+  transfer crossed sideways (tote lanes) on the next lane's entry and trims both lanes so their lengths are what is
+  drawn (`piece=auto`, the default; `none` / `curve` / `transfer` / `merge`); a pop-up divert or merge, or a 45° merge,
+  only when asked. Connecting again re-lays the corner. `simulean_add_element type=Conveyor route='x,z;…' laneWidth=…`
+  lays a lane with a curve at each right angle. `simulean_model section=conveyors` lists the conveyors and every bad
+  joint — missing corners, gaps, overlaps, side offsets, height steps, conveyors through each other, lanes longer than
+  drawn — with its fix; `simulean_validate` warns about them. The *Tote Spur Module* preset now butts its transfer
+  modules onto its lanes (they stood 0.4 m off): spur modules placed before report a gap or overlap until placed again.
+  Transfers laid by hand are re-laid on the kit too: `simulean_connect` between a lane and a transfer's Delay (a
+  divert, merge, swap or corner built as Delays drawn as conveyors) lays the kit's pop-up module for it — alone or with the Delay beside it — and snaps every lane meeting it
+  to its sockets, moving a lane up to 0.1 m off the line onto it; the Delays' times stay. An in-line joint's side offset
+  up to 0.1 m is now closed too. `laneWidth=0.56` / `0.76` sets the lanes' width in the same command. Every fix
+  `simulean_model section=conveyors` proposes is a connect that lays something there (tried without changing anything),
+  so applying them in turn clears a line.
+- **Agent commands: list items taken out, items chosen by a field.** `simulean_set … remove=true` (and `simulean_apply`'s
+  `{"op": "set", …, "remove": true}`) takes items out of any list-valued setting, chosen by the key's last index: a
+  number (`edges[3]`), an id or pattern (`zones[Bridge*]`) or a field match (`edges[nodeA=In 1a.*|nodeB=In 1a.*]`, an
+  object field by its name, `&` between terms). One undo step; the answer lists what was removed and how many are left; a
+  match of nothing is refused. The same field match chooses items to set (`edges[nodeA=S*].capacity`). Removing a
+  transport node now takes its tracks with it instead of leaving them with an end set to none.
+- **Conveyor lanes turn their corners.** A Length-Limited Lane can draw its items along a path instead of a straight
+  line: *Path Points* (`pathPoints`) lists the conveyor pieces it runs over in flow order — a kit curve stands for its
+  path nodes, a roller straight for its ends, a group for its pieces, a single node or waypoint for its position — and an
+  item d along the lane stands the same share along the path, facing along it, so cartons follow a curve or a transfer
+  instead of cutting across it. A *Conveyor Path Piece* on a pop-up transfer picks its run (through, side, merge) and can
+  keep a tote's heading as it crosses sideways. A path whose length differs from the lane's by more than 3 % is drawn
+  proportionally and warned once. Off by default; view only, results unchanged.
+- **Milk Run view: a lift's carriage draws the train.** *Vehicle View* `Model Part` (`vehicleView`, default `Tractor`)
+  draws the trains with a node of the milk run's own model (*Vehicle Part*, default `Carriage`): it moves over each
+  leg's time to the stop — only in height with *Vehicle Vertical Only* (on by default) — the depot without a node being
+  its rest pose, and the carriers ride its `Place_1`, `Place_2`… (or `CargoSlot_…`) nodes. The *Shuttle AS-RS Aisle*
+  preset's lifts use it. A train of an abstract team with no member view and no *Tractor Prefab* is no longer drawn as
+  a grey box gliding between the stops (a movement the model does not have): it is not drawn, with one warning naming
+  the keys to set. View only: results do not change.
+- **Views: where held loads are drawn.** View options, off by default (results do not change): a Stacker's *Stack
+  Layout* `Layers` fills each layer side by side (from the item's footprint and *Layer Size*, or *Layer Columns* ×
+  *Layer Rows*) and its *Stack Carrier* (a roll cage, a pallet) stands under the released stack and travels with it; a
+  lane grid's *Place Offsets* draws a double-deep lane's places side by side along its depth; a team's *Reach From
+  Track* keeps a shuttle's body on its aisle while the tote and the model's arms reach across to the lane; a Picking
+  Station's *Open Order View* hides the open order containers not being picked into, or draws only those on the
+  model's sockets.
+- **Storage view: instanced stored loads.** A Storage System's *Instance Stored Loads* (off by default) draws the
+  loads resting in its lanes GPU-instanced — a few draws per mesh, material and colour instead of one renderer per load —
+  with the same model, colour, place and LOD; a load is an ordinary object again while it moves (a shuttle, a crane), and
+  a click still selects it. For storages of thousands of totes. View only: results do not change.
+- **Containers show their fill from labels.** Set Item Look has a *Fill label* (`fillLabel`: a label, or a prefix ending
+  in `*` whose numeric labels are added up, e.g. `stock_*`) and a *Fill capacity* (`fillCapacity`; absent = the item's
+  `capacity` label): the item's view draws a fill level inside it that follows those labels, so a stock tote fills when
+  decanted and empties as it is picked. Off by default; view only, results unchanged.
+- **A Combiner can carry its components on a main item it does not draw.** `drawMainItem` (Attach mode, default on):
+  off, a main item that only carries the components (a batch header with a tote on it) is hidden once it carries them,
+  and they ride on its base, where it stands on the conveyor, instead of on its top. View only: labels, item sizes and
+  results are unchanged, and a Separator gives the components back drawn (the header stays hidden).
+- **A person who pushes his load pushes it on the floor.** A team member whose 3D model has a `PushSocket` (the cage
+  pusher) no longer carries its roll cage lifted at his hands: the cage stands on the floor in front of him, its open
+  side leading, and he walks with the push animation while it has one. Models without a `PushSocket` (forklifts, AGVs,
+  porters, people carrying small items) are unchanged. View only: times and results are unchanged.
+- **Conveyor items move smoothly over transfers.** A conveyor lane (a Length-Limited Lane with a speed) draws its items
+  by their centre: an item travels from the entry to the exit at the lane's speed and leaves the moment it gets there,
+  with no stop at a free lane end, no surge onto the next transfer and no jump onto the next lane; the head of a queue
+  waits with its centre at the exit. A transfer drawn as a conveyor (a Delay of one item between conveyor lanes) moves
+  its item at the lane's speed and spends the rest of its time standing at the module centre — a pop-up transfer's lift
+  and turn —, so a through transfer at the lane's speed just flows. View only: times and results are unchanged.
+- **Hand-overs, hidden pads and open doors drawn as they stand.** A cage pusher picking a cage up turns to face it and
+  pulls it from where it stands to his push position, instead of the cage jumping to him. A queue whose pad is hidden
+  (`showFootprint` off) draws its items on the floor, not on top of the hidden pad. A wall opening's `open` (0–1) keeps
+  a door open when the scene is opened again. View only: times and results are unchanged.
+- **A pallet truck driven forks first: its operator walks ahead facing the way it goes.** A vehicle walked by a person
+  (its child with an Operator Appearance) gets a *Walker* setting on its animator: *Pulls* (the pallet truck operator)
+  puts the person ahead of the leading end, *Pushes* behind the trailing one, turned to face the motion, whenever it
+  drives its other end first on a two-way track; standing, he keeps the prefab's pose at the tiller. *None* (default)
+  leaves every other vehicle as it was. View only: results do not change.
+- **Element Label without text.** *Show text* (default on) off draws no text: the label only hides the element's items,
+  for an element that is not on the floor.
+- **Unit loads fit their pieces by nominal size.** A piece model a few millimetres over its nominal size no longer loses
+  a row on a pallet, and pieces are turned a quarter when that fits more per layer: eight 400 × 300 cartons per
+  1200 × 800 layer instead of four, so replenishment pallets are drawn at their real height.
+- **Where a run's start-up goes.** Every run in Play logs one console line, `[SimuLean] Start-up of '<scene>' … ms:`,
+  with the time of each phase — the scene's extraction, the model's data tables, elements, resources and wiring, the
+  checks, binding, each element's start (by type: a storage's initial stock shows there), the views and the first
+  frame's advance — so a slow start in a large scene can be traced to its phase. Measuring only: results do not change.
+- **Storages with a large stock: a faster Play start and less work per event.** A storage makes the views of its initial
+  loads from its *Initial Item Prefab* in one batch instead of one copy at a time, and a look variant (Set Item Look
+  with a variant) given to thousands of loads at once no longer reads every listed material's name for each of them: the
+  container terminal's start-up went from about 1.9 s to 1.4 s, the fulfilment centre's from 3.6 s to 2.5 s. The view
+  lays out only the lanes whose loads changed (the storage names
+  them, `StorageSystem.LaneContentsChanged`) instead of going through every lane at every event, so a storage of
+  thousands of lanes starting with thousands of loads in stock enters Play much faster, and each put-away or retrieval
+  in the run touches one or two lanes. An item visual without item views no longer allocates when it is bound. View
+  only: what is drawn and every result are unchanged.
+- **Faster model copies.** Copying a model (every study check, every run of a study) reads each settings type once and
+  copies data-table columns whole: about 40 % faster on a model of several hundred elements with large tables.
+
+- **Container terminal showcase, second review** (scene `Container_Terminal`, reference model `container_terminal`,
+  baseline regenerated). Each yard rack has an in bay and an out bay side by side, each with its own arms, and an AGV
+  enters a bay straight along its axis from an approach point a body and its gap before it; idle AGVs park in the gaps
+  between the blocks; a pickup lane's two trucks each have their own place and box (two combiners); the trucks waiting
+  for the in-gate are drawn as two lanes of four on the access road (a length-limited queue), the rest wait outside the
+  terminal (counted on a label); delivery boxes take their shipping line's colour as they are loaded on the truck; the
+  sea no longer shows inside the ship's open holds; the trucks are made facing the way they drive, so one that passes
+  the gate's queue at once no longer crosses the road sideways. KPIs over the 24 h call (seed 1204): berth moves per
+  hour 180.1 → 179.9, AGV utilisation 55.6 → 54.5 %, cranes waiting for an AGV 3.2 → 2.5 %, rehandles per 100 yard moves 7.8 → 7.9,
+  truck turn 44.23 → 44.26 min, forced deadlock resolutions 84 → 59.
+- **Container terminal showcase, after the author's review** (scene `Container_Terminal`, reference model
+  `container_terminal`, baseline regenerated). The AGVs reach and leave each quay crane's hand-over place along a
+  straight 16.5 m of lane (a hand-over lane for the odd bays and one for the even bays beside the pass lane, their lanes
+  across the land rail 23 m each side of the bay, outside the legs of a crane working it), so they stand aligned under
+  the crane and the portal trolley sets the box down and lifts it without turning; the yard's cranes carry a box from a
+  rack or a truck straight to the stack its placement picks (`deliverToLane` on both halves of a block) and from a stack
+  straight to a rack; the lifting AGVs set their box down on a rack's arms (new Quay kit model `AgvRack`) and back out
+  from under it, or drive in under a box there and lift it with their deck; quay and stacking cranes start spread over
+  their zones; a delivery lane's two trucks stand side by side. KPIs over the 24 h call (seed 1204): berth moves per hour
+  151.5 → 180.1, ship turn 19.8 → 16.7 h, AGV utilisation 65 → 56 %, cranes waiting for an AGV 11.4 → 3.2 %, rehandles per
+  100 yard moves 7.7 → 7.8, truck turn 44.3 → 44.2 min, forced deadlock resolutions 84 → 84 (a known limitation).
+- **Fix: a stacking crane setting a box down on a rack lowers it onto the rack's arms** (a queue with an item position
+  of its own, fed by a storage whose output its team carries): it lowered the box to the ground and the box jumped up
+  onto the arms. Drawing only; results unchanged.
+- **Fix: a quay crane starting a bay's first move from elsewhere sets the load down on its riding platform at that bay**
+  (the platform's place where the crane works the lane, not where it stood as the step began): it carried the box back
+  to the place it came from. The `quay_work_sequence` baseline changes (a shorter makespan).
+- **Rail teams can start spread over their zones:** `rail.startInZone` (*Start In Zone*): at the run's
+  start each member stands at a point drawn uniformly in its zone, the gap kept from its neighbours, from its own random
+  stream. Off by default: nothing is drawn, results unchanged.
+- **Vehicles that drive either end first:** a network team under traffic control takes `bidirectional`
+  (*Bidirectional*): a turn takes the smaller angle to either end, so a vehicle backs out of a dead end (a rack bay, a
+  parking spur) instead of turning round, and its view drives it backwards. Off by default: results unchanged.
+- **A separator's places:** `slotNodes` (*Slot Nodes*, a node per place): an item keeps the place it arrived at and a
+  carrier collects its contents there — two trucks side by side in a transfer lane, each box lifted off its own truck.
+  Absent: the separator's location, as before.
+- **Views:** a queue with an item position of its own (a rack's `Place` socket) tells a crane or a vehicle where a load
+  set down at its point will rest; a vehicle never draws a load below where it rests while it sets it down or lifts it;
+  a load handed onto a riding platform's socket keeps the end it leads with instead of turning round in the air.
+- **Editor usability:**
+  - SimuLean scripts show the SimuLean logo (or their element's own icon) in the Project window, the Inspector and the
+    Hierarchy (where Unity shows a script's icon), and no longer as an icon over each element in the Scene view.
+  - The Place tool's turn ring stays outside the object at any zoom and only its band turns, so a drag on the object
+    always moves it; a drag on empty space pans the view (Shift: rectangle selection). New: Select All of a type,
+    Align in Row, Distribute Evenly.
+  - Leaving the Connect tool returns to the Place tool. Connecting is easier to aim (a margin round each object, the
+    line snaps to the nearest valid target) and works with two clicks as well as by dragging; *Connect Selection in
+    Order* chains the selected elements along the line's main axis (X or Z).
+  - Several elements of one type can be edited together; a short notice says how many were changed.
+  - Experimenter: compact inspector with counts and in-place validation, and an Experimenter window with a scenario
+    grid (copy / paste with Excel) and results by scenario.
+
+- **Fix: a crane waiting at a level crossing no longer stalls the traffic.** A crane whose move waits for a vehicle to
+  clear one crossing closes none of its move's other crossings meanwhile, and a vehicle waiting at a crossing such a crane
+  closes is seen as waiting for the vehicles the crane waits for, so a cycle through the crane is resolved. Results change
+  only for models with `rail.crossings`.
+
+- **Vehicles follow a riding element:** a team takes `followRiders` (*Follow Riding Elements*): a carrier bound for an
+  element riding on a member (a crane's platform: `ridesOn` / `rideNodes`) goes to its place when it sets off, and under
+  traffic control re-plans on its way to the new place when that member moves, instead of driving to the old place and on
+  from there. New result `retargets` per member and team. Off by default: results unchanged.
+
+- **Traffic zones:** the network takes `zones` (id, nodes, capacity; Unity: the network's *Zones*): a group of nodes — a
+  station's loop, a lane link — holds at most that many vehicles. A vehicle enters only when there is room, with its body
+  all in or nothing left behind, waits at the edge in `TRAFFIC_ZONE_WAIT` and holds the zone until its tail has left;
+  deadlock avoidance takes the zone as one resource. Results `traffic.zone:<id>:<statistic>` (entries, waits, wait_total,
+  occupancy_avg, occupancy_max); capacity a study factor `network:<id>.capacity`. None by default: results unchanged.
+  A two-way stretch inside a zone of capacity 1 is no head-on risk: `simulean_validate` no longer warns about it. Give a
+  zone a place to wait off the through lane (a dead-end aisle entered from a side node, with a way out of its own); see
+  *Traffic Zones* in the docs for where zones help and what they cost.
+
+- **Re-routing round closed level crossings:** a network team under traffic control takes `rerouteAtCrossings`
+  (*Re-route Around Closed Crossings*) and `rerouteRetry`: a vehicle whose route meets a closed crossing — at its next
+  step, or at a branch before it — takes the shortest way round that passes none, when it can go on it at once; with no
+  way round it waits at the crossing and looks again when a crossing opens or closes (or after the retry time). New
+  result `reroutes` per member and team. Deadlock avoidance's guarantee holds. Off by default: results unchanged.
+
+- **Approaching before start:** a storage's work sequence takes `approachBeforeStart` (*Approach the next step while
+  waiting*): a crane whose next step must wait (its platform full, its load not there yet) travels empty to where that
+  step starts — the next bay — and waits there in `STARVED_VEHICLE`, instead of where its last step ended. A team takes
+  `approachBeforeStart` too (*Approach Before Start*): any task given to a member that holds before its first travel is
+  waited for at that travel's place. Off by default: results unchanged.
+- **No stall at the speed slider's top:** above ×60 a frame of the clock keeps to a 40 ms budget and a model that cannot
+  keep up drops the lag instead of catching it up (frames of 4–12 s on the showcases at ×100 000, now about 60 ms);
+  paced mode and maximum speed cut their advance by the model's measured cost instead of a fixed slice. Results are
+  unchanged; a whole run at that speed takes longer, as each frame's own cost is paid more often (a larger *Frame
+  Budget (ms)* trades responsiveness back for speed). The optional runtime tools guide notes that Play at high speed runs about three times faster with the
+  editor in *Release*.
+
+- **Fewer false alarms in the view check:** a reaction's animation that ends just as its item leaves is no longer
+  reported as cut short, and in fast detail mode (high speeds) cut animations and leaping hand-overs are not reported.
+- **Views at high speed:** the clock advances before the views in each frame, so a conveyor lane or a crane's carry is
+  drawn at the frame's own time (fast-forwarded, items were drawn one frame late: totes inside each other on a take-away,
+  a false "jump" in the span check); and a body riding to the next element's take point waits on its own place (a
+  turntable) while that element is full, instead of being drawn on top of the body at its entry.
+- **The AMR warehouse showcase starts full:** its 120 pods stand in their cells at time 0 (the pod storage's initial
+  contents, `initial_pods.csv`) instead of being put away by two supply sources during the warm-up; the results over
+  the shift are the same (about 1 430 lines per hour).
+- **Vehicles with a length:** a network team under traffic control with reserved nodes takes `vehicleLength` and
+  `vehicleGap` (*Vehicle Length*, *Gap Between Vehicles*; a member's own `members[i].vehicleLength`): a vehicle holds
+  every node behind it within its length plus the gap and gives each up as its tail clears it, so vehicles queue nose to
+  tail instead of overlapping on nodes closer than they are long. Deadlock avoidance takes the bodies into account; its
+  guarantee is unchanged, though fewer entries can be certified on a dense floor (`traffic.uncertified_entries`). Off by
+  default: results unchanged.
+- **Level crossings between vehicle lanes and a crane rail:** a rail team's `rail.crossings` (network nodes where a lane
+  crosses the rail) and `rail.legs` (its members' legs, offsets along the rail; a member's own `members[i].legs`): a leg
+  over a crossing closes it — the vehicles wait in `CROSSING_WAIT` —, and a crane whose move would bring a leg over a
+  crossing a vehicle is on waits (`CROSSING_WAIT`) with the barrier down until it is clear. A vehicle never stops on a
+  crossing: it enters one only with the way past it reserved. Off by default: results unchanged.
+- **Cranes set loads down where they will rest, beside the point too:** a crane setting a box down on a buffer that
+  rides on it (a quay crane's platform) lowers it onto the buffer's free socket at the platform's height instead of to
+  the ground under it, and at a Combiner laying its parts *On Load* (a truck at a pickup lane) onto the main item's
+  load; the head goes down over that place, and over the item where it lies when it picks one up. View only: results
+  unchanged.
+- **Boxes on a quay crane's platform travel with the crane:** a riding buffer's items follow the part of the crane's
+  model that carries its sockets (the bridge moving along the rail), not only the crane's root.
+- **Hand-overs lifted by a part of the crane:** a riding Queue's *Lifter part* (`rideLifter`, empty by default) names
+  the part of the member's model that lifts the load in a drawn hand-over — the quay crane's new portal trolley
+  (`StsCrane` › `PortalTrolley`, its ropes and spreader): it travels over the AGV's deck, lowers its spreader, carries the
+  box to the platform and is hoisted clear. A handed-over load passes over the boxes already on the platform. View only.
+- **A crane's load keeps its heading:** *Crane View* › *Load Keeps Heading* (`craneView.loadKeepsHeading`, off by
+  default) keeps the heading a lifted load had wherever it is set down; a Combiner laying parts on its main item's load
+  keeps a part's own heading. The Ports block preset turns it on for the stacking cranes, lays the pickup lane's box
+  *On Load* on the truck's chassis and keeps the delivery lane's box on the truck until the crane lifts it.
+- **`StsCrane` model:** a dual-trolley quay crane — a portal trolley with its spreader on two portal beams over the
+  lashing platform.
+
+- **A riding buffer's hand-over drawn as the crane's lift:** a Queue riding on a crane's sockets draws its carriers'
+  hand-overs as a lift (*Hand-over*, `rideHandOver`: *Set Down* / *Pick Up* / *Both*, default *Off*) — the box rises
+  from the AGV's deck to the platform over the unload time, so the AGV is seen to wait under the crane until it is up,
+  and comes down to the deck over the load time. View only: results unchanged.
+- **Container terminal: the layout as built.** `container_terminal` (and its scene) lays the ship's boxes on the library
+  ship's own cell grid (bays, rows and tiers as the hull allows; the deckhouse and funnel slots; three hatch covers per
+  bay) at its waterline on the berthing line; stacks each bay's covers in a hatch-cover lane on the quay under the crane;
+  splits the quay cranes four bays each, working from the stern in step; gives the AGVs 14.5 m bodies, two lanes across
+  the land rail at every bay (level crossings the cranes' legs close, the AGVs re-routed), two apron lanes and parking
+  beside the racks; sets each yard half's drop point on a transfer place clear of the stacks; and backs the trucks into
+  their lanes along the block, their roads timed on their paths. The StsCrane model keeps its legs 17.3 m clear with no
+  member between them below 10 m (the AGVs cross the rail between them), its bogies running outward.
+  The AGVs follow a crane's riding platform when the crane moves, and a crane waits for its next step at that step's
+  bay. Baseline `container_terminal` regenerated on purpose. KPI changes over the 24 h call (the model's seed, the same engine): berth moves per hour 156 → 151, ship
+  turn 19.2 → 19.8 h, AGV utilisation 56 → 65 %, quay cranes waiting for an AGV 10.7 → 11.4 %, rehandles per 100 yard
+  moves 8.7 → 7.7, truck turn 44.9 → 44.3 min, forced deadlock resolutions 0 → 84 (a known limitation, in the model
+  card: a 14.5 m body needs two nodes at once to step across a level crossing).
+- **Container terminal: boxes coloured by shipping line.** Every box of `container_terminal`'s tables (bay plan, yard
+  stock, delivery boxes) carries a fictitious shipping line (`line`) and `reefer`; the scene colours them with *Set Item
+  Look* per line (grey the leasing pool, white the reefers) instead of by kind. Results unchanged.
+- **Container terminal: an irregular yard.** `container_terminal` starts its blocks with stacks of 1 to 4 of irregular
+  heights (a fixed hash of each stack's place; still 65 % full, exports of this call due first on top, never an export
+  on an import) instead of flat layers. Seeded results change: rehandles per 100 yard moves 6.7 → 8.7, berth moves per
+  hour 157 → 156; the baseline is regenerated.
+- **Stacks drawn the right way up:** a Lifo lane of a storage (a container stack, a floor block) draws its newest load —
+  the one taken out first — on top of the stack instead of on the ground, and a crane putting a load away lowers it onto
+  the stack's top instead of through the stack to the lane's point (a storage view says where a load will rest:
+  `IItemRestPlace`). View only: results unchanged.
+- **Reactions that wait, hold and talk:** four new actions coordinate elements without new engine pieces. *Wait For
+  Signal* pauses a reaction's remaining actions until a signal of an element or a team's members (or a message) meets a
+  condition (`waited.id == item.id`), with an optional timeout; *Hold* / *Release Hold* keep a vehicle or a station
+  where it is in its own state (`WAITING_HANDOVER`); *Send Message* sends a named message with a value, heard by the
+  reactions listening to it (signal *Message*). A waiting reaction reports `waiting` and `timed_out`. Models without
+  them give the same results as before.
+- **Cranes on a rail drawn where they are:** a crane team's *Crane View* option *Follow Rail* (`craneView.followRail`,
+  off by default) lets each travelling gantry's bridge run over the team's whole rail instead of the stretch of the
+  points the team works at, so the quay cranes of one ship stand each over its own bays and the twin stacking cranes of
+  a block run along it (turn the team so the cranes' runways lie along the rail). View only: results unchanged. A library crane model used as it is (`StsCrane`, `StackingCrane`) is driven
+  as a travelling gantry.
+- **Ports presets:** the quay cranes and the block's stacking cranes follow their rail (the block's crane team turned
+  along it); the presets use the library's
+  `StsCrane`, `StackingCrane`, `ContainerAgv` and charger models; the ship and the block's halves set *Put Away By
+  Transport* as the reference model (off: the scene default is on, and the block deadlocked); the block's truck-lane
+  points are named `Lane 01 Pickup Bay` / `Delivery Bay`, so no point shares an element's name in a copied block.
+- **Model library import:** a baked model that arrives with its committed material (a fresh checkout, a merge) shows
+  its material the first time, instead of white until reimported.
+- **Container-terminal 3D models** in the library (`Art/Models/`), baked with three LODs and one material each: a
+  ship-to-shore crane (`StsCrane`), an automated stacking crane (`StackingCrane`), a container AGV with a lifting
+  deck (`ContainerAgv`) and its charger (`ContainerAgvCharger`), a 366 m container ship with 69 liftable hatch covers
+  (`ContainerShip`), ISO containers `Container20` / `Container40` / `Container40HC` in six colours, container chassis
+  (`ContainerChassis` combo, `ContainerChassis40` gooseneck, `ContainerChassis20`), a truck-gate lane
+  (`TruckGate`) and a quay kit (`QuayKit`: quay edge, bollard, mast light, crane rail and stop, lashing cage,
+  hatch-cover rests). Generic designs, no marks; their scripts and specs are in `Tools/Blender`.
+- **Backing along a path:** a Delay drawn as a conveyor can run its path in reverse (`conveyor.reverse`, default
+  off): the items travel from the path's last point to its first, facing the way it was drawn, so a truck is seen
+  backing into its lane. View only: results unchanged.
+- **Drive forward, then back in:** a conveyor path's *Back from* (`conveyor.backFrom`, default none) is a reversing
+  point: the items drive forward up to that point of the path, then back along the rest facing the way they came, turned
+  gradually — a truck driving past its lane and backing in. View only: results unchanged.
+- **Riding buffers on the crane's own places:** a Queue riding on a crane draws its items on named sockets of the
+  crane's model (*Ride Sockets*, `rideSockets`, default none), following it — a quay crane's two platforms each on
+  their own `BackreachSlot_*` instead of in each other. View only: results unchanged.
+- **Reactions on a team's members:** a reaction can listen to every member of a resource team (*When ▸ Team members*,
+  `sourceTeam`). The members signal **Loading** and **Unloading** (a vehicle, crane or carrier starts to load / set down
+  an item; `signal.stay` = its time), their state changes and stops; a view-only reaction animates the member's own
+  parts — a lifting AGV's deck up while it loads, down while it unloads.
+- **Crane views:** a team's *Crane View* options keep a travelling gantry modelled to size (`fixedGeometry`: never
+  resized or turned, its bridge running along the quay over the stretch its points need), limit the trolley's travel
+  (`trolleyRange` in the model's frame, e.g. a quay crane's −31.25 … 77.25 m: back-reach to outreach, the sea on +X) and turn a part while the crane stands idle
+  (a quay crane's boom raised after 10 minutes without work). Off by default.
+- **Ports pack** (Library ▸ Ports, `simulean_types pack=Ports`): *Container Ship*, *STS Crane*, *Quay Sequence*,
+  *Container AGV Fleet*, *Container AGV Charger*, *ASC Block*, *Truck Gate* and *Truck Appointments* — an automated container
+  terminal from existing elements, with the values of the reference model `container_terminal` (synthetic data).
+- **Rails and lane grids in a scene:** a Resource Team's *Use Rail* (axis, gap, ends) and its members' zones, and a
+  Storage System's *Lane Grids* and *Lane Points*, until now set only in code, are on the components; positions are
+  measured from the object, so a block or a crane row keeps them wherever it is placed.
+- `simulean_types pack=… offset=…`: a pack listing past the answer limit names its next page (`next`), so every entry is
+  read whole a page at a time. An Axes team's members start at their own home nodes (twin cranes on one rail).
+- **A list's default order is a study factor:** `list:Orders.orderBy` (a field or expression; empty = first in first out,
+  `pushTime` descending = last in first out) and `list:Orders.descending`.
+- **Traffic patience is configurable:** the transport network's *Traffic Patience* (`network:network.trafficPatience`)
+  says how long vehicles avoiding deadlocks wait for one standing with no end in sight; 0, as before, waits for good.
+- **Discrete distributions:** any distribution field takes values with weights, `Discrete~1:0.6~2:0.3~5:0.1` (a lot
+  size, a rounded time; in the inspector one line `1:0.6; 2:0.3; 5:0.1`), and `simulean_fit` answers the data's own
+  discrete distribution when it has at most 20 distinct values. Existing models draw the same numbers as before.
+- **The HUD in Play for agents:** `simulean_capture screen=true` captures the Game view as the user sees it (the
+  runtime HUD and overlays included), and `simulean_hud_interact` selects an object, opens a top-bar menu or a workspace
+  and answers what the HUD shows.
+- **Clock speed changes:** changing the speed while a run plays (HUD buttons, a Speed Profile, a Recorder shot) no
+  longer freezes the run for a moment when slowing down, nor jumps when speeding up.
+- **Recorder:** a shot can set the clock's speed while it lasts (`clockSpeed` of `simulean_record_shot`, the shot's
+  *Speed* field); the take's speed comes back with the next shot without one.
+- **Experiment designs:** a study's `design` picks its scenarios from the factors without the full factorial —
+  `fractional[:III|IV|V]` (a two-level fractional factorial for screening) or `lhs:n` (a Latin hypercube over each
+  factor's range).
+- **Agenda KPIs:** an agenda's statistics (slots, no-shows, cancellations, lead times, the booking horizon) can be shown
+  as live KPI tiles; they were only in the run's results before.
+- **Tooltips:** every inspector field of the element and tool components now has a tooltip.
+- **Rail zones:** a resource team's members can share one rail (`rail.axis`, `rail.gap`, ends `rail.from` / `rail.to`,
+  per member `members[i].zoneFrom` / `zoneTo`; Axes or Straight travel) — two stacking cranes on one block, the quay
+  cranes along one ship. They never pass or come closer than the gap: a move waits for the stretch it sweeps in the new
+  state `ZONE_WAIT` (busy), a free neighbour in the way drives aside, the oldest waiting move goes first, and with
+  `rail.assignByZone` (default on) a member gets only the work inside its zone.
+- **Storage lane grids and lane points:** `laneGrids[i]` lays out a block of lanes in one record (counts, pitches, yaw,
+  an id pattern such as `B{z:2}R{x:2}`), and `lanePoints = true` gives every lane without a node its own point, so an
+  axes or straight crane goes to each lane with no Transport Node per lane.
+
+- A Storage System can start the run with stock in it: `contentsFrom` names a data table with one row per load (its
+  `lane`, its `position` in the lane — 1 = stored first, the bottom tier —, its `type`, and label columns), e.g. a
+  ship's bay plan or a yard's stock at time 0. The loads count as input and content from time 0; a table that does not
+  fit the lanes (unknown lane, position past the places, too many loads) is refused naming the rows.
+  `simulean_load_table object=<storage> file=…` loads one; a study or experiment compares stocks with files as levels
+  (`Storage.contentsFrom=A.csv|B.csv`).
+- The SimuLean window shows the SimuLean icon on its tab and the wordmark above its tabs (the dark or light one, by the
+  editor's skin).
+- The repository has a social preview image (`docs/brand/simulean-social-preview.png`, 1280 × 640): the wordmark and
+  the project's one-line description.
+- A storage served by cranes can follow a **work sequence**: a data table of retrieve / store / relocate / pause steps
+  per member of its transport team (a quay crane's discharge and load list), worked in order, with optional **dual
+  cycling** (a discharge and a load in one crane cycle) and a **look-ahead** that asks other storages for the next loads.
+  A crane that waits for a vehicle shows the new resource state `STARVED_VEHICLE` (not utilisation); the storage reports
+  `moves`, `dual_cycles`, `hatch_moves` and `ship_turn`. Keys `workSequence`, `sequenceLabel`, `dualCycle`, `lookAhead`,
+  `lookAheadFrom`. Reference model `quay_work_sequence`. On cranes sharing a rail with zones (`rail.assignByZone`), a
+  step outside its crane's zone is refused naming the step and the crane — at the build when it names the lane, when it
+  starts otherwise.
+- `StorageSystem.Relocate(item, lane)` moves a stored load to another lane (its blockers re-homed first), counted as a
+  relocation.
+- A Queue or a Length-Limited Queue can **ride on a crane** (`ridesOn`, `rideNodes`): carriers drop and take its items at
+  the place nearest to that member, and drive on when it moved meanwhile.
+- A team's request order and assignment rules can read the request's load and destination: `item.x`, `destination.x`
+  (e.g. `|destination.content`: the emptiest destination first).
+- A new reference model, `container_terminal`, is an automated container terminal working one ship call of 3 000
+  moves: a ship started from its bay plan and worked by a stowage plan, six quay cranes on one rail with platforms
+  riding on them, 16 lifting AGVs under traffic with batteries, ten yard blocks with twin stacking cranes and a truck
+  gate by appointment. Its full call runs on demand with and without dual cycling (`container_terminal_24h`,
+  `container_terminal_24h_dual`).
+- Fixed: a quay crane working a storage fed by several elements (a platform riding on each crane) took its store loads
+  at the storage's location instead of at its own platform (the reference model `quay_work_sequence`'s turn changes
+  from 557 to 580 s).
+- The refusal of a study with too many scenarios names the designs that reduce it (`design=fractional`,
+  `design=lhs:n`); it said there were none.
+
 ## 1.4.0 — 2026-11-29
 
 Two showcase models, an automotive plant and an AMR goods-to-person warehouse, with the engine and view pieces they

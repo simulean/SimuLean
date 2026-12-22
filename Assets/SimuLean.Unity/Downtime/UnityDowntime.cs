@@ -79,6 +79,11 @@ namespace SimuLean.Unity
                  "decides: hand it over or wait for the same member).")]
         public List<UnityResourceTeam> teamTargets = new List<UnityResourceTeam>();
 
+        [Tooltip("Team targets: only the members whose properties meet this condition, written as a requirement's (e.g. " +
+                 "shift == day; several separated by ';'). The other members are not stopped — one downtime per group of a " +
+                 "roster. Empty = every member. A condition that matches no member fails the build.")]
+        public string teamMembers = "";
+
         [Tooltip("Repair by: the team whose members repair each stop (empty = none: a stop lasts its time from its start). " +
                  "The element waits (WAITING_FOR_REPAIR) until the crew has come to it; the repair time (time to repair, the " +
                  "row's or the periodic duration) starts then. Not for shift calendars.")]
@@ -245,6 +250,8 @@ namespace SimuLean.Unity
                 foreach (var team in teamTargets)
                 {
                     string tid = team != null ? teamIdOf(team) : null;
+                    if (tid != null && !string.IsNullOrWhiteSpace(teamMembers))
+                        tid = SimuLean.Serialization.DowntimeBuilder.MemberGroupTarget(tid, teamMembers);
                     if (tid == null || cfg.TargetIds.Contains(tid)) continue;
                     cfg.TargetIds.Add(tid);
                     if (!keyToId.ContainsKey(team.gameObject.name)) keyToId[team.gameObject.name] = tid;

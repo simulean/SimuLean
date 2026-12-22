@@ -1,0 +1,95 @@
+{
+  "name": "ContainerChassis20",
+  "description": "20 ft container chassis, flat skeletal, tandem axle (library variant of the ContainerChassis, container_chassis.py --variant 20): 6.40 m frame, one 20 ft box centred on LoadSocket. Vehicle frame like the TractorUnit (front = Unity +Z, turn 180), pivot on the floor at the footprint centre. KingPin on a TractorUnit's FifthWheel; a 20 ft container's Base on LoadSocket.",
+  "turn": 180,
+  "size": [
+    2.56,
+    1.25,
+    6.54
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "KingPin": [
+      0.0,
+      1.15,
+      2.25
+    ],
+    "LoadSocket": [
+      0.0,
+      1.2,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      4000,
+      1400,
+      500
+    ],
+    "renderers": [
+      3,
+      3,
+      1
+    ]
+  },
+  "values": {
+    "frame_length": [
+      6.4,
+      0.0
+    ],
+    "overall_length": [
+      6.54,
+      0.02
+    ],
+    "load_height": [
+      1.2,
+      0.0
+    ],
+    "frame_top": [
+      1.17,
+      0.0
+    ],
+    "highest_point": [
+      1.25,
+      0.005
+    ],
+    "kingpin_height": [
+      1.15,
+      0.0
+    ],
+    "kingpin_setback": [
+      0.95,
+      0.01
+    ],
+    "axles": [
+      2,
+      0
+    ],
+    "axle_spacing": [
+      1.31,
+      0.0
+    ],
+    "rear_axle_to_rear": [
+      1.0,
+      0.02
+    ],
+    "wheel_radius": [
+      0.53,
+      0.0
+    ],
+    "twistlock_pitch_x": [
+      2.259,
+      0.002
+    ],
+    "twistlock_pitch_20": [
+      5.853,
+      0.002
+    ],
+    "underride_ground_clearance": [
+      0.4,
+      0.05
+    ]
+  }
+}

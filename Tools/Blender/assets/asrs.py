@@ -14,6 +14,9 @@ Outputs (a kit: one FBX per piece, one shared texture set / material ASRS.mat)
     Assets/SimuLean.Unity/Art/Models/ASRS/StackerCrane.fbx  single-mast stacker crane (8.2 m)
     Tools/Blender/build/ASRS.blend
 
+The tote variant (double-deep tote racking, level shuttles, lifts, level buffers) is tote_shuttle_asrs.py, built on
+this script's upright frame and bracing.
+
 Frame (kit rules, simulean_modular): authored +X = Unity +X, authored +Y = Unity +Z (along the aisle: racks
 and rail tile along it, period 1.4 m), authored +Z = Unity +Y.  Library palette: steel-blue uprights,
 orange beams, yellow crane.  Generic, no marks.
@@ -41,6 +44,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 import simulean_kit as K                    # noqa: E402
@@ -49,7 +53,7 @@ import simulean_modular as KM               # noqa: E402
 from simulean_kit import Part, finish       # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'ASRS')
+OUT_DIR = library_dir('ASRS')
 BUILD_DIR = os.path.join(KIT, 'build')
 PREFIX = 'ASRS'
 
@@ -93,25 +97,29 @@ def mk(name, fn, bevel=0.002):
 # Racking
 # =============================================================================
 
-def upright_frame(p, y):
-    """Two uprights (aisle face and back) at y."""
-    for x0 in (0.0, DEPTH - UP_D):
-        p.box_minmax((x0, y - UP_W / 2, 0.0), (x0 + UP_D, y + UP_W / 2, UP_H), 'Upright')
-        p.box_minmax((x0 - 0.02, y - 0.08, 0.0), (x0 + UP_D + 0.02, y + 0.08, 0.008), 'Galv')   # base plate
+def upright_frame(p, y, depth=DEPTH, height=UP_H, up_w=UP_W, up_d=UP_D, plate=(0.02, 0.08)):
+    """Two uprights (aisle face and back) at y; plate = the base plate's overhang across the frame and half-length
+    along the aisle.  The keyword arguments default to this pallet rack; the tote variant (tote_shuttle_asrs.py)
+    passes its own frame."""
+    px, py = plate
+    for x0 in (0.0, depth - up_d):
+        p.box_minmax((x0, y - up_w / 2, 0.0), (x0 + up_d, y + up_w / 2, height), 'Upright')
+        p.box_minmax((x0 - px, y - py, 0.0), (x0 + up_d + px, y + py, 0.008), 'Galv')               # base plate
 
 
-def bracing(p, y):
-    """Horizontal and diagonal bracing between the two uprights at y (dropped at the far LOD)."""
+def bracing(p, y, depth=DEPTH, height=UP_H, up_d=UP_D, step=1.2, half=0.015, r=0.014):
+    """Horizontal and diagonal bracing between the two uprights at y (dropped at the far LOD).  The keyword
+    arguments default to this pallet rack (the tote variant passes its own)."""
     z, k = 0.25, 0
-    while z < UP_H - 0.3:
-        p.box_minmax((UP_D, y - 0.015, z - 0.015), (DEPTH - UP_D, y + 0.015, z + 0.015), 'Upright')
-        z1 = min(z + 1.2, UP_H - 0.25)
-        a, b = (UP_D, z), (DEPTH - UP_D, z1)
+    while z < height - 0.3:
+        p.box_minmax((up_d, y - half, z - half), (depth - up_d, y + half, z + half), 'Upright')
+        z1 = min(z + step, height - 0.25)
+        a, b = (up_d, z), (depth - up_d, z1)
         if k % 2:
-            a, b = (DEPTH - UP_D, z), (UP_D, z1)
-        p.cylinder((a[0], y, a[1]), (b[0], y, b[1]), 0.014, 'Upright', n=6)
+            a, b = (depth - up_d, z), (up_d, z1)
+        p.cylinder((a[0], y, a[1]), (b[0], y, b[1]), r, 'Upright', n=6)
         z, k = z1, k + 1
-    p.box_minmax((UP_D, y - 0.015, UP_H - 0.25), (DEPTH - UP_D, y + 0.015, UP_H - 0.22), 'Upright')
+    p.box_minmax((up_d, y - half, height - 0.25), (depth - up_d, y + half, height - 0.22), 'Upright')
 
 
 def build_rack_bay():

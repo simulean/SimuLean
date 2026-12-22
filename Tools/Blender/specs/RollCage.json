@@ -1,0 +1,50 @@
+{
+  "name": "RollCage",
+  "description": "REUSE of load_units.py RollCage (unchanged): 0.72 x 0.80 x 1.80 m between the tube centre lines (0.742 x 0.822 over the 22 mm tubes), 0.80 deep along local Z, open at local -Z, LoadSocket on the deck top 0.174. Kit frame, exported turned 180 (turn 180: an authored point (x, y, z) is Unity (x, z, y)). Size and budget are the shipped piece's.",
+  "turn": 180,
+  "size": [
+    0.742,
+    1.8,
+    0.822
+  ],
+  "size_tolerance": 0.005,
+  "base": 0.0,
+  "sockets": {
+    "LoadSocket": [
+      0.0,
+      0.174,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      4000,
+      2000,
+      500
+    ],
+    "renderers": [
+      1,
+      1,
+      1
+    ]
+  },
+  "values": {
+    "frame_width": [
+      0.72,
+      0.002
+    ],
+    "frame_depth": [
+      0.8,
+      0.002
+    ],
+    "deck_height": [
+      0.174,
+      0.001
+    ],
+    "capacity_parcels": [
+      48,
+      0
+    ]
+  }
+}

@@ -23,8 +23,8 @@ Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD
     ReceptionDesk           root, on the floor at the counter centre
     |- Body                 counter, worktops, workstations, chairs, cabinet (static)
     |- Beacon / Lamp_*      status indicator on the fascia (station_parts.build_status_panel)
-    |- ServiceSocket_1 / _2 where a patient is served, in front of each workstation (-+0.55, 0, 0.75)
-    '- StaffSocket_1 / _2   the staff chairs (-+0.55, 0, -0.55)
+    |- Place_Occupant_Stand_0 / _2 where a patient is served, in front of each workstation (-+0.55, 0, 0.75)
+    '- Place_Staff_Sit_0 / _2   the staff chairs (-+0.55, 0, -0.55)
 """
 
 import os
@@ -110,10 +110,10 @@ LOD_PLAN = {'Body': (0.45, 0.15), **SP.BEACON_LODS}
 TEXEL_WEIGHTS = {'Body': 1.0, 'Beacon': 1.5}
 NODES = {'Body': ((0, 0, 0), 'ReceptionDesk'),
          **SP.beacon_nodes(STATUS, 'ReceptionDesk'),
-         'ServiceSocket_1': ((SEATS[0], -0.75, 0), 'ReceptionDesk'),
-         'ServiceSocket_2': ((SEATS[1], -0.75, 0), 'ReceptionDesk'),
-         'StaffSocket_1': ((SEATS[0], Y_BACK + 0.15, 0), 'ReceptionDesk'),
-         'StaffSocket_2': ((SEATS[1], Y_BACK + 0.15, 0), 'ReceptionDesk')}
+         'Place_Occupant_Stand_0': ((SEATS[0], -0.75, 0), 'ReceptionDesk'),
+         'Place_Occupant_Stand_1': ((SEATS[1], -0.75, 0), 'ReceptionDesk'),
+         'Place_Staff_Sit_0': ((SEATS[0], Y_BACK + 0.15, 0), 'ReceptionDesk'),
+         'Place_Staff_Sit_1': ((SEATS[1], Y_BACK + 0.15, 0), 'ReceptionDesk')}
 
 
 def build_preview():

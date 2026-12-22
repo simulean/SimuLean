@@ -21,8 +21,25 @@ namespace SimuLean.Resources
 
         // One move: its state, read by the carrier's task steps through these methods (no closures).
         // The move's times are read when the step runs.
-        private sealed class Arrival : ITaskInterruption
+        private sealed class Arrival : ITaskInterruption, IRideFollower
         {
+            // the riding origin / destination it follows now (its team follows riders), and the one it follows after loading
+            public ElementRide Following, FollowAfterLoad;
+            public void PlaceChanged(ElementRide ride, string node)
+            {
+                if (ride == Following) Executor?.Retarget(node);
+            }
+            public void StopFollowing()
+            {
+                Following?.Unfollow(this);
+                Following = null;
+            }
+            public void FollowOn(ElementRide ride)
+            {
+                StopFollowing();
+                Following = ride;
+                ride?.Follow(this);
+            }
             public TransportMoves Moves; public Item Item; public Element Destination; public TaskExecutor Executor; public bool Delivered;
             public bool WaitingForOrigin;   // loaded while the origin was stopped: the hand-over waits for its resume
             public Func<Item, Element, bool> Deliver;
@@ -43,6 +60,23 @@ namespace SimuLean.Resources
             public double TravelTime() => Moves.TravelTime(Item, Destination);
             public double UnloadTime() => Moves.UnloadTime?.Invoke(Item) ?? Executor.UnloadTime;
             public void TryDeliver() => Moves.TryDeliver(this);
+            // a riding origin / destination (a crane's platform) may have moved while the carrier drove there: it drives on
+            // to the place where it is now, as often as it moved
+            public void FollowPickUp(TaskSequence task)
+            {
+                if (Following == Moves.origin.Ride) StopFollowing();   // there
+                Follow(task, Moves.origin.DepartureNodeFor(Item), FollowPickUp);
+            }
+            public void FollowDrop(TaskSequence task)
+            {
+                if (Following == Destination.Ride) StopFollowing();
+                Follow(task, Destination.ArrivalNodeFor(Item), FollowDrop);
+            }
+            private void Follow(TaskSequence task, string now, Action<TaskSequence> again)
+            {
+                if (now == null || Executor == null || now == Executor.Location) return;
+                task.Travel(now).Expand(again);
+            }
             public bool IsDelivered() => Delivered;
 
             // a carrier on its way, empty, to the pick-up (a move of one carrier, not loaded yet; a timed or an
@@ -54,6 +88,7 @@ namespace SimuLean.Resources
             public bool InterruptsOnStop(TaskSequence task, TaskStep step) => false;   // a stop pauses its travel
             public void Interrupted(TaskSequence task, TaskExecutor executor, PreemptMode mode, bool byStop)
             {
+                StopFollowing();
                 Executor = null;
                 Moves.Interruptions++;
                 Moves.Ask(this);
@@ -117,6 +152,10 @@ namespace SimuLean.Resources
             request.Priority = Transport.Priority?.Invoke(arrival.Item) ?? 1;
             request.Preempt = Transport.Preempt;
             request.Location = origin.DepartureNodeFor(arrival.Item);   // "nearest vehicle" rules measure to the pick-up
+            request.Item = arrival.Item;                                 // item.x / destination.x of request orders
+            request.Destination = arrival.Destination;
+            // a rail team's zones read the drop: the destination's location (a lane chosen at set-off is not known yet)
+            if (Transport.Dispatcher.Rail != null) request.DropLocation = arrival.Destination?.Location;
             Transport.Dispatcher.Request(request);
         }
 
@@ -174,12 +213,26 @@ namespace SimuLean.Resources
                 if (from == null || to == null)
                     throw new InvalidOperationException($"Transport by '{carrier.Name}' from '{origin.Name}' to '{dest.Name}': " +
                                                         "both elements need a location (network node) for a spatial carrier.");
-                lead.Travel(from);                           // empty, to the pick-up
+                if (origin.Ride != null && carrier.FollowRiders)
+                {
+                    // to where it is when it sets off, re-planned on the way when its member moves
+                    var ride = origin.Ride;
+                    lead.Travel(ride.CurrentNode, from);
+                    arrival.FollowOn(ride);
+                }
+                else lead.Travel(from);                      // empty, to the pick-up
+                if (origin.Ride != null) lead.Expand(arrival.FollowPickUp);   // it moved meanwhile: on to where it is now
             }
             lead.Load(item, arrival.LoadTime, arrival.OnLoaded)
                 .HoldUntil(arrival.OriginReady);   // no hold unless the origin is stopped
             if (TravelTime != null) lead.Travel(arrival.TravelTime, to);
+            else if (spatial && dest.Ride != null && carrier.FollowRiders)
+            {
+                lead.Travel(dest.Ride.CurrentNode, to);
+                arrival.FollowAfterLoad = dest.Ride;   // from when it has the load on
+            }
             else if (spatial) lead.Travel(to);
+            if (spatial && TravelTime == null && dest.Ride != null) lead.Expand(arrival.FollowDrop);
             arrival.Keep = Keeps(dest);
             AppendDelivery(lead, arrival);
             got[0].Execute(lead);
@@ -219,7 +272,13 @@ namespace SimuLean.Resources
                                                     "both elements need a location (network node) for a spatial carrier.");
             task.Callback(a.HandOver).HoldUntil(a.OriginReady);
             if (TravelTime != null) task.Travel(a.TravelTime, to);
+            else if (spatial && dest.Ride != null && a.Executor.FollowRiders)
+            {
+                task.Travel(dest.Ride.CurrentNode, to);
+                a.FollowOn(dest.Ride);
+            }
             else if (spatial) task.Travel(to);
+            if (spatial && TravelTime == null && dest.Ride != null) task.Expand(a.FollowDrop);
             AppendDelivery(task, a);
         }
 
@@ -251,6 +310,8 @@ namespace SimuLean.Resources
 
         private void Loaded(Item item, Arrival arrival)
         {
+            // loaded: it follows the riding destination from now on
+            if (arrival.FollowAfterLoad != null) { arrival.FollowOn(arrival.FollowAfterLoad); arrival.FollowAfterLoad = null; }
             Loading?.Invoke(item);
             if (origin.IsOutputBlocked) { WaitForOrigin(item, arrival); return; }
             HandOverOrRetry(item);

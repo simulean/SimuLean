@@ -438,6 +438,47 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void ASmallObjectFillsItsFittedCaptureAndStaysInFrontOfTheCamera()
+        {
+            const float aspect = 16f / 9f, fov = 40f;
+            var small = Box("Small", Away + new Vector3(0f, 0.1f, 0f), Vector3.one * 0.2f);
+            var pose = SimuLeanCommands.Frame(ModelLayout.OfObjects(new System.Collections.Generic.List<GameObject> { small }), 40f, 30f, 0f, fov, aspect);
+            Vector3 right = pose.rotation * Vector3.right, up = pose.rotation * Vector3.up, fwd = pose.rotation * Vector3.forward;
+            float tanV = Mathf.Tan(Mathf.Deg2Rad * fov * 0.5f), tanH = tanV * aspect;
+            float minX = float.MaxValue, maxX = float.MinValue, minY = float.MaxValue, maxY = float.MinValue, nearest = float.MaxValue;
+            var b = small.GetComponent<Renderer>().bounds;
+            for (int i = 0; i < 8; i++)
+            {
+                var corner = new Vector3((i & 1) == 0 ? b.min.x : b.max.x, (i & 2) == 0 ? b.min.y : b.max.y, (i & 4) == 0 ? b.min.z : b.max.z);
+                Vector3 rel = corner - pose.position;
+                float z = Vector3.Dot(rel, fwd);
+                nearest = Mathf.Min(nearest, z);
+                float x = Vector3.Dot(rel, right) / (z * tanH), y = Vector3.Dot(rel, up) / (z * tanV);   // −1…1 across the picture
+                minX = Mathf.Min(minX, x); maxX = Mathf.Max(maxX, x); minY = Mathf.Min(minY, y); maxY = Mathf.Max(maxY, y);
+            }
+            Assert.Greater(nearest, 2f * SimuLeanCommands.CaptureNearPlane, "the object is well in front of the near plane");
+            Assert.IsTrue(minX > -1f && maxX < 1f && minY > -1f && maxY < 1f, $"all of it is in the picture (x {minX}…{maxX}, y {minY}…{maxY})");
+            Assert.Greater((maxY - minY) * 0.5f, 0.4f, "a 0.2 m object takes a good share of the picture's height");
+            Assert.Less(Mathf.Abs(minX + maxX) * 0.5f, 0.2f, "centred across");
+            Assert.Less(Mathf.Abs(minY + maxY) * 0.5f, 0.25f, "and about centred in height (the picture is centred on the object with the floor about it)");
+
+            var tiny = Box("Tiny", Away + new Vector3(3f, 0.01f, 0f), Vector3.one * 0.02f);
+            SimuLeanCommands.Frame(ModelLayout.OfObjects(new System.Collections.Generic.List<GameObject> { tiny }), 40f, 30f, 0f, fov, aspect, out _, out float tinyDistance);
+            Assert.GreaterOrEqual(tinyDistance, 4f * SimuLeanCommands.CaptureNearPlane - 1e-4f, "a tiny part is never framed from inside the near plane");
+            Assert.Less(tinyDistance, 0.5f, "and from closer than a large object is");
+
+            var metre = Box("Metre", Away + new Vector3(6f, 0.5f, 0f), Vector3.one);
+            SimuLeanCommands.Frame(ModelLayout.OfObjects(new System.Collections.Generic.List<GameObject> { metre }), 40f, 30f, 0f, fov, aspect, out _, out float metreDistance);
+            Assert.Greater(metreDistance, 2f, "an object of a metre keeps the floor about it");
+
+            var bare = new GameObject("Bare");
+            bare.transform.SetParent(Test.Root.transform, false);
+            bare.transform.position = Away + new Vector3(9f, 0f, 0f);
+            SimuLeanCommands.Frame(ModelLayout.OfObjects(new System.Collections.Generic.List<GameObject> { bare }), 40f, 30f, 0f, fov, aspect, out _, out float bareDistance);
+            Assert.Greater(bareDistance, 2f, "an object without a mesh (drawn as a disc) keeps its 2 m of floor");
+        }
+
+        [Test]
         public void TheCheckFindsACameraBelowTheFloor()
         {
             var floor = GameObject.CreatePrimitive(PrimitiveType.Plane);

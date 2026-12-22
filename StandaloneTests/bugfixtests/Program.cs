@@ -100,6 +100,7 @@ static partial class Program
         Run("#64 a refused hand-over leaves the item's labels as they were; random functions need an element", TestLabelsUndoneOnRefusal);
         Run("#65 item statistics at an element: time in system, P50 / P90, a share, split by a label, in RunResults", TestItemTallies);
         Run("#66 a resource released at another element goes with the item: two devices lent out limit the patients", TestReleaseAtElement);
+        Run("a member held with its item is known as travelling with it until released", TestTravelingWithItsItem);
         Run("#67 the model's holidays close every shift: one working calendar for two agendas", TestModelHolidays);
         Run("#68 a source's demand factor scales the arrivals: table quantities with carried fractions, inter-arrival rate", TestDemandFactor);
         Run("#69 expressions read other elements: an overflow rule between two agendas by content('…'); get / free; unknown names fail", TestExpressionsReadElements);
@@ -147,6 +148,9 @@ static partial class Program
         Run("An AfterCurrent stop starts when the work in hand ends and lasts its whole length (job before / after the scheduled end, several jobs, idle); downtime_total = time stopped, downtime_scheduled = time planned", TestAfterCurrentDelaysTheStop);
         Run("A stop due while an AfterCurrent one waits: Allow overlaps them, Serialize / Merge and a periodic stop without overlap queue it behind", TestAfterCurrentStopDueWhileDelayed);
         Run("An AfterCurrent failure: its repair time counts from the end of the job in hand", TestAfterCurrentFailure);
+        Run("A Separator carried by a transport team hands each item to its carrier, empties port wired or not", TestSeparatorCarriedByTransport);
+        Run("A member released at an element comes back when its item leaves the model without getting there (cancelled); validate warns of such a way", TestReleaseWhenItemLeavesModel);
+        Run("A requirement query that matches no member ('||', '&&', an unknown field) fails the build naming it; in a list of items '||' is an expression", TestRequirementQueryThatMatchesNothingFails);
         Run("A downtime's kind defaults (state, mode) are those the engine builds without them", TestDowntimeKindDefaults);
 
         Console.WriteLine($"\n{passed} passed, {failed} failed");

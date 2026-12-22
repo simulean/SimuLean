@@ -1,7 +1,7 @@
 // SimuLean engine performance benchmark. Not part of the test gate: run it by hand before and
 // after a change on the hot path (Release; DOTNET_TieredCompilation=0 for steady-state numbers).
 //   dotnet run -c Release --project StandaloneTests/perfbench -- ref              reference models (time, events/s, bytes/event)
-//   dotnet run -c Release --project StandaloneTests/perfbench -- scale [family]   scaling families (line, arrival, overload, team, teamprio, teamdist, list, traffic, notraffic, amr, amrnodes)
+//   dotnet run -c Release --project StandaloneTests/perfbench -- scale [family]   scaling families (line, arrival, overload, team, teamprio, teamdist, list, traffic, notraffic, amr, amrnodes, amrbody)
 //   dotnet run -c Release --project StandaloneTests/perfbench -- study [reps]     Study replications vs threads
 //   dotnet run -c Release --project StandaloneTests/perfbench -- mem <spec>       retained memory
 //   dotnet run -c Release --project StandaloneTests/perfbench -- verify <dir>     the reference baselines still match
@@ -145,6 +145,7 @@ static class Program
             ["notraffic"] = (n => TrafficModel(n, traffic: false), new[] { 5, 10, 20, 40 }),
             ["amr"] = (v => AmrModel(v), new[] { 20, 40, 80 }),
             ["amrnodes"] = (v => AmrModel(v, nodes: true), new[] { 20, 40, 80 }),
+            ["amrbody"] = (v => AmrModel(v, nodes: true, body: true), new[] { 20, 40, 80 }),
         };
 
     static void Scale(string only)
@@ -330,7 +331,8 @@ static class Program
     // A 20 × 12 grid of 1.5 m two-way tracks (the AMR showcase's floor); v robots with traffic, nearest free first;
     // v / 2 origins spread over the grid send to 6 stations on its west edge. One hour at one time unit per second.
     // nodes: the vehicles hold their nodes and look ahead for deadlocks (the cost of node reservation and of Avoid).
-    static SimulationConfig AmrModel(int v, bool nodes = false)
+    // body: and each is 1.2 long with a gap of 0.6 (it holds the node behind it: the cost of vehicle bodies).
+    static SimulationConfig AmrModel(int v, bool nodes = false, bool body = false)
     {
         const int cols = 20, rows = 12;
         var c = New(17, 3600);
@@ -361,6 +363,7 @@ static class Program
         var t = new ResourceTeamConfig { Id = "fleet", Name = "fleet", ResourceOrder = "|distance", Travel = TravelKind.Network, Speed = 1.5, HomeNode = N(0, 0), Traffic = true };
         for (int i = 1; i <= v; i++) t.Members.Add(new ResourceMemberConfig { Name = "amr" + i, LoadTime = 2, UnloadTime = 2 });
         if (nodes) { c.Network.NodeCapacity = 1; t.TrafficDeadlocks = SimuLean.Resources.TrafficDeadlocks.Avoid; }
+        if (body) { t.VehicleLength = 1.2; t.VehicleGap = 0.6; }
         c.ResourceTeams.Add(t);
         return c;
     }

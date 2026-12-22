@@ -1,0 +1,16 @@
+{
+    "name": "SimuLean.Continuous",
+    "rootNamespace": "SimuLean.Continuous",
+    "references": [
+        "SimuLean.Net"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": true
+}

@@ -28,7 +28,7 @@ namespace SimuLean.Unity.Editor.Tests
         private static readonly string[] TeamsPresets =
         {
             "Operators", "Bed Porters", "Stretcher Porters", "Wheelchair Porters", "AGV Fleet",
-            "Forklifts", "Pallet Trucks", "Stacker Cranes", "Robots (Gripper)", "Robots (Vacuum)", "Robots (Welding)",
+            "Forklifts", "Pallet Trucks", "Stacker Cranes", "Gripper Robots", "Vacuum Robots", "Welding Robots",
         };
 
         private Scene scene;
@@ -60,6 +60,7 @@ namespace SimuLean.Unity.Editor.Tests
             return go;
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void StationsAreElementsWithTheirModelVisibleBeforeTheRun()
         {
@@ -73,11 +74,12 @@ namespace SimuLean.Unity.Editor.Tests
                 Assert.Greater(sm.Instance.GetComponentsInChildren<Renderer>().Length, 0, $"{name}: the model has no renderers");
                 Assert.IsNotNull(go.GetComponent<MachineStateView>(), $"{name}: no state view");
                 var socket = sm.Socket();
-                if (socket != null)
+                var se = go.GetComponent<SElement>();
+                if (socket != null && !ServiceRule.DrawsItemsOf(se))
                 {
                     var bound = new[] { "inItemPosition", "itemPosition" }
-                        .Select(f => go.GetComponent<SElement>().GetType().GetField(f))
-                        .Where(f => f != null).Select(f => f.GetValue(go.GetComponent<SElement>()) as Transform);
+                        .Select(f => se.GetType().GetField(f))
+                        .Where(f => f != null).Select(f => f.GetValue(se) as Transform);
                     Assert.IsTrue(bound.Contains(socket), $"{name}: the item position is not bound to {socket.name}");
                 }
             }
@@ -91,12 +93,17 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.Greater(elements.Count, 15);
             foreach (var e in elements)
             {
+                if (!LibraryModels.IsInstalled(e.Pack)) continue;     // its icon is a model of its pack
                 string path = !string.IsNullOrEmpty(e.PrefabPath) ? e.PrefabPath : e.IconPath;
                 Assert.IsFalse(string.IsNullOrEmpty(path), $"element '{e.Name}' has neither a prefab nor an Icon");
-                Assert.IsNotNull(AssetDatabase.LoadMainAssetAtPath(path), $"element '{e.Name}': {path} not found");
+                Assert.IsNotNull(AssetDatabase.LoadMainAssetAtPath(LibraryModels.Path(path) ?? path), $"element '{e.Name}': {path} not found");
             }
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
+        [RequiresPack(SimuLeanPacks.Healthcare)]
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
+        [RequiresPack(SimuLeanPacks.Ports)]
         [Test]
         public void EveryPresetHasAnIcon()
         {
@@ -105,7 +112,7 @@ namespace SimuLean.Unity.Editor.Tests
             foreach (var e in presets)
             {
                 Assert.IsFalse(string.IsNullOrEmpty(e.IconPath), $"preset '{e.Name}' has no [SimuLeanPresetIcon]");
-                var icon = AssetDatabase.LoadMainAssetAtPath(e.IconPath);
+                var icon = AssetDatabase.LoadMainAssetAtPath(LibraryModels.Path(e.IconPath) ?? e.IconPath);
                 Assert.IsNotNull(icon, $"preset '{e.Name}': icon {e.IconPath} not found");
                 // a model with nothing to draw (e.g. a prefab whose look is built when placed) gives an empty tile
                 if (icon is GameObject g)
@@ -136,26 +143,29 @@ namespace SimuLean.Unity.Editor.Tests
             var go = Place("CNC Machine");
             var ms = go.GetComponent<UnityMultiServer>();
             var sm = go.GetComponent<StationModel>();
-            Assert.AreEqual("WorkSocket", ms.inItemPosition.name);
+            Assert.AreEqual("Place_Occupant_Stand_0", ServiceRule.FirstOccupant(ms).name, "its items take the model's place");
             Assert.AreEqual(2, sm.options.Count, "the CNC preset offers the CNC and the workstation models");
             sm.selected = 1;
             sm.Rebuild();
-            Assert.IsNull(ms.inItemPosition, "the workstation model has no work socket: back to the footprint");
+            Assert.IsFalse(ServiceRule.Applies(ms), "the workstation model has no place: its slots");
             Assert.AreEqual(1, go.transform.Cast<Transform>().Count(t => t.name == StationModel.ModelChild));
             sm.selected = 0;
             sm.Rebuild();
-            Assert.AreEqual("WorkSocket", ms.inItemPosition.name);
+            Assert.AreEqual("Place_Occupant_Stand_0", ServiceRule.FirstOccupant(ms).name);
+            Assert.IsTrue(ms.inItemPosition == null || !ms.inItemPosition.IsChildOf(sm.Instance), "a service element's item position is not bound");
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void TheWaitingRoomSeatsTheQueue()
         {
             var go = Place("Waiting Room");
             var q = go.GetComponent<UnityQueue>();
-            Assert.AreEqual(QueueLayoutMode.Seats, q.layoutMode);
+            Assert.IsTrue(ServiceRule.Applies(q), "its chairs are places the patients take");
             Assert.AreEqual(q.capacity, q.Seats().Count, "one seat per place");
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void PatientArrivalsBringPatients()
         {
@@ -176,6 +186,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(SimuLeanPacks.Core, SimuLeanWindow.CollectEntries().First(e => e.Name == "Token Pool").Pack, "general content: Core");
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void TeamsGetTheirMembers()
         {
@@ -195,7 +206,7 @@ namespace SimuLean.Unity.Editor.Tests
         [Test]
         public void RobotsRestAboveTheirBaseAndCanBeFenced()
         {
-            var go = Place("Robots (Welding)");
+            var go = Place("Welding Robots");
             var team = go.GetComponent<UnityResourceTeam>();
             Assert.IsTrue(team.MembersAreArms);
             Assert.IsNotNull(team.homeNode, "the tool's rest point");
@@ -217,8 +228,8 @@ namespace SimuLean.Unity.Editor.Tests
         [Test]
         public void TheStackerCraneIsToldFromAForklift()
         {
-            var crane = AssetDatabase.LoadAssetAtPath<GameObject>(Members + "StackerCrane.prefab");
-            var forklift = AssetDatabase.LoadAssetAtPath<GameObject>(Members + "Forklift.prefab");
+            var crane = LibraryModels.Load(Members + "StackerCrane.prefab");
+            var forklift = LibraryModels.Load(Members + "Forklift.prefab");
             Assert.IsNotNull(crane);
             Assert.IsTrue(StackerCraneView.IsStackerCrane(crane.transform), "a carriage with forks on a mast");
             Assert.IsFalse(StackerCraneView.IsStackerCrane(forklift.transform), "a forklift has a Mast: driven as a vehicle");
@@ -261,15 +272,16 @@ namespace SimuLean.Unity.Editor.Tests
                 Assert.AreEqual(UnityCombiner.ComponentLayout.OnLoad, c.componentLayout, name);
                 Assert.AreEqual(UnityCombiner.VisualMode.Attach, c.visualMode, name);
             }
-            Assert.IsNotNull(AssetDatabase.LoadAssetAtPath<GameObject>(LibraryPresets.Models + "SmallCarton/SmallCarton.fbx"), "the small carton");
+            Assert.IsNotNull(LibraryModels.Load("SmallCarton/SmallCarton.fbx"), "the small carton");
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void PortersPushTheirCarrierAndThePatientRidesOnIt()
         {
             foreach (var (prefab, radius) in new[] { ("BedPorter", 0.10f), ("StretcherPorter", 0.10f), ("WheelchairPorter", 0.30f) })
             {
-                var p = AssetDatabase.LoadAssetAtPath<GameObject>(Members + prefab + ".prefab");
+                var p = LibraryModels.Load(Members + prefab + ".prefab");
                 Assert.IsNotNull(p, prefab);
                 var anim = p.GetComponent<UnityVehicleAnimator>();
                 Assert.IsNotNull(anim, prefab);
@@ -279,37 +291,39 @@ namespace SimuLean.Unity.Editor.Tests
                 Assert.AreNotSame(p, look.gameObject, $"{prefab}: the look sits on the porter, not on the root (it would hide the carrier)");
                 var load = p.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == "LoadSocket");
                 Assert.IsNotNull(load, $"{prefab}: no LoadSocket");
-                Assert.AreEqual("PatientSocket", load.parent.name, prefab);
+                Assert.AreEqual(ItemCarrier.RiderSocket, load.parent.name, prefab);
             }
         }
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void PeopleAndContainersArePrefabs()
         {
             foreach (var m in new[] { "Doctor", "Nurse", "PalletTruckOperator", "IndustrialRobot_Welder" })
-                Assert.IsNotNull(AssetDatabase.LoadAssetAtPath<GameObject>(Members + m + ".prefab"), m);
-            var patient = AssetDatabase.LoadAssetAtPath<GameObject>(Items + "Patient.prefab");
+                Assert.IsNotNull(LibraryModels.Load(Members + m + ".prefab"), m);
+            var patient = LibraryModels.Load(Items + "Patient.prefab");
             Assert.AreEqual(OperatorAppearance.Gender.Mixed, patient.GetComponent<OperatorAppearance>().gender);
             foreach (var c in new[] { "EuroPallet", "Tote", "RollCage" })
             {
-                var item = AssetDatabase.LoadAssetAtPath<GameObject>(Items + c + ".prefab");
+                var item = LibraryModels.Load(Items + c + ".prefab");
                 Assert.IsNotNull(item, c);
                 Assert.IsNotNull(ItemVisuals.LoadSocket(item), $"{c}: a container marks where its load rests");
             }
-            var welder = AssetDatabase.LoadAssetAtPath<GameObject>(Members + "IndustrialRobot_Welder.prefab");
+            var welder = LibraryModels.Load(Members + "IndustrialRobot_Welder.prefab");
             Assert.AreEqual("WeldingTorch", welder.GetComponent<RobotArmRig>().tool.name);
         }
 
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
         [Test]
         public void PeopleAreTheOperatorWithAnotherLook()
         {
             var names = SimuLeanWindow.CollectEntries().Select(e => e.Name).ToList();
             foreach (var role in new[] { "Doctors", "Nurses", "Fitters", "Welders", "Painters", "Outfitters" })
                 CollectionAssert.DoesNotContain(names, role, "a role is a look of the operator, not a library element");
-            var op = AssetDatabase.LoadAssetAtPath<GameObject>(Members + "Operator.prefab");
+            var op = LibraryModels.Load(Members + "Operator.prefab");
             foreach (var role in new[] { "Doctor", "Nurse", "Fitter", "Welder", "Painter", "Outfitter" })
             {
-                var p = AssetDatabase.LoadAssetAtPath<GameObject>(Members + role + ".prefab");
+                var p = LibraryModels.Load(Members + role + ".prefab");
                 Assert.AreSame(op, PrefabUtility.GetCorrespondingObjectFromSource(p), $"{role}: a variant of the operator");
                 Assert.AreEqual(role, p.GetComponent<OperatorAppearance>().look);
             }

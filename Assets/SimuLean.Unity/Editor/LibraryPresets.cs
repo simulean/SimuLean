@@ -25,12 +25,10 @@ namespace SimuLean.Unity
     [SimuLeanDecor(SimuLeanPacks.Core, "rack", "ASRS/Aisle_Rail", Name = "aisle rail", Side = "front", Gap = 0.7f, Fill = true, RotY = 90f)]
     public static class LibraryPresets
     {
-        public const string Models = "Assets/SimuLean.Unity/Art/Models/";
-        public const string Members = "Assets/SimuLean.Unity/Prefabs/ResourceMembers/";
-        public const string Items = "Assets/SimuLean.Unity/Prefabs/Items/";
-        private const string Manufacturing = "GameObject/SimuLean/Manufacturing/";
-        private const string Teams = "GameObject/SimuLean/Teams/";
-        private const string Warehousing = "GameObject/SimuLean/Warehousing/";
+        /// <summary>The member prefabs, as prefab ids (<see cref="LibraryModels"/>: the core's or a pack's).</summary>
+        public const string Members = LibraryModels.Prefabs + "ResourceMembers/";
+        /// <summary>The item prefabs, as prefab ids.</summary>
+        public const string Items = LibraryModels.Prefabs + "Items/";
 
         private static readonly (string, string) Cnc = ("CNC machine", "CncMachine/CncMachine.fbx");
         private static readonly (string, string) Workstation = ("Workstation", "WorkstationProcessor/WorkstationProcessor.fbx");
@@ -39,45 +37,45 @@ namespace SimuLean.Unity
 
         // ------------------------------------------------------------------ manufacturing stations
 
-        [SimuLeanPresetIcon(Models + "CncMachine/CncMachine.fbx")]
+        [SimuLeanPresetIcon("CncMachine/CncMachine.fbx")]
         [SimuLeanVariantOf(typeof(UnityMultiServer))]
-        [MenuItem(Manufacturing + "CNC Machine", false, 20)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanPacks.Manufacturing + "/" + SimuLeanRoles.Stations + "/CNC Machine", false, 20)]
         private static void CncMachine(MenuCommand cmd) => Station<UnityMultiServer>(cmd, "CNC Machine", Takes(300), Cnc, Workstation);
 
-        [SimuLeanPresetIcon(Models + "PaintBooth/PaintBooth.fbx")]
+        [SimuLeanPresetIcon("PaintBooth/PaintBooth.fbx")]
         [SimuLeanVariantOf(typeof(UnityMultiServer))]
-        [MenuItem(Manufacturing + "Paint Booth", false, 22)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanPacks.Manufacturing + "/" + SimuLeanRoles.Stations + "/Paint Booth", false, 22)]
         private static void PaintBooth(MenuCommand cmd) =>
             Station<UnityMultiServer>(cmd, "Paint Booth", Takes(900), ("Paint booth", "PaintBooth/PaintBooth.fbx"));
 
-        [SimuLeanPresetIcon(Models + "InspectionStation/InspectionStation.fbx")]
+        [SimuLeanPresetIcon("InspectionStation/InspectionStation.fbx")]
         [SimuLeanVariantOf(typeof(UnityMultiServer))]
-        [MenuItem(Manufacturing + "Inspection Station", false, 23)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanPacks.Manufacturing + "/" + SimuLeanRoles.Stations + "/Inspection Station", false, 23)]
         private static void Inspection(MenuCommand cmd) =>
             Station<UnityMultiServer>(cmd, "Inspection Station", Takes(30), ("Vision inspection", "InspectionStation/InspectionStation.fbx"));
 
-        [SimuLeanPresetIcon(Models + "WeldPositioner/WeldPositioner.fbx")]
+        [SimuLeanPresetIcon("WeldPositioner/WeldPositioner.fbx")]
         [SimuLeanVariantOf(typeof(UnityMultiServer))]
-        [MenuItem(Manufacturing + "Weld Positioner", false, 24)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanPacks.Manufacturing + "/" + SimuLeanRoles.Stations + "/Weld Positioner", false, 24)]
         private static void WeldPositioner(MenuCommand cmd) =>
             Station<UnityMultiServer>(cmd, "Weld Positioner", Takes(240), ("Weld positioner", "WeldPositioner/WeldPositioner.fbx"));
 
-        [SimuLeanPresetIcon(Models + "AssemblyBench/AssemblyBench.fbx")]
+        [SimuLeanPresetIcon("AssemblyBench/AssemblyBench.fbx")]
         [SimuLeanVariantOf(typeof(UnityCombiner))]
-        [MenuItem(Manufacturing + "Assembly Bench", false, 25)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanPacks.Manufacturing + "/" + SimuLeanRoles.Stations + "/Assembly Bench", false, 25)]
         private static void AssemblyBench(MenuCommand cmd) => Station<UnityCombiner>(cmd, "Assembly Bench", Assembles(120), Bench, AssemblyTable);
 
-        [SimuLeanPresetIcon(Models + "Palletizer/Palletizer.fbx")]
+        [SimuLeanPresetIcon("Palletizer/Palletizer.fbx")]
         [SimuLeanVariantOf(typeof(UnityCombiner))]
-        [MenuItem(Manufacturing + "Palletizer", false, 26)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanPacks.Manufacturing + "/" + SimuLeanRoles.Stations + "/Palletizer", false, 26)]
         // 12 cartons 400 × 300 × 250 on a Euro pallet: 2 layers of 3 × 2, the load growing on the pallet (On Load)
         private static void Palletizer(MenuCommand cmd) =>
             Station<UnityCombiner>(cmd, "Palletizer", Packer(12, 60), ("Column palletizer", "Palletizer/Palletizer.fbx"));
 
         // 4 small cartons (SmallCarton, 255 × 170 × 120) into a tote 600 × 400: one 2 × 2 layer inside it
-        [SimuLeanPresetIcon(Models + "WarehouseLoadUnits/SmallLoadCarrier_600x400x280.fbx")]
+        [SimuLeanPresetIcon("WarehouseLoadUnits/SmallLoadCarrier_600x400x280.fbx")]
         [SimuLeanVariantOf(typeof(UnityCombiner))]
-        [MenuItem(Manufacturing + "Tote Packer", false, 27)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanPacks.Manufacturing + "/" + SimuLeanRoles.Stations + "/Tote Packer", false, 27)]
         private static void TotePacker(MenuCommand cmd) =>
             Station<UnityCombiner>(cmd, "Tote Packer", Packer(4, 30), AssemblyTable, Bench);
 
@@ -103,11 +101,11 @@ namespace SimuLean.Unity
         }
 
         // a line-side rack: each bin the tugger brings is split into its kits for the line station it feeds (its feeder)
-        [SimuLeanPresetIcon(Models + "UnpackingStation/UnpackingStation.fbx")]
+        [SimuLeanPresetIcon("UnpackingStation/UnpackingStation.fbx")]
         [SimuLeanVariantOf(typeof(UnitySeparator))]
         [SimuLeanPresetDescription("A line-side rack: a Separator that splits each bin it receives into 4 kits (2 bins at line " +
                                    "side); make it a feeder of a Paced Line station.")]
-        [MenuItem(Manufacturing + "Line-Side Rack", false, 30)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanPacks.Intralogistics + "/" + SimuLeanRoles.Stations + "/Line-Side Rack", false, 30)]
         private static void LineSideRackMenu(MenuCommand cmd) => LineSideRack(cmd, "Line-Side Rack");
 
         /// <summary>A line-side rack: a Separator in Split mode holding 2 bins, each split into 4 kits (copies of it) for the
@@ -127,9 +125,8 @@ namespace SimuLean.Unity
             return go;
         }
 
-        [SimuLeanPresetIcon(Models + "SafetyFence/Fence_Panel.fbx")]
-        [SimuLeanVisual]
-        [MenuItem(Manufacturing + "Safety Fence", false, 40)]
+        [SimuLeanPresetIcon("SafetyFence/Fence_Panel.fbx")]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanPacks.Manufacturing + "/" + SimuLeanRoles.Visuals + "/Safety Fence", false, 40)]
         private static void SafetyFence(MenuCommand cmd)
         {
             var go = NewObject(cmd, "Safety Fence");
@@ -145,11 +142,11 @@ namespace SimuLean.Unity
         // ------------------------------------------------------------------ transfer conveyor
 
         // items carried between two elements that stand apart: a Delay with a transfer time and a capacity
-        [SimuLeanPresetIcon(Models + "BufferPosition/BufferPosition.fbx")]
+        [SimuLeanPresetIcon("BufferPosition/BufferPosition.fbx")]
         [SimuLeanVariantOf(typeof(UnityDelay))]
         [SimuLeanPresetDescription("A transfer conveyor between two elements: a Delay (60 s, 2 items) laid out as a queue's on " +
                                    "its own model, the buffer position.")]
-        [MenuItem("GameObject/SimuLean/Queues/Transfer Conveyor", false, 22)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Queues + "/Transfer Conveyor", false, 22)]
         private static void TransferConveyorMenu(MenuCommand cmd) => TransferConveyor(cmd, "Transfer Conveyor");
 
         /// <summary>A transfer conveyor: a Delay of 60 s holding 2 items (finished ones wait to leave), laid out as a
@@ -171,11 +168,11 @@ namespace SimuLean.Unity
 
         // a milk run drawn as a tugger train: the tow tractor (for an abstract team; a spatial team shows its member
         // prefab) with the carriers on board coupled behind it as trailers
-        [SimuLeanPresetIcon(Models + "TuggerTrain/TowTractor.fbx")]
+        [SimuLeanPresetIcon("TuggerTrain/TowTractor.fbx")]
         [SimuLeanVariantOf(typeof(UnityMilkRun))]
         [SimuLeanPresetDescription("A milk run drawn as a tugger train (tow tractor, carriers coupled behind as trailers, 4 per " +
                                    "train); add its team and set Transport By ▸ Team.")]
-        [MenuItem(Warehousing + "Tugger Train", false, 20)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanPacks.Intralogistics + "/" + SimuLeanRoles.Queues + "/Tugger Train", false, 20)]
         private static void TuggerTrain(MenuCommand cmd)
         {
             var go = NewObject(cmd, "Tugger Train");
@@ -188,35 +185,35 @@ namespace SimuLean.Unity
 
         // ------------------------------------------------------------------ resource teams
 
-        [SimuLeanPresetIcon(Models + "Operator/Operator.fbx")]   // the prefab has no meshes until a look is applied
+        [SimuLeanPresetIcon("Operator/Operator.fbx")]   // the prefab has no meshes until a look is applied
         [SimuLeanVariantOf(typeof(UnityResourceTeam), "People")]
-        [MenuItem(Teams + "Operators", false, 20)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Resources + "/Operators", false, 20)]
         private static void Operators(MenuCommand cmd) => Team(cmd, "Operators", "operator");
 
         // people are one element: a doctor, a nurse, a fitter… is the operator with another look (OperatorAppearance.look;
         // the Doctor, Nurse, Fitter… prefabs are variants of the operator, chosen as a team's member prefab)
 
-        [SimuLeanPresetIcon(Members + "BedPorter.prefab"), SimuLeanPresetPack(SimuLeanPacks.Healthcare)]
+        [SimuLeanPresetIcon(Members + "BedPorter.prefab")]
         [SimuLeanVariantOf(typeof(UnityResourceTeam), "People")]
-        [MenuItem(Teams + "Bed Porters", false, 23)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanPacks.Healthcare + "/" + SimuLeanRoles.Resources + "/Bed Porters", false, 23)]
         private static void BedPorters(MenuCommand cmd) => Team(cmd, "Bed Porters", "bed porter");
 
-        [SimuLeanPresetIcon(Members + "StretcherPorter.prefab"), SimuLeanPresetPack(SimuLeanPacks.Healthcare)]
+        [SimuLeanPresetIcon(Members + "StretcherPorter.prefab")]
         [SimuLeanVariantOf(typeof(UnityResourceTeam), "People")]
-        [MenuItem(Teams + "Stretcher Porters", false, 24)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanPacks.Healthcare + "/" + SimuLeanRoles.Resources + "/Stretcher Porters", false, 24)]
         private static void StretcherPorters(MenuCommand cmd) => Team(cmd, "Stretcher Porters", "stretcher porter");
 
-        [SimuLeanPresetIcon(Members + "WheelchairPorter.prefab"), SimuLeanPresetPack(SimuLeanPacks.Healthcare)]
+        [SimuLeanPresetIcon(Members + "WheelchairPorter.prefab")]
         [SimuLeanVariantOf(typeof(UnityResourceTeam), "People")]
-        [MenuItem(Teams + "Wheelchair Porters", false, 25)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanPacks.Healthcare + "/" + SimuLeanRoles.Resources + "/Wheelchair Porters", false, 25)]
         private static void WheelchairPorters(MenuCommand cmd) => Team(cmd, "Wheelchair Porters", "wheelchair porter");
 
         /// <summary>A token pool: a team used as a semaphore — N abstract members (no
         /// travel, no look of their own) that the stations of a zone require, held In Order before their own crew, so at
         /// most N jobs are in the zone at once. Seen in <c>simulean_diagnose</c>, with utilisation and max wait; never a
         /// counter property kept by reactions (racy).</summary>
-        [SimuLeanPresetIcon(Models + "SafetyFence/Fence_Door.fbx")]   // a zone's door: N may be inside
-        [MenuItem(Teams + "Token Pool", false, 50)]
+        [SimuLeanPresetIcon("SafetyFence/Fence_Door.fbx")]   // a zone's door: N may be inside
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Resources + "/Token Pool", false, 50)]
         private static void TokenPool(MenuCommand cmd)
         {
             var go = NewObject(cmd, "Token Pool");
@@ -227,40 +224,40 @@ namespace SimuLean.Unity
         }
 
         [SimuLeanPresetIcon(Members + "AGV.prefab")]
-        [MenuItem(Teams + "AGV Fleet", false, 30)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Resources + "/AGV Fleet", false, 30)]
         private static void Agvs(MenuCommand cmd) => Team(cmd, "AGV Fleet", "agv");
 
         [SimuLeanPresetIcon(Members + "Forklift.prefab")]
         [SimuLeanVariantOf(typeof(UnityResourceTeam), "Vehicles")]
-        [MenuItem(Teams + "Forklifts", false, 21)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Resources + "/Forklifts", false, 21)]
         private static void Forklifts(MenuCommand cmd) => Team(cmd, "Forklifts", "forklift");
 
         [SimuLeanPresetIcon(Members + "PalletTruckOperator.prefab")]
         [SimuLeanVariantOf(typeof(UnityResourceTeam), "Vehicles")]
-        [MenuItem(Teams + "Pallet Trucks", false, 27)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Resources + "/Pallet Trucks", false, 27)]
         private static void PalletTrucks(MenuCommand cmd) => Team(cmd, "Pallet Trucks", "pallet truck");
 
         // an AS/RS: the crane runs along the aisle it is placed on (its +Z) and serves the lanes of the storage whose
         // transport it is (StackerCraneView; lanes without a node get one at their position)
-        [SimuLeanPresetIcon(Models + "ASRS/StackerCrane.fbx")]
+        [SimuLeanPresetIcon("ASRS/StackerCrane.fbx")]
         [SimuLeanVariantOf(typeof(UnityResourceTeam), "Cranes")]
-        [MenuItem(Teams + "Stacker Cranes", false, 33)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Resources + "/Stacker Cranes", false, 33)]
         private static void StackerCranes(MenuCommand cmd) => Team(cmd, "Stacker Cranes", "stacker crane");
 
         [SimuLeanPresetIcon(Members + "IndustrialRobot_Gripper.prefab")]
         [SimuLeanVariantOf(typeof(UnityResourceTeam), "Robots")]
-        [MenuItem(Teams + "Robots (Gripper)", false, 40)]
-        private static void RobotsGripper(MenuCommand cmd) => Team(cmd, "Robots (Gripper)", "robot");
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Resources + "/Gripper Robots", false, 40)]
+        private static void RobotsGripper(MenuCommand cmd) => Team(cmd, "Gripper Robots", "robot");
 
         [SimuLeanPresetIcon(Members + "IndustrialRobot_Vacuum.prefab")]
         [SimuLeanVariantOf(typeof(UnityResourceTeam), "Robots")]
-        [MenuItem(Teams + "Robots (Vacuum)", false, 41)]
-        private static void RobotsVacuum(MenuCommand cmd) => Team(cmd, "Robots (Vacuum)", "vacuum robot");
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Resources + "/Vacuum Robots", false, 41)]
+        private static void RobotsVacuum(MenuCommand cmd) => Team(cmd, "Vacuum Robots", "vacuum robot");
 
         [SimuLeanPresetIcon(Members + "IndustrialRobot_Welder.prefab")]
         [SimuLeanVariantOf(typeof(UnityResourceTeam), "Robots")]
-        [MenuItem(Teams + "Robots (Welding)", false, 42)]
-        private static void RobotsWelding(MenuCommand cmd) => Team(cmd, "Robots (Welding)", "welding robot");
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Resources + "/Welding Robots", false, 42)]
+        private static void RobotsWelding(MenuCommand cmd) => Team(cmd, "Welding Robots", "welding robot");
 
         // ------------------------------------------------------------------ helpers
 
@@ -296,9 +293,8 @@ namespace SimuLean.Unity
             var sm = go.AddComponent<StationModel>();
             foreach (var (label, path) in models)
             {
-                var model = Load(path);
+                var model = LibraryModels.LoadOrWarn(path, "library presets");
                 if (model != null) sm.options.Add(new StationModel.Option { name = label, model = model });
-                else Debug.LogWarning($"[SimuLean] Library model {Models + path} not found.");
             }
             sm.selected = 0;
             sm.Rebuild();
@@ -318,17 +314,17 @@ namespace SimuLean.Unity
         public sealed class MemberKind
         {
             public string Name;
-            /// <summary>Asset path of the member prefab (or a library model).</summary>
+            /// <summary>The member prefab's id (<see cref="Members"/>), or the id of a library model.</summary>
             public string Prefab;
             public float Speed;
             /// <summary>A 6-axis arm: the team gets a tool rest point and a (switched-off) safety fence.</summary>
             public bool Arm;
             public string[] Aliases;
-            public GameObject Load() => AssetDatabase.LoadAssetAtPath<GameObject>(Prefab);
+            public GameObject Load() => LibraryModels.Load(Prefab);
         }
 
         private static MemberKind K(string name, string prefab, float speed, params string[] aliases)
-            => new MemberKind { Name = name, Prefab = prefab.Contains("/") ? Models + prefab : Members + prefab, Speed = speed, Aliases = aliases };
+            => new MemberKind { Name = name, Prefab = prefab.Contains("/") ? prefab : Members + prefab, Speed = speed, Aliases = aliases };
 
         private static MemberKind Robot(string name, string prefab, params string[] aliases)
         {
@@ -480,6 +476,6 @@ namespace SimuLean.Unity
             Selection.activeObject = go;
         }
 
-        private static GameObject Load(string path) => AssetDatabase.LoadAssetAtPath<GameObject>(Models + path);
+        private static GameObject Load(string path) => LibraryModels.Load(path);
     }
 }

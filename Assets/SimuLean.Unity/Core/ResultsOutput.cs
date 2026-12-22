@@ -25,8 +25,26 @@ namespace SimuLean.Unity
         /// <summary>Raised (on the producing thread) when <see cref="Last"/> changes.</summary>
         public static event Action<ResultSet> Produced;
 
-        /// <summary>The project folder (call on the main thread; pass it to worker threads).</summary>
-        public static string ProjectRoot => Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+        /// <summary>The project folder (call on the main thread; pass it to worker threads). In a player build it is
+        /// <see cref="PlayerRoot"/>: the executable's folder may be read-only and holds no project.</summary>
+        public static string ProjectRoot => Application.isEditor ? Path.GetFullPath(Path.Combine(Application.dataPath, "..")) : PlayerRoot;
+
+        /// <summary>
+        /// The root of a player build, where its settings are read and its results written:
+        /// <c>Documents/SimuLean/&lt;product name&gt;/</c> (visible to the person using it), else — no Documents folder —
+        /// <see cref="Application.persistentDataPath"/>. Main thread.
+        /// </summary>
+        public static string PlayerRoot
+        {
+            get
+            {
+                string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                if (string.IsNullOrEmpty(documents)) return Path.GetFullPath(Application.persistentDataPath);
+                string product = Application.productName ?? "";
+                foreach (char c in Path.GetInvalidFileNameChars()) product = product.Replace(c, '_');
+                return Path.GetFullPath(Path.Combine(documents, "SimuLean", string.IsNullOrWhiteSpace(product) ? "Model" : product.Trim()));
+            }
+        }
 
         /// <summary>The results folder of the project at <paramref name="projectRoot"/> (its settings).</summary>
         public static string Folder(string projectRoot)

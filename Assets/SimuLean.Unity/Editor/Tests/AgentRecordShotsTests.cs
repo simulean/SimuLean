@@ -48,6 +48,39 @@ namespace SimuLean.Unity.Editor.Tests
             return go;
         }
 
+        // ── a shot's clock speed ────────────────────────────────────────────
+
+        [Test]
+        public void AShotSetsTheClockSpeedWhileItLastsAndTheAnswerListsIt()
+        {
+            var r = Recorder("SpeedRecorder");
+            SimuLeanRecordCommands.RecordShot(recorder: "SpeedRecorder", shot: "Wide", framing: "fixed", position: "5000,30,4980", rotation: "45,0,0", seconds: "4");
+            var answer = J(SimuLeanRecordCommands.RecordShot(recorder: "SpeedRecorder", shot: "Slow", framing: "fixed", position: "5000,10,4990",
+                                                             rotation: "30,0,0", seconds: "4", clockSpeed: "0.5"));
+            Assert.AreEqual(0f, r.shots[0].speed, "a shot without one keeps the take's speed");
+            Assert.AreEqual(0.5f, r.shots[1].speed, answer.ToString());
+            Assert.IsNull(answer["shots"][0]["clockSpeed"], "listed only when set");
+            Assert.AreEqual(0.5, (double)answer["shots"][1]["clockSpeed"], 1e-9);
+            SimuLeanRecordCommands.RecordShot(recorder: "SpeedRecorder", shots: Json("[{'shot': 'Wide', 'clockSpeed': 20}]"));
+            Assert.AreEqual(20f, r.shots[0].speed, "a record of shots= sets it too");
+            Assert.AreEqual(0.5f, r.shots[1].speed, "the other shot unchanged");
+            Assert.Throws<ArgumentException>(() => SimuLeanRecordCommands.RecordShot(recorder: "SpeedRecorder", shot: "Slow", clockSpeed: "-1"),
+                                             "a negative speed is refused");
+            Assert.IsFalse(SimRecorder.ShotSetsSpeed, "no take running: no shot sets the speed");
+        }
+
+        // ── the HUD as the user sees and drives it ───────────────────────────
+
+        [Test]
+        public void TheGameViewCaptureAndTheHudCommandsNeedPlayAndSayHow()
+        {
+            var shot = Assert.Catch<Exception>(() => SimuLeanCommands.ScreenOfForTests(960, 540, "", ""));
+            StringAssert.Contains("at=", shot.Message, "out of Play the screen capture says how to get there");
+            var hud = Assert.Catch<Exception>(() => SimuLeanHudInteractCommands.HudInteract());
+            StringAssert.Contains("needs Play", hud.Message, "the HUD commands too");
+            CollectionAssert.AreEqual(new[] { "views", "customize", "kpis", "run", "seed", "help" }, SimHud.MenuNames.ToArray(), "the menus by name");
+        }
+
         // ── a tracking shot ──────────────────────────────────────────────────
 
         [Test]

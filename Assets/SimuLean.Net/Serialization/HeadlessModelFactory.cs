@@ -110,6 +110,7 @@ namespace SimuLean.Headless
         /// </summary>
         public Dictionary<string, Element> BuildModel(SimulationConfig config)
         {
+            Timing.Clear();
             // every expression parsed while building is checked once the model exists
             SimuLean.Expressions.ExpressionCheck.Begin();
             Dictionary<string, Element> built;
@@ -117,7 +118,8 @@ namespace SimuLean.Headless
             try { built = BuildModelCore(config); }
             finally { parsed = SimuLean.Expressions.ExpressionCheck.End(); }
             var setByReactions = new HashSet<string>(StringComparer.Ordinal);
-            // the item-label writes the build sees besides the label records: a reaction's number, a source's arrivals table
+            // the item-label writes the build sees besides the label records: a reaction's number, a source's arrivals table, a
+            // storage's initial contents
             var labels = new SimuLean.Expressions.LabelWrites();
             foreach (var r in reactionsById.Values)
                 foreach (var a in r.Actions)
@@ -127,38 +129,66 @@ namespace SimuLean.Headless
                         labels.Add(a.Name, a.Value.Number, $"reaction '{r.Name}'");
                 }
             foreach (var e in clock.Context.Elements)
+            {
                 if (e is SourceBase source)
                     foreach (var (label, value, origin) in source.TableLabelWrites()) labels.Add(label, value, origin);
+                else if (e is SimuLean.Storage.StorageSystem storage)
+                {
+                    foreach (var (label, value, origin) in storage.TableLabelWrites()) labels.Add(label, value, origin);
+                    // its lane labels take the value of whichever lane a load lands in: not known at build
+                    foreach (string label in storage.LaneLabels) labels.Unknown(label);
+                    // the caller's name on what it delivers for a pull or a call: known only at run
+                    if (storage.PublishTo != null && !string.IsNullOrEmpty(storage.CallerLabel)) labels.Unknown(storage.CallerLabel);
+                }
+            }
             var problems = SimuLean.Expressions.ExpressionCheck.Problems(parsed, clock.Context, setByReactions, labels);
             if (problems.Count > 0)
                 throw new FormatException("The model's expressions read names it does not have:\n- " + string.Join("\n- ", problems));
+            // destination routings: their route graph built now, the destinations known at build checked
+            TowardDestinationStrategy.CheckAtBuild(clock.Context, labels);
             // how KPIs are shown: each name a KPI or a metric path the model has
             KpiDisplays = SimuLean.Results.Live.KpiDisplayCheck.Build(config.KpiDisplay, this);
             // a property an admission condition reads wakes its element when written: watched from now on
             clock.Context.WatchAdmissions(clock.Context.Elements);
+            Timing.Lap(StartupTiming.Checks);
             return built;
         }
+
+        /// <summary>Where the start-up of the model went (wall-clock), phase by phase: the build passes of
+        /// <see cref="BuildModel"/> and <see cref="StartModel"/>'s (<see cref="StartupTiming.FactoryPhases"/>); a scene run
+        /// adds its own phases. Measuring only.</summary>
+        public StartupTiming Timing { get; } = new StartupTiming();
 
         // The build, pass by pass, in this order: each pass needs what the ones before it made.
         private Dictionary<string, Element> BuildModelCore(SimulationConfig config)
         {
             ResetBuild(config);
             SetUpCalendar(config);
+            Timing.Lap(StartupTiming.Locations);
             // The model's data tables next: the snapshot every handler reads by name; a table without one is read
             // from its source now (CSV / .data / SQL) — never during the run.
             clock.Context.Data = SimuLean.Data.DataResolver.Build(config);
+            Timing.Lap(StartupTiming.Tables);
             BuildLocations(config);
+            Timing.Lap(StartupTiming.Locations);
             CreateElements(config);             // pass 1
+            Timing.Lap(StartupTiming.Elements);
             ApplyProperties(config);            // pass 1 (properties)
+            Timing.Lap(StartupTiming.Properties);
             BuildLists(config);                 // pass 1 (lists)
+            Timing.Lap(StartupTiming.Lists);
             BuildResources(config);             // pass 1a
+            Timing.Lap(StartupTiming.Resources);
             PrepareWiring(config);              // pass 1b
             WireConnections(config);            // pass 2
-            ApplyWaitLimits();                  // pass 2b
-            WireHandlers();                     // pass 3
+            ApplyWaitLimits(config);            // pass 2b
+            WireHandlers(config);               // pass 3
+            Timing.Lap(StartupTiming.Wiring);
             BuildDowntimes(config);             // pass 4
+            Timing.Lap(StartupTiming.Downtimes);
             BuildReactions(config);             // pass 5
             Kpis = SimuLean.Expressions.ModelKpis.Parse(config.Kpis);   // checked with the other expressions below
+            Timing.Lap(StartupTiming.Reactions);
 
             Log($"HeadlessModelFactory: built {createdElements.Count} elements " +
                 $"and wired {config.Connections.Count} connections.");
@@ -277,7 +307,21 @@ namespace SimuLean.Headless
             Network = TransportStorageConfigCodec.BuildNetwork(config.Network);
             Space = new ModelSpace { Network = Network };
             if (Network != null)
-                Space.Traffic = new SimuLean.Resources.TrafficControl(Network, config.Network.SegmentCapacity, config.Network.NodeCapacity);
+            {
+                Space.Traffic = new SimuLean.Resources.TrafficControl(Network, config.Network.SegmentCapacity, config.Network.NodeCapacity)
+                    { Patience = Math.Max(0, config.Network.TrafficPatience) };
+                foreach (var z in config.Network.Zones ?? new List<NetworkZoneConfig>())
+                {
+                    if (z == null) continue;
+                    string id = z.Id?.Trim();
+                    if (string.IsNullOrEmpty(id) || id.IndexOf('.') >= 0 || id.IndexOf(':') >= 0)
+                        throw new FormatException($"Network: traffic zone '{z.Id}' needs an id without '.' or ':' (its results are traffic.zone:<id>:<statistic>).");
+                    if (Network.GetNode(id) != null || config.Network.Tracks.Exists(t => t != null && t.From + "-" + t.To == id))
+                        throw new FormatException($"Network: traffic zone '{id}' has the name of a node or a track; give it a name of its own.");
+                    try { Space.Traffic.DeclareZone(id, z.Nodes, z.Capacity); }
+                    catch (ArgumentException e) { throw new FormatException("Network: " + e.Message); }
+                }
+            }
             foreach (var mc in config.TravelMatrices)
                 if (mc != null && !string.IsNullOrEmpty(mc.Id)) Space.Matrices[mc.Id] = ResourceBuild.BuildMatrix(mc);
             foreach (var gc in config.WalkGrids)
@@ -307,8 +351,24 @@ namespace SimuLean.Headless
                         throw new ArgumentException($"Element '{elementConfig.Name}': work node '{node}' is neither a network node nor in a travel matrix.");
                     element.WorkLocations.Add(node);
                 }
+                element.SlotLabel = SlotLabelOf(elementConfig, element);
                 HooksOf(elementConfig)?.Place(element, elementConfig, Space);
             }
+        }
+
+        // The item label naming each item's place among the element's work nodes (slotLabel): the Multi-Server, the Queue,
+        // the Delay and the Combiner (its main item), with work nodes, not riding on a member (its place would move); null = none.
+        private static string SlotLabelOf(ElementConfig ec, Element element)
+        {
+            var s = ec.Settings;
+            string label = (s is MultiServerSettings m ? m.SlotLabel : s is QueueSettings q ? q.SlotLabel : s is DelaySettings d ? d.SlotLabel
+                            : s is CombinerSettings c ? c.SlotLabel : null)?.Trim();
+            if (string.IsNullOrEmpty(label)) return null;
+            if (element.WorkLocations.Count == 0)
+                throw new FormatException($"Element '{ec.Name}': slotLabel = '{label}' names one of its work nodes, but it has none (workNodes).");
+            if (s is QueueSettings qs && !string.IsNullOrWhiteSpace(qs.RidesOn))
+                throw new FormatException($"Element '{ec.Name}': slotLabel cannot be used on a queue that rides on a member (ridesOn): its places move with it.");
+            return label;
         }
 
         // Pass 1 (properties) – each element's user properties; references between elements resolved by name
@@ -367,6 +427,10 @@ namespace SimuLean.Headless
             foreach (var tc in config.ResourceTeams)
                 if (tc != null && !string.IsNullOrEmpty(tc.Id))
                     teams[tc.Id] = ResourceBuild.BuildTeam(tc, clock, executors, Space);
+            // a team's turnaround crew may be a team later in the list: once every team exists
+            foreach (var tc in config.ResourceTeams)
+                if (tc?.Turnaround != null && !string.IsNullOrEmpty(tc.Id) && teams.TryGetValue(tc.Id, out var td))
+                    ResourceBuild.ApplyTurnaround(tc, td, teams, clock);
             // Members of different teams with one name: the results tell them apart by team; say so.
             var memberNames = new HashSet<string>();
             foreach (var ex in executors)
@@ -390,7 +454,7 @@ namespace SimuLean.Headless
                         ?? throw new FormatException($"Element '{kv.Value.Name}': its resources are released at an element, but '{at}' is not one of the model.");
                 }
                 hooks?.ConfigureProcessUse(st, kv.Value, teams, use);
-                // only the types with the ReserveExit group (Multi-Server, Combiner, Picking Station) have the setting
+                // only the types with the ReserveExit group (Multi-Server, Combiner, Picking Station, Delay, Storage) have the setting
                 if (kv.Value.Settings?.ReserveExit == true) st.ReserveExit = true;
                 if (use != null && use.AcquireBeforeEntry)
                 {
@@ -436,6 +500,7 @@ namespace SimuLean.Headless
         {
             var targetsBySource = new Dictionary<string, List<Element>>();
             var portSources = new Dictionary<string, Element>();
+            var returnsWired = new HashSet<string>();
             ScoringStorages(config);
             foreach (var connection in config.Connections)
             {
@@ -465,6 +530,10 @@ namespace SimuLean.Headless
                         continue;
                     }
                     case "ReturnsOutput":
+                        // one link from the station's returns port to all its returns destinations (its returnsStrategy
+                        // routes among them), made at the first of them, where a single one was always made
+                        if (returnsWired.Add(connection.SourceId)) WireReturns(connection.SourceId, config.Connections);
+                        continue;
                     case "PushToList":
                     case "PullFromList":
                         CreateConnection(connection);
@@ -515,10 +584,14 @@ namespace SimuLean.Headless
         }
 
         // Pass 2b – max waits of queued items and list pulls, once the links exist
-        private void ApplyWaitLimits()
+        private void ApplyWaitLimits(SimulationConfig config)
         {
             foreach (var kv in elementConfigs)
-                if (createdElements.TryGetValue(kv.Key, out Element limited)) { WaitLimits(kv.Value, limited); PullsInTransit(kv.Value, limited); ContainerCalls(kv.Value, limited); }
+                if (createdElements.TryGetValue(kv.Key, out Element limited))
+                {
+                    WaitLimits(kv.Value, limited); PullsInTransit(kv.Value, limited); StockPublishing(kv.Value, limited); ContainerCalls(kv.Value, limited); HeldCells(config, kv.Value, limited);
+                    ElementBuildHelpers.ApplyInputPriority(limited, kv.Value);   // its feeders are known now
+                }
             // a station securing its resources before the part learns of an item from the link that could not hand it
             // over; a list it pulls from never offers one (its pull matches only what it can take now)
             foreach (var kv in elementConfigs)
@@ -534,13 +607,25 @@ namespace SimuLean.Headless
         }
 
         // Pass 3 – element-specific post-build wiring (no-op for most handlers)
-        private void WireHandlers()
+        private void WireHandlers(SimulationConfig config)
         {
+            // the sources of each element's plain connections, in the configuration's order (each once)
+            var sourcesInto = new Dictionary<string, List<Element>>();
+            foreach (var c in config.Connections)
+            {
+                if (ConnectionConfig.EffectiveType(c) != "General" || c.TargetId == null || !createdElements.TryGetValue(c.SourceId ?? "", out var from)) continue;
+                if (!sourcesInto.TryGetValue(c.TargetId, out var l)) sourcesInto[c.TargetId] = l = new List<Element>();
+                if (!l.Contains(from)) l.Add(from);
+            }
             foreach (var kvp in createdElements)
             {
                 // by id from the map built in pass 1a (not a list search per element)
                 if (elementConfigs.TryGetValue(kvp.Key, out var elementConfig) && registry.TryGetHandler(elementConfig.Type, out var handler))
+                {
                     handler.Wire(kvp.Value, elementConfig, createdElements);
+                    if (handler is ElementHandlerBase typed)
+                        typed.WireInputs(kvp.Value, elementConfig, sourcesInto.TryGetValue(kvp.Key, out var sources) ? sources : new List<Element>());
+                }
             }
         }
 
@@ -567,6 +652,7 @@ namespace SimuLean.Headless
                 if (reactionsById.ContainsKey(reaction.Name)) throw new FormatException($"Two reactions are called '{reaction.Name}'.");
                 reactionsById[reaction.Name] = reaction;
             }
+            foreach (string warning in ReactionBuilder.MessageWarnings(config.Reactions)) SimLog.Warning("[SimuLean] " + warning);
         }
 
         // The build hooks of an element's type (null: its handler has none, or no handler).
@@ -625,6 +711,49 @@ namespace SimuLean.Headless
             element.DeclareWaitLimit(WaitKind.ListPull);
         }
 
+        // A storage publishing its stock to a list while it delivers through its output connection (publishTo): registered
+        // as the list's publisher; what is pulled or called leaves by its output with the caller's name (callerLabel).
+        private void StockPublishing(ElementConfig ec, Element element)
+        {
+            if (!(element is SimuLean.Storage.StorageSystem storage) || !(ec.Settings is StorageSystemSettings s)) return;
+            string label = string.IsNullOrWhiteSpace(s.CallerLabel) ? "" : s.CallerLabel.Trim();
+            storage.CallerLabel = label;
+            if (string.IsNullOrWhiteSpace(s.PublishTo)) return;
+            string owner = $"Storage '{ec.Name}'";
+            ListLink list = ListNamed(s.PublishTo.Trim())
+                ?? throw new FormatException($"{owner}: publishTo '{s.PublishTo}' is not a list of the model.");
+            bool pushes = storage.GetOutput() is ListLink;
+            foreach (var l in lists.Values) pushes |= l.HasOrigin(storage);
+            if (pushes)
+                throw new FormatException($"{owner}: publishTo '{s.PublishTo}' publishes its stock while its output delivers it; it also " +
+                                          "pushes to a list (PushToList). Use one: publishTo with an output connection, or the push.");
+            if (storage.GetOutput() == null)
+                throw new FormatException($"{owner}: publishTo '{s.PublishTo}' delivers what is pulled or called through its output, " +
+                                          "but it has no output connection (or push to the list instead).");
+            // the caller's name would replace a value the storage itself reads or writes on the load
+            if (label.Length > 0 && (((IList<string>)SimuLean.Expressions.EntityScope.ItemBuiltIns).Contains(label) || label == storage.SequenceLabel
+                                     || label == storage.LengthLabel || label == storage.WidthLabel || label == storage.HeightLabel
+                                     || label == storage.IoSideLabel || ((IList<string>)storage.LaneLabels).Contains(label)))
+                throw new FormatException($"{owner}: callerLabel '{label}' would overwrite the load's own '{label}' (an item built-in, " +
+                                          "a size, side or sequence label, or one of its laneLabels).");
+            if (storage.Release == SimuLean.Resources.TransportRelease.WhenItemLeaves)
+                SimLog.Warning($"[SimuLean] {owner}: transportBy.release = WhenItemLeaves has no effect with publishTo: a called load is " +
+                            "unloaded where it leaves the storage (its reserved exit or I/O node), not carried into its caller.");
+            if (label.Length == 0)
+                SimLog.Warning($"[SimuLean] {owner}: publishTo with an empty callerLabel — a called load carries no caller's name, so " +
+                               "only a routing that needs none brings it to its caller (else the caller's place stays promised).");
+            list.AddPublisher(storage);
+            storage.PublishTo = list;
+        }
+
+        // a model list by its id, else by its name
+        private ListLink ListNamed(string idOrName)
+        {
+            if (lists.TryGetValue(idOrName, out ListLink list)) return list;
+            foreach (var l in lists.Values) if (l.List.Name == idOrName) return l;
+            return null;
+        }
+
         // A picking station that calls its source containers (callAhead > 0): from the list callFrom, for the element callTo
         // (its first approach cell, which then receives only what is called), ranked by the pull score of the storage
         // publishing each one from callTo (else 0), then by the lines it serves; orders waiting in waitingOrders are called
@@ -662,6 +791,26 @@ namespace SimuLean.Headless
             }
         }
 
+        // A put wall whose complete orders keep their cells until they leave an element downstream (holdCellUntil): one its
+        // output connects to, so every complete order enters it (else a cell would stay held for good).
+        private void HeldCells(SimulationConfig config, ElementConfig ec, Element element)
+        {
+            if (!(element is PickingStation station) || !(ec.Settings is PickingStationSettings s) || string.IsNullOrWhiteSpace(s.HoldCellUntil)) return;
+            string owner = $"Picking Station '{ec.Name}'";
+            if (!station.SourceContainers || station.OpenOrders < 2)
+                throw new FormatException($"{owner}: holdCellUntil keeps a put-wall cell for a complete order: it needs sourceContainers and openOrders of 2 or more.");
+            Element hold = Find(s.HoldCellUntil.Trim())
+                ?? throw new FormatException($"{owner}: holdCellUntil '{s.HoldCellUntil}' is not an element of the model (the element downstream complete orders wait in).");
+            bool next = false;
+            foreach (var c in config.Connections)
+                if (c.SourceId == ec.Id && ConnectionConfig.EffectiveType(c) == "General" && createdElements.TryGetValue(c.TargetId, out var t))
+                    next |= t == hold;
+            if (!next)
+                throw new FormatException($"{owner}: holdCellUntil '{hold.Name}' is not an element its output connects to: name the " +
+                                          "element its complete orders go into next (the queue they wait in), or every cell would stay held.");
+            station.HoldCellUntil = hold;
+        }
+
         // A list puller's pulls under way at once (pullsInTransit; 1 = the default, nothing to set).
         private static void PullsInTransit(ElementConfig ec, Element element)
         {
@@ -693,22 +842,33 @@ namespace SimuLean.Headless
 
         public void StartModel()
         {
+            Timing.Restart();
             foreach (var element in createdElements.Values) element.KeepStateLog = KeepStateLogs;
             foreach (var ex in executors) ex.KeepStateLog = KeepStateLogs;
             foreach (var link in lists.Values) { link.Reset(); link.List.Reset(); }
             foreach (var tl in transportLinks) tl.Reset();
             foreach (var wl in walkLinks) wl.Reset();
             Space?.Traffic?.Reset();
+            Timing.Lap(StartupTiming.StartLists);
             foreach (var element in createdElements.Values)
+            {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 element.Start();
+                Timing.AddElementStart(element.GetType().Name,
+                    (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            }
+            Timing.Lap(StartupTiming.StartElements);
             foreach (var ex in executors) ex.Start();        // resources after the elements,
             foreach (var d in teams.Values) d.Start();       // then their dispatchers list them as free
+            Timing.Lap(StartupTiming.StartResources);
             foreach (var link in lists.Values)
                 link.Start();                       // first pulls, after the elements are started
+            Timing.Lap(StartupTiming.StartLists);
             foreach (var generator in downtimeGenerators)
                 generator.Start();
             foreach (var reaction in reactionsById.Values) reaction.Reset();
             foreach (var reaction in reactionsById.Values) reaction.Start();   // time signals: their first tick
+            Timing.Lap(StartupTiming.StartDowntimes);
             // elements, resources, generators and teams: every statistic covers the same period
             var warmup = new List<IWarmupStatistics>(createdElements.Values);
             warmup.AddRange(executors);
@@ -716,9 +876,17 @@ namespace SimuLean.Headless
             warmup.AddRange(teams.Values);
             warmup.AddRange(reactionsById.Values);
             if (Space?.Traffic != null) warmup.Add(Space.Traffic);   // its waits and deadlocks, from the same moment
+            if (Space != null)
+                foreach (var g in Space.Grids.Values)   // the walks of this run, from the same moment
+                {
+                    g.Footfall.Clock = clock.GetSimulationTime;
+                    g.Footfall.ResetStatistics();
+                    warmup.Add(g.Footfall);
+                }
             Monitor = new RunMonitor(clock, createdElements, lastConfig, downtimeGenerators, teams.Values);   // end condition, empty / deadlock
             warmup.Add(Monitor);   // the end condition's count starts with the observed period
             Element.ScheduleWarmup(clock, warmup, warmupTime);
+            Timing.Lap(StartupTiming.StartMonitor);
         }
 
         /// <summary>The model's own KPIs (null: none), evaluated when its results are captured.</summary>
@@ -802,6 +970,35 @@ namespace SimuLean.Headless
         //  Connection wiring
         // =====================================================================
 
+        // A picking station's returns port → every returns destination of the station, in connection order, by one link
+        // (carried by the station's own transport, transportBy, when it has one: a source container goes back on a carrier,
+        // the one kept under it if any — transportBy.release).
+        private void WireReturns(string sourceId, List<ConnectionConfig> connections)
+        {
+            if (!createdElements.TryGetValue(sourceId, out Element source))
+                throw new FormatException($"ReturnsOutput source '{sourceId}' is not an element of the model.");
+            Element returns = HooksOf(sourceId)?.ReturnsPort(source);
+            if (returns == null) throw new FormatException($"ReturnsOutput source '{sourceId}' is not a picking station.");
+            var targets = new List<Element>();
+            foreach (var c in connections)
+            {
+                if (c.SourceId != sourceId || ConnectionConfig.EffectiveType(c) != "ReturnsOutput") continue;
+                if (!createdElements.TryGetValue(c.TargetId, out Element target))
+                    throw new FormatException($"Connection '{c.SourceId}' -> '{c.TargetId}': the target is not an element of the model.");
+                if (!targets.Contains(target)) targets.Add(target);
+            }
+            var use = elementConfigs.TryGetValue(sourceId, out var stationCfg) ? ResourceBuild.TransportUse(stationCfg, teams, source) : null;
+            if (use != null)
+            {
+                var tl = SimuLean.Resources.ResourceTransportLink.Create(returns, targets, use);
+                ResourceBuild.ApplyTransportTimes(tl, stationCfg, clock);
+                tl.Release = stationCfg.Settings?.TransportBy?.Release ?? SimuLean.Resources.TransportRelease.AtDelivery;
+                transportLinks.Add(tl);
+            }
+            else GeneralLink.CreateLink(returns, targets);
+            Log($"  Wired {source.Name}.ReturnsPort -> [{string.Join(", ", targets.ConvertAll(t => t.Name))}]{(use != null ? " (transport by resources)" : "")}");
+        }
+
         private void CreateConnection(ConnectionConfig connection)
         {
             if (connection.ConnectionType == "PushToList" || connection.ConnectionType == "PullFromList")
@@ -841,43 +1038,7 @@ namespace SimuLean.Headless
                 return;
             }
 
-            if (!createdElements.TryGetValue(connection.SourceId, out Element source))
-            {
-                throw new FormatException($"Connection '{connection.SourceId}' -> '{connection.TargetId}': the source is not an element of the model.");
-            }
-            if (!createdElements.TryGetValue(connection.TargetId, out Element target))
-            {
-                throw new FormatException($"Connection '{connection.SourceId}' -> '{connection.TargetId}': the target is not an element of the model.");
-            }
-
-            switch (connection.ConnectionType)
-            {
-                case "ReturnsOutput":
-                {
-                    // Picking station returns port → returns destination.
-                    Element returns = HooksOf(connection.SourceId)?.ReturnsPort(source);
-                    if (returns == null)
-                    {
-                        throw new FormatException($"ReturnsOutput source '{connection.SourceId}' is not a picking station.");
-                    }
-                    // carried by the station's own transport (transportBy) when it has one: a source container goes back
-                    // on a carrier, the one kept under it if any (transportBy.release)
-                    var use = elementConfigs.TryGetValue(connection.SourceId, out var stationCfg) ? ResourceBuild.TransportUse(stationCfg, teams, source) : null;
-                    if (use != null)
-                    {
-                        var tl = SimuLean.Resources.ResourceTransportLink.Create(returns, new List<Element> { target }, use);
-                        ResourceBuild.ApplyTransportTimes(tl, stationCfg, clock);
-                        tl.Release = stationCfg.Settings?.TransportBy?.Release ?? SimuLean.Resources.TransportRelease.AtDelivery;
-                        transportLinks.Add(tl);
-                    }
-                    else GeneralLink.CreateLink(returns, new List<Element> { target });
-                    Log($"  Wired {source.Name}.ReturnsPort -> {target.Name}{(use != null ? " (transport by resources)" : "")}");
-                    break;
-                }
-
-                default:
-                    throw new FormatException($"Connection '{connection.SourceId}' -> '{connection.TargetId}': '{connection.ConnectionType}' is wired with the source's output link.");
-            }
+            throw new FormatException($"Connection '{connection.SourceId}' -> '{connection.TargetId}': '{connection.ConnectionType}' is wired with the source's output link.");
         }
 
         // Lists a storage that scores its pulls (scorePulls) publishes to, from the configs: known before any connection is
@@ -893,6 +1054,15 @@ namespace SimuLean.Headless
                 if (c != null && c.ConnectionType == "PushToList" && elementConfigs.TryGetValue(c.SourceId ?? "", out var ec)
                     && ec.Type == "StorageSystem" && ec.SettingsAs<StorageSystemSettings>().ScorePulls)
                     scoredLists.Add(c.TargetId);
+            // a storage publishing to a list by publishTo: the list its id names, else the one its name names (as ListNamed)
+            foreach (var ec in elementConfigs.Values)
+                if (ec.Type == "StorageSystem" && ec.SettingsAs<StorageSystemSettings>() is StorageSystemSettings s && s.ScorePulls
+                    && !string.IsNullOrWhiteSpace(s.PublishTo))
+                {
+                    string to = s.PublishTo.Trim();
+                    var named = config.Lists?.Find(l => l != null && l.Id == to) ?? config.Lists?.Find(l => l != null && l.Name == to);
+                    if (named != null) scoredLists.Add(named.Id);
+                }
         }
 
         // A pull from a list a scoring storage publishes to: its first order key is the storage's score of each load for this

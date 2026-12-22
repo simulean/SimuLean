@@ -33,12 +33,14 @@ namespace SimuLean.Unity
         [Header("Look")]
         [Tooltip("Shader SimuLean/FloorPlanUnderlay (serialized so player builds include it).")]
         public Shader shader;
+        [Tooltip("Colour of the plan's lines (default a dark blue-grey).")]
         public Color lineColor = new Color(0.13f, 0.16f, 0.22f, 1f);
         [Range(0, 1)] public float opacity = 0.6f;
         [Tooltip("Height above the GameObject origin (avoids z-fighting with the floor).")]
         public float height = 0.004f;
 
         [Header("Runtime")]
+        [Tooltip("Show the plan when Play starts (off = hidden until the toggle key is pressed; default on).")]
         public bool visibleAtStart = true;
         [Tooltip("Key that shows / hides the plan (None = no key).")]
         public KeyCode toggleKey = KeyCode.P;

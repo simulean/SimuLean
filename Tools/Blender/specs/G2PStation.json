@@ -1,0 +1,96 @@
+{
+  "name": "G2PStation",
+  "description": "Goods-to-person put-to-light station on six tote legs at 0.8 m: front row (local X) batch pre-place A -2.0, PUT A -1.2, PICK -0.4, source pre-place +0.4, PUT B +1.2, batch pre-place B +2.0, all at tote base 0.85; operator platform 0.18 in front; put lights and light curtains over PICK, PUT A, PUT B; screen behind PICK. Station frame: flow local +X, front (operator) local -Z, origin on the floor at the middle of the front row; legs run toward local +Z; each leg is 4.88 m from the return lane's edge to the front-row place: 6 tote places at 0.75 on the leg plus the front-row place. Placed with yaw 180 on the north side of the return lane. Renderers: Body, PutLight_0 (PUT A), PutLight_1 (PUT B), Lamp_Green / Amber / Red (the beacon body is part of Body; Beacon is a bare node). The leg conveyors (front-row places included) are the scene's, not this model's. leg_end: the legs end 0.38 in front of the front-row place centres (the front-row place length on the leg beyond the tote centre, not lane_width / 2); the front frame fills the gap from there to the platform. PutLight_0 / PutLight_1 are separate nodes over a dark lens seat: a view hides or lights each.",
+  "turn": 180,
+  "size": [
+    4.76,
+    2.1,
+    1.4
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "PreBatchA": [
+      -2.0,
+      0.85,
+      0.0
+    ],
+    "StockSocket_0": [
+      -1.2,
+      0.85,
+      0.0
+    ],
+    "SourceSocket": [
+      -0.4,
+      0.85,
+      0.0
+    ],
+    "PreSource": [
+      0.4,
+      0.85,
+      0.0
+    ],
+    "StockSocket_1": [
+      1.2,
+      0.85,
+      0.0
+    ],
+    "PreBatchB": [
+      2.0,
+      0.85,
+      0.0
+    ],
+    "Place_Staff_Work_0": [
+      0.0,
+      0.18,
+      -0.65
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      9000,
+      3500,
+      600
+    ],
+    "renderers": [
+      6,
+      6,
+      6
+    ]
+  },
+  "values": {
+    "legs": [
+      6,
+      0
+    ],
+    "leg_pitch": [
+      0.8,
+      0.001
+    ],
+    "platform_height": [
+      0.18,
+      0.005
+    ],
+    "lane_width": [
+      0.76,
+      0.005
+    ],
+    "station_pitch": [
+      5.6,
+      0.01
+    ],
+    "leg_length": [
+      4.88,
+      0.02
+    ],
+    "operator_offset": [
+      0.65,
+      0.005
+    ],
+    "leg_end": [
+      0.38,
+      0.002
+    ]
+  }
+}

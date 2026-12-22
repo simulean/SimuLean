@@ -31,7 +31,7 @@ static class Program
         Run("Rack semantics: a multi-deep conventional rack is LIFO, warned only at the style's defaults", TestConventionalMultiDeep);
         Run("Rack semantics: the access and SKU overrides replace the style's choice", TestRackOverrides);
         Run("Team travel: engine travel, estimate, matrix / walk grid use", TestTeamTravel);
-        Run("Team travel: home node and member names", TestHomeAndMembers);
+        Run("Team travel: home node, member homes (Axes cranes too) and member names", TestHomeAndMembers);
         Run("Combiner: listed inputs first (connected ones, once), the rest by hierarchy key", TestInputOrder);
         Run("Combiner: list inputs take their slots, connections fill the rest, missing and extra inputs", TestInputSlots);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
@@ -116,6 +116,10 @@ static class Program
     static void TestHomeAndMembers()
     {
         Check(ExtractionRules.AutoHomeId("Crew_1") == "home:Crew_1", "the automatic home point's id");
+        // a crane on a rail starts at its own home: Axes members keep theirs, as members moving between nodes do
+        foreach (TeamTravel t in Enum.GetValues(typeof(TeamTravel)))
+            Check(ExtractionRules.MemberHomes(t) == (t == TeamTravel.Network || t == TeamTravel.Straight || t == TeamTravel.Axes),
+                  $"member homes exported for {t}");
         Check(ExtractionRules.HomeNode(TeamTravel.Abstract, "N1", "T") == null, "abstract: no home even with a node");
         Check(ExtractionRules.HomeNode(TeamTravel.Network, "N1", "T") == "N1", "a node is the home");
         Check(ExtractionRules.HomeNode(TeamTravel.Straight, "N1", "T") == "N1", "straight with a node: the node");

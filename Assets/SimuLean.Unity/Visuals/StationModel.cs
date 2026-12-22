@@ -8,13 +8,16 @@ namespace SimuLean.Unity
     /// The 3D model of a station element, chosen from a list (the object's shape): e.g. a MultiServer
     /// shown as the library's CNC machine or as the classic workstation, or your own model in <see cref="custom"/>.
     /// The chosen model is a child named <c>Model</c>, placed in edit mode (the element is visible as soon as it is
-    /// dragged into the scene). When the model has a work socket (<c>WorkSocket</c>, <c>PalletSocket</c>,
-    /// <c>PatientSocket</c>…) the element's item position (<c>inItemPosition</c> / <c>itemPosition</c>) is bound to
-    /// it, unless you set your own. View only: it never changes the model's parameters.
+    /// dragged into the scene). Its places (<see cref="ServicePlaces"/>) are where the element's items and staff go: by the
+    /// <see cref="ServiceRule"/> for the elements it draws (Multi-Server, Queue, Delay, Agenda); for any other (a Source's
+    /// door, a picking or unpacking station) the item position (<c>inItemPosition</c> / <c>itemPosition</c>) is bound to its
+    /// first occupant place unless you set your own. View only: it never changes the model's parameters.
     /// <para>The <see cref="look"/> can also be <see cref="Look.Virtual"/> — a step done
     /// elsewhere or not face to face (a test at home, a report written later, a phone review): no model, a translucent
     /// marker on the floor with an optional caption — or <see cref="Look.None"/> (nothing drawn). Both hide the element's
     /// own model (its renderers); the marker is rebuilt when enabled and never saved.</para>
+    /// <para>The element prefab's generic stand-in (its <c>StandIn</c> child, the workstation it is drawn as) shows only while
+    /// the look is Model and no model is chosen: an element with its own model, a custom one, or none, never shows both.</para>
     /// </summary>
     [ExecuteAlways]
     [DisallowMultipleComponent]
@@ -70,10 +73,17 @@ namespace SimuLean.Unity
         public Color virtualColor = new Color(0.20f, 0.55f, 0.75f, 0.22f);
 
         public const string VirtualChild = "VirtualMarker";
+        /// <summary>The element's generic stand-in (the workstation an element prefab is drawn as until it gets a model): shown
+        /// only while the look is Model and no model is chosen.</summary>
+        public const string StandInChild = "StandIn";
 
-        /// <summary>Socket names bound to the element's item position, in order of preference.</summary>
-        public static readonly string[] SocketNames = { "WorkSocket", "PalletSocket", "PatientSocket", "ServiceSocket_1", "ItemSocket" };
-        /// <summary>The element fields an item socket is bound to.</summary>
+        /// <summary>The element's stand-in (its <c>StandIn</c> child), or null.</summary>
+        public Transform StandIn => transform.Find(StandInChild);
+
+        /// <summary>The stand-in shows: the look is Model and no option or custom model is chosen.</summary>
+        public bool ShowsStandIn => look == Look.Model && Chosen == null;
+
+        /// <summary>The element fields an item position is bound to (elements the service rule does not draw).</summary>
         public static readonly string[] ItemPositionFields = { "inItemPosition", "itemPosition" };
         public const string ModelChild = "Model";
 
@@ -99,27 +109,11 @@ namespace SimuLean.Unity
             return null;
         }
 
-        /// <summary>The first work socket of the shown model, or null.</summary>
-        public Transform Socket()
-        {
-            var inst = Instance;
-            if (inst == null) return null;
-            foreach (var name in SocketNames)
-                foreach (var t in inst.GetComponentsInChildren<Transform>(true))
-                    if (t.name == name) return t;
-            return null;
-        }
+        /// <summary>The first occupant place of the shown model, or null.</summary>
+        public Transform Socket() => Instance != null ? ServicePlaces.Of(Instance).First(PlaceRole.Occupant) : null;
 
-        /// <summary>Where items come in (a box's door): the model's <c>EntrySocket</c>.</summary>
-        public const string EntrySocket = "EntrySocket";
-        /// <summary>Where items go out (a tunnel's far end): the model's <c>ExitSocket</c>.</summary>
-        public const string ExitSocket = "ExitSocket";
-        /// <summary>Where the staff works (a doctor in a box, an operator at a machine): <c>StaffSocket</c> /
-        /// <c>StaffSocket_1</c> / <c>OperatorSocket</c>.</summary>
-        public static readonly string[] StaffSockets = { "StaffSocket", "StaffSocket_1", "OperatorSocket" };
-
-        /// <summary>A named position of <paramref name="element"/>: a child of that name (the user's own, first), else one
-        /// of its shown model's; null when there is none.</summary>
+        /// <summary>A named node of <paramref name="element"/>: a child of that name (the user's own, first), else one of
+        /// its shown model's; null when there is none. Places and ways are read through <see cref="ServicePlaces"/>.</summary>
         public static Transform Position(Component element, params string[] names)
         {
             if (element == null) return null;
@@ -135,23 +129,10 @@ namespace SimuLean.Unity
             return null;
         }
 
-        /// <summary>
-        /// Where a person works at <paramref name="element"/> (a view): its staff position, else in front of it —
-        /// its front, the side its −Z faces (the library's model frame: front −Z, flow +X), half its depth plus 0.6 m from
-        /// its centre.
-        /// <paramref name="face"/> is the point to look at (the element).
-        /// </summary>
-        public static Vector3 StaffPosition(Component element, out Vector3 face)
-        {
-            face = element.transform.position;
-            var staff = Position(element, StaffSockets);
-            if (staff != null) return staff.position;
-            ItemVisuals.Footprint(element, out Vector3 size, out _);
-            float depth = Mathf.Max(size.z, 0.5f);
-            Vector3 front = -element.transform.forward; front.y = 0f;
-            if (front.sqrMagnitude < 1e-6f) front = Vector3.back;
-            return element.transform.position + front.normalized * (depth * 0.5f + 0.6f);
-        }
+        /// <summary>Where a person works at <paramref name="element"/> (a view): its first staff place, else in front of it
+        /// (<see cref="ServiceRule.StaffPosition"/>, which also keeps one place per member). <paramref name="face"/> is the
+        /// point to look at.</summary>
+        public static Vector3 StaffPosition(Component element, out Vector3 face) => ServiceRule.StaffPosition(element, null, out face);
 
         /// <summary>True when the shown model is not the chosen one (the editor rebuilds it).</summary>
         public bool Stale => Chosen != shownSource || (Chosen != null) != (Instance != null);
@@ -172,6 +153,10 @@ namespace SimuLean.Unity
                 foreach (var r in GetComponents<Renderer>()) if (r.enabled != show) r.enabled = show;
                 hidOwn = hide;
             }
+            // the stand-in steps aside for the element's own model (or for none); switched only when it differs, so a scene
+            // already in step is not changed by opening it
+            var body = StandIn;
+            if (body != null && body.gameObject.activeSelf != ShowsStandIn) body.gameObject.SetActive(ShowsStandIn);
             RemoveMarker();
             if (look == Look.Virtual) BuildMarker();
         }
@@ -212,14 +197,16 @@ namespace SimuLean.Unity
             foreach (var t in ModelParts.Find(model, hiddenParts)) t.gameObject.SetActive(false);
         }
 
-        /// <summary>Replaces the <c>Model</c> child by the chosen model and binds the element's item position to its
-        /// socket (when the field is empty or still points into the former model). Editor only.</summary>
+        /// <summary>Replaces the <c>Model</c> child by the chosen model; for an element the service rule does not draw, binds
+        /// its item position to the first occupant place (when the field is empty or still points into the former model);
+        /// for one it draws, clears a field still pointing into the former model (its items take the places). Editor only.</summary>
         [SimuLeanAction("Rebuild the station model with the chosen look")]
         public void Rebuild()
         {
             if (Application.isPlaying) return;
             var old = Instance;
             var element = GetComponent<SElement>();
+            bool byRule = ServiceRule.DrawsItemsOf(element);
             var fields = new List<System.Reflection.FieldInfo>();
             if (element != null)
                 foreach (var f in ItemPositionFields)
@@ -232,7 +219,7 @@ namespace SimuLean.Unity
             foreach (var fi in fields)
             {
                 var v = fi.GetValue(element) as Transform;
-                if (v == null || (old != null && v.IsChildOf(old))) rebind.Add(fi);
+                if ((v == null && !byRule) || (v != null && old != null && v.IsChildOf(old))) rebind.Add(fi);
             }
             if (old != null) UnityEditor.Undo.DestroyObjectImmediate(old.gameObject);
 
@@ -251,7 +238,7 @@ namespace SimuLean.Unity
                 HideParts(inst.transform);
                 UnityEditor.Undo.RegisterCreatedObjectUndo(inst, "Station model");
             }
-            var socket = Socket();
+            var socket = byRule ? null : Socket();
             foreach (var fi in rebind)
             {
                 UnityEditor.Undo.RecordObject(element, "Station model socket");

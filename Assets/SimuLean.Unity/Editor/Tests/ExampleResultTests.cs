@@ -14,8 +14,8 @@ namespace SimuLean.Unity.Editor.Tests
     /// </summary>
     public class ExampleResultTests
     {
-        private const string Packs = "Assets/Scenes/Packs/";
-        private const string Showcases = "Assets/Scenes/Showcases/";
+        private const string Healthcare = "Assets/SimuLean.Packs/Healthcare/Scenes/";
+        private const string Showcases = "Assets/SimuLean.Packs/Showcases/Scenes/";
 
         // the element types that process items (a station); sources, queues, storage and transport are not checked
         private static readonly HashSet<string> Stations = new HashSet<string>
@@ -57,29 +57,35 @@ namespace SimuLean.Unity.Editor.Tests
 
         private static double Mean(List<ResultRun> runs, string metric) => runs.Average(r => r.Metrics[metric]);
 
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
-        public void HospitalEmergencyDischargesItsPatients()
+        public void TheWalkInClinicDischargesItsPatients()
         {
             // constant times: 156 patients in, 140 discharged in 1000 s (the two boxes are the bottleneck)
-            var run = RunChecked(Packs + "Hospital_Emergency.unity", 1000, 1, 1, ("in", "Arrivals.output"), ("out", "Discharge.input"))[0];
+            var run = RunChecked(Healthcare + "Walk_In_Clinic.unity", 1000, 1, 1, ("in", "Arrivals.output"), ("out", "Discharge.input"))[0];
             Assert.AreEqual(156, run.Metrics["in"], "patients in (card)");
             Assert.AreEqual(140, run.Metrics["out"], "patients discharged (card)");
         }
 
+        [RequiresPack(SimuLeanPacks.Showcases)]
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
         [Test]
-        public void ShipyardLibraryLaunchesItsShip()
+        public void TheShipyardWorkshopBuildsItsBlock()
         {
-            // the sample hull: 7 sub-blocks (2 turned), 4 blocks erected in sequence, one ship launched at 83.78 s
-            var run = RunChecked(Packs + "Shipyard_Library.unity", 200, 1, 1,
-                                 ("sub", "Sub-Assembly.output"), ("turned", "Turning.output"), ("erected", "Slipway.output"),
-                                 ("launched", "Launch.input"), ("makespan", "model.makespan"))[0];
-            Assert.AreEqual(7, run.Metrics["sub"], "sub-blocks (card)");
-            Assert.AreEqual(2, run.Metrics["turned"], "sub-blocks turned (card)");
-            Assert.AreEqual(4, run.Metrics["erected"], "blocks erected (card)");
-            Assert.AreEqual(1, run.Metrics["launched"], "ship launched (card)");
-            Assert.AreEqual(83.78, run.Metrics["makespan"], 0.01, "launch time (card)");
+            // the work orders' times are data (no randomness): 39 plates, 13 panels, 7 parts, 3 sub-blocks, one block
+            var run = RunChecked(Showcases + "Shipyard_Block_Workshop.unity", 1000, 1, 1,
+                                 ("plates", "Cut Plates.input"), ("panels", "Panel Park.input"), ("parts", "Part Park.input"),
+                                 ("sub", "Sub-Block Park.input"), ("blocks", "Exit to Painting.input"), ("makespan", "model.makespan"))[0];
+            Assert.AreEqual(39, run.Metrics["plates"], "plates cut (card)");
+            Assert.AreEqual(13, run.Metrics["panels"], "panels (card)");
+            Assert.AreEqual(7, run.Metrics["parts"], "parts (card)");
+            Assert.AreEqual(3, run.Metrics["sub"], "sub-blocks (card)");
+            Assert.AreEqual(1, run.Metrics["blocks"], "blocks finished (card)");
+            Assert.AreEqual(390.62, run.Metrics["makespan"], 0.01, "the block's lead time, h (card)");
         }
 
+        [RequiresPack(SimuLeanPacks.Showcases)]
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void AutomotivePlantBodiesRollAlongBodyInAndTheColourBankSortsFromAStock()
         {

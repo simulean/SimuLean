@@ -179,7 +179,7 @@ namespace SimuLean.Experimentation.Controller
         {
             if (running) return;
             studyMetadata = null;
-            projectRoot = Path.Combine(Application.dataPath, "..");
+            projectRoot = ResultsOutput.ProjectRoot;
             results.Clear();
             completedRuns = 0;
             started = DateTime.Now;
@@ -304,7 +304,7 @@ namespace SimuLean.Experimentation.Controller
             try
             {
                 var model = clock.Model;
-                var runResults = RunResults.Capture(model, gameObject.scene.name, recordTimeline);
+                var runResults = RunResults.Capture(model, gameObject.scene.name, recordTimeline, footfall: recordTimeline);
                 var result = new ResultRun { Scenario = s.scenarioName, Replication = rep, Seed = runResults.Info.Seed };
                 foreach (var m in metrics) result.Metrics[m.name] = MetricCatalog.Read(m.ToModelMetric(), runResults, model);
                 if (exportElementStats) result.Results = runResults;

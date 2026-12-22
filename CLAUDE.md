@@ -65,12 +65,14 @@ no third-party numerics); everything else compiles into Unity's `Assembly-CSharp
 
 ## Conventions & gotchas
 
-- **Statistics have two sources, nothing else:**
+- **Statistics have three sources, nothing else:**
   - **item flow** (input / output, content, stay times) comes only from the `Link` layer (`OnEntry` / `OnExit`) — route
     any new item-movement path through a `Link` or stats will be wrong;
   - **resources and lists** (utilisation, time per state, tasks, usage per station; list content, waits, field values)
     come from their own state tracker / statistics objects, updated where the state changes (`SetState`, push / pull).
-    Never compute either kind twice or from another layer;
+  - **flow** (quantity in / out, rates, levels, time full / empty) of the *Continuous* module's flow elements comes only
+    from each element's own integration in the flow solver, reported through `IElementMetrics` (architecture §3.27).
+    Never compute any kind twice or from another layer;
   - **reading them** (reports, exports, metrics, baselines, the scene's headless run) goes only through
     `RunResults.Capture` and the `ResultMetrics` names (architecture §3.11) — add a new statistic there, not in a report.
 - **One build path.** Unity components never build engine objects: a scene run extracts the scene (`SceneExtractor`), the
@@ -116,8 +118,14 @@ no third-party numerics); everything else compiles into Unity's `Assembly-CSharp
   `[SimuLeanElement(SimuLeanModules.X, "Name", Description = …)]` (an EditMode test fails otherwise); a new non-model scene
   component the user creates / edits (pools, lists, generators, reports…) carries `[SimuLeanTool(SimuLeanToolCategories.X,
   "Name", …)]` (architecture §4.6.1). The window and the `GameObject/SimuLean/…` menu are generated from them — never
-  hard-code entries. Sector content belongs to a pack (`SimuLeanPacks`; `Pack = …` / `[SimuLeanPresetPack]`); general
-  content stays in Core.
+  hard-code entries. Every entry has one **role** (`SimuLeanRoles`), its Library section: a preset declares pack and role
+  in its menu path, `SimuLeanRoles.MenuRoot + [SimuLeanPacks.X + "/" +] SimuLeanRoles.Y + "/Name"` — written with the
+  constants, the object plus what tells it apart as its name (no parentheses, no sector prefix, teams plural); a preset
+  of several elements is a `Templates` entry without `[SimuLeanVariantOf]` (`LibraryOrganisationTests` is the gate).
+  Sector content belongs to a pack (`SimuLeanPacks`; `Pack = …`, a preset's menu path); general
+  content stays in Core. A pack's files (models, prefabs, example scenes) lie in `Assets/SimuLean.Packs/<Pack>/` and are
+  named by id through `LibraryModels`; a test that needs them carries `[RequiresPack(SimuLeanPacks.X)]`, and
+  `Tools/Packs/core-only-run.ps1` checks the project still passes without the packs.
 - **The `SimuLeanModelPostprocessor` only handles library folders** under `Art/Models/` that contain
   `<Folder>_Albedo.png`; keep hand-made models in folders without such a file.
 - **Comments say why, not when.** No dates, review / battery / round ids or phase names in code comments or test names

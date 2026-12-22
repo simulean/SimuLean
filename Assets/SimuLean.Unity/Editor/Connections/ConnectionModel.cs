@@ -134,8 +134,12 @@ namespace SimuLean.Unity.Editor
                 if (!a.HasOutput) { why = $"'{a.name}' has no output."; return; }
                 if (!b.TakesConnections) { why = $"'{b.name}' has no input."; return; }
                 if (a.nextElements != null && a.nextElements.Contains(b)) { why = $"'{a.name}' already sends to '{b.name}'."; return; }
+                string refused = SElement.ConnectionRefusal(a, b);
+                if (refused != null) { why = refused; return; }
                 options.Add(new Option { Kind = ConnectionKind.Flow, Label = Label(ConnectionKind.Flow), Apply = () =>
                 {
+                    // two generated conveyors: joined where they meet, as simulean_connect does (refused: connected only)
+                    if (ConveyorJoiner.Handles(a, b) && ConveyorJoiner.JoinFromEditor(a, b)) return;
                     Undo.RecordObjects(new Object[] { a, b }, "Connect");
                     if (a.nextElements == null) a.nextElements = new List<SElement>();
                     a.nextElements.Add(b);
@@ -333,7 +337,7 @@ namespace SimuLean.Unity.Editor
         {
             if (c.Kind == ConnectionKind.NetworkEdge) return true;
             return c.Kind == ConnectionKind.Flow && c.To is SElement b && b.HasOutput && c.From is SElement a && a.TakesConnections
-                   && (b.nextElements == null || !b.nextElements.Contains(a));
+                   && (b.nextElements == null || !b.nextElements.Contains(a)) && SElement.ConnectionRefusal(b, a) == null;
         }
 
         public static void Reverse(Connection c)

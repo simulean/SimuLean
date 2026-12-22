@@ -44,6 +44,7 @@ static class Program
         Run("Dynamic shuttle, capacity 1, FIFO: pick-ups and deliveries on demand through a machine", TestShuttleCapacityOne);
         Run("Dynamic shuttle: time-out waits for a second carrier; fill-then-deliver visits origins until full", TestShuttlePolicies);
         Run("Assigned before the trip: delivery in loading order or nearest first; fill time-out (none, T, until full)", TestAssignedBeforeTrip);
+        Run("One stop per trip: a second load only from the same origin for the same destination (a lift serving one level a trip)", TestOneStopPerTrip);
         Run("Opportunistic: a carrier loaded for the stop it is at is unloaded before the next is loaded", TestOpportunisticSameStop);
         Run("Origin access Any: carriers behind a blocked head are requests; order by an origin property", TestOriginAccessAndProperty);
         Run("Statistics: load on board, distance, time in system at the sink", TestShuttleStatistics);
@@ -666,6 +667,63 @@ static class Program
         // No time-out (0, the default): X at once: A → C 1–21, unload 21–22; Y: C → A 50–70, load 70–71, A → B 71–81, 81–82.
         Build(FillLine("Loading", 0, (0, 2), (50, 1)), run => log = Arrivals(run, "sB", "sC"));
         Check(string.Join(" ", log) == "sC@22 sB@82", "no time-out: " + string.Join(" ", log));
+    }
+
+    static void TestOneStopPerTrip()
+    {
+        List<string> log = null;
+        // X (→ C) and Y (→ B) both at A: X loaded 0–1; Y goes elsewhere, so the fill ends: A → C 1–21, unload 21–22;
+        // back for Y: C → A 22–42, load 42–43, A → B 43–53, unload 53–54.
+        var one = FillLine("Loading", 0, (0, 2), (0, 1));
+        one.Elements.Find(e => e.Id == "milk").Set("oneStopPerTrip", true);
+        Build(one, run => log = Arrivals(run, "sB", "sC"));
+        Check(string.Join(" ", log) == "sC@22 sB@54", "different destinations: one per trip: " + string.Join(" ", log));
+        // the same two loads without the switch share the trip (as in the loading-order case above)
+        Build(FillLine("Loading", 0, (0, 2), (0, 1)), run => log = Arrivals(run, "sB", "sC"));
+        Check(string.Join(" ", log) == "sC@23 sB@34", "without it: both on one trip: " + string.Join(" ", log));
+
+        // two loads for the same destination still travel together: X 0–1, Y 1–2, A → B 2–12, unload 12–13, 13–14
+        var same = FillLine("Loading", 0, (0, 1), (0, 1));
+        same.Elements.Find(e => e.Id == "milk").Set("oneStopPerTrip", true);
+        Build(same, run => log = Arrivals(run, "sB", "sC"));
+        Check(string.Join(" ", log) == "sB@13 sB@14", "same origin and destination: a full trip: " + string.Join(" ", log));
+
+        // the origin's routing chooses only among the flows the trip allows: qA alternates between B and C (round robin, no
+        // filters), yet the second load joins the first one's destination, both one unload apart
+        var rr = FillLine("Loading", 0, (0, 1), (0, 2));
+        var rm = rr.Elements.Find(e => e.Id == "milk");
+        rm.Set("oneStopPerTrip", true);
+        rm.Set("flows", new List<MilkRunFlowSettings> { MilkRunFlowSettings.Of("toB", "qA", "B", "sB"), MilkRunFlowSettings.Of("toC", "qA", "C", "sC") });
+        rr.Elements.Find(e => e.Id == "qA").Set("outputStrategy.strategyType", "RoundRobin");
+        Build(rr, run => log = Arrivals(run, "sB", "sC"));
+        Check(log.Count == 2 && log[0].Substring(0, 3) == log[1].Substring(0, 3), "a full first trip to one destination: " + string.Join(" ", log));
+        if (log.Count == 2)
+            Near(double.Parse(log[1].Substring(3), CultureInfo.InvariantCulture) - double.Parse(log[0].Substring(3), CultureInfo.InvariantCulture), 1, "one unload apart");
+
+        // a load waiting at another origin for the same destination is not picked up on the way: qB at B also feeds sC
+        var two = FillLine("Loading", 0, (0, 2));
+        two.Elements.Add(Queue("qB", 10));
+        var srcB = El("srcB", "Source");
+        srcB.Set("mode", "Schedule");
+        srcB.Set("arrivalsTable", new Dictionary<string, List<string>>
+            { ["Time"] = new List<string> { "0" }, ["Name"] = new List<string> { "Box" }, ["Q"] = new List<string> { "1" }, ["d"] = new List<string> { "2" } });
+        two.Elements.Add(srcB);
+        two.Connections.Add(new ConnectionConfig("srcB", "qB", "General"));
+        var m = two.Elements.Find(e => e.Id == "milk");
+        m.Set("oneStopPerTrip", true);
+        m.Set("pickups", new List<MilkRunPickupSettings> { MilkRunPickupSettings.Of("A", "qA"), MilkRunPickupSettings.Of("B", "qB") });
+        m.Set("flows", new List<MilkRunFlowSettings>
+            { MilkRunFlowSettings.Of("toB", "qA", "B", "sB", 0, null, null, "item.d == 1"), MilkRunFlowSettings.Of("toC", "qA", "C", "sC", 0, null, null, "item.d == 2"),
+              MilkRunFlowSettings.Of("BtoC", "qB", "C", "sC") });
+        var r = Build(two, run => log = Arrivals(run, "sB", "sC"));
+        Check(log.Count == 2 && log.All(x => x.StartsWith("sC@")), "both reach C: " + string.Join(" ", log));
+        Check(r.Tours.Count >= 1 && r.El["qA"].GetStatsOutputCount() == 1 && r.El["qB"].GetStatsOutputCount() == 1, "both picked up");
+        // the first trip carries one load only: the two deliveries at C are a trip apart, not one unload apart
+        if (log.Count == 2)
+        {
+            double t1 = double.Parse(log[0].Substring(3), CultureInfo.InvariantCulture), t2 = double.Parse(log[1].Substring(3), CultureInfo.InvariantCulture);
+            Check(t2 - t1 > 1, $"one origin per trip: deliveries at {t1} and {t2}");
+        }
     }
 
     static void TestOpportunisticSameStop()

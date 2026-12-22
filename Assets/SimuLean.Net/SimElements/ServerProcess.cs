@@ -39,6 +39,12 @@ namespace SimuLean
         public double SetupStart { get; internal set; }
         public double SetupDuration { get; internal set; }
         internal StationSetup.SetupRun setup;
+        /// <summary>True while the slot turns over after its item left (<see cref="StationSetup.After"/>): SETUP (or
+        /// WAITING_FOR_RESOURCE while its crew comes), no item of its own until an item reserved here comes in.</summary>
+        public bool Turning { get; internal set; }
+        /// <summary>True while a turning slot is within its <see cref="StationSetup.ReadyAhead"/>: a free place for an item
+        /// with a place reserved here.</summary>
+        public bool TurnReady { get; internal set; }
         // the last label value set up here (SetupWhen.LabelChange)
         internal string setupKey;
         internal bool hasSetupKey;

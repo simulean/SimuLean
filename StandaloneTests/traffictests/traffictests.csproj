@@ -8,5 +8,6 @@
   <Import Project="..\Tests.props" />
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="Zones.cs" />
   </ItemGroup>
 </Project>

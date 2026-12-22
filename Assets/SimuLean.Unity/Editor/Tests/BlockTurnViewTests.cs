@@ -6,8 +6,8 @@ namespace SimuLean.Unity.Editor.Tests
 {
     /// <summary>
     /// A naval library item: the turning station's view rolls the block about its
-    /// long horizontal axis in step with the process, and the block leaves turned (also checked in play mode on the
-    /// Shipyard_Library sample: 88° at 51 % of the process).
+    /// long horizontal axis in step with the process, and the block leaves turned (also checked in play mode on a
+    /// shipyard model: 88° at 51 % of the process).
     /// </summary>
     public class BlockTurnViewTests
     {

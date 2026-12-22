@@ -96,7 +96,8 @@ namespace SimuLean.Unity.Editor
 
         [CliCommand("simulean_remove","Delete a SimuLean object (element, team, list, data table, reaction, tool…) with what it " +
                                        "contains; every reference to it in other objects (Next Elements, processBy.team, pushToList, " +
-                                       "dataTable, reaction / downtime targets…) is cleared and listed, and texts that still name it " +
+                                       "dataTable, reaction / downtime targets…) is cleared and listed (a transport node's tracks are " +
+                                       "removed with it), and texts that still name it " +
                                        "are warned. Decoration — a placed library model, a marker, an instance of a project prefab " +
                                        "(a placeholder), an instance whose prefab is missing (by its plain name) in the active scene — is " +
                                        "removed as it is; never an asset, a part of a prefab instance or an object of another scene. " +
@@ -114,7 +115,8 @@ namespace SimuLean.Unity.Editor
                 if (!string.IsNullOrWhiteSpace(key))
                     throw new ArgumentException($"simulean_remove deletes the whole object '{@object}' and takes no key: nothing was removed. " +
                                                 $"To clear '{key}', set it empty: simulean_apply operations=[{{\"op\": \"set\", \"object\": \"{@object}\", " +
-                                                $"\"key\": \"{key}\", \"value\": \"\"}}] (a list: simulean_set value=[]).");
+                                                $"\"key\": \"{key}\", \"value\": \"\"}}] (a list: simulean_set value=[]; some of its items: " +
+                                                "simulean_set key=<list>[index, id or field=pattern] remove=true).");
                 var names = new List<string>();
                 if (!string.IsNullOrWhiteSpace(@object)) names.Add(@object.Trim());
                 names.AddRange(SimuLeanCommands.NameList(objects));
@@ -205,10 +207,30 @@ namespace SimuLean.Unity.Editor
                     while (p.Next(true))
                         if (p.propertyType == SerializedPropertyType.ObjectReference && p.objectReferenceValue != null && Refers(p.objectReferenceValue))
                             hits.Add(p.propertyPath);
-                    if (hits.Count == 0) continue;
+                    // a network's track with a removed node at an end goes with it (set to none, it was a track to nowhere)
+                    var tracks = new SortedSet<int>();
+                    if (mb is UnityTransportNetwork)
+                        foreach (string h in hits.ToList())
+                            if (Regex.Match(h, @"^edges\.Array\.data\[(\d+)\]\.node[AB]$") is Match end && end.Success)
+                            {
+                                tracks.Add(int.Parse(end.Groups[1].Value));
+                                hits.Remove(h);
+                            }
+                    if (hits.Count == 0 && tracks.Count == 0) continue;
                     // the whole object recorded first: an undo then restores its references after the removed object is back
                     // (recorded by ApplyModifiedProperties, they came back as none)
                     Undo.RegisterCompleteObjectUndo(mb, "Remove " + removed);
+                    if (tracks.Count > 0)
+                    {
+                        var edges = so.FindProperty("edges");
+                        foreach (int t in tracks.Reverse())
+                        {
+                            var e = edges.GetArrayElementAtIndex(t);
+                            string End(string f) => e.FindPropertyRelative(f).objectReferenceValue is Object n && n != null ? n.name : "none";
+                            cleared.Add($"{mb.gameObject.name}.edges[{t}] ({End("nodeA")} – {End("nodeB")}) removed");
+                            edges.DeleteArrayElementAtIndex(t);
+                        }
+                    }
                     // list entries removed from the last (the indexes before stay valid), single fields set to none
                     foreach (string h in hits.OrderByDescending(h => Regex.Match(h, @"\[(\d+)\]$") is Match x && x.Success ? int.Parse(x.Groups[1].Value) : -1))
                     {
@@ -224,6 +246,10 @@ namespace SimuLean.Unity.Editor
                         cleared.Add($"{mb.gameObject.name}.{SimuLeanCommands.Friendly(h)}");
                     }
                     so.ApplyModifiedPropertiesWithoutUndo();
+                    // the floor markings drawing the network follow its tracks (as after simulean_set of the network)
+                    if (tracks.Count > 0)
+                        foreach (var m in UnityCompat.FindAll<UnityNetworkMarkings>())
+                            if (m != null && m.isActiveAndEnabled && m.Network == mb) m.Rebuild();
                 }
                 var warnings = Mentions(removed, inside).Select(m => $"{m} still names '{removed}' in a text: change it, or the model refers to nothing.").ToList();
                 Undo.DestroyObjectImmediate(go);

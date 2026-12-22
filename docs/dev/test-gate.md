@@ -22,7 +22,12 @@ broken tree). The compile check works while someone else has the editor open.
   entry that no longer fails fails the suite. `runnertests` prints a warning when a prebuilt runner under
   `Tools/Runner/dist` was built from another engine (rebuild: `powershell -File Tools/Runner/publish.ps1`).
 - It costs ~0.5 s when nothing changed (one directory walk before the lock); `run-all.ps1` builds the engine once and
-  runs the suites in parallel (~9 s).
+  runs the suites in parallel (about 8 minutes).
+- **Documents only.** When nothing but Markdown changed since a full pass, the hook runs `run-all.ps1 -Docs`: the
+  suites that read documents (`docsymboltests`, `agentinterfacetests`; the list is `$docSuites` in `run-all.ps1`) and
+  the checks after them (command reference, public export) — about 20 s once built. Any other change (code, a script, a
+  baseline, a `.json` or `.txt` the suites read) runs everything. A suite that starts reading a Markdown file goes in
+  that list.
 - A failure is reported once per fingerprint; the following calls stay quiet until the sources change, and a change
   re-runs the check. Silence after a failure is therefore not a pass: re-run `run-all.ps1` if in doubt.
 - It never waits for a pre-commit run and waits 2 minutes at most for another post run, then skips (the next call

@@ -25,6 +25,7 @@ namespace SimuLean.Unity
         [Min(0f)] public float clearance = 1.2f;
         [Tooltip("Height above the floor (m).")]
         public float height = 0.01f;
+        [Tooltip("Colour of the chevrons (default a translucent teal).")]
         public Color color = new Color(0.10f, 0.55f, 0.55f, 0.85f);
 
         public const string VisualChild = "PathwayArrowsVisual";

@@ -23,7 +23,7 @@ namespace SimuLean.Unity.Editor
         [CliCommand("simulean_apply", "Run a list of edits in one call, all or nothing (one undo step). Every operation is tried: on " +
                                       "errors nothing is changed and the answer names every bad operation (a later one may fail because " +
                                       "of an earlier one). validateOnly=true checks the list the same way and changes nothing. JSON array " +
-                                      "of {\"op\": …}: add (type name x y z parent), set (object key value), connect / disconnect (from to), " +
+                                      "of {\"op\": …}: add (type name x y z parent), set (object key value; or object key remove=true: list items taken out, as simulean_set), connect / disconnect (from to), " +
                                       "reorder (object next), remove (object), rename (object newName), move (object x z, or object near side gap " +
                                       "align: as simulean_move, beside another object without coordinates; rotY turns it), " +
                                       "add_team (name members travel kind x y z parent; without x / y / z it is placed once the whole list is " +
@@ -208,9 +208,18 @@ namespace SimuLean.Unity.Editor
             switch (kind)
             {
                 case "add":
-                    return AgentReply.Run(() => AddElementOf(Text(op, "type", i), Opt(op, "name"), Num(op, "x"), Num(op, "y"), Num(op, "z"), Opt(op, "parent")));
-                case "set": return AgentReply.Run(() => SetOf(Text(op, "object", i), Text(op, "key", i), Text(op, "value", i), session));
-                case "connect": return AgentReply.Run(() => ConnectOf(Text(op, "from", i), Text(op, "to", i)));
+                    return AgentReply.Run(() => AddElementOf(Text(op, "type", i), Opt(op, "name"), Num(op, "x"), Num(op, "y"), Num(op, "z"), Opt(op, "parent"),
+                                                             Opt(op, "itemView"), Opt(op, "route"), Num(op, "laneWidth")));
+                case "set":
+                    if (Opt(op, "remove") == "true")
+                    {
+                        if (op["value"] != null) throw new ArgumentException($"operation {i + 1}: remove takes items out of a list: give no \"value\".");
+                        return AgentReply.Run(() => RemoveItemsOf(Text(op, "object", i), Text(op, "key", i), session));
+                    }
+                    if (op["remove"] != null && Opt(op, "remove") != "false")
+                        throw new ArgumentException($"operation {i + 1}: \"remove\" = '{Opt(op, "remove")}' is not true or false.");
+                    return AgentReply.Run(() => SetOf(Text(op, "object", i), Text(op, "key", i), Text(op, "value", i), session));
+                case "connect": return AgentReply.Run(() => ConnectOf(Text(op, "from", i), Text(op, "to", i), Opt(op, "piece"), Num(op, "laneWidth")));
                 case "disconnect": return AgentReply.Run(() => SimuLeanEditCommands.DisconnectOf(Text(op, "from", i), Text(op, "to", i)));
                 case "reorder": return AgentReply.Run(() => SimuLeanEditCommands.ReorderOf(Text(op, "object", i), Text(op, "next", i)));
                 case "remove": return AgentReply.Run(() => SimuLeanEditCommands.RemoveOf(Text(op, "object", i)));
@@ -269,6 +278,8 @@ namespace SimuLean.Unity.Editor
             if (kind == "move" && o["near"] != null) b["near"] = o["near"];
             // the members' names: a team's metric or downtime target names a member (Operators_1), which was guessed
             if (kind == "add_team" && o["members"] is JArray members) b["members"] = members;
+            // a set that took list items out: which ones
+            if (kind == "set" && o["removed"] != null && o["items"] is JArray items) b["items"] = items;
             if (o["warnings"] is JArray w && w.Count > 0) b["warnings"] = w;
             // a tool placed beside the model: where, [x, z]
             if (o["placedAt"] != null && o["placedAt"].Type == JTokenType.String && o["position"] is JArray pos && pos.Count == 3)

@@ -535,3 +535,61 @@ static partial class Program
         Check(!r.Objects.First(x => x.Name == "st").TryGet("utilization_onshift", out _), "no on-shift utilisation without a shift");
     }
 }
+
+static partial class Program
+{
+    // A theatre exit unpacks each patient (the container) and its procedure set; the set goes to output 0, the patient to
+    // output 1, both carried by a porter team (transportBy). Every variant — an idle porter that loads at once (no load
+    // time), a load time, the empties port wired or not, one porter or two — carries every item to its output.
+    static void TestSeparatorCarriedByTransport()
+    {
+        foreach (bool empties in new[] { false, true })
+        foreach (double loadTime in new[] { 0.0, 1.0 })
+        foreach (int porters in new[] { 1, 2 })
+        foreach (int capacity in new[] { 1, 2 })
+        {
+            string what = $"empties {(empties ? "wired" : "not wired")}, load {loadTime}, {porters} porter(s), capacity {capacity}";
+            var c = new SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 500 };
+            var sep = new ElementConfig("exit", "Separator", "exit");
+            sep.Set("capacity", capacity);
+            sep.Set("processTime.strategyType", "Constant"); sep.Set("processTime.constantValue", 3.0);
+            sep.Set("transportBy.team", "porters");
+            sep.Set("transportBy.travelTime.strategyType", "Constant"); sep.Set("transportBy.travelTime.constantValue", 2.0);
+            sep.Set("outputStrategy.strategyType", "Expression");
+            sep.Set("outputStrategy.routingExpression", "item.set == 1 ? 0 : 1");
+            c.Elements.Add(sep);
+            foreach (var id in new[] { "dirty", "pacu", "vehicles" }) c.Elements.Add(new ElementConfig(id, "Sink", id));
+            c.Connections.Add(new ConnectionConfig("exit", "dirty"));
+            c.Connections.Add(new ConnectionConfig("exit", "pacu"));
+            if (empties) c.Connections.Add(new ConnectionConfig("exit", "vehicles", "PortOutput") { Port = Separator.PortEmpties });
+            var team = new ResourceTeamConfig { Id = "porters", Name = "porters" };
+            for (int i = 0; i < porters; i++) team.Members.Add(new ResourceMemberConfig { Name = "porter" + i, LoadTime = loadTime, UnloadTime = 0 });
+            c.ResourceTeams.Add(team);
+            var clock = new SimClock(1);
+            var model = new SimuLean.Headless.HeadlessModelFactory(clock);
+            model.BuildModel(c);
+            model.StartModel();
+            var feed = new ReleaseSource("theatre", clock);
+            GeneralLink.CreateLink(feed, L(model.Find("exit")));
+            feed.Start();
+            for (int k = 0; k < 4; k++)
+            {
+                var patient = Labelled("set", 0);
+                patient.AddItem(Labelled("set", 1));
+                Schedule(clock, (capacity == 1 ? 10 : 1) * k, () => feed.Enqueue(patient));
+            }
+            string error = null;
+            try { clock.AdvanceClock(500); }
+            catch (Exception ex) { error = ex.Message; }
+            Check(error == null, $"{what}: runs ({error})");
+            double dirty = model.Find("dirty").GetStatsInputCount(), pacu = model.Find("pacu").GetStatsInputCount(),
+                   vehicles = model.Find("vehicles").GetStatsInputCount();
+            Check(dirty == 4, $"{what}: the four sets reach output 0 ({dirty})");
+            // the patient is the container: by the empties port when it is wired, else by the output after its set
+            Check(empties ? vehicles == 4 && pacu == 0 : pacu == 4 && vehicles == 0,
+                  $"{what}: the four patients leave by {(empties ? "the empties port" : "output 1")} (pacu {pacu}, empties {vehicles})");
+            int served = model.Teams["porters"].Served;
+            Check(served == (empties ? 4 : 8), $"{what}: a porter carries each item that leaves by the output ({served})");
+        }
+    }
+}

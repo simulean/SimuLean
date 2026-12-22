@@ -1,0 +1,47 @@
+{
+  "version": "1.5.0",
+  "packs": [
+    {
+      "name": "Automotive",
+      "file": "SimuLean-Automotive-1.5.0.unitypackage",
+      "size": 102417334,
+      "sha256": "68478669d51a3d4115b807e51a82116ba48ed84e00613114296a9ade7e5718f7",
+      "content": "478ae28aa75c82cbc9c84f746f7b064d6fe62cd80f5331cf8b77ccf5eb8ca2ed"
+    },
+    {
+      "name": "Continuous",
+      "file": "SimuLean-Continuous-1.5.0.unitypackage",
+      "size": 15929532,
+      "sha256": "07c87fa412b3f5c80c4012594ed65268ac22d259daa12bd0ad2af30e89d34fac",
+      "content": "1b63712db343ac285b70093a5fdb45c6159a38fb719b6ada138783f7cee5648f"
+    },
+    {
+      "name": "Healthcare",
+      "file": "SimuLean-Healthcare-1.5.0.unitypackage",
+      "size": 64498012,
+      "sha256": "d0891f189966806f52c2ea4e60c6e841f2ae1edad27c3285481412f48020d5c4",
+      "content": "e255bcc082da6a39f5bf98a03204e646ba14e25f622a156417de2b84a0aca408"
+    },
+    {
+      "name": "Ports",
+      "file": "SimuLean-Ports-1.5.0.unitypackage",
+      "size": 54841874,
+      "sha256": "a614645edf133941b739167bc01a461ab112520b68a3131d1d90936b64c2d3f0",
+      "content": "b0764adc9b71d1878293e73200f60e7236ae39562900cf61fbc95bdde46d9113"
+    },
+    {
+      "name": "Shipbuilding",
+      "file": "SimuLean-Shipbuilding-1.5.0.unitypackage",
+      "size": 51231940,
+      "sha256": "bd09e3dbc1ba5ea8823d10c1bc7568af4d79f29bc71f376ac982e45306f8103a",
+      "content": "ca48f7f157187252f8d46dc071f2479a253f4c14ec37e0de9398070a0d775e49"
+    },
+    {
+      "name": "Showcases",
+      "file": "SimuLean-Showcases-1.5.0.unitypackage",
+      "size": 6140425,
+      "sha256": "b9ad6ec9b044afb3f582659ef2686a9df6e0bf692e6343e8b93932da3b0cc0a5",
+      "content": "23c0e501156d15f68e768cf69e371dcc14ca777c380051e745349ed44b936073"
+    }
+  ]
+}

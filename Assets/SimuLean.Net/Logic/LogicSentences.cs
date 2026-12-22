@@ -156,6 +156,17 @@ namespace SimuLean.Logic
                     case HeadlessOutputStrategyType.Expression: d.Text = Use("routingExpression") is DecisionSite e ? "to output number " + e.Value : "first available (no expression)"; break;
                     case HeadlessOutputStrategyType.Probability: d.Text = Use("weights") is DecisionSite w ? "by weights " + w.Value.Trim('[', ']') : "by weights (none given)"; break;
                     case HeadlessOutputStrategyType.BestScore: d.Text = Join("best score: " + (Use("scoreExpression")?.Value ?? "?"), full); break;
+                    case HeadlessOutputStrategyType.TowardDestination:
+                    {
+                        string label = (Use("destinationLabel")?.Value ?? TowardDestinationStrategy.DefaultLabel).Trim();
+                        if (!d.Reads.Contains("item." + label)) d.Reads.Add("item." + label);
+                        string load = Use("loadWeight") is DecisionSite lw ? $"+ {lw.Value} m per item on the output" : null;
+                        bool room = Use("requireRoom") is DecisionSite rr && rr.Value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
+                        string fallback = Use("fallbackOutput") is DecisionSite fb ? "else output number " + fb.Value : null;
+                        d.Text = Join($"toward item.{label} by the shortest route", load,
+                                      room ? "only outputs with room" : "waits for the best output", fallback);
+                        break;
+                    }
                     case HeadlessOutputStrategyType.Rule:
                         d.Verb = Decision.VerbRule;
                         d.Text = Join(RuleName(rule) + " picks the next element", full);
@@ -267,7 +278,10 @@ namespace SimuLean.Logic
                 // the station's setup rule: when, the label, the first item, the time / matrix, then its crew
                 d.Verb = Decision.VerbSetup;
                 var when = Use("when");
-                string rule = when == null ? null : when.Value == "EachItem" ? "before each item"
+                bool after = Use("after") is DecisionSite af && af.Value.Trim().ToLowerInvariant() == "true";
+                var readyAhead = Use("readyAhead");
+                string ahead = after && readyAhead != null && readyAhead.Value.Trim() != "0" ? "ready " + readyAhead.Value.Trim() + " ahead of its end" : null;
+                string rule = when == null ? null : when.Value == "EachItem" ? (after ? "after each item leaves" : "before each item")
                             : when.Value == "LabelChange" ? "when item." + (Use("label")?.Value ?? "type").Trim() + " changes" : when.Value;
                 string first = Use("setupFirst") is DecisionSite f && when != null ? (f.Value.Trim().ToLowerInvariant() == "false" ? "not for a slot's first item" : null) : null;
                 var matrix = Use("matrix");
@@ -280,7 +294,7 @@ namespace SimuLean.Logic
                 string crew = crewTeam != null || crewReq != null ? "crew: " + (crewTeam != null ? "team " + crewTeam : "") + (crewReq != null ? (crewTeam != null ? ", " : "") + crewReq.Value : "")
                             : when != null ? "by the machine alone" : null;
                 string prio = Use("setupBy.priority") is DecisionSite p ? "priority " + p.Value : null;
-                d.Text = Join(rule, first, times, crew, prio, keep, Rest());
+                d.Text = Join(rule, ahead, first, times, crew, prio, keep, Rest());
                 return d;
             }
             if (site == Name(LogicSite.Resources))

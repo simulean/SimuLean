@@ -293,8 +293,12 @@ namespace SimuLean.Rules
         public string Location => r?.Location;
         /// <summary>The element that asks (a station, a carrier's origin…).</summary>
         public ElementView Requester => new ElementView(r?.Requester);
+        /// <summary>The load the request is for (a carrier's item, a station's job item; <c>Exists</c> false when none).</summary>
+        public ItemView Item => new ItemView(r?.Item, now);
+        /// <summary>Where that load goes (a carrier's destination; <c>Exists</c> false when none).</summary>
+        public ElementView Destination => new ElementView(r?.Destination);
         /// <summary>A number field of the request, as its list queries read it (<c>priority</c>, <c>requestTime</c>, <c>count</c>,
-        /// <c>oldestItemTime</c>, <c>origin.x</c>; NaN when missing).</summary>
+        /// <c>oldestItemTime</c>, <c>origin.x</c>, <c>item.x</c>, <c>destination.x</c>; NaN when missing).</summary>
         public double Get(string field) => r?.GetListNumber(field) ?? double.NaN;
         /// <summary>A text field (<c>location</c>, <c>taskType</c>, <c>skill</c>, <c>origin.name</c>; null when missing).</summary>
         public string Text(string field) => r?.GetListText(field);

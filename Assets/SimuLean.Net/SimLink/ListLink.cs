@@ -28,6 +28,10 @@ namespace SimuLean
     /// <para><b>Room promised.</b> A reserved item holds a place at its puller
     /// (<see cref="Element.PromiseRoom"/>) until it enters or is listed again, and a puller pulls only while a place is
     /// left after the promises of every link into it (a transport link, a milk run, another list).</para>
+    /// <para><b>Publishers.</b> An origin may advertise its items here while its output is another link
+    /// (<see cref="AddPublisher"/>: a storage publishing its stock and delivering by its output connection). A reserved item
+    /// of a publisher is sent on by the publisher itself (<see cref="Dispatch"/>) and reaches its puller by other links; its
+    /// place stays promised and it counts as a pull under way until it enters the puller.</para>
     /// <para><b>Max wait of a puller.</b> A puller may carry a limit (<see cref="SetPullLimit"/>): its wait runs
     /// from its pull until an entry matches (re-registering a pull does not restart it; a puller that stops pulling — full,
     /// stopped, a transfer under way — ends it; with several pulls in transit the next pull's wait starts at its match). On a timeout the puller counts it (<c>timeouts:list_pull</c>) and signals it;
@@ -58,6 +62,67 @@ namespace SimuLean
         {
             if (!origins.Contains(origin)) origins.Add(origin);
             origin.SetOutput(this);
+        }
+
+        /// <summary>Makes <paramref name="origin"/> advertise its items in the list while its output stays its own (a storage
+        /// publishing its stock and delivering through its output connection): an item a pull or a call reserves is sent
+        /// on by the origin itself, which tells the link so (<see cref="Dispatch"/>); it does not leave through the list.</summary>
+        public void AddPublisher(Element origin)
+        {
+            if (origin == null || origins.Contains(origin)) return;
+            origins.Add(origin);
+            origin.Resumed += PublisherResumed;
+            origin.ItemEntered += PublisherEntered;
+        }
+
+        // A pull matched while the publisher was stopped waited for its hand-over (SendFromHolder); a publisher never sends
+        // to the list, which would ask again (SendItem): ask when it resumes.
+        private void PublisherResumed(Element origin, StopToken token) => ResendReserved(origin);
+
+        // A dispatched item came back into its publisher without reaching its puller (routed elsewhere and returned): the
+        // place promised there is given back, so the puller is not left waiting for it.
+        private void PublisherEntered(Element origin, Item item)
+        {
+            Element puller = DispatchedTo(item);
+            if (puller != null) DispatchedEntered(puller, item);
+        }
+
+        /// <summary>True when <paramref name="element"/> pushes or publishes its items here.</summary>
+        public bool HasOrigin(Element element) => element != null && origins.Contains(element);
+
+        // ── items a publisher sent on by its own output: reserved for their puller until they enter it ──
+        private Dictionary<Item, Element> dispatched;
+        private HashSet<Element> watched;
+
+        /// <summary>
+        /// A publisher (<see cref="AddPublisher"/>) sends the reserved <paramref name="item"/> on by its own output: the item
+        /// leaves the list and its reservation becomes a pull under way — the place promised at its puller is kept, and the
+        /// puller's pulls under way count it (<see cref="PullsUnderWay"/>) — until the item enters the puller, by whatever
+        /// link brings it there. Returns the puller (null: the item was not reserved, nothing changes).
+        /// </summary>
+        public Element Dispatch(Item item)
+        {
+            if (item == null || !reserved.TryGetValue(item, out Element puller)) return null;
+            reserved.Remove(item);
+            entryOwners.Remove(item);
+            entries.Remove(item);
+            moving.Remove(item);
+            (dispatched ?? (dispatched = new Dictionary<Item, Element>()))[item] = puller;
+            if ((watched ?? (watched = new HashSet<Element>())).Add(puller)) puller.ItemEntered += DispatchedEntered;
+            return puller;
+        }
+
+        /// <summary>The puller a dispatched item (<see cref="Dispatch"/>) is on its way to, or null.</summary>
+        public Element DispatchedTo(Item item)
+            => item != null && dispatched != null && dispatched.TryGetValue(item, out Element puller) ? puller : null;
+
+        // a dispatched item entered its puller: its pull is done, its place no longer promised
+        private void DispatchedEntered(Element puller, Item item)
+        {
+            if (dispatched == null || item == null || !dispatched.TryGetValue(item, out Element to) || to != puller) return;
+            dispatched.Remove(item);
+            puller.ReleaseRoom(item, this);
+            if (pullers.ContainsKey(puller)) RequestPullLater(puller);   // the next pull may go (after this entry, not inside it)
         }
 
         /// <summary>Makes <paramref name="puller"/> pull from the list with <paramref name="query"/> (sets its input link).</summary>
@@ -168,11 +233,13 @@ namespace SimuLean
         public int PullsInTransit(Element puller)
             => puller != null && inTransitLimits != null && inTransitLimits.TryGetValue(puller, out int n) ? n : 1;
 
-        /// <summary>The pulls of <paramref name="puller"/> under way now (items reserved for it, not arrived).</summary>
+        /// <summary>The pulls of <paramref name="puller"/> under way now (items reserved for it, or dispatched to it by a
+        /// publisher, not arrived).</summary>
         public int PullsUnderWay(Element puller)
         {
             int n = 0;
             foreach (var p in reserved.Values) if (p == puller) n++;
+            if (dispatched != null) foreach (var p in dispatched.Values) if (p == puller) n++;
             return n;
         }
 
@@ -207,6 +274,7 @@ namespace SimuLean
             if (pullTimers != null) { foreach (var t in pullTimers.Values) t.Cancel(); pullTimers.Clear(); }
             foreach (var pull in pending.Values) pull.Cancel();
             foreach (var kv in reserved) kv.Value.ForgetPromise(kv.Key);
+            if (dispatched != null) { foreach (var kv in dispatched) kv.Value.ForgetPromise(kv.Key); dispatched.Clear(); }
             pending.Clear(); entries.Clear(); reserved.Clear(); entryOwners.Clear();
             foreach (var m in transports.Values) m.Reset();
             moving.Clear();
@@ -418,6 +486,7 @@ namespace SimuLean
             if (inTransitLimits == null)
             {
                 foreach (var p in reserved.Values) if (p == puller) return;   // a transfer to it is already under way
+                if (dispatched != null) foreach (var p in dispatched.Values) if (p == puller) return;   // or a publisher's item
             }
             else if (PullsUnderWay(puller) >= PullsInTransit(puller)) return;   // as many under way as it may have
             if (puller.RoomPromised > 0 && !puller.HasRoomBeyondPromises(this)) return;   // its room is promised

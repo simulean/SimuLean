@@ -1,0 +1,29 @@
+{
+  "name": "TruckGate",
+  "description": "One lane module of an automated container-terminal truck gate, repeated N times side by side by the scene at the lane pitch (pitch_z, Unity Z); the canopy and its cross beams run edge to edge so neighbouring modules join. Station frame: flow along Unity +X (in on -X, out on +X), front on Unity -Z, pivot on the floor at the module centre. The lane is on the -Z side, its island (booth, kiosk, barrier, light, portal post, canopy columns) on the +Z side: the driver's side (left in the travel direction) of a left-hand-drive truck. A truck stops with its front axle on LaneStop.",
+  "turn": 180,
+  "size": [20.0, 6.45, 10.85],
+  "size_tolerance": 0.03,
+  "base": -0.05,
+  "sockets": {
+    "LaneEntry": [-10.0, 0.0, -0.75],
+    "LaneStop": [2.0, 0.0, -0.75],
+    "LaneExit": [10.0, 0.0, -0.75]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [7000, 3000, 1200], "renderers": [7, 7, 6]},
+  "values": {
+    "pitch_z": [4.80, 0.002],
+    "module_length": [20.0, 0.0],
+    "lane_width": [3.30, 0.0],
+    "island_width": [1.50, 0.0],
+    "kerb_height": [0.15, 0.0],
+    "canopy_clearance": [5.60, 0.0],
+    "portal_clearance": [5.80, 0.0],
+    "stop_to_barrier": [2.40, 0.0],
+    "barrier_hinge_height": [1.00, 0.0],
+    "barrier_arm_length": [3.30, 0.02],
+    "barrier_raise_deg": [85.0, 0.0],
+    "kiosk_screen_centre_height": [2.25, 0.02]
+  }
+}

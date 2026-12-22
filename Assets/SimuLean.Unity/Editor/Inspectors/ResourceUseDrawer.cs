@@ -55,6 +55,8 @@ namespace SimuLean.Unity.Editor
                         : "Resource team that carries the items to the next elements (empty = they move by themselves).")),
             };
             if (p.FindPropertyRelative("team").objectReferenceValue == null && !taskSettings && !RequirementNamesTeam(p)) return rows;
+            // several objects with different teams: only the team (the rows below depend on it)
+            if (p.FindPropertyRelative("team").hasMultipleDifferentValues) return rows;
             bool repair = fieldInfo.FieldType == typeof(RepairResourceUse);
             if (!taskSettings) rows.Add((p.FindPropertyRelative("requirements"), new GUIContent("Requirements", repair
                 ? "Crew members per repair, all at once (empty = one member of the team); e.g. skill == electrical."

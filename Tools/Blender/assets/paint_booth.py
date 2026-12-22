@@ -33,9 +33,9 @@ Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD
     |   |- Lamp_Green       working
     |   |- Lamp_Amber       waiting / blocked
     |   '- Lamp_Red         stopped / failed
-    |- EntrySocket          the floor at the entry shutter (-2.06, 0.05, 0): where an item comes in
-    |- ExitSocket           the floor at the exit shutter (+2.06, 0.05, 0): where it leaves
-    '- WorkSocket           the floor centre (0, 0.05, 0): the item stands here while it is painted
+    |- Way_In          the floor at the entry shutter (-2.06, 0.05, 0): where an item comes in
+    |- Way_Out           the floor at the exit shutter (+2.06, 0.05, 0): where it leaves
+    '- Place_Occupant_Stand_0           the floor centre (0, 0.05, 0): the item stands here while it is painted
 
 No robots: a scene that wants painting robots puts IndustrialRobot models beside the booth (no Robot_* parts here).
 
@@ -232,8 +232,8 @@ TEXEL_WEIGHTS = {'Body': 1.0, 'Roof': 1.0, 'Glazing': 0.3, 'Door_In': 0.8, 'Door
 NODES = {'Body': ((0, 0, 0), 'PaintBooth'), 'Roof': ((0, 0, 0), 'PaintBooth'), 'Glazing': ((0, 0, 0), 'PaintBooth'),
          'Door_In': ((-DOOR_X, 0, OPEN_Z), 'PaintBooth'), 'Door_Out': ((DOOR_X, 0, OPEN_Z), 'PaintBooth'),
          **SP.beacon_nodes(BEACON_BASE, 'PaintBooth'),
-         'WorkSocket': ((0, 0, FLOOR), 'PaintBooth'),
-         'EntrySocket': ((-DOOR_X, 0, FLOOR), 'PaintBooth'), 'ExitSocket': ((DOOR_X, 0, FLOOR), 'PaintBooth')}
+         'Place_Occupant_Stand_0': ((0, 0, FLOOR), 'PaintBooth'),
+         'Way_In': ((-DOOR_X, 0, FLOOR), 'PaintBooth'), 'Way_Out': ((DOOR_X, 0, FLOOR), 'PaintBooth')}
 
 
 def build_preview():

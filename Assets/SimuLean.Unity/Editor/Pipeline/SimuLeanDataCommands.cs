@@ -109,6 +109,8 @@ namespace SimuLean.Unity.Editor
                         mean = Finite(f.Distribution.Mean), std = Finite(f.Distribution.StdDev),
                         spec = f.Spec, verdict = f.VerdictText, adP = Finite(f.ADP), ksP = Finite(f.KSP), aic = Finite(f.AIC),
                     }).ToList(),
+                    // few distinct values (lot sizes, counts, rounded times): the data's own frequencies as a Discrete text
+                    discrete = DistributionFitter.EmpiricalDiscrete(sample),
                     written,
                 };
             });

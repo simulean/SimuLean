@@ -153,6 +153,55 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void AStackerReleasedAtAListOfTimesExtractsAndReads()
+        {
+            var root = new GameObject("Model") { hideFlags = HideFlags.HideAndDontSave };
+            try
+            {
+                var src = Add<UnitySource>(root, "Src");
+                src.mode = SourceMode.InterArrival;
+                var cages = Add<UnityStacker>(root, "Cages");
+                var sink = Add<UnitySink>(root, "Sink");
+                src.nextElements = new List<SElement> { cages };
+                cages.nextElements = new List<SElement> { sink };
+                var cutoffs = Add<UnityReaction>(root, "Cut-offs");
+                cutoffs.signal = SignalKind.AtTimes;
+                cutoffs.atTimes = new[] { 49500.0, 64500.0, 76500.0 };
+                cutoffs.actions.Add(new UnityReaction.ActionSpec { kind = ReactionActionKind.Release, target = cages });
+
+                var x = SceneExtractor.Extract(root);
+                var rc = x.Config.Reactions.Single(c => c.Id == "Cut-offs");
+                CollectionAssert.AreEqual(new[] { 49500.0, 64500.0, 76500.0 }, rc.Settings.AtTimes, "the times exported as the list");
+                Assert.IsEmpty(rc.Sources, "a clock signal exports no element");
+                Assert.AreEqual(x.ElementIds[cages], rc.Settings.Actions[0].Target, "the stacker by its id");
+                Assert.AreEqual("At 49500, 64500, 76500 → release every open stack of Cages", UnityReactionEditor.Sentence(cutoffs));
+                Assert.IsFalse(UnityReactionEditor.Issues(cutoffs).Any(i => i.Severity == UnityEditor.MessageType.Error),
+                               "a Stacker is a release target");
+
+                cutoffs.actions[0].value = "1";
+                StringAssert.EndsWith("release the stack on position 1 of Cages", UnityReactionEditor.Sentence(cutoffs));
+                cutoffs.actions[0].value = "2";   // the stacker has positions 0 and 1
+                Assert.IsTrue(UnityReactionEditor.Issues(cutoffs).Any(i => i.Severity == UnityEditor.MessageType.Error && i.Text.Contains("0 to 1")),
+                              "a position the stacker does not have is an error");
+                cutoffs.actions[0].value = "";
+                cutoffs.timing = SignalDelivery.Immediate;
+                Assert.IsTrue(UnityReactionEditor.Issues(cutoffs).Any(i => i.Severity == UnityEditor.MessageType.Error && i.Text.Contains("next event")),
+                              "a release of a Stacker is never immediate");
+                cutoffs.timing = SignalDelivery.NextEvent;
+                cutoffs.atTimes = new[] { 76500.0, 49500.0 };
+                StringAssert.StartsWith("At 49500, 76500 →", UnityReactionEditor.Sentence(cutoffs), "the times in time order");
+                cutoffs.atTimes = new double[0];
+                Assert.IsTrue(UnityReactionEditor.Issues(cutoffs).Any(i => i.Severity == UnityEditor.MessageType.Error && i.Text.Contains("At Times")),
+                              "no time is an error");
+                cutoffs.atTimes = new[] { 10.0 };
+                cutoffs.actions[0].target = src;
+                Assert.IsTrue(UnityReactionEditor.Issues(cutoffs).Any(i => i.Severity == UnityEditor.MessageType.Error && i.Text.Contains("or a Stacker")),
+                              "a source is no release target");
+            }
+            finally { Object.DestroyImmediate(root); }
+        }
+
+        [Test]
         public void TheElementSectionListsAndCreatesReactions()
         {
             var root = new GameObject("Model") { hideFlags = HideFlags.HideAndDontSave };

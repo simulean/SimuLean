@@ -2,7 +2,8 @@
 // stations — when (None / EachItem / LabelChange, first item, per slot), how long (own stream), who (the machine alone, a crew
 // of another team, the process's resources kept), downtime pausing a setup, statistics, the build path and the catalog;
 // the setup matrix (from → to times from a data table, wildcards, distributions), setups on the Assembly Station,
-// the Stacker and the Erection Dock, and a queue grouping items by the receiver's setup (with its anti-starvation limit).
+// the Stacker and the Erection Dock, a queue grouping items by the receiver's setup (with its anti-starvation limit), and a
+// setup after the item leaves (a turnover) with its ready-ahead window for upstream reservations.
 // Run: dotnet run  (from StandaloneTests/setuptests)
 using System;
 using System.Collections.Generic;
@@ -54,6 +55,13 @@ static class Program
         Run("Grouping by setup: a queue offers first what the station is set up for; the limit lets the oldest go", TestGrouping);
         Run("Reference model setup_matrix_grouping: groups, sets up by the matrix, reproducible, catalog decided", TestMatrixGroupingModel);
         Run("SetupMatrix.Describe: each row as read — the first setup, any, a distribution, the rest counted", TestMatrixDescribe);
+        Run("Setup after the item: the slot turns over once the item leaves, also after the last item; the time reads the item that left", TestTurnAfterItem);
+        Run("Setup after the item: an item without a reservation waits for the turn's end, even in the ready-ahead window", TestTurnRefusesUnreserved);
+        Run("Ready ahead: an upstream reservation is granted when no more than readyAhead of the turn is left", TestReadyAheadReservation);
+        Run("Setup after the item on a Combiner: the assembly turns over; a main item reserved ahead gathers and waits", TestTurnCombiner);
+        Run("Setup after the item: an AfterCurrent stop waits for the turn of the last item, its crew included", TestTurnBeforeAfterCurrentStop);
+        Run("Setup after the item: a stop shifts the ready-ahead moment and the turn's end", TestTurnPausedByStop);
+        Run("Setup after the item, build path: keys, the crew served while down, misuse refused", TestTurnBuild);
 
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
@@ -501,6 +509,222 @@ static class Program
         Check(Seq(rec.Times) == "8", $"Low: setup 0 → 1 and 3 → 6, process 6 → 8 ({Seq(rec.Times)})");
         Near(low.GetTimeInState(ElementState.SETUP), 4, "Low: SETUP 4");
         Check(setter.Preemptions == 1, "one preemption of the setter");
+    }
+
+    // ── setup after the item (turnover) ─────────────────────────────────
+
+    static StationSetup Turn(double t, double ahead = 0)
+        => new StationSetup { When = SetupWhen.EachItem, After = true, ReadyAhead = ahead, Time = new ConstantRandomProcess(t) };
+
+    static void TestTurnAfterItem()
+    {
+        var clock = new SimClock(1);
+        var (ms, sink, feed, rec) = Line(clock, 2, 1, Items("A", "B", "C"), Turn(3));
+        bool turningAt3 = false, idleAt3 = true;
+        Schedule(clock, 3, () => { turningAt3 = ms.Slots[0].Turning && ms.Slots[0].GetItem() == null; idleAt3 = ms.CurrentState == ElementState.IDLE; });
+        Go(clock, 50, feed, ms, sink);
+        Check(Seq(rec.Times) == "2,7,12", $"process 0 → 2, turn 2 → 5, process 5 → 7, … ({Seq(rec.Times)})");
+        Check(turningAt3 && !idleAt3, "during the turn the slot holds no item and the station is not idle");
+        Check(ms.Setup.Count == 3, $"a turn after each item, the last one too ({ms.Setup.Count})");
+        Near(ms.GetTimeInState(ElementState.SETUP), 9, "time in SETUP: three turns of 3");
+        Near(ms.GetTimeInState(ElementState.PROCESSING), 6, "time PROCESSING unchanged");
+        Check(!ms.Slots[0].Turning && ms.CurrentState == ElementState.IDLE, "after the last turn the slot is idle");
+
+        // the turn's time is an expression of the item that left: max(0, tv - min(ind, 15))
+        var clock2 = new SimClock(1);
+        var items = Items("A", "B");
+        items[0].SetLabelValue("tv", 30.0); items[0].SetLabelValue("ind", 20.0);
+        items[1].SetLabelValue("tv", 8.0); items[1].SetLabelValue("ind", 10.0);
+        var expr = new StationSetup
+        {
+            When = SetupWhen.EachItem, After = true,
+            Time = SamplerSpec.Decode("Expression~max(0, item.tv - min(item.ind, 15))", clock2, "M", "setup"),
+        };
+        var (ms2, sink2, feed2, rec2) = Line(clock2, 2, 1, items, expr);
+        Go(clock2, 100, feed2, ms2, sink2);
+        Check(Seq(rec2.Times) == "2,19", $"turn of the first item 30 - 15 = 15 (2 → 17), the second 17 → 19 ({Seq(rec2.Times)})");
+        Near(ms2.Setup.TotalTime, 15 + 0, "turns 15 and max(0, 8 - 10) = 0");
+    }
+
+    static void TestTurnRefusesUnreserved()
+    {
+        var clock = new SimClock(1);
+        var (ms, sink, feed, rec) = Line(clock, 2, 1, Items("A", "B"), Turn(10, 5));
+        Go(clock, 50, feed, ms, sink);
+        Check(Seq(rec.Times) == "2,14", $"no reservation: the second item enters at the turn's end 12, not at 7 ({Seq(rec.Times)})");
+    }
+
+    // Feeder → U (process up, reserveExit) → M (process 2, turn 10, readyAhead) → Sink
+    static (MultiServer up, MultiServer m, Recorder rec, double[] mEntries) Reserving(SimClock clock, double up, double ahead, int items)
+    {
+        var u = new MultiServer(new IRandomSampler[] { new ConstantRandomProcess(up) }, "U", clock) { ReserveExit = true };
+        var m = new MultiServer(new IRandomSampler[] { new ConstantRandomProcess(2) }, "M", clock) { Setup = Turn(10, ahead) };
+        var sink = new Sink("Sink", clock);
+        var feed = new Feeder(clock, "Feed", Items(Enumerable.Repeat("A", items).ToArray()));
+        GeneralLink.CreateLink(feed, new List<Element> { u });
+        GeneralLink.CreateLink(u, new List<Element> { m });
+        GeneralLink.CreateLink(m, new List<Element> { sink });
+        var entries = new List<double>();
+        m.ItemEntered += (e, i) => entries.Add(clock.GetSimulationTime());
+        var rec = new Recorder(sink);
+        Go(clock, 100, feed, u, m, sink);
+        return (u, m, rec, entries.ToArray());
+    }
+
+    static void TestReadyAheadReservation()
+    {
+        var (u, m, rec, entries) = Reserving(new SimClock(1), 4, 5, 2);
+        // item 1: U 0 → 4, M 4 → 6, turn 6 → 16 (ready at 11); item 2: U reserves at 11, 11 → 15, waits in M to 16, 16 → 18
+        Check(Seq(rec.Times) == "6,18", $"the upstream job overlaps the last 5 of the turn ({Seq(rec.Times)})");
+        Check(Seq(entries.ToList()) == "4,15", $"the second item enters at 15, during the turn ({Seq(entries.ToList())})");
+        Near(m.GetTimeInState(ElementState.SETUP), 20, "two turns of 10 in SETUP (the early item does not shorten it)");
+
+        var (_, _, rec0, _) = Reserving(new SimClock(1), 4, 0, 2);
+        Check(Seq(rec0.Times) == "6,22", $"readyAhead 0: the reservation only at the turn's end 16 → 20 → 22 ({Seq(rec0.Times)})");
+
+        var (_, _, recShort, _) = Reserving(new SimClock(1), 4, 20, 2);
+        Check(Seq(recShort.Times) == "6,18", $"readyAhead longer than the turn: ready at once, the upstream job 6 → 10, waits to 16 ({Seq(recShort.Times)})");
+    }
+
+    static void TestTurnCombiner()
+    {
+        var clock = new SimClock(1);
+        var comb = new Combiner(new[] { 1 }, new ConstantRandomProcess(2), "C", clock) { Setup = Turn(3) };
+        var mains = new Feeder(clock, "Mains", Items("A", "B"));
+        var parts = new Feeder(clock, "Parts", Items(null, null));
+        var sink = new Sink("Sink", clock);
+        GeneralLink.CreateLink(mains, new List<Element> { comb });
+        GeneralLink.CreateLink(parts, new List<Element> { comb });
+        GeneralLink.CreateLink(comb, new List<Element> { sink });
+        var rec = new Recorder(sink);
+        foreach (var e in new Element[] { comb, sink, mains, parts }) e.Start();
+        Schedule(clock, 0, () => { mains.Unblock(); parts.Unblock(); });
+        clock.AdvanceClock(50);
+        Check(Seq(rec.Times) == "2,7", $"Combiner: assemble 0 → 2, turn 2 → 5, assemble 5 → 7 ({Seq(rec.Times)})");
+        Check(comb.Setup.Count == 2, $"Combiner: a turn after each job ({comb.Setup.Count})");
+        Near(comb.GetTimeInState(ElementState.SETUP), 6, "Combiner: time in SETUP");
+
+        // a main item reserved ahead enters during the turn, gathers its component and assembles at the turn's end
+        var clock2 = new SimClock(1);
+        var u = new MultiServer(new IRandomSampler[] { new ConstantRandomProcess(4) }, "U", clock2) { ReserveExit = true };
+        var c2 = new Combiner(new[] { 1 }, new ConstantRandomProcess(2), "C", clock2) { Setup = Turn(10, 5) };
+        var feed = new Feeder(clock2, "Feed", Items("A", "B"));
+        var parts2 = new Feeder(clock2, "Parts", Items(null, null));
+        var sink2 = new Sink("Sink", clock2);
+        GeneralLink.CreateLink(feed, new List<Element> { u });
+        GeneralLink.CreateLink(u, new List<Element> { c2 });       // the first connection: the main input
+        GeneralLink.CreateLink(parts2, new List<Element> { c2 });
+        GeneralLink.CreateLink(c2, new List<Element> { sink2 });
+        var rec2 = new Recorder(sink2);
+        bool gatheringAt155 = false;
+        Schedule(clock2, 15.5, () => gatheringAt155 = c2.Assemblies[0].Main != null && c2.CurrentState == ElementState.SETUP);
+        foreach (var e in new Element[] { u, c2, sink2, feed, parts2 }) e.Start();
+        Schedule(clock2, 0, () => { feed.Unblock(); parts2.Unblock(); });
+        clock2.AdvanceClock(100);
+        Check(Seq(rec2.Times) == "6,18", $"Combiner, ready ahead: U reserves at 11, 11 → 15, the turn ends at 16, 16 → 18 ({Seq(rec2.Times)})");
+        Check(gatheringAt155, "the main item is in its assembly while the turn still runs");
+    }
+
+    static void TestTurnBeforeAfterCurrentStop()
+    {
+        // one item, processed 0 → 2; an AfterCurrent stop asked at 1 takes effect only after the turn 2 → 5
+        var clock = new SimClock(1);
+        var (ms, sink, feed, rec) = Line(clock, 2, 1, Items("A"), Turn(3));
+        StopToken stop = null;
+        Schedule(clock, 1, () => stop = ms.Stop(new StopRequest(ElementState.OFF_SHIFT, StopMode.AfterCurrent)));
+        Go(clock, 20, feed, ms, sink);
+        Check(ms.Setup.Count == 1, "the turn after the last item is done");
+        Near(stop.EffectiveStart, 5, "the stop takes effect when the turn ends");
+        Near(ms.GetTimeInState(ElementState.SETUP), 3, "time in SETUP 3");
+
+        // with a crew of its own that is busy elsewhere until 4: the stop waits for the crew and the turn (4 → 7)
+        var clock2 = new SimClock(1);
+        var setters = new ResourceDispatcher("Setters", clock2); var setter = new TaskExecutor("Setter", clock2); setters.Add(setter);
+        var turn = Turn(3);
+        turn.Resources = new StationResources(setters) { Task = TaskType.Setup, ServeWhileDown = true };
+        var (ms2, sink2, feed2, rec2) = Line(clock2, 2, 1, Items("A"), turn);
+        var other = new MultiServer(new IRandomSampler[] { new ConstantRandomProcess(1) }, "Other", clock2);
+        var busy = new StationResources(setters);
+        StopToken stop2 = null;
+        foreach (var e in new Element[] { ms2, sink2, setter, other }) e.Start();
+        feed2.Start(); setters.Start();
+        ResourceJob held = null;
+        Schedule(clock2, 0, () => { held = busy.Acquire(other, new Item(9), () => { }); feed2.Unblock(); });
+        Schedule(clock2, 1, () => stop2 = ms2.Stop(new StopRequest(ElementState.OFF_SHIFT, StopMode.AfterCurrent)));
+        Schedule(clock2, 4, () => busy.ProcessEnded(held));
+        clock2.AdvanceClock(20);
+        Check(ms2.Setup.Count == 1, "with a crew: the turn after the last item is done");
+        Near(stop2.EffectiveStart, 7, "the stop waits for the crew (free at 4) and the turn 4 → 7");
+    }
+
+    static void TestTurnPausedByStop()
+    {
+        // turn 2 → 12, ready at 7; a breakdown 3 → 5 shifts both by 2 (ready at 9, end at 14)
+        var clock = new SimClock(1);
+        var u = new MultiServer(new IRandomSampler[] { new ConstantRandomProcess(4) }, "U", clock) { ReserveExit = true };
+        var m = new MultiServer(new IRandomSampler[] { new ConstantRandomProcess(2) }, "M", clock) { Setup = Turn(10, 5) };
+        var sink = new Sink("Sink", clock);
+        var feed = new Feeder(clock, "Feed", Items("A", "B"));
+        GeneralLink.CreateLink(feed, new List<Element> { u });
+        GeneralLink.CreateLink(u, new List<Element> { m });
+        GeneralLink.CreateLink(m, new List<Element> { sink });
+        var rec = new Recorder(sink);
+        StopToken stop = null;
+        // item 1: U 0 → 4, M 4 → 6, turn 6 → 16; a breakdown 8 → 10 shifts the ready moment to 13 and the end to 18
+        Schedule(clock, 8, () => stop = m.Stop(new StopRequest(ElementState.BREAKDOWN) { BlockInput = false }));
+        Schedule(clock, 10, () => m.Resume(stop));
+        Go(clock, 100, feed, u, m, sink);
+        Check(Seq(rec.Times) == "6,20", $"U reserves at 13, 13 → 17, the turn ends at 18, 18 → 20 ({Seq(rec.Times)})");
+        Near(m.GetTimeInState(ElementState.SETUP), 20, "SETUP 20 (the breakdown is BREAKDOWN)");
+    }
+
+    static void TestTurnBuild()
+    {
+        var s = BuildSetup(SetupLine("EachItem", "Constant~3", e => { e.Set("setup.after", true); e.Set("setup.readyAhead", 1.5); }), out _);
+        Check(s != null && s.After && s.ReadyAhead == 1.5, "after and readyAhead built");
+        var withCrew = SetupLine("EachItem", more: e => { e.Set("setup.after", true); e.Set("setup.setupBy.team", "setters"); });
+        withCrew.ResourceTeams.Add(Team("setters", "Setter"));
+        s = BuildSetup(withCrew, out _);
+        Check(s.Resources != null && s.Resources.ServeWhileDown, "a turn's crew is served while the station is stopped");
+        var beforeCrew = SetupLine("EachItem", more: e => e.Set("setup.setupBy.team", "setters"));
+        beforeCrew.ResourceTeams.Add(Team("setters", "Setter"));
+        Check(!BuildSetup(beforeCrew, out _).Resources.ServeWhileDown, "a setup before the item keeps its crew waiting while stopped");
+
+        string Error(SimulationConfig c) { try { BuildSetup(c, out _); return null; } catch (Exception e) { return e.Message; } }
+        string err = Error(SetupLine("LabelChange", more: e => { e.Set("setup.after", true); e.Set("setup.label", "type"); }));
+        Check(err != null && err.Contains("setup.after") && err.Contains("EachItem"), $"after with LabelChange refused ({err})");
+        err = Error(SetupLine("EachItem", more: e => { e.Set("setup.after", true); e.Set("setup.matrix", "T"); }));
+        Check(err != null && err.Contains("setup.after") && err.Contains("matrix"), $"after with a matrix refused ({err})");
+        var keep = SetupLine("EachItem", more: e =>
+        {
+            e.Set("setup.after", true); e.Set("setup.keepForProcess", true);
+            e.Set("setup.setupBy.team", "ops"); e.Set("processBy.team", "ops");
+        });
+        keep.ResourceTeams.Add(Team("ops", "Op"));
+        err = Error(keep);
+        Check(err != null && err.Contains("keepForProcess"), $"after with keepForProcess refused ({err})");
+        err = Error(SetupLine("EachItem", more: e => e.Set("setup.readyAhead", 2.0)));
+        Check(err != null && err.Contains("setup.readyAhead") && err.Contains("setup.after"), $"readyAhead without after refused ({err})");
+
+        var c = ReferenceModels.PickingModel();
+        var pick = c.Elements.Find(e => e.Type == "PickingStation");
+        pick.Set("setup.when", "EachItem"); pick.Set("setup.after", true);
+        string pickErr = null;
+        try { new HeadlessModelFactory(new SimClock(c.Seed)).BuildModel(c); } catch (Exception e) { pickErr = e.Message; }
+        Check(pickErr != null && pickErr.Contains("Multi-Server or Combiner"), $"after on a Picking Station refused ({pickErr})");
+
+        // the catalog: after a yes / no, readyAhead a number
+        var cat = SetupLine("EachItem", more: e => { e.Set("setup.after", true); e.Set("setup.readyAhead", 2.0); });
+        Check(ModelParameterCatalog.Undecided(cat).Count == 0, "setup.after / setup.readyAhead decided");
+        var offered = ModelParameterCatalog.ForElement(cat.Elements.Find(e => e.Id == "srv"));
+        Check(offered.FirstOrDefault(p => p.Key == "setup.after")?.Kind == VariableKind.Binary, "setup.after is a yes / no factor");
+        Check(offered.FirstOrDefault(p => p.Key == "setup.readyAhead")?.Kind == VariableKind.Real, "setup.readyAhead is a number factor");
+
+        // runs through the build path: results as before plus the turns
+        var r = RunConfig(SetupLine("EachItem", "Constant~0.5", e => e.Set("setup.after", true)), 500, out var model);
+        var srv = (MultiServer)model.Find("srv");
+        Check(srv.Setup.Count > 0 && r.Find(ResultScope.Element, "srv").TryGet(ResultMetrics.Setups, out double n) && n == srv.Setup.Count,
+              $"a built line turns over and reports its setups ({srv.Setup.Count})");
     }
 
     static void TestCatalog()

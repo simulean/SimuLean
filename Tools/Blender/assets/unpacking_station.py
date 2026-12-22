@@ -28,10 +28,10 @@ Animation hierarchy (every name is a bare Transform with <name>_LOD0/1/2 meshes 
     |- Stop                 the pop-up stop at the end of the rollers, pivot (-0.06, 0.75, -0.30): translate along
     |                       local Y (0 = up, holding the container; -0.06 = down, letting it through)
     |- Beacon / Lamp_*      stack light on the right upright (station_parts)
-    |- WorkSocket           where the container stands to be opened: the roller top centre (-0.725, 0.75, -0.30)
+    |- Place_Occupant_Stand_0           where the container stands to be opened: the roller top centre (-0.725, 0.75, -0.30)
     |- PiecesSocket         where the separated pieces wait, side by side along x: the worktop centre (0.65, 0.90, -0.30)
     |- EmptiesSocket        the empties chute's stop end, where an empty tote waits (-0.725, 0.46, 0.62)
-    '- StaffSocket          where the operator stands, in front of the junction (-0.10, 0, -1.15)
+    '- Place_Staff_Work_0          where the operator stands, in front of the junction (-0.10, 0, -1.15)
 """
 
 import os
@@ -254,10 +254,10 @@ TEXEL_WEIGHTS = {'Body': 1.0, 'Stop': 1.5, 'Beacon': 2.0}
 NODES = {'Body': ((0, 0, 0), 'UnpackingStation'),
          'Stop': (STOP, 'UnpackingStation'),
          **SP.beacon_nodes(BEACON_BASE, 'UnpackingStation'),
-         'WorkSocket': (((RX0 + RX1) / 2, YC, RZ), 'UnpackingStation'),
+         'Place_Occupant_Stand_0': (((RX0 + RX1) / 2, YC, RZ), 'UnpackingStation'),
          'PiecesSocket': (((TX0 + TX1) / 2, YC, TZ), 'UnpackingStation'),
          'EmptiesSocket': (((RX0 + RX1) / 2, CY1 - 0.13, CZ1 + 0.04), 'UnpackingStation'),
-         'StaffSocket': ((-0.10, Y0 - 0.40, 0.0), 'UnpackingStation')}
+         'Place_Staff_Work_0': ((-0.10, Y0 - 0.40, 0.0), 'UnpackingStation')}
 
 
 def build_preview():

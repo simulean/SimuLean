@@ -14,7 +14,7 @@ namespace SimuLean.Unity
     public class RobotCellFence : MonoBehaviour
     {
         public const string Child = "Safety Fence";
-        private const string Kit = "Assets/SimuLean.Unity/Art/Models/SafetyFence/";
+        private const string Kit = "SafetyFence/";
 
         [Tooltip("Build the fence round the robot.")]
         public bool fence;
@@ -46,10 +46,10 @@ namespace SimuLean.Unity
             var old = Built;
             if (old != null) UnityEditor.Undo.DestroyObjectImmediate(old.gameObject);
             if (!fence) return;
-            var panel = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(Kit + "Fence_Panel.fbx");
-            var cap = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(Kit + "Fence_End.fbx");
-            var gate = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(Kit + "Fence_Door.fbx");
-            if (panel == null) { Debug.LogWarning("[SimuLean] The fence panels (" + Kit + ") were not found."); return; }
+            var panel = LibraryModels.LoadOrWarn(Kit + "Fence_Panel.fbx", "robot cell fence");
+            var cap = LibraryModels.Load(Kit + "Fence_End.fbx");
+            var gate = LibraryModels.Load(Kit + "Fence_Door.fbx");
+            if (panel == null) return;
             var root = new GameObject(Child);
             UnityEditor.Undo.RegisterCreatedObjectUndo(root, "Robot cell fence");
             root.transform.SetParent(transform, false);

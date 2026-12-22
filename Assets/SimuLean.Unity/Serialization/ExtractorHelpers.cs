@@ -1,4 +1,4 @@
-﻿using SimuLean.Stochastics.Distributions;
+using SimuLean.Stochastics.Distributions;
 using SimuLean.Unity;
 using System.Collections.Generic;
 using System.Globalization;
@@ -23,22 +23,28 @@ namespace SimuLean.Serialization
         }
 
         public static void ExtractOutputStrategyConfig(
-            OutputStrategyConfig strategyConfig, ElementConfig elementConfig)
+            OutputStrategyConfig strategyConfig, ElementConfig elementConfig) => ExtractOutputStrategyConfig(strategyConfig, elementConfig, "outputStrategy");
+
+        /// <summary>A routing under <paramref name="key"/> (<c>outputStrategy</c>, a picking station's <c>returnsStrategy</c>).
+        /// A rule's parameters are the element's own records (<c>rule</c>): each routing's merged into them, so a returns rule
+        /// gets its parameters as the main routing's rule does.</summary>
+        public static void ExtractOutputStrategyConfig(
+            OutputStrategyConfig strategyConfig, ElementConfig elementConfig, string key)
         {
             if (strategyConfig == null) return;
-            elementConfig.Set("outputStrategy.strategyType", strategyConfig.strategyType.ToString());
-            elementConfig.Set("outputStrategy.parameterKey", strategyConfig.parameterKey ?? "");
-            elementConfig.Set("outputStrategy.routingExpression", strategyConfig.routingExpression ?? "");
+            elementConfig.Set(key + ".strategyType", strategyConfig.strategyType.ToString());
+            elementConfig.Set(key + ".parameterKey", strategyConfig.parameterKey ?? "");
+            elementConfig.Set(key + ".routingExpression", strategyConfig.routingExpression ?? "");
             if (strategyConfig.strategyType == OutputStrategyType.BestScore)
             {
-                elementConfig.Set("outputStrategy.scoreExpression", strategyConfig.scoreExpression ?? "");
-                elementConfig.Set("outputStrategy.whenBestFull", strategyConfig.whenBestFull);
+                elementConfig.Set(key + ".scoreExpression", strategyConfig.scoreExpression ?? "");
+                elementConfig.Set(key + ".whenBestFull", strategyConfig.whenBestFull);
             }
             if (strategyConfig.strategyType == OutputStrategyType.Rule)
             {
                 // a routing rule (a choice rule): its type name, the full policy and its parameters
-                elementConfig.Set("outputStrategy.rule", (strategyConfig.rule ?? "").Trim());
-                elementConfig.Set("outputStrategy.whenBestFull", strategyConfig.whenBestFull);
+                elementConfig.Set(key + ".rule", (strategyConfig.rule ?? "").Trim());
+                elementConfig.Set(key + ".whenBestFull", strategyConfig.whenBestFull);
                 RuleParameterValue.Extract(elementConfig, strategyConfig.ruleParameters);
             }
             if (strategyConfig.strategyType == OutputStrategyType.Probability)
@@ -48,10 +54,9 @@ namespace SimuLean.Serialization
                 if (strategyConfig.weights != null)
                     foreach (float w in strategyConfig.weights)
                         weights.Add(double.Parse(w.ToString("R", System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture));
-                elementConfig.Set("outputStrategy.weights", weights.ToArray());
+                elementConfig.Set(key + ".weights", weights.ToArray());
             }
         }
-
         /// <summary>A MultiLabel admission's records, typed.</summary>
         public static List<LabelValueSettings> LabelValues(List<LabelValuePair> pairs)
         {
@@ -73,6 +78,16 @@ namespace SimuLean.Serialization
 
             if (strategyConfig.multiLabelPairs != null)
                 elementConfig.Set("inputStrategy.multiLabelPairs", LabelValues(strategyConfig.multiLabelPairs));
+
+            var first = new List<string>();
+            if (strategyConfig.priority != null)
+                foreach (var e in strategyConfig.priority)
+                    if (e != null) first.Add(e.name);
+            if (first.Count > 0)
+            {
+                elementConfig.Set("inputStrategy.priority", first);
+                elementConfig.Set("inputStrategy.priorityLimit", strategyConfig.priorityLimit);
+            }
         }
     }
 }

@@ -228,6 +228,21 @@ namespace SimuLean.Results
                     ["from"] = gFrom, ["to"] = gTo, ["counts"] = Ints(gCounts), ["waitTotal"] = Doubles(gWait), ["occupancy"] = Doubles(gOccupancy),
                 };
             }
+            if (r.Footfall.Count > 0)   // only a run whose people walked on a grid, and that kept it
+            {
+                var fGrid = new List<object>(); var fKind = new List<object>(); var fWalker = new List<object>();
+                var fCells = new List<int>(); var fValues = new List<double>();
+                foreach (var c in r.Footfall)
+                {
+                    fGrid.Add(c.Grid); fKind.Add(c.Kind); fWalker.Add(c.Walker);
+                    fCells.Add(c.X); fCells.Add(c.Z); fCells.Add(c.Passes);
+                    fValues.Add(c.CenterX); fValues.Add(c.CenterZ); fValues.Add(c.CellSize); fValues.Add(c.OccupancyAvg);
+                }
+                result["footfall"] = new Dictionary<string, object>
+                {
+                    ["grid"] = fGrid, ["kind"] = fKind, ["walker"] = fWalker, ["cells"] = Ints(fCells), ["values"] = Doubles(fValues),
+                };
+            }
             return result;
         }
 
@@ -296,6 +311,19 @@ namespace SimuLean.Results
                     {
                         From = Text(from[i]), To = Text(to[i]), Capacity = counts[3 * i], Traversals = counts[3 * i + 1], Waits = counts[3 * i + 2],
                         WaitTotal = wait[i], OccupancyAvg = occupancy[i],
+                    });
+            }
+            var footfall = Obj(o, "footfall");
+            if (footfall != null)
+            {
+                var grid = List(footfall, "grid"); var kind = List(footfall, "kind"); var walker = List(footfall, "walker");
+                var cells = IntsOf(footfall, "cells"); var values = DoublesOf(footfall, "values");
+                for (int i = 0; i < grid.Count; i++)
+                    r.Footfall.Add(new SimuLean.Resources.WalkGridCellStatistics
+                    {
+                        Grid = Text(grid[i]), Kind = Text(kind[i]), Walker = Text(walker[i]),
+                        X = cells[3 * i], Z = cells[3 * i + 1], Passes = cells[3 * i + 2],
+                        CenterX = values[4 * i], CenterZ = values[4 * i + 1], CellSize = values[4 * i + 2], OccupancyAvg = values[4 * i + 3],
                     });
             }
             var samples = Obj(o, "samples");

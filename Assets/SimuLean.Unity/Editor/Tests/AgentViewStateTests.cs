@@ -221,6 +221,10 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(1f, found[0].Amount, 1e-3);
             StringAssert.Contains("Box#2", found[0].Text);
 
+            e.LabelHides = true;
+            Assert.IsEmpty(ViewStateCheck.Floating(s).ToList(), "the items a label hides are drawn nowhere on purpose");
+            e.LabelHides = false;
+
             s.Solids.Add((new Bounds(new Vector3(1f, 0.5f, 0f), new Vector3(1f, 1f, 1f)), null));   // a table under it
             Assert.IsEmpty(ViewStateCheck.Floating(s).ToList(), "an item on a table");
             s.Solids.Clear();

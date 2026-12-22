@@ -21,18 +21,29 @@ namespace SimuLean.Unity.Editor
         // ── footprints ───────────────────────────────────────────────────────
 
         /// <summary>The renderers that draw <paramref name="go"/> itself: its children's too, except those of another
-        /// element under it, of the floor, and lines / trails / particles (disabled ones left out).</summary>
+        /// element under it, of the floor, of a view's hidden objects (<see cref="IsHiddenView"/>) and lines / trails /
+        /// particles (disabled ones left out).</summary>
         internal static IEnumerable<Renderer> OwnRenderers(GameObject go)
         {
             var self = go.GetComponent<SElement>();
             foreach (var r in go.GetComponentsInChildren<Renderer>())
             {
                 if (!IsShape(r)) continue;
+                if (IsHiddenView(r.transform, go.transform)) continue;
                 if (self != null && r.GetComponentInParent<SElement>() != self) continue;   // a nested element's
                 if (r.GetComponentInParent<SimuLeanFloor>() != null) continue;
                 if (UnderDecoration(r.transform, go.transform)) continue;   // dress placed under it, not its body
                 yield return r;
             }
+        }
+
+        /// <summary>An object a view builds and hides from the hierarchy (it or a parent below <paramref name="root"/> has
+        /// <c>HideInHierarchy</c>): a flow element's pipe runs to the next element, drawn but no part of its body.</summary>
+        internal static bool IsHiddenView(Transform t, Transform root)
+        {
+            for (; t != null && t != root; t = t.parent)
+                if ((t.gameObject.hideFlags & HideFlags.HideInHierarchy) != 0) return true;
+            return false;
         }
 
         // a renderer under decoration placed as a child of the element (a dip tank's modules under its Delay, lamps): not the

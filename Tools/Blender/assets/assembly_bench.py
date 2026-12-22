@@ -26,7 +26,7 @@ Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD
     |- Screwdriver          the tool on the balancer cable, pivot at its bit (-0.25, 1.22, 0.10): translate
     |                       along local Y (-0.30 .. 0: down to the work and back up)
     |- Beacon / Lamp_*      stack light on the left upright (station_parts)
-    |- WorkSocket           the work position on the mat (-0.10, 0.90, 0.10)
+    |- Place_Occupant_Stand_0           the work position on the mat (-0.10, 0.90, 0.10)
     '- PartsSocket          in the middle lower picking bin (-0.23, 1.13, -0.235): components are drawn from here
 """
 
@@ -200,7 +200,7 @@ TEXEL_WEIGHTS = {'Body': 1.0, 'Screwdriver': 2.0, 'Beacon': 2.0}
 NODES = {'Body': ((0, 0, 0), 'AssemblyBench'),
          'Screwdriver': (TOOL, 'AssemblyBench'),
          **SP.beacon_nodes(BEACON_BASE, 'AssemblyBench'),
-         'WorkSocket': ((-0.10, -0.10, TOP_Z), 'AssemblyBench'),
+         'Place_Occupant_Stand_0': ((-0.10, -0.10, TOP_Z), 'AssemblyBench'),
          'PartsSocket': ((BIN_X0 + 1.5 * BIN_W + BIN_GAP, Y1 - 0.04 - BIN_D / 2, BIN_ROWS[0] + 0.006),
                          'AssemblyBench')}
 

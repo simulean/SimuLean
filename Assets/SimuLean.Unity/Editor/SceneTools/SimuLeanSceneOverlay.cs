@@ -11,7 +11,7 @@ namespace SimuLean.Unity.Editor
     /// <summary>
     /// The SimuLean toolbar of the Scene view (shown by default, movable and hideable as any overlay):
     /// the Place and Connect tools, Frame (the Scene view on the selection, else on the whole model; Shift: from above),
-    /// Validate (the model built without running, the answer in a notification and the Console), Fit Floor, the per-user switches Snap, Connections and Edit Parts (they follow their setting however it
+    /// Validate (the model built without running, the answer in a notification and the Console), Fit Floor, the per-user switches Snap, Connections, Edit Parts (they follow their setting however it
     /// is changed — the Tools menu too) and the ⋯ menu (Set Up Scene, Fit Floor, Modelling Layout, Organize Hierarchy).
     /// </summary>
     [Overlay(typeof(SceneView), "SimuLean", true)]
@@ -112,7 +112,7 @@ namespace SimuLean.Unity.Editor
             this.RegisterValueChangedCallback(e =>
             {
                 if (e.newValue) SimuLeanConnectTool.Activate();
-                else if (ToolManager.activeToolType == typeof(SimuLeanConnectTool)) ToolManager.RestorePreviousPersistentTool();
+                else if (ToolManager.activeToolType == typeof(SimuLeanConnectTool)) SimuLeanPlaceTool.ReturnFromMode();
             });
             ToolManager.activeToolChanged += Sync;
             RegisterCallback<UnityEngine.UIElements.DetachFromPanelEvent>(_ => ToolManager.activeToolChanged -= Sync);
