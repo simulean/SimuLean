@@ -174,7 +174,7 @@ namespace SimuLean
     /// <summary>
     /// The hand-over of an item between two elements, as every link does it: the source's
     /// exit labels and the destination's entry labels (<see cref="LabelAssignments"/>), then the destination's
-    /// <c>Receive</c>; the labels are undone if it refuses the item. Statistics stay in the links.
+    /// <c>ReceiveFrom</c> (its <c>Receive</c>, unless it needs to know the sender); the labels are undone if it refuses the item. Statistics stay in the links.
     /// </summary>
     public static class ItemHandOver
     {
@@ -186,18 +186,24 @@ namespace SimuLean
         {
             var exit = source?.ExitLabels;
             var entry = target.EntryLabels;
-            if (exit == null && entry == null) return target.Receive(item);
+            if (exit == null && entry == null)
+            {
+                bool took = target.ReceiveFrom(item, source);
+                target.PriorityHandedOver(source, took);   // merge priority: who entered, who waits (nothing without one)
+                return took;
+            }
             var saved = undo ?? (undo = new List<LabelAssignments.SavedLabel>());
             int mark = saved.Count;   // nested hand-overs (a pass-through Receive) stack their own entries
             exit?.Apply(item, source, saved);
             entry?.Apply(item, target, saved);
             bool received = false;
-            try { received = target.Receive(item); }
+            try { received = target.ReceiveFrom(item, source); }
             finally
             {
                 if (!received) for (int i = saved.Count - 1; i >= mark; i--) saved[i].Restore();
                 saved.RemoveRange(mark, saved.Count - mark);
             }
+            target.PriorityHandedOver(source, received);
             return received;
         }
 

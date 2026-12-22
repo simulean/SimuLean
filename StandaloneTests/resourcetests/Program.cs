@@ -61,6 +61,7 @@ static class Program
         Run("Transport: a carrier does not take an item out of a stopped origin", TestCarrierWaitsForStoppedOrigin);
         Run("Transport: a queue, a length-limited lane and a delay as origins get a carrier per held item", TestQueueOriginUsesEveryCarrier);
         Run("Storage: a retrieved item the output refuses waits in the storage; carried out by a transport team", TestStorageOutboundWaits);
+        Run("Storage: every change of a lane's contents is told once, naming the lane (the stock at time 0, a put-away, a retrieval, a reset)", TestStorageLaneChangesTold);
         Run("Storage: overlapping retrievals in transport mode, reserved destinations, a lane being emptied takes no put-away", TestStorageConcurrentRetrievals);
         Run("Axes: trapezoidal axis times, simultaneous vs sequential axes", TestAxisTravel);
         Run("Straight: Euclidean distance between points at a speed", TestStraightTravel);
@@ -73,6 +74,8 @@ static class Program
         Run("Walk grid solids: a model's triangles block the cells under it, its closed inside, not a room; floor and overhead parts block nothing; lanes to blocked points", TestWalkGridSolids);
         Run("Grid travel: path length / speed, path points on the leg, cache", TestGridTravel);
         Run("Grid travel: a path to a raised point stays on the grid's floor", TestGridPathStaysOnTheFloor);
+        Run("Walk grid footfall: a walk counts when it ends, once per footfall cell, its time shared by length, per team; footfall cells of whole grid cells; reset by the warm-up", TestWalkGridFootfall);
+        Run("Walk grid footfall: items walking on a grid count under their element; read through the results (table, mean occupancy, warm-up); the run's figures unchanged", TestWalkGridFootfallResults);
         Run("Move log: loaded / empty, durations without stops; external (physics) moves ended by Arrive", TestMoveLogExternal);
         Run("Calibration: least-squares fit, pair statistics, calibrated travel (pair mean vs general model), config", TestCalibration);
         Run("Traffic: follow (wait for the track), head-on deadlock resolved, capacity 2, segment times on the leg", TestTraffic);
@@ -103,6 +106,12 @@ static class Program
         Run("Repair crews: a team member's breakdown hands its preemptable work over and is repaired", TestRepairTeamMemberBreakdown);
         Run("Repair crews: config keys, a team as target (a generator per member), shifts refuse a crew", TestRepairBuild);
         Run("A team's shift / timetable pauses the station's job without the station holding the member (with a preemption mode)", TestTeamCalendarPausesTheJob);
+        Run("A shift on Team[condition] stops only the members whose properties match; the others work on", TestShiftStopsOnlyTheMemberGroup);
+        Run("On-shift utilisation of a rostered group is a model KPI over its members' statistics", TestOnShiftUtilisationKpi);
+        Run("A member group that is no team, matches no member, reads an unknown or live field or overlaps another target fails the build", TestMemberGroupMisuseFails);
+        Run("Turnaround: a released pool member is busy for its turnaround (SETUP) before it is free again", TestTurnaroundBeforeFreeAgain);
+        Run("Turnaround: its crew comes to the member, and the member waits for it without being busy", TestTurnaroundCrewComesToTheMember);
+        Run("Turnaround: a crew without a time, of the team itself or of an unknown team fails the build", TestTurnaroundMisuseFails);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
@@ -1197,6 +1206,34 @@ static class Program
         Check(sink.GetStatsInputCount() == 2 && storage.GetQueueLength() == 0, $"both carried out ({sink.GetStatsInputCount()})");
     }
 
+    static void TestStorageLaneChangesTold()
+    {
+        // a view lays out only the lanes the storage names: each change of a lane's contents is told, once, with its lane
+        var clock = new SimClock(1);
+        var storage = new StorageSystem("Store", clock);
+        foreach (var id in new[] { "a", "b", "c" })
+            storage.AddLane(new StorageLane(id, new Coordinate(0, 0, 0), 3, AccessDiscipline.Direct, SkuConstraint.Mixed));
+        storage.SetInitialContents(new[] { new InitialLoad { LaneId = "a" }, new InitialLoad { LaneId = "c" }, new InitialLoad { LaneId = "c" } });
+        var told = new List<string>();
+        storage.LaneContentsChanged += lane => told.Add(lane.LaneId);
+
+        storage.Start();
+        Check(string.Join(",", told) == "a,c,c", $"one per load of the stock at time 0, naming its lane ({string.Join(",", told)})");
+        told.Clear();
+        var tote = new Item(0);
+        storage.Receive(tote);
+        Check(told.Count == 1 && storage.GetLane(told[0]).Contents.Any(r => r.Item == tote),
+              $"a put-away names its lane ({string.Join(",", told)})");
+        told.Clear();
+        storage.RequestRetrieval(null, null);
+        Check(told.Count == 1, $"a retrieval names the lane it left ({string.Join(",", told)})");
+        told.Clear();
+        storage.Start();
+        string all = string.Join(",", told);
+        Check(told.Count > 3 && all.EndsWith("a,c,c") && told.Take(told.Count - 3).Distinct().Count() == told.Count - 3,
+              $"a reset names each lane it empties once, then the stock at time 0 again ({all})");
+    }
+
     static void TestStorageConcurrentRetrievals()
     {
         var clock = new SimClock(1);
@@ -1630,6 +1667,123 @@ static class Program
         var plan = gt.Plan(null, "Dock", "Level3");
         foreach (var w in plan.Path) Near(w.Y, grid.Y, "every point on the grid's floor");
         foreach (var w in gt.Plan(null, "Level3", "Dock").Path) Near(w.Y, grid.Y, "back down: on the floor too");
+    }
+
+    static void TestWalkGridFootfall()
+    {
+        var grid = WalkGrid.FromRows(0, 0, 1, new[] { ".....", "....." });
+        Check(grid.Footfall.Factor == 1 && grid.Footfall.Width == 5 && grid.Footfall.Depth == 2, "a 1 m grid: a footfall cell per grid cell");
+        var pts = new TransportNetwork();
+        pts.AddNode("A", 0.5, 0, 0.5); pts.AddNode("B", 4.5, 0, 0.5);
+        var gt = new GridTravel(grid, pts, 1) { Walker = "porters" };
+        var clock = new SimClock(1);
+        var walker = new TaskExecutor("W", clock, ResourceMode.Spatial) { HomeNode = "A", TravelModel = gt };
+        walker.Start();
+        walker.Execute(new TaskSequence(TaskType.Transport).Travel("B"));
+        Check(grid.Footfall.Walkers.Count == 0, "a walk under way is not counted yet");
+        clock.AdvanceClock(10);
+        var w = grid.Footfall.Of(WalkGridFootfall.Team, "porters");
+        Check(w != null && w.Walks == 1, "counted when it ends, under its team's name");
+        for (int ix = 0; ix < 5; ix++) Check(w.Passes[ix] == 1, $"cell {ix} of the row walked: once ({w.Passes[ix]})");
+        for (int ix = 0; ix < 5; ix++) Check(w.Passes[5 + ix] == 0 && w.Time[5 + ix] == 0, $"cell {ix} of the other row: never");
+        Near(w.Time.Sum(), 4.0, "the walk's 4 time units are in its cells");
+        Near(w.Time[0], 0.5, "half a cell at each end"); Near(w.Time[2], 1.0, "a whole cell in between"); Near(w.Time[4], 0.5, "half a cell at the end");
+        Check(grid.Footfall.Of(WalkGridFootfall.Team, "nobody") == null && grid.Footfall.Of(WalkGridFootfall.Items, "porters") == null,
+              "nobody else has counts");
+
+        walker.Execute(new TaskSequence(TaskType.Transport).Travel("A"));
+        clock.AdvanceClock(20);
+        Check(w.Passes[0] == 2 && w.Passes[4] == 2 && w.Walks == 2, "back again: two passes");
+
+        var crossed = new Dictionary<int, double>();
+        double length = grid.Footfall.CellsAlong(new[] { new WayPoint(0.5, 0, 0.5), new WayPoint(4.5, 0, 1.5), new WayPoint(9, 0, 9) }, crossed);
+        Check(crossed.ContainsKey(0) && crossed.ContainsKey(9), "a diagonal crosses the cells between its ends");
+        Check(crossed.Keys.All(c => c >= 0 && c < 10), "points outside the grid are left out");
+        Check(crossed.Values.Sum() < length, "and so is the length walked outside it");
+
+        grid.Footfall.ResetStatistics();
+        Check(w.Walks == 0 && w.Passes.All(p => p == 0) && w.Time.All(t => t == 0), "the warm-up forgets the walks");
+
+        // footfall cells of whole grid cells: a 0.25 m grid counts in 1 m cells by default, a partial last cell included
+        var fine = WalkGrid.FromRows(10, 20, 0.25, new[] { new string('.', 18), new string('.', 18), new string('.', 18), new string('.', 18), new string('.', 18) });
+        Check(fine.Footfall.Factor == 4 && fine.Footfall.Width == 5 && fine.Footfall.Depth == 2, $"4 grid cells a side ({fine.Footfall.Factor}, {fine.Footfall.Width} x {fine.Footfall.Depth})");
+        Near(fine.Footfall.CellSize, 1.0, "1 m"); Near(fine.Footfall.CenterX(0), 10.5, "its centre, x"); Near(fine.Footfall.CenterZ(1), 21.5, "its centre, z");
+        fine.Footfall.Record(WalkGridFootfall.Team, "t", new[] { new WayPoint(10.1, 0, 20.1), new WayPoint(12.9, 0, 20.1) }, 28);
+        var t = fine.Footfall.Of(WalkGridFootfall.Team, "t");
+        Check(t.Passes[0] == 1 && t.Passes[1] == 1 && t.Passes[2] == 1 && t.Passes[3] == 0, "three 1 m cells crossed, each once however many grid cells");
+        Near(t.Time[1], 10.0, "a metre of the 2.8 m walk: 10 of its 28 time units", 1e-6);
+        fine.UseFootfallCell(0.5);
+        Check(fine.Footfall.Factor == 2 && fine.Footfall.Walkers.Count == 0, "another footfall cell: counted anew");
+        fine.UseFootfallCell(0.1);
+        Check(fine.Footfall.Factor == 1, "never finer than the grid");
+    }
+
+    static void TestWalkGridFootfallResults()
+    {
+        SimuLean.Results.RunResults RunOf(SimuLean.Serialization.SimulationConfig c, double time, out SimuLean.Headless.HeadlessModelFactory model, bool footfall = true)
+        {
+            model = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1), enableLogging: false);
+            model.BuildModel(c);
+            model.StartModel();
+            model.Clock.AdvanceClock(time);
+            return SimuLean.Results.RunResults.Capture(model, null, false, footfall);
+        }
+
+        // a team on a grid: its walks, by grid and team, in the default 1 m cells of the 0.5 m grid
+        var results = RunOf(SimuLean.Testing.ReferenceModels.ResourceWalkGrid(), 3000, out var model);
+        var rows = results.Footfall;
+        Check(rows.Count > 0 && rows.All(r => r.Grid == "floor" && r.Kind == WalkGridFootfall.Team && r.Walker == "ops" && r.Passes > 0),
+              $"the operators' walks, by grid and team ({rows.Count} cells)");
+        Check(rows.All(r => r.CellSize == 1.0 && r.X >= 0 && r.X < 10 && r.Z >= 0 && r.Z < 8), "in 1 m cells");
+        Check(rows.All(r => r.OccupancyAvg > 0 && r.OccupancyAvg < 2), "each with the mean number of operators in it (two operators at most)");
+        var ops = model.Space.Grids["floor"].Footfall.Of(WalkGridFootfall.Team, "ops");
+        Near(rows.Sum(r => r.OccupancyAvg) * 3000, ops.Time.Sum(), "the occupancies are the time walked over the observed time", 1e-6);
+        Check(results.ToFootfallTable().Rows.Count == rows.Count, "as a table");
+        Check(rows.All(r => !model.Space.Grids["floor"].IsWalkable(0, 0) || r.Passes <= ops.Walks), "no cell has more passes than walks");
+        Check(RunOf(SimuLean.Testing.ReferenceModels.ResourceWalkGrid(), 3000, out _, footfall: false).Footfall.Count == 0, "a capture that does not ask leaves it out");
+
+        // the warm-up: only the walks ended after it, over the observed time
+        var warm = SimuLean.Testing.ReferenceModels.ResourceWalkGrid();
+        warm.WarmupTime = 1500;
+        var late = RunOf(warm, 3000, out var warmModel);
+        Near(warmModel.Space.Grids["floor"].Footfall.From, 1500, "counted from the warm-up");
+        Check(late.Footfall.Count > 0 && late.Footfall.Sum(r => r.Passes) < rows.Sum(r => r.Passes), "fewer passes than the whole run");
+        Near(late.Footfall.Sum(r => r.OccupancyAvg) * 1500, warmModel.Space.Grids["floor"].Footfall.Walkers[0].Time.Sum(), "over the 1500 observed", 1e-6);
+
+        // a footfall cell of the grid's size, set in the config
+        var fineConfig = SimuLean.Testing.ReferenceModels.ResourceWalkGrid();
+        fineConfig.WalkGrids[0].FootfallCellSize = 0.5;
+        var fine = RunOf(fineConfig, 3000, out _);
+        Check(fine.Footfall.All(r => r.CellSize == 0.5) && fine.Footfall.Count > rows.Count, "a finer footfall cell: more rows");
+        // counting changes nothing else: the same model gives the same figures whatever the footfall cell
+        Check(fine.Objects.Count == results.Objects.Count
+              && fine.Objects.Zip(results.Objects, (x, y) => x.Metrics.Count == y.Metrics.Count
+                                                             && x.Metrics.Zip(y.Metrics, (p, q) => p.Key == q.Key && p.Value.Equals(q.Value)).All(b => b)).All(b => b),
+              "every statistic of the model is the same");
+
+        // items that walk by themselves on a grid: under the element they walk out of
+        var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1 };
+        c.Network = new SimuLean.Serialization.NetworkConfig();
+        c.Network.Nodes.Add(SimuLean.Serialization.NetworkNodeConfig.Of("A", 0.5, 0, 0.5));
+        c.Network.Nodes.Add(SimuLean.Serialization.NetworkNodeConfig.Of("B", 5.5, 0, 0.5));
+        c.WalkGrids.Add(new SimuLean.Serialization.WalkGridConfig { Id = "hall", CellSize = 1, Rows = new List<string> { "......", "......" } });
+        var src = new SimuLean.Serialization.ElementConfig("door", "Source", "door");
+        src.Set("mode", "InterArrival");
+        src.Set("interArrivalDistribution.strategyType", "Constant");
+        src.Set("interArrivalDistribution.constantValue", 10.0);
+        src.Set("location", "A");
+        src.Set("walkBy.speed", 1.0); src.Set("walkBy.route", "Grid"); src.Set("walkBy.grid", "hall");
+        var sink = new SimuLean.Serialization.ElementConfig("done", "Sink", "done");
+        sink.Set("location", "B");
+        c.Elements.Add(src); c.Elements.Add(sink);
+        c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("door", "done", "General"));
+        var walked = RunOf(c, 100, out var walkModel);
+        long arrived = (long)walkModel.Find("done").GetStatsInputCount();
+        Check(arrived >= 9, $"items walked ({arrived})");
+        Check(walked.Footfall.Count == 6 && walked.Footfall.All(r => r.Grid == "hall" && r.Kind == WalkGridFootfall.Items && r.Walker == "door" && r.Z == 0),
+              $"the six cells of their way, under the element they leave ({walked.Footfall.Count})");
+        Check(walked.Footfall.All(r => r.Passes == arrived), "a pass per walk ended (one still on its way is not counted)");
+        Near(walked.Footfall.Sum(r => r.OccupancyAvg), arrived * 5.0 / 100, "5 time units a walk over the 100 observed", 1e-9);
     }
 
     static void TestMoveLogExternal()
@@ -2958,5 +3112,216 @@ static class Program
         Near(afterCurrent.done, 10, "a shift's default stop (AfterCurrent): the member finishes the job in hand first");
         var noMode = Run("Shift", "Immediate", null, ResourceStopPolicy.WaitForSame);
         Near(noMode.done, 10, "no preemption mode on the use: the station keeps its process time while the member is off");
+    }
+
+    // A roster: one team of nurses, two on days (shift = 'day'), one on nights. Items every hour from Monday 06:00 (hours)
+    // need a day nurse for 0.5 h. A Shift on nurses[shift == 'day'] (06:00-14:00 every day) stops the two day nurses from
+    // 8 to 24; the night nurse is never stopped.
+    static (SimuLean.Headless.HeadlessModelFactory model, SimClock clock) RosterModel(Action<SimuLean.Serialization.SimulationConfig> edit = null,
+                                                                                    double run = 24)
+    {
+        var c = new SimuLean.Serialization.SimulationConfig
+        {
+            UseFixedSeed = true, Seed = 1, MaxSimulationTime = run, StartDateTime = "2026-11-02 06:00", TimeUnitSeconds = 3600,
+        };
+        var src = new SimuLean.Serialization.ElementConfig("src", "Source", "src");
+        src.Set("mode", "Schedule");
+        var times = Enumerable.Range(0, 24).Select(i => i.ToString(CultureInfo.InvariantCulture)).ToList();
+        src.Set("arrivalsTable", new Dictionary<string, List<string>>
+        {
+            ["Time"] = times, ["Name"] = times.Select(_ => "patient").ToList(), ["Q"] = times.Select(_ => "1").ToList(),
+        });
+        var st = new SimuLean.Serialization.ElementConfig("st", "MultiServer", "st");
+        st.Set("capacity", 2); st.Set("delayStrategy.strategyType", "Constant"); st.Set("delayStrategy.constantValue", 0.5);
+        st.Set("processBy.team", "nurses");
+        st.Set("processBy.requirements", new List<SimuLean.Serialization.RequirementSettings> { SimuLean.Serialization.RequirementSettings.Of(1, "shift == 'day'", "", null) });
+        c.Elements.Add(src); c.Elements.Add(st); c.Elements.Add(new SimuLean.Serialization.ElementConfig("sink", "Sink", "sink"));
+        c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("src", "st", "General"));
+        c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("st", "sink", "General"));
+        var team = new SimuLean.Serialization.ResourceTeamConfig { Id = "nurses", Name = "nurses" };
+        foreach (var (name, shift) in new[] { ("n1", "day"), ("n2", "day"), ("n3", "night") })
+            team.Members.Add(new SimuLean.Serialization.ResourceMemberConfig { Name = name, Properties = { "shift = '" + shift + "'" } });
+        c.ResourceTeams.Add(team);
+        var days = new SimuLean.Serialization.DowntimeConfig("days", "Shift", "nurses[shift == 'day']");
+        days.Set("shiftPattern", "Mon-Sun 06:00-14:00");
+        c.Downtimes.Add(days);
+        edit?.Invoke(c);
+        var clock = new SimClock(1);
+        var model = new SimuLean.Headless.HeadlessModelFactory(clock);
+        model.BuildModel(c);
+        model.StartModel();
+        clock.AdvanceClock(run);
+        return (model, clock);
+    }
+
+    static void TestShiftStopsOnlyTheMemberGroup()
+    {
+        var (model, _) = RosterModel();
+        var gens = model.DowntimesById["days"];
+        Check(gens.Count == 2, $"one generator per day nurse ({gens.Count})");
+        Check(gens.Select(g => g.Target.Name).SequenceEqual(new[] { "n1", "n2" }), "the generators stop n1 and n2: " + string.Join(", ", gens.Select(g => g.Target.Name)));
+        Check(gens.All(g => g.Name == "days:" + g.Target.Name), "each generator is named after its member, as a whole team's are");
+        var byName = model.Executors.ToDictionary(e => e.Name);
+        Near(byName["n1"].GetStateRatio(ElementState.OFF_SHIFT), 16.0 / 24, "n1 is off shift from 14:00 to 06:00", 1e-4);
+        Near(byName["n2"].GetStateRatio(ElementState.OFF_SHIFT), 16.0 / 24, "n2 is off shift from 14:00 to 06:00", 1e-4);
+        Near(byName["n3"].GetStateRatio(ElementState.OFF_SHIFT), 0, "the night nurse is never stopped by the day shift");
+        // the day nurses did the 8 jobs of their shift (0..7, 0.5 h each); the jobs from 8 on wait for the next morning
+        Near(byName["n1"].GetTimeInState(ElementState.PROCESSING) + byName["n2"].GetTimeInState(ElementState.PROCESSING), 4, "8 jobs of 0.5 h on shift", 1e-4);
+        Check(model.Find("sink").StatsCollector.VarInput.Value == 8, $"8 patients seen by the day nurses ({model.Find("sink").StatsCollector.VarInput.Value})");
+
+        // a second group of the same team on its own shift
+        var (both, _) = RosterModel(c =>
+        {
+            var nights = new SimuLean.Serialization.DowntimeConfig("nights", "Shift", "nurses[shift == 'night']");
+            nights.Set("shiftPattern", "Mon-Sun 22:00-06:00");
+            c.Downtimes.Add(nights);
+        });
+        Check(both.DowntimesById["nights"].Single().Target.Name == "n3", "a second group on the same team: the night nurse");
+        Near(both.Executors.Single(e => e.Name == "n3").GetStateRatio(ElementState.OFF_SHIFT), 16.0 / 24, "the night nurse is off 06:00-22:00", 1e-4);
+    }
+
+    // The KPI of a rostered group without any change to the results: a team has no on-shift utilisation, and the off-shift
+    // members dilute team('T', 'utilization'); the group's own figure is its members' busy time over their time on shift.
+    static void TestOnShiftUtilisationKpi()
+    {
+        var (model, _) = RosterModel(c => c.Kpis.Add(
+            "day_onshift = (stat('n1', 'utilization') + stat('n2', 'utilization')) / (2 - stat('n1', 'state:OFF_SHIFT') - stat('n2', 'state:OFF_SHIFT'))"));
+        var r = SimuLean.Results.RunResults.Capture(model, "roster");
+        var m = r.Objects.First(o => o.Scope == SimuLean.Results.ResultScope.Model);
+        Near(m[SimuLean.Results.ResultMetrics.Kpi("day_onshift")], 4.0 / 16, "4 h worked over 2 × 8 h on shift", 1e-4);
+        var team = r.Find(SimuLean.Results.ResultScope.Team, "nurses");
+        Check(team[SimuLean.Results.ResultMetrics.Utilization] < 0.1, $"the team's own utilisation is diluted by the night nurse and the nights ({team[SimuLean.Results.ResultMetrics.Utilization]})");
+    }
+
+    static void TestMemberGroupMisuseFails()
+    {
+        string Fails(string target, Action<SimuLean.Serialization.SimulationConfig> more = null)
+        {
+            try
+            {
+                RosterModel(c => { c.Downtimes[0].TargetIds[0] = target; more?.Invoke(c); }, run: 1);
+                return null;
+            }
+            catch (FormatException e) { return e.Message; }
+        }
+        string e1 = Fails("st[shift == 'day']");
+        Check(e1 != null && e1.Contains("is an element") && e1.Contains("days"), "an element's members: " + e1);
+        string e2 = Fails("ghost[shift == 'day']");
+        Check(e2 != null && e2.Contains("not a resource team"), "an unknown team: " + e2);
+        string e3 = Fails("nurses[shift == 'evening']");
+        Check(e3 != null && e3.Contains("no member") && e3.Contains("would stop nothing"), "a condition no member meets: " + e3);
+        string e4 = Fails("nurses[grade == 'senior']");
+        Check(e4 != null && e4.Contains("grade"), "a field no member has: " + e4);
+        string e5 = Fails("nurses[]");
+        Check(e5 != null && e5.Contains("no condition"), "empty brackets: " + e5);
+        string e6 = Fails("nurses[shift == 'day' || shift == 'night']");
+        Check(e6 != null && e6.Contains("expression"), "an expression, not conditions: " + e6);
+        string e7 = Fails("nurses[shift == 'day']", c => c.Downtimes[0].TargetIds.Add("nurses"));
+        Check(e7 != null && e7.Contains("target twice"), "a member reached through its group and its team: " + e7);
+        string e8 = Fails("nurses[shift == 'day' | name]");
+        Check(e8 != null && e8.Contains("order"), "an order: " + e8);
+        string e9 = Fails("nurses[utilization < 0.5]");
+        Check(e9 != null && e9.Contains("chosen once"), "a live field, read only at the build: " + e9);
+        Check(Fails("nurses[name == 'n3']") == null, "a member's name chooses it");
+    }
+
+    // A pool of one bay lent to each patient for 2 h (hours). Patients at 0 and 1; after each release the bay is turned
+    // round for 0.5 h, by an HCA when the pool has a crew. The HCA team may be off until a given time.
+    static (SimuLean.Headless.HeadlessModelFactory model, List<double> done) BayModel(bool crew, double hcaOffUntil = 0,
+                                                                                     Action<SimuLean.Serialization.SimulationConfig> edit = null)
+    {
+        var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 8 };
+        var src = new SimuLean.Serialization.ElementConfig("src", "Source", "src");
+        src.Set("mode", "Schedule");
+        src.Set("arrivalsTable", new Dictionary<string, List<string>>
+        {
+            ["Time"] = new List<string> { "0", "1" }, ["Name"] = new List<string> { "patient", "patient" }, ["Q"] = new List<string> { "1", "1" },
+        });
+        var st = new SimuLean.Serialization.ElementConfig("st", "MultiServer", "st");
+        st.Set("capacity", 2); st.Set("delayStrategy.strategyType", "Constant"); st.Set("delayStrategy.constantValue", 2.0);
+        st.Set("processBy.team", "bays");
+        c.Elements.Add(src); c.Elements.Add(st); c.Elements.Add(new SimuLean.Serialization.ElementConfig("sink", "Sink", "sink"));
+        c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("src", "st", "General"));
+        c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("st", "sink", "General"));
+        var bays = new SimuLean.Serialization.ResourceTeamConfig { Id = "bays", Name = "bays" };
+        bays.Members.Add(new SimuLean.Serialization.ResourceMemberConfig { Name = "bay1" });
+        bays.Set("turnaround.time", SimuLean.Serialization.SamplerSettings.Constant(0.5));
+        if (crew) bays.Set("turnaround.team", "hcas");
+        c.ResourceTeams.Add(bays);
+        var hcas = new SimuLean.Serialization.ResourceTeamConfig { Id = "hcas", Name = "hcas" };
+        hcas.Members.Add(new SimuLean.Serialization.ResourceMemberConfig { Name = "hca1" });
+        c.ResourceTeams.Add(hcas);
+        if (hcaOffUntil > 0)
+        {
+            var off = new SimuLean.Serialization.DowntimeConfig("off", "Timetable", "hcas");
+            off.Settings.Rows = new List<SimuLean.Serialization.DowntimeIntervalSettings> { SimuLean.Serialization.DowntimeIntervalSettings.Of("", 0, hcaOffUntil) };
+            c.Downtimes.Add(off);
+        }
+        edit?.Invoke(c);
+        var clock = new SimClock(1);
+        var model = new SimuLean.Headless.HeadlessModelFactory(clock);
+        model.BuildModel(c);
+        var done = new List<double>();
+        model.Find("sink").ItemEntered += (e, it) => done.Add(clock.GetSimulationTime());
+        model.StartModel();
+        clock.AdvanceClock(8);
+        return (model, done);
+    }
+
+    static void TestTurnaroundBeforeFreeAgain()
+    {
+        var (model, done) = BayModel(crew: false);
+        Check(done.Count == 2, $"both patients seen ({done.Count})");
+        Near(done[0], 2, "the first patient leaves the bay at 2");
+        Near(done[1], 4.5, "the second gets the bay only after its turnaround (2 + 0.5), leaves at 4.5");
+        var bay = model.Executors.Single(e => e.Name == "bay1");
+        Near(bay.GetTimeInState(ElementState.SETUP), 1, "two turnarounds of 0.5 h show as SETUP");
+        Near(bay.GetTimeInState(ElementState.PROCESSING), 4, "the patients' time is PROCESSING as before");
+        Near(bay.Utilization, 5.0 / 8, "a turnaround is busy time");
+        Check(bay.TasksDone == 2, $"a turnaround is not a task ({bay.TasksDone})");
+        Check(bay.CurrentState == ElementState.IDLE, $"free after its last turnaround ({bay.CurrentState.Name})");
+
+        // the bay's own stop (2.2 -> 2.7) pauses its turnaround: turned round at 3, the second patient leaves at 5
+        var (_, paused) = BayModel(crew: false, edit: c =>
+        {
+            var off = new SimuLean.Serialization.DowntimeConfig("bayoff", "Timetable", "bays");
+            off.Settings.Rows = new List<SimuLean.Serialization.DowntimeIntervalSettings> { SimuLean.Serialization.DowntimeIntervalSettings.Of("", 2.2, 0.5) };
+            off.Set("mode", "Immediate");
+            c.Downtimes.Add(off);
+        });
+        Near(paused[1], 5, "a stop pauses the turnaround (2 -> 2.2, 2.7 -> 3), the next patient waits for it");
+    }
+
+    static void TestTurnaroundCrewComesToTheMember()
+    {
+        var (model, done) = BayModel(crew: true);
+        Near(done[1], 4.5, "a free HCA: the turnaround starts at once, the second patient leaves at 4.5");
+        var hca = model.Executors.Single(e => e.Name == "hca1");
+        Near(hca.GetTimeInState(ElementState.PROCESSING), 1, "the HCA works both turnarounds");
+        Check(hca.UsageByRequester.ContainsKey("bay1"), "the HCA's usage names the bay it turned round");
+        Check(hca.TasksDone == 2, $"each turnaround is a task of the crew ({hca.TasksDone})");
+
+        // the HCAs are off until 3: the bay released at 2 waits for its crew (not busy), then its turnaround runs 3 -> 3.5
+        var (waiting, done2) = BayModel(crew: true, hcaOffUntil: 3);
+        var bay = waiting.Executors.Single(e => e.Name == "bay1");
+        Near(done2[1], 5.5, "the second patient gets the bay at 3.5, leaves at 5.5");
+        Near(bay.GetTimeInState(ElementState.WAITING_FOR_RESOURCE), 1, "the bay waits for its crew 2 -> 3");
+        Near(bay.GetTimeInState(ElementState.SETUP), 1, "and is turned round twice");
+        Near(bay.Utilization, 5.0 / 8, "the wait for the crew is not busy time");
+    }
+
+    static void TestTurnaroundMisuseFails()
+    {
+        string Fails(Action<SimuLean.Serialization.SimulationConfig> edit)
+        {
+            try { BayModel(crew: false, edit: edit); return null; }
+            catch (Exception e) when (e is FormatException || e is ArgumentException) { return e.Message; }
+        }
+        string e1 = Fails(c => { var b = c.ResourceTeams[0]; b.Turnaround.Time = null; b.Set("turnaround.team", "hcas"); });
+        Check(e1 != null && e1.Contains("turnaround.time") && e1.Contains("bays"), "a crew without a time: " + e1);
+        string e2 = Fails(c => c.ResourceTeams[0].Set("turnaround.team", "bays"));
+        Check(e2 != null && e2.Contains("own"), "a crew of the team itself: " + e2);
+        string e3 = Fails(c => c.ResourceTeams[0].Set("turnaround.team", "ghosts"));
+        Check(e3 != null && e3.Contains("ghosts"), "an unknown crew team: " + e3);
     }
 }

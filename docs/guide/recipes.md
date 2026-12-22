@@ -88,6 +88,12 @@ units in front are re-homed first — and its transport team (forklifts) carries
 **Pick faces with kanban**: a Pick Face per SKU (`positions = 2`, `reorderPoint = 1`: one pallet open, one in reserve)
 pulling from the stock list; it hands out single pieces and sends the empty pallets out of its `empties` port.
 
+**A cross-belt sorter**: a loop of conveyors with carriers (`entryPitch`, phases one lane's travel apart) cut at the
+chutes; the lane at the induction serves the loop first (`inputStrategy.priority`) and counts `rounds`; each chute is a
+Delay that admits its `route`, the reject chute the items with 3 rounds or no destination; a full chute's items go
+round. Built by `CrossBeltSorter.AddTo` ([architecture §3.26](../architecture.md)); the Carrier Chain View moves the
+carriers with the ring.
+
 **Trucks of what was consumed**: a Base-Stock Replenisher in front of the storage (SKU table with pieces per pallet and
 initial pallets, `truckloadSize`, `leadTime`, optional `unloadingWindows`): every pallet retrieved from the storage is
 consumption, and each full truckload of consumption is ordered.
@@ -99,16 +105,27 @@ depot queue, and a Milk Run with one tour type (flows depot → stop → line-si
 and collects the empty totes from a queue at the stop (`emptiesOrigins`). At the line a Line-Side Unpacker hands the pieces to the
 station one by one and sends the empty tote to that queue.
 
-**Goods to person with shelf-lifting robots**: the Warehousing pack's presets — a *Pod Storage Field* (cells of one
+**A tote-based fulfilment centre**: the Intralogistics pack's fulfilment presets place its pieces, each wired inside:
+a *Shuttle AS-RS Aisle* (a shuttle per level, level buffers, in / out lifts; called totes leave through its output
+with the caller's name in `dest`), a *Tote Spur Module* (pop-up divert onto a spur and merge back), a *Tote Picking Station* (two
+put places by the batch's `side`), a *Put Wall + Packing Benches*, a *Single Bench*, a *Decant Station* (cases into
+totes as stock), a *Cross-Belt Sorter*, a *Dispatch Dock* (roll cages released at the cut-offs, the trailer leaving at
+the departures) and the *Fulfilment Waves* that release the batches and orders. Connect them with tote lanes routed by
+`item.dest` and route each wave's queue on to its stations. The example `Assets/SimuLean.Packs/Showcases/Scenes/Fulfilment_Centre.unity`
+(reference model `fulfilment_centre`) is built this way: four shuttle aisles of 12 levels, six goods-to-person stations,
+two put walls, four single-line benches, a cross-belt sorter of 82 carriers into 22 cage chutes, decanting at four
+receiving doors and four dispatch trailers, about 560 orders an hour.
+
+**Goods to person with shelf-lifting robots**: the Intralogistics pack's presets — a *Pod Storage Field* (cells of one
 pod, each on its own node, placed under the transport network), *Shelf Pods* connected to it (the pods of the start,
-their stock on labels `stock_<SKU>`), a *Goods-to-Person Picking Station* (its stock input takes the pods, its main
+their stock on labels `stock_<SKU>`), a *Pod Picking Station* (its stock input takes the pods, its main
 input the order totes), a *Pod Replenishment Station* for pods running low, *Robot Chargers* under the network and a
 *Mobile Robot Fleet* carrying the pods (its chargers in *Energy ▸ Chargers*, its parking nodes). Give the network a
 node capacity of 1 so the fleet's deadlock avoidance has nodes to look at, and keep the robot under its pod through
 the bay with *Transport By ▸ Release* = *When Item Leaves*. Watch the station's lines per presentation
 (`pick_lines` / `source_containers`), the fleet's charging and the forced deadlock resolutions. Let each station call its
 pods (`callAhead`, `callOrdersAhead`) and hold several orders on a put wall (`openOrders`): see the Picking Station in
-[elements.md](elements.md#picking-station). The example `Assets/Scenes/Showcases/AMR_Warehouse.unity` (reference
+[elements.md](elements.md#picking-station). The example `Assets/SimuLean.Packs/Showcases/Scenes/AMR_Warehouse.unity` (reference
 model `amr_warehouse`) is built this way: 36 robots, 120 pods, six stations with eight open orders each, chargers and a
 one-way grid with deadlock avoidance.
 
@@ -117,7 +134,7 @@ carriers in that order; the Paced Line fits the parts at its stations and stops 
 models `call_off_buffer_line` and `sequencing_station_lot`.
 
 **A car plant from the Automotive presets** (`simulean_types pack=Automotive`; switch the pack on in the Library tab). The
-example `Assets/Scenes/Showcases/Automotive_Plant.unity` and its reference model `automotive_plant`
+example `Assets/SimuLean.Packs/Showcases/Scenes/Automotive_Plant.unity` and its reference model `automotive_plant`
 (`Assets/SimuLean.Net/Testing/ReferenceModels.Automotive.cs`) are built from the same pieces. Each preset is an
 existing element with its settings — what is drawn on top is view only — so every key stays a study parameter:
 
@@ -131,8 +148,8 @@ existing element with its settings — what is drawn on top is view only — so 
 | `Body Paint Booth` | a Multi-Server on the paint tunnel (`hiddenParts` Roof, Glazing) and a Reaction | triangular 38-42-48 s, `setup` on a `colour` change (20 s); the reaction sets each body's look to `item.colour` on `ItemEntered`, Immediate |
 | `Curing Oven` | a Delay on a U-turn oven kit (2 rows of 11 modules, roofs hidden) drawn as a conveyor: two `Oven_Turn` turning chambers at the far end turn each body across to the exit row on their tables, rails between them | 900 s, `separation` 5.4 m |
 | `Paint Inspection` | a Multi-Server on the paint tunnel (roof and glazing hidden) | 30 s, `entryLabels` `defect = pick(95, 0, 5, 1)` |
-| `Selectivity Bank` | a Resequencing Bank drawn as a high-bay body store (a bay of 8 compartments per lane, its `EntrySocket` / `ExitSocket` at the infeed / outfeed) with its stacker crane as a resource: a *Body Store Crane* team of one under it, the points `Store Infeed` / `Store Outfeed` | 6 × 8, `SameGroupTail` on `colour`, `sequenceLabel = seq`, `maxWait` 900 s; `transportBy` the crane (3 m/s, 6 s per take or set-down), which takes each body from its compartment to the outfeed; the put-away is the transport of an infeed lane of capacity 1 (`location` `Store Infeed`, `transportBy` the crane) |
-| `Body Store Crane` | a resource team of one body store crane | Straight, `speed` 3 m/s, `members[0].loadTime` / `unloadTime` 6 s |
+| `Selectivity Bank` | a Resequencing Bank drawn as a high-bay body store (a bay of 8 compartments per lane, its `Way_In` / `Way_Out` at the infeed / outfeed) with its stacker crane as a resource: a *Body Store Cranes* team of one under it, the points `Store Infeed` / `Store Outfeed` | 6 × 8, `SameGroupTail` on `colour`, `sequenceLabel = seq`, `maxWait` 900 s; `transportBy` the crane (3 m/s, 6 s per take or set-down), which takes each body from its compartment to the outfeed; the put-away is the transport of an infeed lane of capacity 1 (`location` `Store Infeed`, `transportBy` the crane) |
+| `Body Store Cranes` | a resource team of one body store crane | Straight, `speed` 3 m/s, `members[0].loadTime` / `unloadTime` 6 s |
 | `Line Buffer` | a Queue in front of the line | `capacity` 3, `Line`, `separation` 5.5 m |
 | `Final Assembly Line` | a Paced Line | 20 positions × 6 m, takt 60 s; Trim 2, Wiring 5, Glazing 10, Wheels 16 (work 40-47-58 s, one kit each), Marriage 8 and Seats 12 (`matchLabel = vehicle`, called off at the line; the seat set shown at the body's `SeatSocket`); skillets with a hanger section 6–9; fitted parts shown as the empty `Fitted Parts Hidden` child |
 | `Part Sequencer` | a Resequencing Bank | 4 × 3, `SequenceFit` on `vehicle`, `maxWait = 0` (the seats' supplier in the example: 5 lanes) |
@@ -151,11 +168,40 @@ take) and each corner a turntable. Give the booth's colours to the body model th
 line, the Marriage and Seats call-off destinations are the powertrain line and the seat supplier, each feeding the
 station through a `Part Sequencer`; each working station's `operators` is its own team of one operator.
 
+**A container terminal from the Ports presets** (`simulean_types pack=Ports`; switch the pack on in the Library tab).
+The presets take their values from the reference model `container_terminal`
+(`Assets/SimuLean.Net/Testing/ReferenceModels.ContainerTerminal.cs`, synthetic data): one ship call worked by six quay
+cranes, lifting AGVs on a one-way apron, ten yard blocks with twin stacking cranes and a truck gate. Positions are the
+reference model's (metres, +X from the sea to the land, +Z along the quay), measured from each preset's origin. A preset
+places its elements and their points; the wiring between presets and the AGVs' network are the scene's.
+
+| Preset | Places | Keys it sets |
+|---|---|---|
+| `Container Ship` | a Storage System at its berth node, with its bay plan as a child table | 23 bays of deck (19 rows) and hold (17 rows) stacks as `laneGrids` (Lifo, 9 high), the hatch-cover seats and their apron park lanes, `lanePoints`, `contentsFrom` (1 500 imports, 46 covers), `putAwayByTransport` off (the block's halves too: as the reference) |
+| `STS Cranes` | a team of 6 quay cranes with their homes, and under each crane two Queues riding on it (`ridesOn`, a place per bay: *Out* 3 to the AGVs, the fullest first; *In* 5 from them, only its crane's boxes) | Axes 3.67 / 1.5 / 0.75 m/s one after the other, 30 s a lift, `useRail` (Z, gap 25 m, 20–400 m) with a zone per crane; `craneView`: fixed geometry, following the rail, trolley −31.25 … 77.25 m (sea on +X), the boom raised after 10 min idle |
+| `Quay Sequence` | the cranes' work list as a data table (`Stowage Plan`: per bay deck discharge, covers off, hold discharge and load, covers on, deck load, a lashing pause) | on the ship (the menu's context, or the scene's only *Container Ship*): `workSequence`, `lookAhead` 5, `dualCycle` off |
+| `Container AGV Fleet` | a team of 16 lifting AGVs (from the Core *AGV Fleet*) and two view-only reactions on its members: the `Deck` up 0.3 m while a box is loaded (`Loading`), down while it is set down (`Unloading`) | Network, traffic `Avoid`, 5 / 4 m/s, 5 s a quarter turn, 30 s a lift, resource first by `|distance`, parked when idle; batteries of 150 kWh (2 / 15 kW, charge below 30 % to 80 %, opportunity below 50 %, 200 kW chargers) — list the scene's parking and charger nodes |
+| `Container AGV Charger` | a Transport Node with the charger model, its dock on the node | — (list it in the fleet's `energy.chargers`) |
+| `ASC Block` | a block as a sea half and a land half (two Storage Systems on one rail, each with its stock table), their twin stacking cranes (a child team), three sea-side racks (an *In* and an *Out* Queue each), the land half's stock list, two truck lanes (a pickup Combiner pulling `kind == import` from the list, a delivery Separator into the land half) and their roads | 20 slots × 9 rows of stacks of 4 (`laneGrids`, `lanePoints`), the placement and retrieval scores, `relocationPolicy` ClosestSpot; Axes 3.33 / 1.0 / 1.5 m/s, rail X (gap 29 m) with the sea and land zones, `craneView`: fixed geometry, following the rail; 300–1 200 s in a truck lane; each lane's point `Lane 01 Pickup Bay` / `Delivery Bay` |
+| `Truck Gate` | a pre-gate Queue → an in-gate Multi-Server; an out-gate Multi-Server → the truck exit Sink | in-gate 4 lanes (90 / 180 / 360 s), out-gate 2 (30 / 60 / 120 s) |
+| `Truck Appointments` | three Sources on schedules (pickup trucks, delivery trucks, their boxes; each with its table) and the Combiner that loads each delivery truck with its box | 1 210 trucks a day, peaks of 85 an hour, labels `kind`, `block`, a box's `id`, `line` and `reefer` |
+
+Why two halves per block: a storage either publishes its stock to a list (the trucks' pulls) or delivers its retrievals by
+connection (the look-ahead's boxes to the racks), not both; the sea half and the land half share one rail, so the twin
+cranes still never pass. Wire the ship's transport to the quay cranes, its `lookAheadFrom` to the blocks' sea halves, each
+platform *Out* to the racks' *In* (and each rack *Out* to the platforms' *In*) with the AGV team as their transport, the
+gate's in-gate to every block's two roads and every road out to the out-gate, and the appointments' pickup trucks and
+loaded delivery trucks to the pre-gate. The reference model's KPIs (moves per crane hour, AGV utilisation and empty share,
+rehandles, truck turn) are the scene's KPI records. Every box of the tables carries its shipping line (`line`: eight
+fictitious lines and the leasing pool `LSE`) and `reefer` (0 / 1): a view-only reaction on *Item Entered* of the ship, the
+blocks' halves and the delivery boxes colours them — a *Set Item Look* action per line (*Only if* `item.line == 'AZR'`,
+the variant `'White'` tinted with the line's colour), `'Grey'` for `LSE`, `'White'` untinted for the reefers last.
+
 Kit supply to the line, with teams: trucks as a Source (24 bins every 24 min, `part = id % 4`) → a receiving dock Queue
 (24, `transportBy.team` = a forklift team) → an inbound `Pallet Rack` (Storage, carried by the same forklifts) that
 publishes its stock to a list → a supermarket put-away Multi-Server (2 at once, 30 s, `processBy.team` = two pickers)
 pulling from that list → the supermarket, a carton flow rack (a Storage of 10 lanes of 4, FIFO, `releaseAfterDwell`
-on: each bin passes on once put away; `putAwayByTransport`, carried by the pickers) → the `Tugger Train` (Warehousing:
+on: each bin passes on once put away; `putAwayByTransport`, carried by the pickers) → the `Tugger Train` (Intralogistics:
 team of two tuggers, `capacity` 8, `trains` 2, `departure = Schedule` every 360 s, load and unload 15 s, one stop and
 one flow per station, `filter` `part == k`) → a `Line-Side Rack` (Manufacturing: each bin split into 4 kits) per
 working station, listed as that station's `feeders`.
@@ -182,7 +228,7 @@ stations. Release them when the item leaves (`ItemLeaves`) if they must unload a
 (`count#query#label`: `1#skill == weld#welder` — a query is `field op value`, without quotes).
 
 **At most N items in a zone at once** (a rework zone, a test bed, a crane's N moves): a **token pool** — a team of N
-members with `travel=Abstract` (the Library's *Teams ▸ Token Pool* preset, or `simulean_add_element type="Token Pool"`, then
+members with `travel=Abstract` (the Library's *Resources & paths ▸ Token Pool* preset, or `simulean_add_element type="Token Pool"`, then
 its members; or `simulean_add_team name=ZoneTokens members=3 travel=Abstract`), requested by each
 station of the zone (a requirement of that team, `processBy.acquire = InOrder` when it is taken before the station's own
 operators) and released when the item leaves the zone. The waits, the utilisation and `maxWait` work as for any team, and

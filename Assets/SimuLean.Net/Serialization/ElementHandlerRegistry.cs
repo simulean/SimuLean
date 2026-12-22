@@ -4,7 +4,8 @@ namespace SimuLean.Serialization
 {
     /// <summary>
     /// Holds all registered element handlers and dispatches extraction/build operations.
-    /// Call <see cref="CreateDefault"/> to obtain a registry pre-loaded with all built-in handlers.
+    /// Call <see cref="CreateDefault"/> to obtain a registry pre-loaded with the core's handlers and those of the engine
+    /// modules found (<see cref="EngineModules"/>).
     /// </summary>
     public class ElementHandlerRegistry
     {
@@ -21,7 +22,8 @@ namespace SimuLean.Serialization
         public bool TryGetHandler(string typeName, out IElementHandler handler) =>
             handlers.TryGetValue(typeName, out handler);
 
-        /// <summary>Returns a registry pre-loaded with all built-in element handlers.</summary>
+        /// <summary>Returns a registry pre-loaded with the core's element handlers, then the engine modules' (a module cannot
+        /// redeclare a type: <see cref="EngineModules"/> fails first).</summary>
         public static ElementHandlerRegistry CreateDefault()
         {
             var r = new ElementHandlerRegistry();
@@ -33,13 +35,14 @@ namespace SimuLean.Serialization
             r.Register(new StackerHandler());
             r.Register(new MultiServerHandler());
             r.Register(new DelayHandler());
+            r.Register(new TransferHandler());
             r.Register(new ResequencingBufferHandler());
             r.Register(new AgendaHandler());
             r.Register(new CombinerHandler());
             r.Register(new SinkHandler());
             r.Register(new SeparatorHandler());
             r.Register(new LineSideUnpackerHandler());
-            r.Register(new PickFaceHandler());   // Warehousing pack
+            r.Register(new PickFaceHandler());   // Intralogistics pack
             r.Register(new BaseStockReplenisherHandler());
             r.Register(new MilkRunHandler());
             r.Register(new CallOffPointHandler());   // line supply (Manufacturing pack)
@@ -56,6 +59,9 @@ namespace SimuLean.Serialization
 
             // Naval library
             r.Register(new ErectionDockHandler());
+
+            foreach (var module in EngineModules.All)
+                foreach (var handler in module.Handlers()) r.Register(handler);
 
             return r;
         }

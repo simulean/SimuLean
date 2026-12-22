@@ -47,6 +47,8 @@ namespace SimuLean.Unity
                 var own = ownScales.GetValue(go, g => new OwnScale { Value = g.transform.localScale });
                 go.transform.localScale = own.Value * (float)look.Scale;
             }
+            // after the scale: the fill's margin is measured at the visual's final size
+            if (look.Fill != null && ReferenceEquals(item.vItem, go)) ShowFill(item, go, look.Fill);
         }
 
         // ── Set Item Model: the models a reaction names, by name ───────────────
@@ -180,6 +182,86 @@ namespace SimuLean.Unity
             }
         }
 
+        // ── Set Item Look, fill: the content counted in labels, as a fill level ──
+
+        /// <summary>Colour of the fill drawn inside an item (cardboard: the units decanted into a tote).</summary>
+        public static readonly Color FillColor = new Color(0.72f, 0.55f, 0.36f);
+
+        // the fill box of a visual and the inside it fills (measured once, the fill and the carried items left out)
+        private sealed class FillView { public Transform Box; public Bounds Inside; }
+        private static readonly ConditionalWeakTable<GameObject, FillView> fills = new ConditionalWeakTable<GameObject, FillView>();
+
+        /// <summary>The fill box drawn inside <paramref name="go"/> (Set Item Look, fill label), or null.</summary>
+        public static Transform FillOf(GameObject go) => go != null && fills.TryGetValue(go, out var f) ? f.Box : null;
+
+        /// <summary>Shows the item's fill (<see cref="ItemLook.Fill"/>) on its visual again: called when one of the labels it
+        /// reads changes (<see cref="ItemViews"/>).</summary>
+        public static void ShowFill(Item item)
+        {
+            if (item?.Look?.Fill != null && item.vItem is GameObject go && go != null) ShowFill(item, go, item.Look.Fill);
+        }
+
+        // a box on the item's inner floor (its ContentSocket / LoadSocket, else its bottom) over its footprint less a margin,
+        // as high as the fill's share of the inside; hidden when empty. An open item (a pallet: its socket on top) has no
+        // inside: the fill stands on its top, full at the footprint's shorter side.
+        private static void ShowFill(Item item, GameObject go, ItemFill fill)
+        {
+            if (!fills.TryGetValue(go, out var view))
+            {
+                var skip = new HashSet<Transform>();
+                Carried(item, skip, 0);
+                Pieces(go, skip);
+                if (!LocalBounds(go.transform, go, skip, out var own)) return;
+                var socket = OwnSocket(go, "ContentSocket", skip) ?? OwnSocket(go, "LoadSocket", skip);
+                float floor = socket != null ? go.transform.InverseTransformPoint(socket.position).y : own.min.y;
+                float top = own.max.y;
+                if (top - floor < 0.01f) { floor = top; top = floor + Mathf.Min(own.size.x, own.size.z); }
+                Vector3 g = go.transform.lossyScale;
+                float mx = FitMargin / Mathf.Max(1e-6f, Mathf.Abs(g.x)), mz = FitMargin / Mathf.Max(1e-6f, Mathf.Abs(g.z));
+                var inside = new Bounds();
+                inside.SetMinMax(new Vector3(own.min.x + mx, floor, own.min.z + mz), new Vector3(own.max.x - mx, top, own.max.z - mz));
+                var box = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                box.name = "Fill";
+                var col = box.GetComponent<Collider>();
+                if (col != null) UnityCompat.DestroyObject(col);
+                box.transform.SetParent(go.transform, false);
+                var r = box.GetComponent<Renderer>();
+                if (r != null)
+                {
+                    if (block == null) block = new MaterialPropertyBlock();
+                    r.GetPropertyBlock(block);
+                    block.SetColor(BaseColor, FillColor);
+                    block.SetColor(LegacyColor, FillColor);
+                    r.SetPropertyBlock(block);
+                }
+                view = new FillView { Box = box.transform, Inside = inside };
+                fills.Add(go, view);
+            }
+            if (view.Box == null) return;
+            float f = (float)fill.FractionOf(item);
+            var b = view.Inside;
+            float h = Mathf.Max(0f, b.size.y) * f;
+            view.Box.gameObject.SetActive(f > 0 && b.size.x > 0 && b.size.z > 0);
+            view.Box.localScale = new Vector3(Mathf.Max(0f, b.size.x), h, Mathf.Max(0f, b.size.z));
+            view.Box.localPosition = new Vector3(b.center.x, b.min.y + h * 0.5f, b.center.z);
+            view.Box.localRotation = Quaternion.identity;
+        }
+
+        // the visual's own socket of that name: breadth-first (its own before a deeper one), never one of the items it
+        // carries or the models shown inside it
+        private static Transform OwnSocket(GameObject go, string name, HashSet<Transform> skip)
+        {
+            var queue = new Queue<Transform>();
+            queue.Enqueue(go.transform);
+            while (queue.Count > 0)
+            {
+                var t = queue.Dequeue();
+                if (t != go.transform && t.name == name) return t;
+                foreach (Transform c in t) if (!skip.Contains(c)) queue.Enqueue(c);
+            }
+            return null;
+        }
+
         // the box of root's meshes in frame's local axes (LOD0 and the rest alike; transforms under skip left out)
         private static bool LocalBounds(Transform frame, GameObject root, HashSet<Transform> skip, out Bounds b)
         {
@@ -261,9 +343,10 @@ namespace SimuLean.Unity
             }
         }
 
-        // the models shown inside the visual keep their own look (a carton in a tinted tote)
+        // the models shown inside the visual and its fill keep their own look (a carton in a tinted tote)
         private static void Pieces(GameObject go, HashSet<Transform> into)
         {
+            if (fills.TryGetValue(go, out var fill) && fill.Box != null) into.Add(fill.Box);
             if (!insides.TryGetValue(go, out var inside)) return;
             foreach (var p in inside.Pieces) if (p != null) into.Add(p.transform);
         }

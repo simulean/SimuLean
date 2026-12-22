@@ -164,7 +164,7 @@ namespace SimuLean.Optimization
             {
                 var x = new Dictionary<string, object>
                 {
-                    ["id"] = t.Id, ["kind"] = t.Kind, ["targets"] = t.TargetIds.Select(NameOf).ToList(),
+                    ["id"] = t.Id, ["kind"] = t.Kind, ["targets"] = t.TargetIds.Select(id => DowntimeTargetName(id, model, NameOf)).ToList(),
                     ["metrics"] = DowntimeMetricPaths(t, model, NameOf),
                 };
                 if (parameters)
@@ -305,6 +305,7 @@ namespace SimuLean.Optimization
             {
                 d["segmentCapacity"] = net.SegmentCapacity;
                 if (net.NodeCapacity > 0) d["nodeCapacity"] = net.NodeCapacity;   // nodes reserved
+                if (net.TrafficPatience > 0) d["trafficPatience"] = net.TrafficPatience;
             }
             // what a study varies (the network scope): its own keys, and how a node's and a track's are named
             if (parameters)
@@ -334,6 +335,21 @@ namespace SimuLean.Optimization
                              " — per member name in a run's resources block (simulean_run_headless detail=full); not a study metric",
         };
 
+        // A downtime target by name: an element's or a team's, a group of a team's members as 'Team name[condition]'.
+        private static string DowntimeTargetName(string id, SimulationConfig model, Func<string, string> nameOf)
+            => IsMemberGroup(id, model, out var team, out string condition)
+                ? DowntimeBuilder.MemberGroupTarget(ResourceBuild.TeamName(team), condition) : nameOf(id);
+
+        // Team[condition] naming a team of the model, and no element or team called that way (DowntimeBuilder's order)
+        private static bool IsMemberGroup(string id, SimulationConfig model, out ResourceTeamConfig team, out string condition)
+        {
+            team = null;
+            if (!DowntimeBuilder.TrySplitMemberGroup(id, out string teamId, out condition)) return false;
+            if (model.Elements.Any(e => e?.Id == id) || model.ResourceTeams.Any(x => x?.Id == id)) return false;
+            team = model.ResourceTeams.FirstOrDefault(x => x != null && x.Id == teamId);
+            return team != null;
+        }
+
         /// <summary>
         /// A downtime's metric paths: <c>downtime:Id.&lt;statistic&gt;</c> (all its targets together) and, with several targets
         /// (one generator each: an element, or each member of a team target), <c>downtime:Id@&lt;target&gt;.&lt;statistic&gt;</c> with
@@ -348,6 +364,9 @@ namespace SimuLean.Optimization
                 var team = model.ResourceTeams.FirstOrDefault(x => x.Id == id);
                 if (team != null && !model.Elements.Any(e => e.Id == id))
                     targets.AddRange(team.Members.Select((m, i) => ResourceBuild.MemberName(ResourceBuild.TeamName(team), m, i + 1)));
+                else if (IsMemberGroup(id, model, out _, out _))
+                    // which members meet the condition is known once the team is built (their properties are expressions)
+                    targets.Add("the members of " + DowntimeTargetName(id, model, nameOf));
                 else targets.Add(nameOf(id));
             }
             var statistics = new List<string>(ResultMetrics.Downtime);

@@ -12,6 +12,8 @@ namespace SimuLean.Serialization
         {
             if (!(element is UnityDelay delay)) return;
             config.Set("capacity", delay.capacity);   // also at its default (0 = no limit): a study can vary it from there
+            config.Set("reserveExit", delay.reserveExit);   // also at its default: a study can vary it
+            if (!string.IsNullOrWhiteSpace(delay.slotLabel)) config.Set("slotLabel", delay.slotLabel.Trim());
             if (delay.delayStrategy != null)
                 ExtractorHelpers.ExtractRandomProcessConfig(delay.delayStrategy, config, "delayStrategy");
         }

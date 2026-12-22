@@ -39,7 +39,10 @@ namespace SimuLean.Unity.Editor
                                         "'every' up to that time, also between samples (an item leaving before one that came in earlier, " +
                                         "items standing still while their pace moves them on), and answers each problem with when it was " +
                                         "first seen, and the frame rate over the span " +
-                                        "(frames: average and worst frame time, members and items drawn). Then simulean_capture wait=50 " +
+                                        "(frames: average and worst frame time, members and items drawn). When the run draws people, " +
+                                        "'people' counts per element / team and overall: in an obstacle (walk grid, else walls), piles " +
+                                        "(at rest closer than 0.4 m), items stacked without a carrier, off their element's places and " +
+                                        "overflow, pose mismatches, jumps between frames, items at a stand-in model. Then simulean_capture wait=50 " +
                                         "for the answer; cancel=true stops it.",
                      Tags = new[] { Tag })]
         public static System.Threading.Tasks.Task<object> Capture(
@@ -69,7 +72,8 @@ namespace SimuLean.Unity.Editor
                           "returns at once: read the answer with wait=. objects= frames those objects (a picture) or limits the check.")] string at = "",
             [CliArg("until", "With at=: check the views from at to this model time or date (no picture), every 'every'; each " +
                              "problem answered with when it was first seen and in how many samples; 'frames' gives the frame rate meanwhile " +
-                             "(frames, average and worst frame time, the most members and items drawn, the Game view's size).")] string until = "",
+                             "(frames, average and worst frame time, the most members and items drawn, the Game view's size); 'people' the people " +
+                             "figures summed over the samples (detail=full: every element and team).")] string until = "",
             [CliArg("every", "With until=: the model time between two samples (0 = the span in 20 steps; at most 200 samples).")] double every = 0,
             [CliArg("exitPlay", "With at=: leave Play when the job is done, if it entered Play (false = the run stays paused at the " +
                                 "moment, for simulean_model section=view, until cancel=true).")] bool exitPlay = true,
@@ -77,13 +81,26 @@ namespace SimuLean.Unity.Editor
                             "this long after starting it. -1 = no job status (a capture now).")] double wait = -1,
             [CliArg("cancel", "Stop the at= job (and leave Play if it entered it).")] bool cancel = false,
             [CliArg("view", "A camera view of simulean_view instead (its name): its framing, checked for the view's own objects " +
-                            "(or objects=).")] string view = "")
+                            "(or objects=).")] string view = "",
+            [CliArg("screen", "The Game view as the user sees it in Play — the runtime HUD, the badges and every screen overlay " +
+                              "(a camera picture has none of them): the run under way, or paused at a moment by at=… exitPlay=false " +
+                              "first. width / height / size scale it; not with at= in the same call.")] bool screen = false,
+            [CliArg("views", "Optional views switched for this picture only, put back after it: 'Footfall Map' shown, '-Element Label' " +
+                             "(or 'Name=off') hidden, separated by ';' — a view by its Library name or component type. A view that " +
+                             "draws only in a run (a heat map) needs at=.")] string views = "")
         {
             if (cancel) return System.Threading.Tasks.Task.FromResult<object>(AgentReply.Of(PlayViewJob.Cancel));
+            if (screen)
+            {
+                if (IsGiven(views)) throw new ArgumentException("views: not with screen=true (the Game view as it is; a camera picture switches them).");
+                if (!string.IsNullOrWhiteSpace(at) || check)
+                    throw new ArgumentException("screen=true captures the Game view now: pause the run at its moment first (at=… exitPlay=false), then call again.");
+                return System.Threading.Tasks.Task.FromResult(AgentReply.Of(() => ScreenOf(width, height, size, path)));
+            }
             if (!string.IsNullOrWhiteSpace(at))
             {
                 var started = AgentReply.Run(() => PlayViewJob.Start(at, until, every, check, exitPlay, objects, elevation, azimuth, distance,
-                                                                     fov, shot, width, height, path, connections, size, detail, view));
+                                                                     fov, shot, width, height, path, connections, size, detail, view, views));
                 // entering Play reloads the scripts: a wait started now ends there with the status then
                 if (wait <= 0) return System.Threading.Tasks.Task.FromResult<object>(started);
                 return JobWait.Until(() => AgentReply.Run(PlayViewJob.Status), wait);
@@ -93,7 +110,19 @@ namespace SimuLean.Unity.Editor
                                             ": only with at= (a picture or a check at a moment of the run).");
             if (wait >= 0) return JobWait.Until(() => AgentReply.Run(PlayViewJob.Status), wait);
             return System.Threading.Tasks.Task.FromResult(AgentReply.Of(() => CaptureOf(objects, elevation, azimuth, distance, fov, shot, width, height,
-                                                                                         path, connections, size, check, detail, view)));
+                                                                                         path, connections, size, check, detail, view, views)));
+        }
+
+        /// <summary>The switches of a capture's <c>views</c> (as a shot's: <see cref="ShotViews.Parse"/>), each naming a view
+        /// of the scene; empty for none.</summary>
+        internal static List<ShotViews.Switch> CaptureViews(string views)
+        {
+            var switches = IsGiven(views) ? ShotViews.Parse(views) : new List<ShotViews.Switch>();
+            foreach (var sw in switches)
+                if (ShotViews.Find(sw.Name).Count == 0)
+                    throw new ArgumentException($"views: no view '{sw.Name}' in the scene (a view by its Library name, e.g. Footfall Map, " +
+                                                "Congestion Heat Map, or its component type; simulean_add_element adds one).");
+            return switches;
         }
 
         // connections=none: a clean picture — no connection bands and no markers (the labelled discs of the objects without
@@ -122,9 +151,12 @@ namespace SimuLean.Unity.Editor
 
         internal static object CaptureOf(string targets, float elevation, float azimuth, float distance, float fov, string shot,
                                         int width, int height, string path, string connections, string size, bool check, string detail,
-                                        string view = "")
+                                        string view = "", string views = "")
         {
             bool sheet = string.Equals(shot?.Trim(), "all", StringComparison.OrdinalIgnoreCase);
+            var askedViews = CaptureViews(views);
+            if (askedViews.Count > 0 && (sheet || check))
+                throw new ArgumentException("views: for one picture (not with check=true or shot=all; a shot has its own views).");
             if (IsGiven(view) && IsGiven(shot)) throw new ArgumentException("view and shot: give one framing (a camera view or a Recorder shot).");
             (width, height) = sheet && string.IsNullOrWhiteSpace(size) ? PictureSizes["thumb"] : PictureSize(size, width, height);
             if (width < 16 || height < 16 || width > 7680 || height > 4320)
@@ -223,11 +255,18 @@ namespace SimuLean.Unity.Editor
             // every marker of the model: those outside the picture are simply not seen
             int drawn;
             var switched = ApplyViews(shotViews);
+            var asked = askedViews.Count > 0 ? ShotViews.Apply(askedViews) : null;   // after the shot's: the call's own wins
             try { drawn = RenderPng(pose, fov, width, height, path, groups, Clean(connections) ? null : model.Markers); }
-            finally { ShotViews.Restore(switched); }
+            finally { ShotViews.Restore(asked); ShotViews.Restore(switched); }
             AgentWrote(path);
             var d = new Dictionary<string, object>();
-            if (shotViews != null && !string.IsNullOrWhiteSpace(shotViews.views)) d["views"] = shotViews.views;
+            var shown = new List<string>();
+            if (shotViews != null && !string.IsNullOrWhiteSpace(shotViews.views)) shown.Add(shotViews.views);
+            if (askedViews.Count > 0) shown.Add(string.Join(";", askedViews.Select(x => x.ToString())));
+            if (shown.Count > 0) d["views"] = string.Join(";", shown);
+            // a heat map has nothing to draw without a run: said, so a picture without it is no surprise
+            if (askedViews.Count > 0 && !Application.isPlaying)
+                d["viewsNote"] = "not in Play: a view that draws only in a run (a heat map) is not in this picture — use at=<model time>.";
             if (!report.Clean) d["problems"] = report.Problems;
             d["path"] = path.Replace('\\', '/');
             d["width"] = width;
@@ -253,6 +292,45 @@ namespace SimuLean.Unity.Editor
         // what a check from a shot's or a view's framing reports on, after its name
         private static string ForObjects(bool all, List<string> named)
             => all ? ", checked for every element" : named.Count > 0 ? ", checked for " + string.Join(", ", named) : "";
+
+        // the Game view's own picture, HUD and overlays included: the pipeline's screen capture (the Game window's render
+        // target, which a camera render never sees), written where the agent asks instead of under Assets
+        internal static object ScreenOfForTests(int width, int height, string size, string path) => ScreenOf(width, height, size, path);
+
+        private static object ScreenOf(int width, int height, string size, string path)
+        {
+            if (!UnityEditor.EditorApplication.isPlaying)
+                throw new InvalidOperationException("screen=true needs Play: pause the run at its moment with at=… exitPlay=false, then call again.");
+            switch ((size ?? "").Trim().ToLowerInvariant())
+            {
+                case "": break;
+                case "thumb": width = 320; height = 180; break;
+                case "small": width = 960; height = 540; break;
+                case "full": width = 1920; height = 1080; break;
+                default: throw new ArgumentException($"size: '{size}' — thumb, small or full.");
+            }
+            var type = Type.GetType("Unity.Pipeline.Editor.Commands.Capture.CaptureCommands, Unity.Pipeline.Editor")
+                       ?? throw new InvalidOperationException("the Unity pipeline's screen capture is not in this editor.");
+            var method = type.GetMethod("CaptureGameView", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                         ?? throw new InvalidOperationException("the Unity pipeline's capture_game_view changed: screen=true needs updating.");
+            object result;
+            try { result = method.Invoke(null, new object[] { width, height, null, null, false, 0, "screen" }); }
+            catch (System.Reflection.TargetInvocationException e) { throw e.InnerException ?? e; }
+            string base64 = result?.GetType().GetProperty("Base64")?.GetValue(result) as string;
+            if (string.IsNullOrEmpty(base64)) throw new InvalidOperationException("the Game view gave no picture (is the Game window open?).");
+            string file = CapturePath(path, "screen");
+            File.WriteAllBytes(file, Convert.FromBase64String(base64));
+            var answer = new Dictionary<string, object>
+            {
+                ["path"] = file.Replace(Path.DirectorySeparatorChar, '/'),
+                ["width"] = result.GetType().GetProperty("Width")?.GetValue(result),
+                ["height"] = result.GetType().GetProperty("Height")?.GetValue(result),
+                ["source"] = "the Game view (HUD and overlays included)",
+            };
+            var sim = UnitySimClock.Instance;
+            if (sim != null && sim.clock != null) answer["now"] = sim.clock.GetSimulationTime();
+            return answer;
+        }
 
         // the PNG's path: as given (relative = to the project), else Recordings/Captures/<prefix>_<time>.png; its folder made
         private static string CapturePath(string path, string prefix)
@@ -444,8 +522,13 @@ namespace SimuLean.Unity.Editor
         private const float FrameMargin = 0.08f;
         /// <summary>The whole model is framed at least this wide and deep (m): a few elements are not zoomed on.</summary>
         internal const float MinModelSpan = 8f;
-        /// <summary>Named objects are framed at least this wide and deep (m).</summary>
+        /// <summary>Named objects are framed at least this wide and deep (m) — or twice their largest side when that is
+        /// less: a small object fills the picture instead of standing in the middle of 2 m of floor. Objects without a
+        /// size (no mesh: drawn as a labelled disc) keep the whole span.</summary>
         private const float MinObjectSpan = 2f;
+        /// <summary>The fitted camera keeps everything at least this far in front of it (m) — or, for named objects smaller
+        /// than that, as far as their half-diagonal, never nearer than a few near planes.</summary>
+        private const float MinFitDepth = 0.5f;
 
         /// <summary>The pose that frames <paramref name="content"/> from an elevation and azimuth: at <paramref name="distance"/>,
         /// or (0) at the closest distance at which every box corner and point fits the picture (<paramref name="aspect"/> =
@@ -469,13 +552,19 @@ namespace SimuLean.Unity.Editor
             foreach (var p in content.Points) all.Encapsulate(p);
             // a minimum span on the floor, about the centre, when the content is smaller in both directions (a line of
             // elements keeps its own depth: no empty floor in front of it)
-            float span = content.WholeModel ? MinModelSpan : MinObjectSpan, half = span * 0.5f;
+            float largest = Mathf.Max(all.size.x, all.size.y, all.size.z);
+            bool small = !content.WholeModel && largest > 0.01f;   // named objects with a size of their own
+            float span = content.WholeModel ? MinModelSpan : small ? Mathf.Min(MinObjectSpan, 2f * largest) : MinObjectSpan;
+            float half = span * 0.5f;
+            float nearest = small ? Mathf.Clamp(all.extents.magnitude, 4f * CaptureNearPlane, MinFitDepth) : MinFitDepth;
             if (Mathf.Max(all.size.x, all.size.z) < span)
             {
+                // the whole model's is its floor; named objects' is at their mid-height, so the picture stays centred on them
                 Vector3 c0 = all.center;
+                float y0 = content.WholeModel ? all.min.y : c0.y;
                 foreach (var dx in new[] { -half, half })
                     foreach (var dz in new[] { -half, half })
-                        pts.Add(new Vector3(c0.x + dx, all.min.y, c0.z + dz));
+                        pts.Add(new Vector3(c0.x + dx, y0, c0.z + dz));
             }
 
             var rot = Quaternion.Euler(elevation, azimuth, 0f);
@@ -488,12 +577,12 @@ namespace SimuLean.Unity.Editor
             {
                 if (distance <= 0)
                 {
-                    d = 0.5f;
+                    d = nearest;
                     foreach (var p in pts)
                     {
                         Vector3 rel = p - centre;
                         float x = Vector3.Dot(rel, right), y = Vector3.Dot(rel, up), z = Vector3.Dot(rel, fwd);
-                        d = Mathf.Max(d, Mathf.Max(Mathf.Abs(x) / tanH - z, Mathf.Abs(y) / tanV - z, 0.5f - z));
+                        d = Mathf.Max(d, Mathf.Max(Mathf.Abs(x) / tanH - z, Mathf.Abs(y) / tanV - z, nearest - z));
                     }
                 }
                 // centre the picture on what it shows (perspective puts the near side lower than the box centre)
@@ -628,6 +717,7 @@ namespace SimuLean.Unity.Editor
                 if (main != null) cam.CopyFrom(main);
                 cam.enabled = false;
                 cam.transform.SetPositionAndRotation(pose.position, pose.rotation);
+                cam.orthographic = false;   // the poses are fitted for a perspective camera, whatever the main camera is
                 cam.fieldOfView = pose.fieldOfView > 0 ? pose.fieldOfView : fov;
                 cam.nearClipPlane = CaptureNearPlane;
                 cam.farClipPlane = Mathf.Max(cam.farClipPlane, 5000f);

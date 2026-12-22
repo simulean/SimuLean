@@ -35,11 +35,11 @@ Nodes (bare Transforms; meshes hang under them as <node>_LOD0/1/2):
                         along the flow)
     BodySocket          (0, 0.69, 0), turned Euler(0, 90, 0): a CarBody root, nose towards +X (= the skid's
                         BodySocket when the skid is on SkidSocket)
-    WorkSocket          (0, 0.50, 0), no turn: the roller top at the body position, where an item's bottom (its
+    Place_Occupant_Stand_0          (0, 0.50, 0), no turn: the roller top at the body position, where an item's bottom (its
                         skid) goes -- the station element's item position
-    EntrySocket         (-5.20, 0.50, 0): roller height upstream of the bed, where a transfer hands a body in: a
-                        4.9 m skid body there clears the one at WorkSocket by 0.3 m
-    ExitSocket          (+5.20, 0.50, 0): as far downstream, where a transfer takes it out
+    Way_In         (-5.20, 0.50, 0): roller height upstream of the bed, where a transfer hands a body in: a
+                        4.9 m skid body there clears the one at Place_Occupant_Stand_0 by 0.3 m
+    Way_Out          (+5.20, 0.50, 0): as far downstream, where a transfer takes it out
     RobotMount_1..3     front risers (-1.6 / 0 / +1.6, 0.43, -2.6), identity rotation: an IndustrialRobot root
                         here faces the body (its forward, local +Z, points to +Z)
     RobotMount_4..6     back risers (-1.6 / 0 / +1.6, 0.43, +2.6), turned Euler(0, 180, 0)
@@ -56,6 +56,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 from mathutils import Matrix, Vector        # noqa: E402
@@ -68,7 +69,7 @@ import station_parts as SP                  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
 NAME = 'FramingStation'
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', NAME)
+OUT_DIR = library_dir(NAME)
 BUILD_DIR = os.path.join(KIT, 'build')
 PREVIEW_DIR = os.path.join(KIT, 'previews')
 YELLOW = SC.YELLOW
@@ -84,7 +85,7 @@ PLATE_TOP = RISER + 0.03
 BODY_Z = SC.ROLLER_TOP + SC.BODY_Z
 ROOF_Z = 2.86
 BED_HALF = 3.0                              # the roller bed over x in [-3, 3]
-HANDOVER_X = 4.90 + 0.30                    # entry / exit: a 4.9 m skid body there clears the one at WorkSocket by 0.3 m
+HANDOVER_X = 4.90 + 0.30                    # entry / exit: a 4.9 m skid body there clears the one at Place_Occupant_Stand_0 by 0.3 m
 CAB = (2.2, 3.0, -3.85, -3.45, 2.0)         # control cabinet x0, x1, y0, y1, top
 
 MATS = {}
@@ -357,8 +358,8 @@ def build_piece():
            'FS_RoofFrame': (0.45, 0.2), 'FS_RoofTools': (0.3, 0.08),
            body.name: (0.5, 0.25)}
     lod.update({o.name: (0.6, 0.3) for o in lamps.values()})
-    sockets = {'SkidSocket': (0, 0, SC.ROLLER_TOP), 'BodySocket': (0, 0, BODY_Z), 'WorkSocket': (0, 0, SC.ROLLER_TOP),
-               'EntrySocket': (-HANDOVER_X, 0, SC.ROLLER_TOP), 'ExitSocket': (HANDOVER_X, 0, SC.ROLLER_TOP)}
+    sockets = {'SkidSocket': (0, 0, SC.ROLLER_TOP), 'BodySocket': (0, 0, BODY_Z), 'Place_Occupant_Stand_0': (0, 0, SC.ROLLER_TOP),
+               'Way_In': (-HANDOVER_X, 0, SC.ROLLER_TOP), 'Way_Out': (HANDOVER_X, 0, SC.ROLLER_TOP)}
     for i, (x, y, _) in enumerate(ROBOTS, 1):
         sockets[f'RobotMount_{i}'] = (x, y, PLATE_TOP)
     pivots = {'Gate_Front': (0, -GATE_Y, 0), 'Gate_Back': (0, GATE_Y, 0), 'RoofGate': (0, 0, ROOF_Z),

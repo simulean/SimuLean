@@ -11,7 +11,7 @@ using UnityEngine.UIElements;
 namespace SimuLean.Unity
 {
     /// <summary>The HUD's workspaces (tabs of the top bar).</summary>
-    public enum HudWorkspace { Run, Data }
+    public enum HudWorkspace { Run, Data, Experiment, Results }
 
     // The Data workspace: what the model reads (its data tables, their origin, size and readers, a preview) and what the
     // run produced (exports). Read side only: loading or replacing a table waits for the client player.
@@ -31,14 +31,27 @@ namespace SimuLean.Unity
         /// <summary>The workspace shown.</summary>
         public HudWorkspace Workspace => workspace;
 
-        /// <summary>Shows a workspace: Run (the live panels) or Data (the model's tables and the exports).</summary>
+        /// <summary>Shows a workspace: Run (the live panels), Data (the model's tables and the exports), Experiment (its
+        /// scenarios and levers) or Results (the comparison). Experiment and Results only for a model with records.</summary>
         public void ShowWorkspace(HudWorkspace w)
         {
+            RefreshExperimentTabs();
+            if ((w == HudWorkspace.Experiment && !HasExperiment) || (w == HudWorkspace.Results && !ResultsAvailable)) w = HudWorkspace.Run;
             workspace = w;
-            if (runTab != null) { runTab.EnableInClassList("sl-tab--on", w == HudWorkspace.Run); dataTab.EnableInClassList("sl-tab--on", w == HudWorkspace.Data); }
-            bool data = w == HudWorkspace.Data;
-            if (data) { ClosePopover(); LoadData(); BindData(); }
-            Show(dataLayer, data);
+            if (runTab != null)
+            {
+                runTab.EnableInClassList("sl-tab--on", w == HudWorkspace.Run);
+                dataTab.EnableInClassList("sl-tab--on", w == HudWorkspace.Data);
+                experimentTab?.EnableInClassList("sl-tab--on", w == HudWorkspace.Experiment);
+                resultsTab?.EnableInClassList("sl-tab--on", w == HudWorkspace.Results);
+            }
+            if (w != HudWorkspace.Run) ClosePopover();
+            if (w == HudWorkspace.Data) { LoadData(); BindData(); }
+            if (w == HudWorkspace.Experiment) { confirmRestart = false; BindExperiment(); }
+            if (w == HudWorkspace.Results) BindResults();
+            Show(dataLayer, w == HudWorkspace.Data);
+            Show(experimentLayer, w == HudWorkspace.Experiment);
+            Show(resultsLayer, w == HudWorkspace.Results);
             ApplyProfile();
         }
 
@@ -64,7 +77,7 @@ namespace SimuLean.Unity
             try
             {
                 bool fromRun = simClock != null && simClock.Model != null;
-                dataConfig = fromRun ? simClock.Model.Config : HeadlessSceneRun.Extract();
+                dataConfig = fromRun ? simClock.Model.Config : simClock != null ? simClock.ExtractWithSelection() : HeadlessSceneRun.Extract();
                 dataInfo = DataSourceReport.Describe(dataConfig);
                 // when the snapshot was taken: at the run's start (the snapshot rule: never during the run), or just now
                 dataReadAt = fromRun ? "read at the start of this run (seed " + simClock.Model.Clock.Context.Seed + ")" : "read from the scene just now";
@@ -123,6 +136,7 @@ namespace SimuLean.Unity
                 head.AddToClassList("sl-src__head");
                 head.Add(Text(t.Name, "sl-strong"));
                 head.Add(Text(KindText(t.Kind), "sl-kind"));
+                AddTableMarks(head, t.Name);
                 var spacer = new VisualElement { pickingMode = PickingMode.Ignore };
                 spacer.style.flexGrow = 1;
                 head.Add(spacer);
@@ -140,6 +154,7 @@ namespace SimuLean.Unity
         {
             dataPreview.Clear();
             if (showingResults) { BindResultTable(); return; }
+            if (loadCandidate != null && loadCandidate.Table == dataSelected && loadCandidate.Columns != null) { BindCandidatePreview(); return; }
             var info = dataInfo.FirstOrDefault(t => t.Name == dataSelected);
             var table = dataConfig?.Tables?.FirstOrDefault(t => t.Name == dataSelected);
             if (info == null || table == null) { dataPreview.Add(Text("Select a table.", "sl-empty")); return; }
@@ -278,14 +293,7 @@ namespace SimuLean.Unity
             box.Add(ButtonLabel("Open results folder", () => OpenFolder(ResultsOutput.Folder(ResultsOutput.ProjectRoot)), "sl-ghost"));
             dataSide.Add(box);
 
-            var locked = Box("data-load");
-            locked.AddToClassList("sl-sect");
-            locked.AddToClassList("sl-locked");
-            locked.Add(Header("Load / replace data", ""));
-            locked.Add(Text("Replacing a table from a CSV / Excel file, or importing it into the project database, comes with the " +
-                            "client player: the tables the author exposes, checked against the columns their readers need, " +
-                            "applied to the next run.", "sl-dim"));
-            dataSide.Add(locked);
+            dataSide.Add(LoadBox());
         }
 
         private void ExportRun(ResultFormats formats)

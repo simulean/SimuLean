@@ -61,6 +61,16 @@ namespace SimuLean.Unity
                  "before the setup, set up and stay for the process — one request, no new wait between setup and process.")]
         public bool keepForProcess;
 
+        [Tooltip("Each Item: the setup runs after the item leaves its server / assembly (a turnover: cleaning, resetting), " +
+                 "also after the last item, instead of before the next item's process; the time may read the item that left. " +
+                 "Multi-Server and Combiner; no matrix, no Keep For Process.")]
+        public bool after;
+
+        [Tooltip("Setup after the item: a server / assembly takes an item with a place reserved here (an upstream station " +
+                 "with Reserve Exit) once no more than this time of its turnover is left, so the upstream job overlaps it; the " +
+                 "item waits in its slot until the turnover ends. 0 = only once it is over (model time units).")]
+        [Min(0)] public float readyAhead;
+
         public bool IsUsed => when != SetupWhen.None;
 
         /// <summary>Writes the setup's own keys (rule, label, first item, time, keep); the crew's team needs its id
@@ -74,6 +84,8 @@ namespace SimuLean.Unity
             if (time != null) ec.Set("setup.time", time.ToSettings());
             if (matrix != null) ec.Set("setup.matrix", matrix.TableName);
             ec.Set("setup.keepForProcess", keepForProcess);
+            if (after) ec.Set("setup.after", true);
+            if (after && readyAhead > 0) ec.Set("setup.readyAhead", (double)readyAhead);
         }
 
         /// <summary>Writes the crew's keys with the team's model id (nothing without a rule or a team).</summary>

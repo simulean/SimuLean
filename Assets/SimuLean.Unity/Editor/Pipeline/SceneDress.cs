@@ -116,7 +116,7 @@ namespace SimuLean.Unity.Editor
                            && module != SimuLeanModules.Storage && !(e is UnityQueue);
             if (station && e.processBy != null && e.processBy.team != null && IsPerson(e.processBy.team.memberPrefab)) roles.Add("manual-station");
             if (e is UnityStorageRack) roles.Add("rack");
-            if (e is UnityQueue q && q.layoutMode != QueueLayoutMode.Seats && SourcesOf(e, feeds).Any(s => IsPerson(s.itemPrefab))) roles.Add("people-queue");
+            if (e is UnityQueue q && q.Seats().Count == 0 && SourcesOf(e, feeds).Any(s => IsPerson(s.itemPrefab))) roles.Add("people-queue");
             return roles;
         }
 
@@ -162,11 +162,11 @@ namespace SimuLean.Unity.Editor
             foreach (var e in SimuLeanWindow.CollectEntries())
             {
                 string pack = string.IsNullOrEmpty(e.Pack) ? SimuLeanPacks.Core : e.Pack;
-                foreach (var path in new[] { e.IconPath, e.Model }) Vote(FolderOf(path), pack);
+                foreach (var path in new[] { e.IconPath, e.Model }) Vote(LibraryModels.FolderOf(path), pack);
                 var prefab = e.HasPrefab ? AssetDatabase.LoadAssetAtPath<GameObject>(e.PrefabPath) : null;
                 if (prefab != null)
                     foreach (var folder in prefab.GetComponentsInChildren<Renderer>(false).Select(MeshOf).Where(m => m != null)
-                                                 .Select(m => FolderOf(AssetDatabase.GetAssetPath(m))).Distinct())
+                                                 .Select(m => LibraryModels.FolderOf(AssetDatabase.GetAssetPath(m))).Distinct())
                         Vote(folder, pack);
             }
             var result = new Dictionary<string, string>();
@@ -176,17 +176,6 @@ namespace SimuLean.Unity.Editor
                 if (top[0].Key != SimuLeanPacks.Core && (top.Count == 1 || top[0].Value > top[1].Value)) result[kv.Key] = top[0].Key;
             }
             return result;
-        }
-
-        // the library folder (under Art/Models) of an asset path, or of a path relative to it
-        private static string FolderOf(string path)
-        {
-            if (string.IsNullOrEmpty(path)) return null;
-            string p = path.Replace('\\', '/');
-            if (p.StartsWith(LibraryPresets.Models, StringComparison.Ordinal)) p = p.Substring(LibraryPresets.Models.Length);
-            else if (p.StartsWith("Assets/", StringComparison.Ordinal)) return null;
-            int slash = p.IndexOf('/');
-            return slash > 0 ? p.Substring(0, slash) : null;
         }
 
         private static Mesh MeshOf(Renderer r)
@@ -204,7 +193,7 @@ namespace SimuLean.Unity.Editor
             {
                 var mesh = MeshOf(r);
                 if (mesh == null) continue;
-                var folder = FolderOf(AssetDatabase.GetAssetPath(mesh));
+                var folder = LibraryModels.FolderOf(AssetDatabase.GetAssetPath(mesh));
                 if (folder != null && folders.TryGetValue(folder, out var pack)) votes[pack] = votes.TryGetValue(pack, out int n) ? n + 1 : 1;
             }
             var top = votes.OrderByDescending(x => x.Value).ToList();
@@ -543,7 +532,7 @@ namespace SimuLean.Unity.Editor
                     foreach (var rule in rules.Where(r => roles.Contains(r.Data.Role) && (r.Data.Pack == SimuLeanPacks.Core || r.Data.Pack == pack)))
                     {
                         var d = rule.Data;
-                        var asset = SimuLeanCommands.ModelAsset(d.Asset);
+                        var asset = LibraryModels.Load(d.Asset);
                         if (asset == null)
                         {
                             if (missing.Add(d)) plan.Notes.Add($"The {d.Pack} rule for '{d.Role}' names no library model '{d.Asset}': skipped.");
@@ -634,7 +623,7 @@ namespace SimuLean.Unity.Editor
                 }
                 // the walkway in front of the model (−Z, where the fronts face), past its teams
                 int lines = 0;
-                var tape = SimuLeanCommands.ModelAsset(TapeAsset);
+                var tape = LibraryModels.Load(TapeAsset);
                 if (scope == null && tape != null)
                 {
                     float front = float.MaxValue, x0 = float.MaxValue, x1 = float.MinValue;

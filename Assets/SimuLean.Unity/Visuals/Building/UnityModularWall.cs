@@ -20,7 +20,8 @@ namespace SimuLean.Unity
     ///
     /// <para><b>Openings.</b> A sectional door takes 2 cells × (plinth + 3 rows), a personnel
     /// door 1 cell × (plinth + 2 rows). Door instances stay live (not combined) and get a
-    /// <see cref="UnityIndustrialDoor"/> so the simulation can open them.</para>
+    /// <see cref="UnityIndustrialDoor"/> so the simulation can open them; each starts as open as its
+    /// <see cref="Opening.open"/> says.</para>
     /// </summary>
     public class UnityModularWall : ModularAssetBehaviour
     {
@@ -38,6 +39,9 @@ namespace SimuLean.Unity
             [Min(0)] public int cell;
             [Tooltip("Mount a SimuLean sign centred over the opening.")]
             public bool sign;
+            [Tooltip("How open the door stands when the wall is built (0 = closed, 1 = open): kept with the scene, as the " +
+                     "doors themselves are rebuilt when it opens (a dock door with a trailer at it, a door left open).")]
+            [Range(0f, 1f)] public float open;
         }
 
         [Serializable]
@@ -66,7 +70,7 @@ namespace SimuLean.Unity
         [Header("Openings")]
         public List<Opening> openings = new List<Opening>();
 
-        [Header("Kit pieces (auto-filled from Art/Models/IndustrialBuilding)")]
+        [Header("Kit pieces (auto-filled from the library's IndustrialBuilding kit)")]
         public Pieces pieces = new Pieces();
 
         public int Cells => Mathf.Max(1, Mathf.RoundToInt(length / Cell));
@@ -115,6 +119,7 @@ namespace SimuLean.Unity
                     var d = door.AddComponent<UnityIndustrialDoor>();
                     d.kind = sectional ? UnityIndustrialDoor.DoorKind.Sectional : UnityIndustrialDoor.DoorKind.Personnel;
                     d.travelTime = sectional ? 4f : 1.5f;
+                    d.SetOpen(o.open);   // the generated doors are not saved: their state comes from the opening
                 }
                 if (o.sign)
                     statics.Add(ModularKit.Place(p.Sign_SimuLean, root,

@@ -23,12 +23,21 @@ namespace SimuLean.Unity
                  "places); a freed place asks upstream. 0 = no limit.")]
         [Min(0)] public int capacity = 0;
 
+        [Tooltip("Reserve room downstream before an item's delay: the item waits at the start (its delay not begun) until a " +
+                 "place at its next element can be promised, so a swap into a station place starts only once the place is " +
+                 "free. A routing rule is evaluated then and kept. Behind a general, carrier or walk link (not a list).")]
+        public bool reserveExit;
+        [Tooltip("Optional: the item label that names the item's own place among this element's Work Nodes (e.g. bay): an " +
+                 "item whose label holds a work node's id is set down, worked on and collected at that node by its carriers " +
+                 "and operators. Empty = none (the element's location). Needs Work Nodes.")]
+        public string slotLabel = "";
+
         [Tooltip("Optional: the look the items take when they enter (a prefab or a library model) — e.g. an order turned into " +
                  "the part it stands for at a supplier, or an item that had no visual. Empty = the items keep their own. View only.")]
         public GameObject itemLook;
 
         // ── Visual Configuration (as a queue's) ─────────────────────────────
-        [Tooltip("How the items are drawn: a grid on the footprint, a stack, the Seat nodes or a single line.")]
+        [Tooltip("How the items are drawn: a grid on the footprint, a stack or a single line (an element whose models have places draws its items there).")]
         public QueueLayoutMode layoutMode = QueueLayoutMode.Grid;
         [Tooltip("Distance between item centres. 0 = automatic, from the size of the items.")]
         public float separation = 0f;
@@ -43,7 +52,7 @@ namespace SimuLean.Unity
         [Tooltip("How the items are drawn. Layout: the places above. Conveyor: one behind the other along a path through its own " +
                  "model (its kit pieces' Path_n points in piece order, then Conveyor ▸ Waypoints), as far as their stay, a gap " +
                  "(Separation, 0 = their length) apart, accumulating at a blocked exit, turning on its turntables (a piece with a " +
-                 "Table part). View only: results unchanged.")]
+                 "Table part); Conveyor ▸ Reverse runs it from its end to its start, the items backing in. View only: results unchanged.")]
         public DelayItemView itemView = DelayItemView.Layout;
         [Tooltip("Conveyor view: the path's waypoints, corners and turntables. View only.")]
         public ConveyorViewSettings conveyor = new ConveyorViewSettings();
@@ -78,6 +87,7 @@ namespace SimuLean.Unity
         protected override void OnBound(Element built)
         {
             theDelay = (Delay)built;
+            ServiceRule.Reset(this);
             View?.Bound(theDelay);
         }
 
@@ -128,6 +138,7 @@ namespace SimuLean.Unity
             view.Set("layout", layoutMode.ToString());
             view.Place(itemPosition != null && itemPosition != transform ? itemPosition : null);
             ItemLayout.DescribeArea(view, transform, layoutMode, gridArea, itemPosition, lineLength);
+            ServiceRule.Describe(view, this);   // its places, when its models have them
         }
 
         void IVElement.ReportState(string msg) => Reposition();

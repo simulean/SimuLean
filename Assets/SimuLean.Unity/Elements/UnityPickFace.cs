@@ -48,6 +48,110 @@ namespace SimuLean.Unity
             foreach (char ch in sku ?? "") h = h * 31 + ch;
             return Color.HSVToRGB((h & 0x7fffffff) % 360 / 360f, 0.55f, 0.85f);
         }
+
+        /// <summary>Gives each piece of <paramref name="load"/> without a view a GameObject — an instance of
+        /// <paramref name="piecePrefab"/>, else a box of <paramref name="pieceSize"/> — as a child of the load's; pieces
+        /// already drawn are moved under it.</summary>
+        public static void CreatePieces(Item load, GameObject piecePrefab, Vector3 pieceSize, Color color)
+        {
+            if (!(load?.vItem is GameObject lgo) || lgo == null || load.subItems == null) return;
+            foreach (var p in load.subItems)
+            {
+                if (p.vItem is GameObject existing && existing != null) { existing.transform.SetParent(lgo.transform, true); continue; }
+                GameObject pgo;
+                if (piecePrefab != null)
+                {
+                    pgo = Object.Instantiate(piecePrefab, lgo.transform, false);
+                    pgo.name = p.Name;
+                    pgo.SetActive(true);
+                }
+                else pgo = Box(p.Name, pieceSize, color, lgo.transform);
+                p.vItem = pgo;
+            }
+        }
+
+        /// <summary>The cell of a piece in a load's grid: the prefab's size as laid (turned by <paramref name="rotation"/>),
+        /// else <paramref name="pieceSize"/>.</summary>
+        public static Vector3 PieceCell(GameObject piecePrefab, Vector3 pieceSize, Vector3 rotation)
+        {
+            double[] m = piecePrefab != null ? ItemVisuals.ModelSize(piecePrefab, Quaternion.Euler(rotation)) : null;
+            return m != null ? new Vector3((float)m[0], (float)m[1], (float)m[2]) : pieceSize;
+        }
+
+        /// <summary>How much a piece's mesh may exceed its nominal size and still count at that size in a layer (metres): a
+        /// 400 × 300 carton modelled a few mm over still fits four along a 1.2 m pallet.</summary>
+        public const float PieceFitTolerance = 0.005f;
+
+        /// <summary>How many pieces of <paramref name="cell"/> fit along <paramref name="length"/>, each counted at its nominal
+        /// size (up to <see cref="PieceFitTolerance"/> under its mesh); at least 1.</summary>
+        public static int FitAlong(float length, float cell)
+        {
+            cell = Mathf.Max(0.01f, cell);
+            float nominal = cell - Mathf.Min(PieceFitTolerance, cell * 0.05f);
+            return Mathf.Max(1, Mathf.FloorToInt(length / nominal + 1e-4f));
+        }
+
+        /// <summary>The layer grid of <paramref name="cell"/>s on a <paramref name="size"/> footprint: as laid, or turned a
+        /// quarter about the vertical when that fits more per layer (eight 400 × 300 cartons on a 1200 × 800 pallet, not
+        /// six). <paramref name="turned"/> = the pieces are turned.</summary>
+        public static void LayerGrid(Vector3 size, Vector3 cell, out int cols, out int rows, out bool turned)
+        {
+            cols = FitAlong(size.x, cell.x);
+            rows = FitAlong(size.z, cell.z);
+            int tc = FitAlong(size.x, cell.z), tr = FitAlong(size.z, cell.x);
+            turned = tc * tr > cols * rows;
+            if (turned) { cols = tc; rows = tr; }
+        }
+
+        /// <summary>Lays the drawn pieces of <paramref name="load"/> in a grid of <paramref name="cell"/>s inside
+        /// <paramref name="bounds"/> (the load's local frame; <see cref="LocalBounds"/>), in layers from its top
+        /// (<paramref name="onTop"/>: a pallet) or its floor (a tote), the next piece to leave (index 0) highest. Pieces fit
+        /// by their nominal size (<see cref="FitAlong"/>) and are turned a quarter when that fits more (<see cref="LayerGrid"/>).</summary>
+        public static void LayoutPieces(Item load, Bounds bounds, Vector3 cell, bool onTop, Vector3 rotation)
+        {
+            if (!(load?.vItem is GameObject lgo) || lgo == null || load.subItems == null) return;
+            int n = load.subItems.Count;
+            LayerGrid(bounds.size, cell, out int cols, out int rows, out bool turned);
+            var turn = turned ? Quaternion.Euler(0f, 90f, 0f) * Quaternion.Euler(rotation) : Quaternion.Euler(rotation);
+            float baseY = onTop ? bounds.max.y : bounds.min.y;
+            for (int j = 0; j < n; j++)
+            {
+                if (!(load.subItems[j].vItem is GameObject pgo) || pgo == null) continue;
+                int s = n - 1 - j;                       // slot from the bottom: index 0 (next to go) is the highest
+                int layer = s / (cols * rows), k = s % (cols * rows);
+                float x = bounds.min.x + ((k % cols) + 0.5f) * (bounds.size.x / cols);
+                float z = bounds.min.z + ((k / cols) + 0.5f) * (bounds.size.z / rows);
+                pgo.transform.SetParent(lgo.transform, true);
+                pgo.transform.localPosition = new Vector3(x, baseY + layer * cell.y, z);
+                pgo.transform.localRotation = turn;
+            }
+        }
+
+        /// <summary>Bounds of a load's renderers in its local frame, its pieces' views excluded (a model's renderers may sit
+        /// deep under the load); a 1.2 × 0.15 × 0.8 pallet when it has none.</summary>
+        public static Bounds LocalBounds(GameObject go, Item load)
+        {
+            var pieces = new HashSet<Transform>();
+            if (load?.subItems != null)
+                foreach (var p in load.subItems) if (p.vItem is GameObject pg && pg != null) pieces.Add(pg.transform);
+            bool any = false;
+            var b = new Bounds(Vector3.zero, Vector3.zero);
+            foreach (var r in go.GetComponentsInChildren<Renderer>())
+            {
+                bool piece = false;
+                for (var up = r.transform; up != null && up != go.transform; up = up.parent) if (pieces.Contains(up)) { piece = true; break; }
+                if (piece) continue;
+                var lb = r.localBounds;
+                var t = r.transform;
+                for (int i = 0; i < 8; i++)
+                {
+                    var corner = lb.center + Vector3.Scale(lb.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+                    var p = go.transform.InverseTransformPoint(t.TransformPoint(corner));
+                    if (!any) { b = new Bounds(p, Vector3.zero); any = true; } else b.Encapsulate(p);
+                }
+            }
+            return any ? b : new Bounds(new Vector3(0f, 0.075f, 0f), new Vector3(1.2f, 0.15f, 0.8f));
+        }
     }
 
     /// <summary>
@@ -62,7 +166,7 @@ namespace SimuLean.Unity
     /// places it). Loads without a GameObject (the initial fill) get a box of <see cref="loadSize"/>.</para>
     /// </summary>
     [AddComponentMenu("SimuLean/Pick Face")]
-    [SimuLeanElement(SimuLeanModules.Storage, "Pick Face", Model = "BufferBox/BufferBox.fbx", Description = "Picking location of one SKU: single pieces out, kanban replenishment of unit loads", Pack = SimuLeanPacks.Warehousing, Order = 10, Icon = "Assets/SimuLean.Unity/Art/Models/WarehouseLoadUnits/PalletLoad_Cartons.fbx")]
+    [SimuLeanElement(SimuLeanModules.Storage, "Pick Face", Model = "BufferBox/BufferBox.fbx", Description = "Picking location of one SKU: single pieces out, kanban replenishment of unit loads", Pack = SimuLeanPacks.Intralogistics, Order = 10, Icon = "WarehouseLoadUnits/PalletLoad_Cartons.fbx")]
     public class UnityPickFace : SElement, IVElement, IViewState, IStagePlaces
     {
         [Header("Reference")]
@@ -91,6 +195,7 @@ namespace SimuLean.Unity
         [Min(0)] public int piecesPerLoad = 10;
         [Tooltip("Item type of the created loads / pieces (empty = the SKU).")]
         public string loadType = "";
+        [Tooltip("Item type of the pieces inside the created loads (empty = the SKU).")]
         public string pieceType = "";
 
         [Header("Empties")]
@@ -207,9 +312,7 @@ namespace SimuLean.Unity
         // The cell of a piece in the load's grid: the Piece Prefab's size as laid (turned by Piece Rotation), else Piece Size.
         private Vector3 PieceCell()
         {
-            if (pieceCell.HasValue) return pieceCell.Value;
-            double[] m = piecePrefab != null ? ItemVisuals.ModelSize(piecePrefab, Quaternion.Euler(pieceRotation)) : null;
-            pieceCell = m != null ? new Vector3((float)m[0], (float)m[1], (float)m[2]) : pieceSize;
+            if (!pieceCell.HasValue) pieceCell = UnitLoadVisuals.PieceCell(piecePrefab, pieceSize, pieceRotation);
             return pieceCell.Value;
         }
         private Vector3? pieceCell;
@@ -227,70 +330,16 @@ namespace SimuLean.Unity
         private void CreatePieces(Item load)
         {
             if (!(load?.vItem is GameObject lgo) || lgo == null || load.subItems == null) return;
-            if (!loadBounds.ContainsKey(load)) loadBounds[load] = LocalBounds(lgo, load);
-            Color c = UnitLoadVisuals.ColorOf(face.Sku);
-            foreach (var p in load.subItems)
-            {
-                if (p.vItem is GameObject existing && existing != null) { existing.transform.SetParent(lgo.transform, true); continue; }
-                GameObject pgo;
-                if (piecePrefab != null)
-                {
-                    pgo = Instantiate(piecePrefab, lgo.transform, false);
-                    pgo.name = p.Name;
-                    pgo.SetActive(true);
-                }
-                else pgo = UnitLoadVisuals.Box(p.Name, pieceSize, c, lgo.transform);
-                p.vItem = pgo;
-            }
+            if (!loadBounds.ContainsKey(load)) loadBounds[load] = UnitLoadVisuals.LocalBounds(lgo, load);
+            UnitLoadVisuals.CreatePieces(load, piecePrefab, pieceSize, UnitLoadVisuals.ColorOf(face.Sku));
         }
 
         // Grid inside the load's bounds (local frame of the load), the next piece to leave on top.
         private void LayoutPieces(Item load)
         {
             if (!(load?.vItem is GameObject lgo) || lgo == null || load.subItems == null) return;
-            if (!loadBounds.TryGetValue(load, out Bounds b)) loadBounds[load] = b = LocalBounds(lgo, load);
-            int n = load.subItems.Count;
-            Vector3 cell = PieceCell();
-            int cols = Mathf.Max(1, Mathf.FloorToInt(b.size.x / Mathf.Max(0.01f, cell.x)));
-            int rows = Mathf.Max(1, Mathf.FloorToInt(b.size.z / Mathf.Max(0.01f, cell.z)));
-            float baseY = piecesOnTop ? b.max.y : b.min.y;
-            for (int j = 0; j < n; j++)
-            {
-                if (!(load.subItems[j].vItem is GameObject pgo) || pgo == null) continue;
-                int s = n - 1 - j;                       // slot from the bottom: index 0 (next to go) is the highest
-                int layer = s / (cols * rows), k = s % (cols * rows);
-                float x = b.min.x + ((k % cols) + 0.5f) * (b.size.x / cols);
-                float z = b.min.z + ((k / cols) + 0.5f) * (b.size.z / rows);
-                pgo.transform.SetParent(lgo.transform, true);
-                pgo.transform.localPosition = new Vector3(x, baseY + layer * cell.y, z);
-                pgo.transform.localRotation = Quaternion.Euler(pieceRotation);
-            }
-        }
-
-        // Bounds of a load's renderers (its pieces' views excluded; a model's renderers may sit deep under the load)
-        // in its local frame.
-        private static Bounds LocalBounds(GameObject go, Item load)
-        {
-            var pieces = new HashSet<Transform>();
-            if (load?.subItems != null)
-                foreach (var p in load.subItems) if (p.vItem is GameObject pg && pg != null) pieces.Add(pg.transform);
-            bool any = false;
-            var b = new Bounds(Vector3.zero, Vector3.zero);
-            foreach (var r in go.GetComponentsInChildren<Renderer>())
-            {
-                bool piece = false;
-                for (var up = r.transform; up != null && up != go.transform; up = up.parent) if (pieces.Contains(up)) { piece = true; break; }
-                if (piece) continue;
-                var lb = r.localBounds;
-                var t = r.transform;
-                for (int i = 0; i < 8; i++)
-                {
-                    var corner = lb.center + Vector3.Scale(lb.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
-                    var p = go.transform.InverseTransformPoint(t.TransformPoint(corner));
-                    if (!any) { b = new Bounds(p, Vector3.zero); any = true; } else b.Encapsulate(p);
-                }
-            }
-            return any ? b : new Bounds(new Vector3(0f, 0.075f, 0f), new Vector3(1.2f, 0.15f, 0.8f));
+            if (!loadBounds.TryGetValue(load, out Bounds b)) loadBounds[load] = b = UnitLoadVisuals.LocalBounds(lgo, load);
+            UnitLoadVisuals.LayoutPieces(load, b, PieceCell(), piecesOnTop, pieceRotation);
         }
 
         // ── VElement ─────────────────────────────────────────────────────────

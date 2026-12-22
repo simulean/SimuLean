@@ -30,6 +30,7 @@ namespace SimuLean.Unity
         [Tooltip("Locations the fill buttons connect (all pairs).")]
         public List<UnityTransportNode> nodes = new List<UnityTransportNode>();
 
+        [Tooltip("The distances between pairs of locations (from, to, distance in m); with Symmetric a pair also serves the way back.")]
         public List<Entry> entries = new List<Entry>();
 
         /// <summary>The matrix as engine data.</summary>

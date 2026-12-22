@@ -24,18 +24,21 @@ namespace SimuLean.Unity.Editor.Tests
                 lane.itemHeight = 0.7f;
                 lane.speed = 1f;   // a conveyor: an item comes in at the entry and travels
                 IItemEnds ends = lane;
-                // the exit is the transform; the entry 10 m upstream (+Z here); an item comes in with its rear at the entry
+                // the exit is the transform; the entry 10 m upstream (+Z here). A conveyor draws an item's centre from its
+                // entry to its exit over the model's travel, so it takes an item with its centre at the entry and lets it go
+                // with its centre at the exit — where the element before and after hand it over, with no jump
                 Vector3 take = ends.TakeWorld(), release = ends.ReleaseWorld();
                 Assert.AreEqual(10f, take.x, 1e-4f);
-                Assert.AreEqual(5f + 10f - 2f, take.z, 1e-4f, "the centre of a default-length item, its rear at the entry");
+                Assert.AreEqual(5f + 10f, take.z, 1e-4f, "an item's centre at the entry");
                 Assert.AreEqual(0.7f, take.y, 1e-4f, "at the items' height");
-                Assert.AreEqual(5f + 2f, release.z, 1e-4f, "the front item's centre, its front at the exit");
+                Assert.AreEqual(5f, release.z, 1e-4f, "the front item's centre at the exit");
 
+                lane.speed = 0f;   // no transit: an item goes straight to the tail of the accumulation (the exit when empty)
+                Assert.AreEqual(5f + 2f, ends.ReleaseWorld().z, 1e-4f, "an accumulation lane lets its head go with its front at the exit");
                 lane.laneLengths[0] = 3f;   // a lane shorter than the item: it is drawn with its front at the exit
                 Assert.AreEqual(5f + 2f, ends.TakeWorld().z, 1e-4f, "an oversize item: as far as the lane lets it");
 
                 lane.laneLengths[0] = 10f;
-                lane.speed = 0f;   // no transit: an item goes straight to the tail of the accumulation, the exit when empty
                 Assert.AreEqual(5f + 2f, ends.TakeWorld().z, 1e-4f, "an accumulation lane takes an item at its tail");
             }
             finally { Object.DestroyImmediate(go); }

@@ -27,6 +27,7 @@ namespace SimuLean.Unity.Editor.Tests
             ("Colour Bank", typeof(UnityResequencingBuffer)),
         };
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheSkidConveyorConveysBodiesASkidGapApartOnRailsFittedToItsLength()
         {
@@ -47,6 +48,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsTrue(strip.HasGenerated, "rebuilt");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheSkidTurntableTurnsEachBodyOnItsDeckAndTurnsBackOnlyForTheNext()
         {
@@ -55,7 +57,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(1, m.capacity, "one body on the deck: the conveyor before it waits");
             Assert.AreEqual(AutomotivePresets.TurntableTime, m.delayStrategy.constantValue, 1e-9);
             Assert.IsNotNull(m.inItemPosition, "the body stands on the deck's work socket");
-            Assert.AreEqual("WorkSocket", m.inItemPosition.name);
+            Assert.AreEqual("Place_Occupant_Stand_0", m.inItemPosition.name);
             Assert.IsNotNull(Part(go.transform, "Table"), "the deck the reactions turn");
             var reactions = go.GetComponentsInChildren<UnityReaction>();
             var turn = reactions.Single();
@@ -67,7 +69,7 @@ namespace SimuLean.Unity.Editor.Tests
                 SimuLean.Signals.ReactionActionKind.AttachItem, SimuLean.Signals.ReactionActionKind.AnimatePart,
                 SimuLean.Signals.ReactionActionKind.DetachItem,
             }, kinds, "rides on with the deck turning back, attached, turned, let go");
-            Assert.AreEqual("WorkSocket", turn.actions[0].place, "the ride on waits for the deck's work socket to be clear");
+            Assert.AreEqual("Place_Occupant_Stand_0", turn.actions[0].place, "the ride on waits for the deck's work socket to be clear");
             Assert.AreEqual("Rest", turn.actions[1].place);
             Assert.IsTrue(turn.actions[1].withPrevious, "the deck turns back only with the next body's ride on");
             Assert.AreEqual(90f, turn.actions[3].amount, 1e-6f, "a right turn by default");
@@ -76,6 +78,7 @@ namespace SimuLean.Unity.Editor.Tests
                           "view only: the turn changes no result");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheCuringOvenLaysRailsAcrossTheGapBetweenItsTurningChambers()
         {
@@ -117,7 +120,7 @@ namespace SimuLean.Unity.Editor.Tests
                 var reactions = station.GetComponentsInChildren<UnityReaction>();
                 var rideIn = reactions.Single(r => r.signal == SimuLean.Signals.SignalKind.ItemEntered
                                                    && r.actions.Any(a => a.kind == SimuLean.Signals.ReactionActionKind.MoveItem));
-                Assert.AreEqual("WorkSocket", rideIn.actions[0].place, preset);
+                Assert.AreEqual("Place_Occupant_Stand_0", rideIn.actions[0].place, preset);
                 Assert.AreEqual(SimuLean.Signals.VisualDuration.Seconds, rideIn.actions[0].durationMode, $"{preset}: a fixed time, the stay is not known at entry");
                 Assert.AreEqual(SimuLean.Signals.ReactionActionKind.TurnItem, rideIn.actions[1].kind, $"{preset}: turned to the flow");
                 Assert.IsTrue(rideIn.actions[1].withPrevious, $"{preset}: turning while it rides in");
@@ -148,8 +151,7 @@ namespace SimuLean.Unity.Editor.Tests
             {
                 var e = Entry(name);
                 Assert.AreEqual("Presets", e.Group, name);
-                Assert.AreEqual(SimuLeanPacks.Automotive, e.Pack, name);
-                Assert.AreEqual(SimuLeanPacks.Automotive, e.Section, $"{name}: drawn in the pack's block");
+                Assert.AreEqual(SimuLeanPacks.Automotive, e.Pack, $"{name}: drawn in the pack's block");
                 Assert.AreEqual(variantOf, e.VariantOf, $"{name}: folded under its element");
                 Assert.IsFalse(e.Visual, $"{name}: it simulates");
                 StringAssert.DoesNotStartWith("Creates a ready", e.Description, $"{name}: its own one-line description");
@@ -160,7 +162,7 @@ namespace SimuLean.Unity.Editor.Tests
                 Assert.IsTrue(types.Any(t => (string)t["name"] == name), $"simulean_types pack=Automotive lists {name}");
             Assert.AreEqual(SimuLeanPacks.Core, Entry("Transfer Conveyor").Pack, "a transfer conveyor is general");
             Assert.AreEqual(typeof(UnityDelay), Entry("Transfer Conveyor").VariantOf);
-            Assert.AreEqual(SimuLeanPacks.Manufacturing, Entry("Line-Side Rack").Pack, "line-side supply of any assembly line");
+            Assert.AreEqual(SimuLeanPacks.Intralogistics, Entry("Line-Side Rack").Pack, "line-side supply of any assembly line");
             Assert.AreEqual(typeof(UnitySeparator), Entry("Line-Side Rack").VariantOf);
         }
 
@@ -180,6 +182,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsFalse(SimuLeanWindow.CollectEntries().Any(e => e.Name == "Skid Transfer Conveyor"), "the Delay-based skid transfer is gone");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheDipTankHoldsWhatItsKitTakesASkidGapApart()
         {
@@ -195,6 +198,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(StationModel.Look.None, go.GetComponent<StationModel>().look, "the kit is its look");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheCuringOvenIsAUTurnKitWithItsRoofsOpen()
         {
@@ -214,6 +218,7 @@ namespace SimuLean.Unity.Editor.Tests
             CollectionAssert.AreEqual(new[] { "Roof", "Glazing" }, go.GetComponent<StationModel>().hiddenParts);
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheBoothAndTheInspectionOpenTheTunnelAndTheBoothPaintsOnEntry()
         {
@@ -248,6 +253,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreNotEqual(r.gameObject.name, second.gameObject.name, "two booths, two reactions of their own names");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheBuffersLineTheirBodiesUpAndTheBodyBufferPutsThemOnSkids()
         {
@@ -266,6 +272,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsNull(line.GetComponent<ItemCarrier>(), "the bodies keep the skid they came on");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheFinalLineHidesTheFittedPartsInTheBody()
         {
@@ -311,6 +318,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(8, bank.laneCapacity);
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheSelectivityBankIsABodyStoreWithItsCraneTeam()
         {
@@ -325,8 +333,8 @@ namespace SimuLean.Unity.Editor.Tests
                 for (int k = 0; k < bank.laneCapacity; k++)
                     Assert.AreEqual($"Bay {lane + 1}", slots[lane * bank.laneCapacity + k].parent.name, $"lane {lane}'s positions are its bay's");
 
-            var entry = go.transform.Find(StationModel.EntrySocket);
-            var exit = go.transform.Find(StationModel.ExitSocket);
+            var entry = go.transform.Find(ServicePlaces.WayInName);
+            var exit = go.transform.Find(ServicePlaces.WayOutName);
             Assert.IsNotNull(entry, "a transfer into the bank ends at its infeed");
             Assert.IsNotNull(exit, "a transfer from the bank starts at its outfeed");
             void Near(Vector3 want, Vector3 got, string what) => Assert.Less(Vector3.Distance(want, got), 1e-3f, $"{what}: {got} for {want}");
@@ -358,11 +366,12 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(1, go.transform.Cast<Transform>().Count(t => t.name == AutomotivePresets.StoreRoot), "applied again: replaced");
             Assert.AreEqual(1, go.GetComponentsInChildren<UnityResourceTeam>().Length, "with one crane, not two");
             Assert.AreEqual(2, go.GetComponentsInChildren<UnityTransportNode>().Length, "and its two points");
-            Near(go.transform.Find(StationModel.EntrySocket).position, go.transform.Find(AutomotivePresets.StoreInfeedPoint).position, "the same points, at the infeed");
+            Near(go.transform.Find(ServicePlaces.WayInName).position, go.transform.Find(AutomotivePresets.StoreInfeedPoint).position, "the same points, at the infeed");
             Assert.AreSame(team, bank.transportBy.team, "the same crane kept: what refers to it stays wired");
-            Assert.AreEqual(1, go.transform.Cast<Transform>().Count(t => t.name == StationModel.ExitSocket));
+            Assert.AreEqual(1, go.transform.Cast<Transform>().Count(t => t.name == ServicePlaces.WayOutName));
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void EveryPresetReactionNamesOnlyPartsAndPlacesOfItsElement()
         {
@@ -380,7 +389,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(4.0, s.splitQuantity.constantValue, 1e-9);
         }
 
-        [Test]
+        [Test, RequiresPack(SimuLeanPacks.Automotive)]
         public void ThePresetsArePlacedByTheCommands()
         {
             foreach (var name in Presets.Select(p => p.name).Concat(new[] { "Transfer Conveyor", "Line-Side Rack" }))

@@ -1,6 +1,6 @@
 // Standalone tests of the warehouse supply: a storage publishing its stock as a
 // model list (a pull retrieves the item and the storage's transport delivers it to the puller), waiting pulls, the
-// storage's own move times and programmatic retrievals of a published stock; the Warehousing pack's PickFace (single
+// storage's own move times and programmatic retrievals of a published stock; the Intralogistics pack's PickFace (single
 // pieces, kanban replenishment, empties port, list output) and BaseStockReplenisher (truckloads of the consumed mix, lead
 // time, unloading windows, forklift unloading, initial stock). Expected times are hand-computed (see each test).
 // Run: dotnet run  (from StandaloneTests/warehousetests)
@@ -13,6 +13,7 @@ using SimuLean.Results;
 using SimuLean.Serialization;
 using SimuLean.Storage;
 using SimuLean.Testing;
+using SimuLean.Intralogistics;
 
 static class Program
 {
@@ -44,9 +45,13 @@ static class Program
         Run("Replenisher: lead time, unloading window, forklift unloading, consumed mix per truck", TestBaseStockTruck);
         Run("Pick face pieces published to a list: pulled by query sku == X; reserve load and reorder point", TestPiecesList);
         Run("Replenisher observing a storage: programmatic retrievals are consumption; unknown SKUs ignored", TestReplenisherObserves);
+        Run("Replenisher: a reorder point on the inventory position (stock units), base stock counted in units, the pipeline at time 0", TestReorderPointAndPipeline);
         Run("Codec round trip, SKU table, config errors", TestCodec);
         Run("Size from the model: the replenisher's and the face's loads, the face's pieces; labels win", TestModelSizes);
         Run("User example warehouse_to_line: a warehouse supplies an assembly line through pick faces and a tugger train", TestWarehouseToLine);
+        Run("Cross-belt sorter: items to their chute, a full chute's items go round and the reject chute takes them after 3 rounds", TestCrossBeltSorterRecirculation);
+        Run("Cross-belt sorter: every item rides one carrier (entries at the lanes' carrier times), the ring never waits for the induction", TestCrossBeltSorterCarriers);
+        Run("Cross-belt sorter: the composition's lanes, chutes and connections; a spec that cannot be built fails naming it", TestCrossBeltSorterLayout);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
@@ -72,6 +77,139 @@ static class Program
         }
         f.StartModel();
         return (f, clock, times);
+    }
+
+    // A 57.4 m ring (82 carriers at 0.7 m, 1.5 m/s, one lap 38.27 s), chutes 1–4 at 10, 20, 30, 40 m, the reject chute at
+    // 55 m. 20 parcels inducted from 0, one every 0.5 s, routes 1, 2, 3, 4 in turn (5 each), then one with no destination
+    // at 10. Chutes 1–3 feed a sink each; chute 4 feeds nothing, so it holds its first 3 parcels (capacity 3) and is full
+    // for good: route 4's last 2 parcels circle the loop three times and the reject chute takes them, with the one without a
+    // destination after its first round. Deterministic (no draw): one run.
+    static (SimulationConfig config, CrossBeltSorterLayout layout) SorterModel(int parcels = 20)
+    {
+        var c = new SimulationConfig { Seed = 1 };
+        var spec = new CrossBeltSorterSpec
+        {
+            Name = "XB", RingLength = 57.4, CarrierPitch = 0.7, Speed = 1.5, Phase = 0, RejectPosition = 55,
+            Chutes = { new SorterOutlet(10), new SorterOutlet(20), new SorterOutlet(30), new SorterOutlet(40) },
+        };
+        var src = new ElementConfig("Parcels", "Source", "Parcels");
+        var table = new Dictionary<string, List<string>>
+        { ["Time"] = new List<string>(), ["Name"] = new List<string>(), ["Q"] = new List<string>(), ["route"] = new List<string>(), ["nodest"] = new List<string>() };
+        for (int i = 0; i < parcels; i++)
+        {
+            table["Time"].Add((0.5 * i).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            table["Name"].Add("P"); table["Q"].Add("1"); table["route"].Add((i % 4 + 1).ToString()); table["nodest"].Add("0");
+        }
+        table["Time"].Add("10"); table["Name"].Add("N"); table["Q"].Add("1"); table["route"].Add("0"); table["nodest"].Add("1");
+        ((SourceSettings)src.Settings).ArrivalsTable = table;
+        c.Elements.Add(src);
+        var layout = CrossBeltSorter.AddTo(c, spec);
+        c.Connections.Add(new ConnectionConfig("Parcels", layout.Induction));
+        for (int k = 1; k <= 3; k++)
+        {
+            c.Elements.Add(new ElementConfig("Out" + k, "Sink", "Out" + k));
+            c.Connections.Add(new ConnectionConfig(layout.Chutes[k - 1], "Out" + k));
+        }
+        c.Elements.Add(new ElementConfig("Rejected", "Sink", "Rejected"));
+        c.Connections.Add(new ConnectionConfig(layout.RejectChute, "Rejected"));
+        return (c, layout);
+    }
+
+    static void TestCrossBeltSorterRecirculation()
+    {
+        var (c, layout) = SorterModel();
+        var clock = new SimClock(1);
+        var f = new HeadlessModelFactory(clock);
+        f.BuildModel(c);
+        var routes = new Dictionary<string, List<string>>();
+        foreach (string s in new[] { "Out1", "Out2", "Out3", "Rejected" })
+        {
+            var list = new List<string>(); routes[s] = list;
+            f.GetElement(s).ItemEntered += (e, it) => list.Add(it.GetLabelOrDefault("route") + "/" + it.GetLabelOrDefault("rounds"));
+        }
+        f.StartModel();
+        clock.AdvanceClock(400);
+        for (int k = 1; k <= 3; k++)
+            Check(routes["Out" + k].Count == 5 && routes["Out" + k].TrueForAll(r => r == k + "/1"),
+                  $"chute {k}: its 5 parcels, on their first round: {string.Join(" ", routes["Out" + k])}");
+        Check(f.GetElement(layout.Chutes[3]).GetQueueLength() == 3, "chute 4 holds its first 3 parcels: " + f.GetElement(layout.Chutes[3]).GetQueueLength());
+        var rejected = routes["Rejected"];
+        Check(rejected.Count == 3 && rejected.FindAll(r => r == "4/3").Count == 2 && rejected.Contains("0/1"),
+              "rejected: route 4's last 2 after 3 rounds, the one without a destination after 1: " + string.Join(" ", rejected));
+        int onRing = 0;
+        foreach (string lane in layout.Ring) onRing += f.GetElement(lane).GetQueueLength();
+        Check(onRing == 0, "nothing left on the ring: " + onRing);
+    }
+
+    static void TestCrossBeltSorterCarriers()
+    {
+        var (c, layout) = SorterModel();
+        var clock = new SimClock(1);
+        var f = new HeadlessModelFactory(clock);
+        f.BuildModel(c);
+        int offCarrier = 0, entries = 0, late = 0;
+        for (int i = 0; i < layout.Ring.Count; i++)
+        {
+            var lane = (LengthLimitedQueue)f.GetElement(layout.Ring[i]);
+            double interval = lane.CarrierInterval, phase = lane.EntryPhase;
+            lane.ItemEntered += (e, it) =>
+            {
+                entries++;
+                double k = (clock.GetSimulationTime() - phase) / interval;
+                if (Math.Abs(k - Math.Round(k)) * interval > 1e-6) offCarrier++;
+            };
+        }
+        // the time between an item's entries into two consecutive lanes is the first lane's travel (it never waits)
+        var entered = new Dictionary<Item, (int lane, double t)>();
+        for (int i = 0; i < layout.Ring.Count; i++)
+        {
+            int idx = i;
+            var lane = (LengthLimitedQueue)f.GetElement(layout.Ring[i]);
+            int prev = (i - 1 + layout.Ring.Count) % layout.Ring.Count;
+            var prevLane = (LengthLimitedQueue)f.GetElement(layout.Ring[prev]);
+            double prevTravel = prevLane.LaneLengths[0] / prevLane.Speed;
+            lane.ItemEntered += (e, it) =>
+            {
+                double t = clock.GetSimulationTime();
+                if (entered.TryGetValue(it, out var was) && was.lane == prev && Math.Abs(t - was.t - prevTravel) > 1e-6) late++;
+                entered[it] = (idx, t);
+            };
+        }
+        f.StartModel();
+        clock.AdvanceClock(400);
+        Check(entries > 21 * 2, "items entered the ring's lanes: " + entries);
+        Check(offCarrier == 0, "every entry at a carrier of its lane: " + offCarrier + " off");
+        Check(late == 0, "no item waits between two lanes of the ring: " + late + " late");
+    }
+
+    static void TestCrossBeltSorterLayout()
+    {
+        var (c, layout) = SorterModel(4);
+        Check(layout.Ring.Count == 6 && layout.Induction == "XB_Ring00" && layout.Chutes.Count == 4 && layout.RejectChute == "XB_Reject",
+              "6 lanes (induction, 4 chutes, reject), chutes XB_Chute01–04, XB_Reject: " + string.Join(",", layout.Ring));
+        var ring0 = c.Elements.Find(e => e.Name == "XB_Ring00");
+        var lls = (LengthLimitedQueueSettings)ring0.Settings;
+        Check(lls.LaneLengths[0] == 10 && lls.EntryPitch == 0.7 && lls.Speed == 1.5 && lls.EntryPhase == 0,
+              "the induction lane: 10 m to chute 1, pitch 0.7, 1.5 m/s, phase 0");
+        Check(lls.InputStrategy.Priority != null && lls.InputStrategy.Priority[0] == "XB_Ring05", "the ring first at the induction");
+        var ring2 = (LengthLimitedQueueSettings)c.Elements.Find(e => e.Name == "XB_Ring02").Settings;
+        Check(Math.Abs(ring2.EntryPhase - 20 / 1.5) < 1e-12 && ring2.LaneLengths[0] == 10, "a lane's phase is the first's plus its travel");
+        var ring5 = (LengthLimitedQueueSettings)c.Elements.Find(e => e.Name == "XB_Ring05").Settings;
+        Check(Math.Abs(ring5.LaneLengths[0] - 2.4) < 1e-9, "the last lane closes the loop (55 → 57.4)");
+        var outs = c.Connections.FindAll(k => k.SourceId == "XB_Ring01").ConvertAll(k => k.TargetId);
+        Check(string.Join(",", outs) == "XB_Chute02,XB_Ring02", "a lane offers its chute first, then the next lane: " + string.Join(",", outs));
+        foreach (var (spec, what) in new (CrossBeltSorterSpec, string)[]
+        {
+            (new CrossBeltSorterSpec { Name = "Bad", RingLength = 20, RejectPosition = 19, Chutes = { new SorterOutlet(25) } }, "chute 1 at 25"),
+            (new CrossBeltSorterSpec { Name = "Bad", RingLength = 20, RejectPosition = 19, Speed = 0, Chutes = { new SorterOutlet(5) } }, "speed"),
+            (new CrossBeltSorterSpec { Name = "Bad", RingLength = 20, RejectPosition = 19 }, "at least one chute"),
+            (new CrossBeltSorterSpec { Name = "Bad", RingLength = 20, RejectPosition = 19, Chutes = { new SorterOutlet(5, "Bad_Reject") } }, "both named"),
+            (new CrossBeltSorterSpec { Name = "Bad", RingLength = 20, RejectPosition = 19, RouteLabel = "dest-id", Chutes = { new SorterOutlet(5) } }, "label name"),
+        })
+        {
+            try { CrossBeltSorter.AddTo(new SimulationConfig(), spec); Check(false, "must fail: " + what); }
+            catch (FormatException e) { Check(e.Message.Contains("'Bad'") && e.Message.Contains(what), "fails naming the sorter and the cause: " + e.Message); }
+        }
     }
 
     // Network dock(0) — n1(10) — n2(20) — face(30), forklift 1 m/s, load / unload 1, home dock; the queue at face (1)
@@ -334,6 +472,48 @@ static class Program
         Check(repl.ConsumedCount == 2, "unknown SKU ignored");
     }
 
+    // Trucks of 3, lead time 50, no output (arrived loads wait at the dock, as do the initial ones: no target).
+    //   A: 4 pieces × 6 units = 24 per load, 2 initial loads (position 48), reorder point 30.
+    //   B: 10 pieces (no units label: 10 per load), 3 loads on order, base stock (position 30).
+    //   C: 1 piece, nothing in stock, reorder point 0 (position 0).
+    //   Time 0: the pipeline's truck [B, B, B]; C at its reorder point → C requested (position 1).
+    //   1: 20 units of A → 28 ≤ 30 → A requested (52); 25 units of B → two loads' worth → B, B requested (25, 5 units
+    //   carried over) → truck [C, A, B] at 1, B waits. Trucks arrive at 50 and 51.
+    //   60: one load of A retrieved (24 units) → 28 → A requested → backlog [B, A].
+    static void TestReorderPointAndPipeline()
+    {
+        var cfg = new ElementConfig("repl", "BaseStockReplenisher", "repl");
+        var rs = new ReplenisherSettings { TruckloadSize = 3, LeadTime = SamplerSettings.Constant(50) };
+        rs.Skus.Add(new ReplenisherSkuSettings { Sku = "A", PiecesPerLoad = 4, UnitsPerPiece = 6, InitialLoads = 2, ReorderPoint = 30 });
+        rs.Skus.Add(new ReplenisherSkuSettings { Sku = "B", PiecesPerLoad = 10, InitialOnOrder = 3 });
+        rs.Skus.Add(new ReplenisherSkuSettings { Sku = "C", PiecesPerLoad = 1, ReorderPoint = 0 });
+        cfg.Settings = rs;
+        var clock = new SimClock(1);
+        var repl = ReplenishmentBuilders.BuildReplenisher(cfg, clock, null);
+        repl.Start();
+        clock.AdvanceClock(1);
+        Check(repl.TrucksOrdered == 1 && string.Join(",", repl.Trucks[0].Skus) == "B,B,B" && repl.Trucks[0].OrderTime == 0,
+              "the pipeline's truck ordered at time 0");
+        Check(repl.Backlog == 1 && repl.PositionOf("C") == 1, "C at its reorder point at time 0: one load requested");
+        repl.NotifyConsumedUnits("A", 20);
+        repl.NotifyConsumedUnits("B", 25);
+        Check(repl.TrucksOrdered == 2 && string.Join(",", repl.Trucks[1].Skus) == "C,A,B", "truck [C, A, B] in request order");
+        Check(repl.Backlog == 1, "one B waiting for the next truck");
+        Check(repl.PositionOf("A") == 52 && repl.PositionOf("B") == 25, $"positions A 52, B 25 (got {repl.PositionOf("A")}, {repl.PositionOf("B")})");
+        Near(repl.ConsumedCount, 20 / 24.0 + 2.5, "loads' worth consumed");
+        clock.AdvanceClock(60);
+        Check(repl.TrucksReceived == 2 && repl.AtDock == 8, $"both trucks at the dock, with the 2 initial loads that had nowhere to go (got {repl.TrucksReceived}, {repl.AtDock})");
+        Item loadA = null;
+        foreach (var l in repl.DockLoads) if (PickFace.SkuOf(l) == "A") loadA = l;
+        Check(loadA != null && loadA.subItems.Count == 4 && loadA.subItems.TrueForAll(p => p.GetLabelOrDefault(BaseStockReplenisher.UnitsLabel) == 6),
+              "a load of A carries its 4 pieces, each labelled units = 6");
+        Item loadB = null;
+        foreach (var l in repl.DockLoads) if (PickFace.SkuOf(l) == "B") loadB = l;
+        Check(loadB != null && !loadB.subItems[0].HasLabel(BaseStockReplenisher.UnitsLabel), "no units label without units per piece");
+        repl.NotifyConsumed("A");
+        Check(repl.Backlog == 2 && repl.PositionOf("A") == 52, "a retrieved load of A is a load's worth of units: A requested again");
+    }
+
     static void TestCodec()
     {
         var c = new ElementConfig("f", "PickFace", "f");
@@ -355,6 +535,23 @@ static class Program
         };
         var rows = ReplenishmentBuilders.SkusFromTable(table, "r");
         Check(rows.Count == 2 && rows[0].PiecesPerLoad == 10 && rows[0].InitialLoads == 2 && rows[1].PiecesPerLoad == 1, "SKU table (case-insensitive, defaults, blank rows skipped)");
+        Check(rows[0].ReorderPoint == -1 && rows[0].UnitsPerPiece == 0 && rows[0].InitialOnOrder == 0, "no policy columns: base stock, no units, no pipeline");
+        table["reorderPoint"] = new List<string> { "40", "" };
+        table["UnitsPerPiece"] = new List<string> { "12", "" };
+        table["initialOnOrder"] = new List<string> { "3", "" };
+        rows = ReplenishmentBuilders.SkusFromTable(table, "r");
+        Check(rows[0].ReorderPoint == 40 && rows[0].UnitsPerPiece == 12 && rows[0].InitialOnOrder == 3 && rows[1].ReorderPoint == -1,
+              "policy columns (reorderPoint, unitsPerPiece, initialOnOrder; blank = default)");
+        r.Set("skus[0].reorderPoint", 30);
+        r.Set("skus[0].unitsPerPiece", 6);
+        r.Set("skus[0].initialOnOrder", 2);
+        ReplenishmentBuilders.EncodeModelSize(r, ReplenishmentBuilders.PieceSizePrefix, new[] { 0.3, 0.25, 0.4 });
+        var rep2 = ReplenishmentBuilders.BuildReplenisher(r, new SimClock(1), null);
+        Check(rep2.Skus[0].ReorderPoint == 30 && rep2.Skus[0].UnitsPerPiece == 6 && rep2.Skus[0].InitialOnOrder == 2 && rep2.Skus[0].UnitsPerLoad == 72,
+              "typed SKU policy keys (skus[i].reorderPoint, unitsPerPiece, initialOnOrder) reach the element");
+        Check(rep.Skus[0].ReorderPoint == -1, "a SKU without a reorder point is base stock");
+        var piece = rep2.CreateLoad(rep2.Skus[0]).subItems[0];
+        Near(piece.GetLabelOrDefault("height"), 0.25, "the pieces get the piece model's size");
 
         bool threw = false;
         try { ReplenishmentBuilders.SkusFromTable(new Dictionary<string, List<string>> { ["sku"] = new List<string> { "A" }, ["piecesPerLoad"] = new List<string> { "x" } }, "r"); }

@@ -81,6 +81,12 @@ namespace SimuLean.Unity.Editor
             // a crane is fitted around the points it works at: moving one of them changes the preview
             if (FittedCrane(team))
                 foreach (var r in team.ReachPoints()) sb.Append('|').Append(r);
+            // on the rail: the rail and the members' homes place each crane
+            if (FittedCrane(team) && team.CranesFollowRail)
+            {
+                sb.Append("|rail ").Append(team.rail.axis).Append(' ').Append(team.rail.from).Append(' ').Append(team.rail.to).Append(team.transform.position);
+                foreach (var m in team.members) sb.Append('|').Append(m?.homeNode != null ? m.homeNode.transform.position.ToString() : "-");
+            }
             return sb.ToString();
         }
 
@@ -109,12 +115,13 @@ namespace SimuLean.Unity.Editor
             var common = PointOf(team, -1);
             for (int i = 0; i < n; i++) if (PointOf(team, i) == common) shared++;
             int k = 0;
+            bool onRail = FittedCrane(team) && team.CranesFollowRail;   // cranes on the rail: each at its home along it
             for (int i = 0; i < n; i++)
             {
                 if (team.craneRigs != null && i < team.craneRigs.Count && team.craneRigs[i] != null) continue;
                 var spawn = PointOf(team, i);
                 Vector3 position = spawn.position;
-                if (spawn == common) position += team.transform.right * ((k++ - (shared - 1) * 0.5f) * Spacing);
+                if (spawn == common && !onRail) position += team.transform.right * ((k++ - (shared - 1) * 0.5f) * Spacing);
                 GameObject go;
                 if (team.memberPrefab != null) go = Object.Instantiate(team.memberPrefab, position, spawn.rotation);
                 else
@@ -128,7 +135,10 @@ namespace SimuLean.Unity.Editor
                 }
                 // a crane stands as in the run: turned, centred and sized around the points it works at
                 if (FittedCrane(team) && !StackerCraneView.IsStackerCrane(go.transform))
-                    UnityResourceTeam.CraneRigOf(go)?.FitAround(team.ReachPoints(), 1f);
+                {
+                    var crane = team.FitCrane(go);
+                    if (onRail && crane != null) team.PoseAtHome(crane, i);
+                }
                 go.name = $"{team.TeamName}_{i + 1} (preview)";
                 go.transform.SetParent(root.transform, true);
                 var look = go.GetComponentInChildren<OperatorAppearance>(true);

@@ -48,7 +48,8 @@ namespace SimuLean.Optimization
     /// <c>Srv.delay~1</c>), <c>team:Welders.members</c>, <c>team:Ops.members[skill=welding]</c> (the members with that
     /// label, <see cref="TeamPropertyMembersParameter"/>), <c>downtime:id.key</c>, <c>Source.table</c> (a schedule
     /// source's arrivals table read from a file per level, <see cref="SourceTableParameter"/>), and
-    /// <c>data:Table.file</c> / <c>data:Table.sql</c> (a data table's source per level, <see cref="DataTableParameter"/>),
+    /// <c>data:Table.file</c> / <c>data:Table.sql</c> / <c>data:Table.from</c> (a data table's source per level, or
+    /// another table's rows, <see cref="DataTableParameter"/>),
     /// and a declared text setting by its texts (<c>Station.processBy.priority</c>, <c>team:Ops.requestOrder</c>,
     /// <see cref="TextSettingParameter"/>).
     /// <b>Metric paths</b> — <c>model.makespan</c>, <c>Sink.input</c>, <c>team:Welders.utilization</c>,
@@ -60,7 +61,18 @@ namespace SimuLean.Optimization
         private readonly List<(string path, List<string> levels)> factors = new List<(string, List<string>)>();
         private readonly List<ModelParameter> extraParameters = new List<ModelParameter>();
 
-        public Study(SimulationConfig model) { this.model = model?.Clone() ?? throw new ArgumentNullException(nameof(model)); }
+        public Study(SimulationConfig model) : this(model, copy: true) { }
+
+        private Study(SimulationConfig model, bool copy)
+        {
+            if (model == null) throw new ArgumentNullException(nameof(model));
+            this.model = copy ? model.Clone() : model;
+        }
+
+        /// <summary>A study that reads <paramref name="model"/> itself, not a copy: only to check paths and levels
+        /// (<see cref="Validate"/>, <see cref="CurrentLevel"/>) on a model the caller owns — copying a large model costs far
+        /// more than checking one path.</summary>
+        internal static Study Reading(SimulationConfig model) => new Study(model, copy: false);
 
         public string Name { get; set; } = "Study";
         public int Replications { get; set; } = 1;
@@ -93,6 +105,9 @@ namespace SimuLean.Optimization
 
         public List<ModelMetric> Metrics { get; } = new List<ModelMetric>();
         public List<StudyScenario> Scenarios { get; } = new List<StudyScenario>();
+        /// <summary>How the scenarios are picked from the factors (<see cref="StudyDesign"/>: a fractional factorial, a Latin
+        /// hypercube); null = every combination. Not with explicit <see cref="Scenarios"/>.</summary>
+        public StudyDesign Design { get; set; }
 
         /// <summary>Adds a factor and its levels (texts: numbers, options, file paths). Without explicit
         /// <see cref="Scenarios"/>, the study runs every combination of the levels.</summary>
@@ -173,9 +188,19 @@ namespace SimuLean.Optimization
             try
             {
                 var (scopeText, owner, key) = Split((path ?? "").Trim(), model);
-                if (!TryScope(scopeText, out ParameterScope scope) || scope == ParameterScope.Data) return null;
+                if (!TryScope(scopeText, out ParameterScope scope)) return null;
+                // a data set's level is a table's name: as built, the table itself
+                if (scope == ParameterScope.Data)
+                    return key.Trim().ToLowerInvariant() == DataTableParameter.FromKey && model.Tables.Exists(t => t.Name == owner) ? owner : null;
                 if (scope == ParameterScope.Element && (key == SourceTableParameter.Key || key == SourceTableParameter.FileKey)) return null;
-                if (scope == ParameterScope.Team && key.Contains("[")) return null;
+                if (scope == ParameterScope.Team && key.Contains("["))
+                {
+                    int br = key.IndexOf('['), eq = key.IndexOf('=', br);
+                    if (eq < 0 || !key.EndsWith("]")) return null;
+                    var team = ModelParameterCatalog.TeamNamed(model, owner, "Study");
+                    return TeamPropertyMembersParameter.CountOf(team, key.Substring(br + 1, eq - br - 1).Trim(), key.Substring(eq + 1, key.Length - eq - 2).Trim())
+                        .ToString(CultureInfo.InvariantCulture);
+                }
                 if (ModelParameterCatalog.IsTextSetting(model, scope, owner, key)) return ModelParameterCatalog.TextSetting(model, scope, owner, key);
                 return ConfigParameter.Of(model, scope, owner, key).Info.CurrentText;
             }
@@ -217,6 +242,7 @@ namespace SimuLean.Optimization
             get
             {
                 if (Scenarios.Count > 0) return Scenarios.Count;
+                if (Design != null) return Design.Count(factors.Count);
                 long n = 1;
                 foreach (var (_, levels) in factors) n = StudyLimits.Multiply(n, levels.Count);
                 return n;
@@ -268,6 +294,7 @@ namespace SimuLean.Optimization
         public List<StudyScenario> Plan()
         {
             EnsureSize();
+            if (Design != null) DesignProblem();
             if (Scenarios.Count > 0)
             {
                 CheckExplicitScenarios();
@@ -285,7 +312,27 @@ namespace SimuLean.Optimization
                 CheckExplicitScenarios();
                 return Scenarios;
             }
+            if (Design != null) return Designed();
             return Combinations();
+        }
+
+        /// <summary>The design's factors as it reads them: each factor's label and levels.</summary>
+        private List<(string label, List<string> levels)> DesignFactors()
+            => Enumerable.Range(0, factors.Count).Select(i => (FactorLabel(i), factors[i].levels)).ToList();
+
+        // a design with explicit scenarios, or factors it cannot take, fails before any scenario is made
+        private void DesignProblem()
+        {
+            if (Scenarios.Count > 0) throw new ArgumentException($"design {Design}: a design picks scenarios from the factors — not with explicit scenarios.");
+            string problem = Design.Problem(DesignFactors());
+            if (problem != null) throw new ArgumentException(problem);
+        }
+
+        // the design's scenarios, named as the factorial names its combinations
+        private IEnumerable<StudyScenario> Designed()
+        {
+            DesignProblem();
+            foreach (var values in Design.Rows(DesignFactors(), BaseSeed)) yield return ScenarioOf(values);
         }
 
         private void CheckExplicitScenarios()
@@ -432,10 +479,27 @@ namespace SimuLean.Optimization
                 string size = SizeProblem();
                 if (size != null) return size;
                 if (Scenarios.Count > 0) CheckExplicitScenarios();
-                CheckLevels(Objective());
+                CheckLevels(Objective(copy: false));   // read only: nothing is applied or run
                 return null;
             }
             catch (Exception e) { return e.Message; }
+        }
+
+        // the nodes a vehicle starting at one of these can come to along the network's tracks
+        private static HashSet<string> NodesReachedFrom(NetworkConfig network, IEnumerable<string> starts)
+        {
+            var reached = new HashSet<string>(starts.Where(n => !string.IsNullOrEmpty(n)));
+            bool more = network?.Tracks != null;
+            while (more)
+            {
+                more = false;
+                foreach (var t in network.Tracks)
+                {
+                    if (reached.Contains(t.From) && reached.Add(t.To)) more = true;
+                    if (t.Bidirectional && reached.Contains(t.To) && reached.Add(t.From)) more = true;
+                }
+            }
+            return reached;
         }
 
         /// <summary>
@@ -499,6 +563,8 @@ namespace SimuLean.Optimization
                     check.Add(true, (plan.Count > 1 ? $"Scenario '{s.Name}': " : "") + "the model cannot be built: " + e.Message);
                     continue;
                 }
+                // what the model warned while it was built and started (Add drops a repeat from another scenario)
+                foreach (string w in results.Info.Warnings) check.Add(false, w);
                 foreach (var m in Metrics)
                 {
                     string problem = MetricCatalog.Problem(m, results, built);
@@ -529,7 +595,9 @@ namespace SimuLean.Optimization
                     if (tc.Traffic && tc.Travel == TravelKind.Network && tc.TrafficDeadlocks == SimuLean.Resources.TrafficDeadlocks.Avoid
                         && traffic != null && traffic.ReservesNodes)
                     {
-                        var outside = traffic.NodesOutsideAvoidance();
+                        // only where its own vehicles can go: another team's separate paths (people walking) are not its aisles
+                        var reached = NodesReachedFrom(model.Network, team.Members.Select(r => r.HomeNode).Concat(tc.ParkingNodes ?? new List<string>()));
+                        var outside = traffic.NodesOutsideAvoidance().Where(reached.Contains).ToList();
                         string text = outside.Count == 0 ? null
                             : $"Avoiding deadlocks is not guaranteed on this network: {outside.Count} node(s) with several ways out have a two-way track " +
                               $"to another junction ({string.Join(", ", outside.GetRange(0, Math.Min(5, outside.Count)))}{(outside.Count > 5 ? ", …" : "")}), where " +
@@ -537,6 +605,16 @@ namespace SimuLean.Optimization
                               "traffic.uncertified_entries and traffic.deadlocks_resolved.";
                         if (text != null && !check.Warnings.Contains(text)) check.Add(false, text);
                     }
+                    bool body = tc.VehicleLength > 0 || tc.VehicleGap > 0 || tc.Members.Exists(mc => mc != null && mc.VehicleLength > 0);
+                    if (body && !(tc.Traffic && tc.Travel == TravelKind.Network && traffic != null && traffic.ReservesNodes))
+                        check.Add(false, $"Team '{tc.Name ?? tc.Id}' has a vehicle length or gap, which counts only for network travel under " +
+                                         "traffic control on reserved nodes (traffic = true, the network's nodeCapacity 1): it is ignored.");
+                    // a vehicle that stands on a level crossing keeps the rail waiting while it stands there
+                    if (tc.Traffic && traffic != null)
+                        foreach (var at in team.Members.Select(r => r.HomeNode).Concat(tc.ParkingNodes ?? new List<string>()).Distinct())
+                            if (traffic.CrossingAt(at) != null)
+                                check.Add(false, $"Team '{tc.Name ?? tc.Id}' starts or parks a member on level crossing '{at}': the rail's " +
+                                                 "members wait while it stands there. Give it a home or parking node off the crossings.");
                     if (tc.TurnTime > 0 && !(tc.Traffic && tc.Travel == TravelKind.Network))
                         check.Add(false, $"Team '{tc.Name ?? tc.Id}' has a turn time ({tc.TurnTime.ToString(System.Globalization.CultureInfo.InvariantCulture)}), " +
                                          "which counts only for network travel under traffic control (traffic = true): it is ignored.");
@@ -558,6 +636,7 @@ namespace SimuLean.Optimization
             }
             foreach (var m in Metrics) check.Add(false, FlowOnlyMetricNote(m, model));
             foreach (string text in MemberStopsNotInterrupting(model)) if (!check.Info.Contains(text)) check.Info.Add(text);
+            foreach (string text in ReleasesOffSomePath(model)) check.Add(false, text);
             foreach (string text in ExponentialMeans(model)) if (!check.Info.Contains(text)) check.Info.Add(text);
             foreach (string text in ShapeScaleMeans(model)) if (!check.Info.Contains(text)) check.Info.Add(text);
             // the model's choice rules: a rule without a Why, a rule used where the primitive it equals would do
@@ -676,6 +755,75 @@ namespace SimuLean.Optimization
         }
 
         /// <summary>
+        /// The stations that release their process members at an element (<c>processBy.release = AtElement</c>) from which
+        /// an item can end its way without passing that element — at a sink, a timeout target or an element without outputs,
+        /// by the connections, a list or a timeout target (<c>timeoutTarget</c>, <c>processBy.timeoutTarget</c>). The members
+        /// then stay HELD until the item leaves the model (a cancelled or lost item), or for good where it stays: one warning
+        /// per station, with one such way.
+        /// </summary>
+        public static List<string> ReleasesOffSomePath(SimulationConfig model)
+        {
+            var lines = new List<string>();
+            if (model?.Elements == null) return lines;
+            var byKey = new Dictionary<string, ElementConfig>(StringComparer.Ordinal);
+            foreach (var e in model.Elements)
+                if (e?.Id != null) byKey[e.Id] = e;
+            foreach (var e in model.Elements)
+                if (e?.Name != null && !byKey.ContainsKey(e.Name)) byKey[e.Name] = e;
+            string IdOf(string key) => key != null && byKey.TryGetValue(key.Trim(), out var ec) ? ec.Id : key?.Trim();
+            string NameOf(string id) => id != null && byKey.TryGetValue(id, out var ec) ? ec.Name ?? id : id;
+            var next = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            void Edge(string from, string to)
+            {
+                if (string.IsNullOrWhiteSpace(from) || string.IsNullOrWhiteSpace(to)) return;
+                from = IdOf(from); to = IdOf(to);
+                if (!next.TryGetValue(from, out var list)) next[from] = list = new List<string>();
+                if (!list.Contains(to)) list.Add(to);
+            }
+            foreach (var c in model.Connections ?? new List<ConnectionConfig>()) if (c != null) Edge(c.SourceId, c.TargetId);
+            foreach (var e in model.Elements)
+            {
+                if (e?.Settings == null) continue;
+                Edge(e.Id, e.Settings.ProcessBy?.TimeoutTarget);
+                if (e.Settings is QueueSettings qs) Edge(e.Id, qs.TimeoutTarget);
+            }
+            foreach (var st in model.Elements)
+            {
+                var use = st?.Settings?.ProcessBy;
+                if (use == null || use.Release != SimuLean.Resources.ProcessRelease.AtElement || string.IsNullOrWhiteSpace(use.ReleaseAt)) continue;
+                string at = IdOf(use.ReleaseAt);
+                if (!byKey.ContainsKey(at)) continue;   // an unknown release element fails the build
+                // breadth first from the station's next elements, not through the release element: the first end reached
+                var from = new Dictionary<string, string>(StringComparer.Ordinal) { [st.Id] = null };
+                var queue = new Queue<string>();
+                queue.Enqueue(st.Id);
+                string end = null;
+                while (queue.Count > 0 && end == null)
+                {
+                    string id = queue.Dequeue();
+                    // an element without outputs keeps the item; a list (not an element) passes it to pullers not written as
+                    // its connections
+                    if (!next.TryGetValue(id, out var outs) || outs.Count == 0) { if (byKey.ContainsKey(id)) { end = id; break; } continue; }
+                    foreach (string to in outs)
+                    {
+                        if (to == at || from.ContainsKey(to)) continue;
+                        from[to] = id;
+                        if (byKey.TryGetValue(to, out var ec) && ec.Type == "Sink") { end = to; break; }
+                        queue.Enqueue(to);
+                    }
+                }
+                if (end == null) continue;
+                var way = new List<string>();
+                for (string id = end; id != null; id = from[id]) way.Insert(0, NameOf(id));
+                string name = st.Name ?? st.Id, release = NameOf(at);
+                lines.Add($"'{name}' releases its processBy members at '{release}', but an item can end its way without passing it " +
+                          $"({string.Join(" → ", way)}): its members then stay HELD until the item leaves the model, or for good if it " +
+                          $"stays. Put '{release}' on every way out of '{name}', or release them at the end of the process or when the item leaves.");
+            }
+            return lines;
+        }
+
+        /// <summary>
         /// The stations whose job a member's downtime will not interrupt: a downtime stops the members of a team
         /// (a team among its targets), and a station uses that team with no preemption mode (<c>processBy.preemption</c> None),
         /// so a member's breakdown leaves its job running as if nothing happened — one info line per station and team.
@@ -686,8 +834,11 @@ namespace SimuLean.Optimization
             if (model?.Downtimes == null || model.ResourceTeams == null) return lines;
             var byTeam = new Dictionary<string, (string team, List<string> downtimes)>(StringComparer.Ordinal);
             foreach (var d in model.Downtimes)
-                foreach (string id in d?.TargetIds ?? new List<string>())
+                foreach (string target in d?.TargetIds ?? new List<string>())
                 {
+                    // a group of a team's members (Team[condition]) stops members of that team too
+                    string id = target != null && !model.ResourceTeams.Exists(x => x != null && (x.Id == target || x.Name == target))
+                                && DowntimeBuilder.TrySplitMemberGroup(target, out string group, out _) ? group : target;
                     var t = model.ResourceTeams.Find(x => x != null && (x.Id == id || x.Name == id));
                     if (t == null) continue;
                     string key = t.Id ?? t.Name;
@@ -753,7 +904,7 @@ namespace SimuLean.Optimization
 
         // the problem of the study's factors: each parameter's range covers the values it takes (a factor's levels, or the
         // explicit scenarios' values) — read from the factors, never from an enumerated plan
-        private SimulationObjective Objective()
+        private SimulationObjective Objective(bool copy = true)
         {
             if (Scenarios.Count > 0) CheckExplicitScenarios();
             var parameters = new List<ModelParameter>();
@@ -765,7 +916,7 @@ namespace SimuLean.Optimization
                 IEnumerable<string> values = Scenarios.Count > 0 ? Scenarios.Select(s => s.Values[k]) : levels;
                 parameters.Add(path == null ? extraParameters[extra++] : ParseParameter(path, levels, values));
             }
-            return new SimulationObjective(model, parameters, Metrics, "0")
+            return new SimulationObjective(model, parameters, Metrics, "0", copy)
             {
                 RunTime = RunTime > 0 ? RunTime : model.MaxSimulationTime, SeriesInterval = SeriesInterval, RecordTimeline = RecordTimeline,
             };
@@ -836,6 +987,12 @@ namespace SimuLean.Optimization
                     if (key == SourceTableParameter.Key) return new SourceTableParameter(owner, levels, TableLoader, path);
                     if (key == SourceTableParameter.FileKey)
                         throw new ArgumentException($"Factor '{path}': a source's arrivals file per level is '{owner}.{SourceTableParameter.Key}'.");
+                    if (key == StorageContentsParameter.Key)
+                    {
+                        if (!(ModelParameterCatalog.ElementNamed(model, owner, $"Factor '{path}'").Settings is StorageSystemSettings))
+                            throw new ArgumentException($"Factor '{path}': '{owner}' is not a storage system (contentsFrom is a storage's stock at time 0).");
+                        return new StorageContentsParameter(owner, levels, TableLoader, path);
+                    }
                     return Ranged(model, scope, owner, key, path, values);
                 default:
                     return Ranged(model, scope, owner, key, path, values);
@@ -868,7 +1025,7 @@ namespace SimuLean.Optimization
             var kind = p.Variable.Kind;
             if (kind != VariableKind.Integer && kind != VariableKind.Real) return p;
             var (lo, hi) = Range(path, values);
-            return ConfigParameter.Of(model, scope, owner, key, lo, hi, path);
+            return new ConfigParameter(scope, owner, p.Info, lo, hi, path);
         }
 
         private static bool Accepts(ConfigParameter p, string level)
@@ -999,12 +1156,19 @@ namespace SimuLean.Optimization
             }
         }
 
+        /// <summary>The members of <paramref name="team"/> that carry <paramref name="label"/> = <paramref name="value"/> (the
+        /// parameter's current value).</summary>
+        public static int CountOf(ResourceTeamConfig team, string label, string value)
+            => team?.Members?.Count(m => m?.Properties != null && m.Properties.Exists(r => Carries(r, label, value))) ?? 0;
+
         /// <summary>True when a member's label record sets <see cref="Label"/> to <see cref="Value"/> (constant records only;
         /// the value of the path may be quoted).</summary>
-        private bool Carries(string record)
+        private bool Carries(string record) => Carries(record, Label, Value);
+
+        private static bool Carries(string record, string label, string value)
         {
-            if (!LabelAssignments.TryConstant(record, out string name, out var v) || name != Label) return false;
-            string want = Value.Trim();
+            if (!LabelAssignments.TryConstant(record, out string name, out var v) || name != label) return false;
+            string want = value.Trim();
             if (want.Length >= 2 && (want[0] == '\'' || want[0] == '"') && want[want.Length - 1] == want[0]) want = want.Substring(1, want.Length - 2);
             if (v.IsText) return v.Text == want;
             return double.TryParse(want, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d) && d == v.Number;
@@ -1052,15 +1216,56 @@ namespace SimuLean.Optimization
     }
 
     /// <summary>
+    /// A storage's stock at time 0 per level (<c>Owner.contentsFrom=A.csv|B.csv</c>): a level that names a data table of
+    /// the model selects it; any other level is a file (read with the study's loader: CSV / <c>.data</c>, Excel in Unity)
+    /// that becomes a data table of the run's config, named by the file, which the storage's <c>contentsFrom</c> names.
+    /// </summary>
+    public sealed class StorageContentsParameter : ModelParameter
+    {
+        public const string Key = "contentsFrom";
+        public string Storage { get; }
+        private readonly Func<string, Dictionary<string, List<string>>> load;
+        private readonly Dictionary<string, Dictionary<string, List<string>>> cache = new Dictionary<string, Dictionary<string, List<string>>>();
+        public override DecisionVariable Variable { get; }
+
+        public StorageContentsParameter(string storage, IEnumerable<string> levels, Func<string, Dictionary<string, List<string>>> loader = null, string name = null)
+        {
+            Storage = storage;
+            load = loader ?? TableReader.Read;
+            Variable = DecisionVariable.Choice(name ?? storage + "." + Key, levels);
+        }
+
+        public override void Apply(SimulationConfig config, Candidate candidate, int index)
+        {
+            string level = (candidate.Option(index) ?? "").Trim();
+            var e = ElementNamed(config, Storage);
+            if (!config.Tables.Exists(t => t.Name == level))
+            {
+                Dictionary<string, List<string>> columns;
+                lock (cache)
+                    if (!cache.TryGetValue(level, out columns)) cache[level] = columns = load(level);
+                var copy = new Dictionary<string, List<string>>();
+                foreach (var kv in columns) copy[kv.Key] = new List<string>(kv.Value);
+                config.Tables.Add(new DataTableConfig { Name = level, Source = DataSourceKind.File, File = level, Columns = copy });
+            }
+            e.Set(Key, level);
+        }
+    }
+
+    /// <summary>
     /// A data table's source per level: <c>data:Table.file</c> — each level a file (read with
     /// the study's loader: CSV / <c>.data</c>, Excel in Unity), or <c>data:Table.sql</c> — each level a SELECT on the
     /// project database. The run's config gets the table with that source and its snapshot (a query is run when the
     /// run's model is built), so every consumer of the table (sources, expressions…) sees the variant.
+    /// <c>data:Table.from</c> — each level another data table of the model (a bundled data set): its rows replace the
+    /// table's (the level <c>Table</c> itself = as built). Reads no file and no database, so it runs in a player too.
     /// </summary>
     public sealed class DataTableParameter : ModelParameter
     {
         public string Table { get; }
         public string Key { get; }
+        /// <summary>The key of a data set level: another table of the model.</summary>
+        public const string FromKey = "from";
         private readonly Func<string, Dictionary<string, List<string>>> load;
         private readonly Dictionary<string, Dictionary<string, List<string>>> cache = new Dictionary<string, Dictionary<string, List<string>>>();
         public override DecisionVariable Variable { get; }
@@ -1069,8 +1274,8 @@ namespace SimuLean.Optimization
         {
             Table = table;
             Key = (key ?? "").Trim().ToLowerInvariant();
-            if (Key != "file" && Key != "sql")
-                throw new ArgumentException($"Factor 'data:{table}.{key}': a data table varies by 'file' or 'sql'.");
+            if (Key != "file" && Key != "sql" && Key != FromKey)
+                throw new ArgumentException($"Factor 'data:{table}.{key}': a data table varies by 'file', 'sql' or 'from' (another table of the model).");
             load = loader ?? TableReader.Read;
             Variable = DecisionVariable.Choice(name ?? "data:" + table + "." + Key, levels);
         }
@@ -1081,6 +1286,21 @@ namespace SimuLean.Optimization
             var t = config.Tables.Find(x => x.Name == Table)
                     ?? throw new ArgumentException($"Factor 'data:{Table}.{Key}': no data table '{Table}' in the model (tables: " +
                                                    $"{(config.Tables.Count == 0 ? "none" : string.Join(", ", config.Tables.Select(x => x.Name)))}).");
+            if (Key == FromKey)
+            {
+                string from = (level ?? "").Trim();
+                if (from == Table) return;   // as built
+                var variant = config.Tables.Find(x => x.Name == from)
+                              ?? throw new ArgumentException($"Factor 'data:{Table}.{Key}': no data table '{from}' in the model (tables: " +
+                                                             $"{string.Join(", ", config.Tables.Select(x => x.Name))}).");
+                if (variant.Columns == null)
+                    throw new ArgumentException($"Factor 'data:{Table}.{Key}': data table '{from}' has no rows read (a data set is a table with its rows).");
+                t.Source = DataSourceKind.Inline;
+                t.File = null; t.Sheet = null; t.Sql = null;
+                t.Columns = new Dictionary<string, List<string>>();
+                foreach (var kv in variant.Columns) t.Columns[kv.Key] = new List<string>(kv.Value ?? new List<string>());
+                return;
+            }
             if (Key == "sql")
             {
                 t.Source = DataSourceKind.Sql;

@@ -27,6 +27,7 @@ namespace SimuLean.Unity
     [SimuLean.Unity.SimuLeanTool(SimuLean.Unity.SimuLeanToolCategories.Visualization, "Element Inspector", Description = "Click an element in Play to see its KPIs, charts and detail in the runtime HUD's drawer (needs the Runtime HUD)", Singleton = true, Order = 1)]
     public class ElementInspector : MonoBehaviour
     {
+        [Tooltip("The clock whose run the inspector reads (empty = found in the scene).")]
         public UnitySimClock simClock;
         [Tooltip("Optional: selection comes from its picking (SelectionChanged). Empty = found in the scene, else a raycast from the main camera.")]
         public SimCameraController cameraController;

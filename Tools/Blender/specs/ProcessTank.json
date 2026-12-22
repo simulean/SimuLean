@@ -1,0 +1,21 @@
+{
+  "name": "ProcessTank",
+  "description": "Vertical stainless process tank (about 8 m3) on four legs: dished top, conical bottom, top agitator, sight-glass level gauge. The visual of a Continuous Tank. Station frame: flow along Unity +X (inlet on the top -X side, outlet under the cone towards +X), front (gauge, manway) on Unity -Z; pivot on the floor under the tank axis.",
+  "turn": 180,
+  "size": [2.49, 4.40, 2.37],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "InletSocket": [-1.24, 3.95, 0.0],
+    "OutletSocket": [1.24, 0.30, 0.0]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [24000, 7000, 1800], "renderers": [3, 3, 2]},
+  "values": {
+    "shell_diameter": [2.00, 0.002],
+    "shell_bottom": [0.95, 0.002],
+    "shell_top": [3.55, 0.002],
+    "gauge_bottom": [1.00, 0.002],
+    "gauge_top": [3.40, 0.002]
+  }
+}

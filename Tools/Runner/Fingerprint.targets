@@ -1,6 +1,7 @@
 <!-- The engine fingerprint computed when a project is built: the same algorithm as
      SimuLean.Serialization.EngineFingerprint.OfSources (SHA-256 of every *.cs under the engine folder, ordinal by relative
-     path with '/', carriage returns removed, then the choice rules' sources under UserLogicRoot as UserLogic/<path>;
+     path with '/', carriage returns removed, then the choice rules' sources under UserLogicRoot as UserLogic/<path>, then
+     the Continuous module's under ContinuousRoot as Continuous/<path>;
      first 16 hex digits), written as the constant EngineBuild.Fingerprint.
      runnertests checks that both agree. Import after Engine.props (it uses EngineRoot). -->
 <Project>
@@ -8,6 +9,7 @@
     <ParameterGroup>
       <Root ParameterType="System.String" Required="true" />
       <UserLogicRoot ParameterType="System.String" Required="false" />
+      <ContinuousRoot ParameterType="System.String" Required="false" />
       <Fingerprint ParameterType="System.String" Output="true" />
     </ParameterGroup>
     <Task>
@@ -28,6 +30,13 @@
                 .Select(f => new { rel = "UserLogic/" + f.Substring(ul.Length + 1).Replace(Path.DirectorySeparatorChar, '/'), full = f })
                 .OrderBy(f => f.rel, StringComparer.Ordinal));
         }
+        if (!string.IsNullOrEmpty(ContinuousRoot) && Directory.Exists(ContinuousRoot))
+        {
+            string co = Path.GetFullPath(ContinuousRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            files.AddRange(Directory.GetFiles(co, "*.cs", SearchOption.AllDirectories)
+                .Select(f => new { rel = "Continuous/" + f.Substring(co.Length + 1).Replace(Path.DirectorySeparatorChar, '/'), full = f })
+                .OrderBy(f => f.rel, StringComparer.Ordinal));
+        }
         using (var sha = SHA256.Create())
         {
             foreach (var f in files)
@@ -44,7 +53,7 @@
   </UsingTask>
 
   <Target Name="SimuLeanWriteFingerprint" BeforeTargets="CoreCompile">
-    <SimuLeanEngineFingerprint Root="$(EngineRoot)" UserLogicRoot="$(UserLogicRoot)">
+    <SimuLeanEngineFingerprint Root="$(EngineRoot)" UserLogicRoot="$(UserLogicRoot)" ContinuousRoot="$(ContinuousRoot)">
       <Output TaskParameter="Fingerprint" PropertyName="SimuLeanFingerprint" />
     </SimuLeanEngineFingerprint>
     <PropertyGroup>

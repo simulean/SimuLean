@@ -134,7 +134,9 @@ namespace SimuLean.Collections
                 var m = Condition.Match(cond);
                 // 'field op value'; anything else is a condition written as an expression, true when not 0: kept as
                 // 'expression != 0'
-                if (!m.Success || !TryParseOp(m.Groups[2].Value, out ListOp op))
+                // 'a == x || b == y' also reads as 'field op value' with the rest as its value, a text no entry holds:
+                // a value with a logical or comparison operator outside quotes makes the whole condition one expression
+                if (!m.Success || !TryParseOp(m.Groups[2].Value, out ListOp op) || HasOperator(m.Groups[3].Value))
                 {
                     string problem = SimuLean.Expressions.Expression.Check(cond.Trim(), SimuLean.Expressions.ExpressionContext.ListField);
                     if (problem != null)
@@ -161,6 +163,23 @@ namespace SimuLean.Collections
         // field (letters, digits, _ and . for item.x / origin.x), an operator with or without spaces, the value
         private static readonly System.Text.RegularExpressions.Regex Condition =
             new System.Text.RegularExpressions.Regex(@"^\s*([A-Za-z_][A-Za-z0-9_.]*)\s*(==|!=|<=|>=|=|<|>)\s*(.*?)\s*$");
+
+        // a logical (|| &&) or two-character comparison (== != <= >=) outside quotes: the value is not one value (a lone
+        // '<' or '>' may be part of a plain text, 'A->B')
+        private static bool HasOperator(string value)
+        {
+            char quote = '\0';
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+                if (c == '\'' || c == '"') { quote = c; continue; }
+                char next = i + 1 < value.Length ? value[i + 1] : '\0';
+                if ((c == '|' && next == '|') || (c == '&' && next == '&')) return true;
+                if ((c == '=' || c == '!' || c == '<' || c == '>') && next == '=') return true;
+            }
+            return false;
+        }
 
         // a value quoted as in an expression ('red', "red", 'it''s') is the text inside
         private static string Unquote(string v)

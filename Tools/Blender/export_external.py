@@ -28,7 +28,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 BUILD_DIR = os.path.join(HERE, 'build')
-MODELS_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models')
+sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 AO_STRENGTH = 0.85
 
 
@@ -41,7 +42,7 @@ def args():
 
 
 def albedo_with_ao(asset, out_dir):
-    src = os.path.join(MODELS_DIR, asset)
+    src = library_dir(asset)
     alb = bpy.data.images.load(os.path.join(src, f'{asset}_Albedo.png'))
     ao = bpy.data.images.load(os.path.join(src, f'{asset}_Occlusion.png'))
     assert tuple(alb.size) == tuple(ao.size), 'albedo / occlusion size mismatch'

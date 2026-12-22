@@ -143,6 +143,9 @@ namespace SimuLean.Unity
         {
             public Element Element;
             public SElement View;
+            /// <summary>The model whose nodes the actions name: the element's view, or a team member's view (no element view
+            /// of its own: its parts only).</summary>
+            public Transform Root;
             public readonly Dictionary<string, Transform> Nodes = new Dictionary<string, Transform>(StringComparer.Ordinal);
             public readonly Dictionary<string, List<Transform>> Paths = new Dictionary<string, List<Transform>>(StringComparer.Ordinal);
             public readonly Dictionary<string, Part> Parts = new Dictionary<string, Part>(StringComparer.Ordinal);
@@ -150,6 +153,8 @@ namespace SimuLean.Unity
             /// until that one has cleared it.</summary>
             public readonly Dictionary<string, Occupant> Occupants = new Dictionary<string, Occupant>(StringComparer.Ordinal);
             public Transform BaseT, ExitT, NextT;
+            /// <summary>The element it hands on to (the first connected), whose free places a move to Next.Take reads.</summary>
+            public SElement NextView;
             public Vector3 BaseLocal, ExitLocal, NextLocal;
             public bool HasNext, ExitReactions, EntryReactions;
             public string Name => Element != null ? Element.Name : "?";
@@ -323,7 +328,7 @@ namespace SimuLean.Unity
                     foreach (var a in r.Actions)
                     {
                         var v = a.Visual;
-                        if (v == null || p.View == null) continue;
+                        if (v == null || p.Root == null) continue;
                         if (ReactionActionKinds.UsesPart(a.Kind) && !string.IsNullOrWhiteSpace(v.Part))
                         {
                             var part = PartOf(p, v.Part.Trim());
@@ -390,13 +395,42 @@ namespace SimuLean.Unity
             if (Current == this) Current = null;
         }
 
+        // the view of a team's member (a vehicle, a crane), or null
+        private static Transform MemberRoot(Element element)
+        {
+            if (!(element is SimuLean.Resources.TaskExecutor member)) return null;
+            foreach (var team in UnityCompat.FindAll<UnityResourceTeam>())
+            {
+                if (team == null) continue;
+                var executors = team.Executors;
+                for (int i = 0; i < executors.Count; i++)
+                    if (executors[i] == member)
+                    {
+                        var views = team.MemberViews;
+                        return i < views.Count && views[i] != null ? views[i].transform : null;
+                    }
+            }
+            return null;
+        }
+
         private Places PlacesOf(Element element)
         {
             if (places.TryGetValue(element, out var p)) return p;
             p = new Places { Element = element, View = element.vElement as SElement };
+            if (p.View == null)
+            {
+                // a team's member: its view is spawned when the run starts — resolved again until it is there
+                p.Root = MemberRoot(element);
+                if (p.Root == null) return p;
+                places[element] = p;
+                foreach (var t in p.Root.GetComponentsInChildren<Transform>(true))
+                    if (t != p.Root && !p.Nodes.ContainsKey(t.name)) p.Nodes[t.name] = t;
+                p.BaseT = p.ExitT = p.Root;
+                return p;
+            }
             places[element] = p;
-            if (p.View == null) return p;
             var root = p.View.transform;
+            p.Root = root;
             // a name resolves as the element's own places do (StationModel.Position): a direct child, then its station
             // model's node, then the first under it — a decoration model beside it (a second booth) never takes its sockets
             foreach (Transform t in root)
@@ -409,9 +443,9 @@ namespace SimuLean.Unity
             foreach (var t in root.GetComponentsInChildren<Transform>(true))
                 if (t != root && !p.Nodes.ContainsKey(t.name)) p.Nodes[t.name] = t;
             BasePoint(p.View, out p.BaseT, out p.BaseLocal);
-            // the exit: the model's ExitSocket (or a node named Exit), else the end its view works out (a paced line's last
+            // the exit: the element's way out (or a node named Exit), else the end its view works out (a paced line's last
             // pitch), else the downstream end (+X) of the footprint
-            p.ExitT = StationModel.Position(p.View, StationModel.ExitSocket);
+            p.ExitT = ServicePlaces.Of(p.View).WayOut;
             if (p.ExitT == null) p.Nodes.TryGetValue("Exit", out p.ExitT);
             if (p.ExitT != null) p.ExitLocal = Vector3.zero;
             else if (p.View is IItemEnds ends)
@@ -433,13 +467,14 @@ namespace SimuLean.Unity
                     if (next != null)
                     {
                         BasePoint(next, out p.NextT, out p.NextLocal);
+                        p.NextView = next;
                         p.HasNext = true;
                         break;
                     }
             return p;
         }
 
-        // where an element's own view puts an item that comes in: its item position, else its model's work socket, else the
+        // where an element's own view puts an item that comes in: its item position, else its first occupant place, else the
         // entry its view works out (a paced line's first pitch), else the top of its footprint (an item's bottom goes there)
         private static void BasePoint(SElement view, out Transform t, out Vector3 local)
         {
@@ -452,7 +487,7 @@ namespace SimuLean.Unity
                     return;
                 }
             }
-            var socket = StationModel.Position(view, StationModel.SocketNames);
+            var socket = ServicePlaces.Of(view).First(PlaceRole.Occupant);
             if (socket != null) { t = socket; local = Vector3.zero; return; }
             if (view is IItemEnds ends)
             {
@@ -572,9 +607,12 @@ namespace SimuLean.Unity
                 Draw(c, now);
                 if (c.ItemDone || !h.Queue.Contains(c)) continue;
                 double left = PlannedItemEnd(c) - now;
-                Note(StageCheck.Late, now, c.Places.Name, item, c.ReactionName, (float)Math.Max(0, left),
-                     $"{ItemName(item)} left {c.Places.Name} {Num(Math.Max(0, left))} before the chain of reaction '{c.ReactionName}' " +
-                     $"ended (on {c.Signal} at {Num(c.Time)}): taken over where it was drawn — shorten the chain or time it by fractions of the stay.");
+                // a chain that ends as its item leaves is on time (a turn timed to the rest of the stay); in fast detail mode
+                // every step is drawn at its end, a frame at the least, so a chain cut short there is by design: not noted
+                if (left > SimTime.Epsilon && !Fast)
+                    Note(StageCheck.Late, now, c.Places.Name, item, c.ReactionName, (float)left,
+                         $"{ItemName(item)} left {c.Places.Name} {Num(left)} before the chain of reaction '{c.ReactionName}' " +
+                         $"ended (on {c.Signal} at {Num(c.Time)}): taken over where it was drawn — shorten the chain or time it by fractions of the stay.");
                 CutItem(c);
                 h.Queue.Remove(c);
                 h.CutFrom = element;
@@ -649,7 +687,7 @@ namespace SimuLean.Unity
         {
             if (!Active || cue == null || cue.Source == null || cue.Steps.Count == 0) return;
             var p = PlacesOf(cue.Source);
-            if (p.View == null) return;
+            if (p.Root == null) return;
             var c = new Chain
             {
                 Seq = seq++, ReactionName = cue.Reaction.Name, Signal = cue.Signal, Places = p, Item = cue.Item,
@@ -749,8 +787,8 @@ namespace SimuLean.Unity
         private void Plan(Chain c)
         {
             var go = c.Item?.vItem as GameObject;
-            Vector3 pos = go != null ? go.transform.position : c.Places.View.transform.position;
-            Quaternion rot = go != null ? go.transform.rotation : c.Places.View.transform.rotation;
+            Vector3 pos = go != null ? go.transform.position : c.Places.Root.position;
+            Quaternion rot = go != null ? go.transform.rotation : c.Places.Root.rotation;
             double floor = ScreenFloorSeconds * Math.Max(0, TimeScale);
             foreach (var r in c.Steps)
             {
@@ -935,7 +973,7 @@ namespace SimuLean.Unity
                 if (!p.HasVisual || IsDriving(p.Item) || p.Receiver == null || !(p.Item.vItem is GameObject go) || go == null) continue;
                 if (!(p.Receiver.vElement is SElement view) || !PlacesOnDemand(view)) continue;
                 float d = Vector3.Distance(p.Drawn, go.transform.position);
-                if (d > PoseJumpDistance)
+                if (d > PoseJumpDistance && !Fast)   // fast detail mode: a hand-over drawn at a step's end may leap, by design
                     Note(StageCheck.PoseJump, now, p.Receiver.Name, p.Item, null, d,
                          $"{p.Receiver.Name} took {ItemName(p.Item)} {d.ToString("0.00", CultureInfo.InvariantCulture)} m away from where the " +
                          $"stage left it{(p.From != null ? " at " + p.From : "")} (a jump at the hand-over): end the chain at Next.Take, or give " +
@@ -1422,7 +1460,10 @@ namespace SimuLean.Unity
                     return false;
                 case "Exit": t = p.ExitT; local = p.ExitLocal; break;
                 case "Next.Take":
-                    if (p.HasNext && p.NextT != null) { t = p.NextT; local = p.NextLocal; }
+                    // the next element's take point while it has room; full, the item waits on its own place (a body stays
+                    // on its turntable: at the exit or the take point it would be drawn on the item at the next one's entry)
+                    if (p.HasNext && p.NextT != null && !NextFull(p, p.NextT.TransformPoint(p.NextLocal), c.Item, item)) { t = p.NextT; local = p.NextLocal; }
+                    else if (p.HasNext && p.BaseT != null) { t = p.BaseT; local = p.BaseLocal; }
                     else { t = p.ExitT; local = p.ExitLocal; }
                     break;
                 case "MySlot": t = p.BaseT; local = p.BaseLocal; break;
@@ -1435,6 +1476,35 @@ namespace SimuLean.Unity
             heading = t.rotation;
             if (item != null) at += Vector3.up * PivotOf(item);
             return true;
+        }
+
+        // the element it hands on to cannot take the item now (read only): no free place (its free capacity, negative =
+        // unlimited), or one of its items still drawn on the take point (a conveyor's entry not cleared yet)
+        private static bool NextFull(Places p, Vector3 take, Item moving, GameObject item)
+        {
+            var next = p.NextView != null ? p.NextView.GetElement() : null;
+            if (next == null) return false;
+            // handed on already (a move on the exit): the next element holds it, it is not in its way
+            if (moving != null && ((ICollection<Item>)next.StatsCollector.ItemsInside).Contains(moving)) return false;
+            if (next.GetFreeCapacity() == 0) return true;
+            if (item == null) return false;
+            float reach = HalfLength(item);
+            foreach (var other in next.StatsCollector.ItemsInside)
+                if (other?.vItem is GameObject og && og != null && og != item
+                    && Vector3.Distance(Flat(og.transform.position), Flat(take)) < reach + HalfLength(og))
+                    return true;
+            return false;
+        }
+
+        private static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
+
+        // half the largest horizontal size of an item's drawn body (its renderers), 0 without any
+        private static float HalfLength(GameObject go)
+        {
+            Bounds? b = null;
+            foreach (var r in go.GetComponentsInChildren<Renderer>())
+                if (r.enabled) { if (b == null) b = r.bounds; else { var x = b.Value; x.Encapsulate(r.bounds); b = x; } }
+            return b == null ? 0f : Mathf.Max(b.Value.extents.x, b.Value.extents.z) * 0.9f;
         }
 
         private const string RestPlace = VisualAction.RestPlace;
@@ -1551,7 +1621,7 @@ namespace SimuLean.Unity
                 var c = h.Queue[i];
                 if (c.ItemDone) continue;
                 double left = stage.PlannedItemEnd(c) - now;
-                if (left > 1e-9)
+                if (left > 1e-9 && !stage.Fast)
                     stage.Note(StageCheck.Late, now, c.Places.Name, item, c.ReactionName, (float)left,
                                $"{ItemName(item)} was taken over at {c.Places.Name} {Num(left)} before the chain of reaction " +
                                $"'{c.ReactionName}' ended (on {c.Signal} at {Num(c.Time)}): the element's own view draws it from there.");
@@ -1595,7 +1665,7 @@ namespace SimuLean.Unity
         // a Square move: across the element's flow (its local Z) onto the place's line, then along it (local X)
         private static Vector3 SquareCorner(Places p, Vector3 from, Vector3 to)
         {
-            Transform t = p.View != null ? p.View.transform : null;
+            Transform t = p.Root;
             if (t == null) return from;
             Quaternion yaw = Quaternion.Euler(0f, t.eulerAngles.y, 0f);
             Vector3 flow = yaw * Vector3.right;
@@ -1784,7 +1854,7 @@ namespace SimuLean.Unity
         {
             string key = p.Name + "|" + what + "|" + name;
             if (!warned.Add(key)) return;
-            Debug.LogWarning($"[SimuLean] Visual stage: {what} '{name}' is not a node of '{p.Name}''s model: the step is skipped.", p.View);
+            Debug.LogWarning($"[SimuLean] Visual stage: {what} '{name}' is not a node of '{p.Name}''s model: the step is skipped.", p.Root);
         }
 
         private void Note(StageCheck kind, double time, string element, Item item, string reaction, float amount, string text)

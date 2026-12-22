@@ -68,6 +68,7 @@ namespace SimuLean.Serialization
                 Order = s.UnpackOrder,
                 ProcessTime = Sampler(s.ProcessTime, clock, config.Name, "processTime"),
                 SplitQuantity = Sampler(s.SplitQuantity, clock, config.Name, "splitQuantity"),
+                SlotNodes = s.SlotNodes != null && s.SlotNodes.Count > 0 ? s.SlotNodes.ToArray() : null,
             };
         }
 

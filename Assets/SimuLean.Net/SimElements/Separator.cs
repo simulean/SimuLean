@@ -56,6 +56,7 @@ namespace SimuLean
             public Item Item;
             public List<Item> Pieces;
             public bool Changed, Started, Processed;
+            public int Slot;   // the place it took when it arrived, kept until it leaves
         }
 
         private readonly List<Job> jobs = new List<Job>();          // arrival order; [0] is being worked on
@@ -65,6 +66,8 @@ namespace SimuLean
         private readonly DirectLink copyLink;
         private readonly List<KeyValuePair<string, Element>> ports;
         private Item ready;                 // one by one: the piece prepared, waiting for downstream
+        private Item offering;              // all together: the piece being offered, out of its container meanwhile
+        private int offeringSlot;
         private WorkHandle work;            // the running time
         private bool changing, kickPending, firstDone, registering;
         private int copySeq;
@@ -101,6 +104,12 @@ namespace SimuLean
         /// <summary>Split: the number of items the item leaves as (itself included; null = 1). An expression gets the
         /// item.</summary>
         public IRandomSampler SplitQuantity { get; set; }
+
+        /// <summary>The location of each place (slot 0 … <see cref="Capacity"/> − 1; null / empty = the separator's
+        /// <see cref="Element.Location"/>): an item takes the first free place when it arrives and keeps it until it leaves
+        /// (<see cref="SlotOf"/>), and a spatial carrier collects its pieces at its place's node — two trucks side by side in
+        /// a transfer lane, each box lifted off its own truck. Carriers bringing items set them down at the location.</summary>
+        public IReadOnlyList<string> SlotNodes { get; set; }
 
         // ── settings a subclass specialises ──────────────────────────────────
 
@@ -150,6 +159,41 @@ namespace SimuLean
         /// <summary>The item being worked on (null = none).</summary>
         public Item CurrentItem => jobs.Count > 0 ? jobs[0].Item : null;
 
+        /// <summary>The place (slot) an item held, or a piece still in it, has kept since it arrived; −1 = not held.</summary>
+        public int SlotOf(Item item)
+        {
+            if (item == null) return -1;
+            if (item == ready && jobs.Count > 0) return jobs[0].Slot;
+            if (item == offering) return offeringSlot;   // being offered out of its container (its carrier is asked for now)
+            foreach (var j in jobs)
+                if (j.Item == item || (j.Pieces != null && j.Pieces.Contains(item))) return j.Slot;
+            return -1;
+        }
+
+        /// <summary>With <see cref="SlotNodes"/>, the node of the place of the item it is in (its carrier collects it there);
+        /// else the separator's location.</summary>
+        public override string DepartureNodeFor(Item item)
+        {
+            var nodes = SlotNodes;
+            if (nodes == null || nodes.Count == 0) return base.DepartureNodeFor(item);
+            int slot = SlotOf(item);
+            return slot >= 0 && slot < nodes.Count && !string.IsNullOrEmpty(nodes[slot]) ? nodes[slot] : base.DepartureNodeFor(item);
+        }
+
+        // the first place no item held has
+        private int FreeSlot()
+        {
+            int k = 0;
+            while (SlotTaken(k)) k++;
+            return k;
+        }
+
+        private bool SlotTaken(int k)
+        {
+            foreach (var j in jobs) if (j.Slot == k) return true;
+            return false;
+        }
+
         public int Released { get; private set; }
         public int CarriersEmptied { get; private set; }
         public int SplitCopies { get; private set; }
@@ -181,7 +225,7 @@ namespace SimuLean
         {
             base.Start();
             jobs.Clear();
-            ready = null; work = null; changing = false; firstDone = false; kickPending = false; registering = false;
+            ready = null; offering = null; work = null; changing = false; firstDone = false; kickPending = false; registering = false;
             Released = 0; CarriersEmptied = 0; SplitCopies = 0; copySeq = 0;
             PiecesHeld.Reset();
             PiecesHeld.Update(0, simClock.GetSimulationTime());
@@ -219,7 +263,7 @@ namespace SimuLean
             if (theItem == null) return false;
             if (registering) return true;   // a split copy entering (statistics only): it is already in its job
             if (!CheckAvailability(theItem)) return false;
-            var job = new Job { Item = theItem };
+            var job = new Job { Item = theItem, Slot = FreeSlot() };
             if (Mode == SeparatorMode.Unpack)
             {
                 job.Pieces = theItem.subItems ?? new List<Item>();
@@ -246,8 +290,32 @@ namespace SimuLean
 
         public override bool Unblock()
         {
+            if (IsSending) return false;
             bool sent = TrySendReady();
             Advance();
+            return sent;
+        }
+
+        /// <summary>Hands over the piece a carrier (<c>transportBy</c>) or a list puller came for: the ready piece, a piece
+        /// of the item being released, or its empty container when it leaves by the output — then moves on as after any
+        /// send. Nothing while the separator is itself sending: a carrier that loads inside that send (an idle member, no
+        /// load time) is handed its piece once the send is over, and the separator's pieces never change under it.</summary>
+        public override bool SendHeldItem(Item item)
+        {
+            if (item == null || IsSending) return false;
+            bool sent;
+            if (item == ready) sent = TrySendReady();
+            else
+            {
+                // a pending kick or a running time only hold back new work: a piece of the processed job can leave
+                if (jobs.Count == 0) return false;
+                Job job = jobs[0];
+                if (!job.Processed || job.Pieces == null) return false;
+                if (job.Pieces.Contains(item)) sent = !ReleaseOneByOne && SendPiece(job, item);
+                else sent = item == job.Item && Mode == SeparatorMode.Unpack && job.Pieces.Count == 0
+                            && emptiesPort.GetOutput() == null && Finish(job);
+            }
+            if (sent) Advance();
             return sent;
         }
 
@@ -384,14 +452,31 @@ namespace SimuLean
         private bool SendAll(Job job)
         {
             while (job.Pieces.Count > 0)
-            {
-                Item piece = NextPiece(job);
-                if (GetOutput() == null || IsOutputBlocked) return false;
-                TakeOut(job, piece);
-                if (!SendOut(piece)) { PutBack(job, piece); return false; }
-                Left(job, piece);
-            }
+                if (!SendPiece(job, NextPiece(job))) return false;
             return true;
+        }
+
+        private bool SendPiece(Job job, Item piece)
+        {
+            if (GetOutput() == null || IsOutputBlocked) return false;
+            TakeOut(job, piece);
+            offering = piece;
+            offeringSlot = job.Slot;
+            bool sent;
+            try { sent = Send(piece); }
+            finally { offering = null; }
+            if (!sent) { PutBack(job, piece); return false; }
+            Left(job, piece);
+            return true;
+        }
+
+        // Marked as sending: a notification that comes back inside the send (a carrier loading at once) is deferred, so
+        // the job's pieces are not walked again while one of them is out of its list.
+        private bool Send(Item item)
+        {
+            EnterSend();
+            try { return SendOut(item); }
+            finally { ExitSend(); }
         }
 
         private Item NextPiece(Job job)
@@ -419,7 +504,7 @@ namespace SimuLean
         {
             if (ready == null) return false;
             Item piece = ready;
-            if (!SendOut(piece)) { UpdateState(); return false; }
+            if (!Send(piece)) { UpdateState(); return false; }
             ready = null;
             Left(jobs.Count > 0 ? jobs[0] : null, piece);
             return true;
@@ -440,7 +525,7 @@ namespace SimuLean
             {
                 Item container = job.Item;
                 bool wired = emptiesPort.GetOutput() != null;
-                if (wired ? !emptiesPort.Accept(this, container, toEmpties) : !SendOut(container)) return false;
+                if (wired ? !emptiesPort.Accept(this, container, toEmpties) : !Send(container)) return false;
                 CarriersEmptied++;
                 CarrierEmptied?.Invoke(this, container);
                 vElement.ReportState("CarrierEmptied");

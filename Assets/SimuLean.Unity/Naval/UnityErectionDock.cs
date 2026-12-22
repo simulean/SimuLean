@@ -33,9 +33,13 @@ namespace SimuLean.Unity.Naval
         [Min(0)] public int expectedBlocks = 0;
 
         [Header("Block labels")]
+        [Tooltip("Item label holding a block's number (default block).")]
         public string blockLabel = "block";
+        [Tooltip("Item label holding a block's place in the erection sequence, read by the Sequence rule (default erect_seq).")]
         public string sequenceLabel = "erect_seq";
+        [Tooltip("Item label listing the blocks that must be erected before this one, read by the Precedence rule (default erect_after).")]
         public string predecessorsLabel = "erect_after";
+        [Tooltip("Item name (type) of the ship that leaves once the hull is complete (default Ship).")]
         public string shipName = "Ship";
 
         [Header("Visual")]

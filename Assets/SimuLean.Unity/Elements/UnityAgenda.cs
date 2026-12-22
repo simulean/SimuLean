@@ -12,7 +12,7 @@ namespace SimuLean.Unity
     /// <see cref="UnityElementLabel"/>.
     /// </summary>
     [SimuLeanElement(SimuLeanModules.Healthcare, "Agenda",
-        Description = "Appointment book: books each patient into the first free slot of its sessions and releases it at its appointment", Order = 0, Icon = "Assets/SimuLean.Unity/Art/Models/ReceptionDesk/ReceptionDesk.fbx")]
+        Description = "Appointment book: books each patient into the first free slot of its sessions and releases it at its appointment", Order = 0, Role = SimuLeanRoles.Arrivals, Icon = "ReceptionDesk/ReceptionDesk.fbx")]
     public class UnityAgenda : SElement, IVElement
     {
         private Agenda theAgenda;
@@ -51,7 +51,7 @@ namespace SimuLean.Unity
         public UnityDataTable templateTable;
 
         // ── Visual Configuration (as a queue's) ─────────────────────────────
-        [Tooltip("How the waiting patients are drawn: a grid on the footprint, a stack, the Seat nodes or a single line.")]
+        [Tooltip("How the waiting patients are drawn: a grid on the footprint, a stack or a single line (an element whose models have places draws its items there).")]
         public QueueLayoutMode layoutMode = QueueLayoutMode.Grid;
         [Tooltip("Distance between item centres. 0 = automatic, from the size of the items.")]
         public float separation = 0f;
@@ -65,7 +65,11 @@ namespace SimuLean.Unity
         /// <summary>Patients held now (waiting for their appointment or due).</summary>
         public int Content => theAgenda?.GetQueueLength() ?? 0;
 
-        protected override void OnBound(Element built) => theAgenda = (Agenda)built;
+        protected override void OnBound(Element built)
+        {
+            theAgenda = (Agenda)built;
+            ServiceRule.Reset(this);
+        }
 
         private void Reposition()
         {

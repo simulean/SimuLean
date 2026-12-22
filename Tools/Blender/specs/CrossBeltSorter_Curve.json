@@ -1,0 +1,86 @@
+{
+  "name": "CrossBeltSorter_Curve",
+  "description": "180 deg left curve of the cross-belt sorter, centre-line radius 12.6 / pi = 4.0107 (the half circle is 12.60 m = 18 pitches), 18 carriers at arc lengths 0.35 + 0.70 k on the same chain; formed side fairings 1.00 wide on three radial stands; a 2.2 m mesh fence on the outside, post centres 0.40 outside the carrier edge (the size includes the fence). Station frame: enters along local +X at the origin, turns left (towards +Z). Path_1..9 every 22.5 deg on the centre line at 1.50. Nodes: Carriers (pivot on the curve centre (0, 1.50, R); turned about local Y by -phi / R, phi the ring phase of the Straight's contract) > Carrier_1..18.",
+  "turn": 180,
+  "size": [
+    4.96,
+    2.2,
+    9.791
+  ],
+  "size_tolerance": 0.02,
+  "base": 0.0,
+  "sockets": {
+    "Path_1": [
+      0.0,
+      1.5,
+      0.0
+    ],
+    "Path_2": [
+      1.5348,
+      1.5,
+      0.3053
+    ],
+    "Path_3": [
+      2.836,
+      1.5,
+      1.1747
+    ],
+    "Path_4": [
+      3.7054,
+      1.5,
+      2.4759
+    ],
+    "Path_5": [
+      4.0107,
+      1.5,
+      4.0107
+    ],
+    "Path_6": [
+      3.7054,
+      1.5,
+      5.5455
+    ],
+    "Path_7": [
+      2.836,
+      1.5,
+      6.8467
+    ],
+    "Path_8": [
+      1.5348,
+      1.5,
+      7.7161
+    ],
+    "Path_9": [
+      0.0,
+      1.5,
+      8.0214
+    ]
+  },
+  "socket_tolerance": 0.003,
+  "budget": {
+    "tris": [
+      6000,
+      2400,
+      500
+    ],
+    "renderers": [
+      2,
+      2,
+      2
+    ]
+  },
+  "values": {
+    "radius": [
+      4.0107,
+      0.002
+    ],
+    "fence_gap": [
+      0.4,
+      0.01
+    ],
+    "carriers_per_piece": [
+      18,
+      0
+    ]
+  }
+}

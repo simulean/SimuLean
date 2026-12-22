@@ -43,6 +43,13 @@ Erection Dock (field `setup`, keys `setup.*`). What one setup is:
 A stop pauses a setup; the station shows **SETUP** (WAITING_FOR_RESOURCE while its crew comes). Results: `setups`,
 `setup_time`, `setup_time_avg`, `state:SETUP`.
 
+**After the item** (`setup.after`, Multi-Server and Combiner, with *Each Item*): the setup is a turnover that starts
+when the item leaves its server / assembly — cleaning a room, resetting a fixture — instead of before the next item. The
+server shows SETUP and takes no item until the turnover ends, also after the last item of a day (a stop *After Current*
+waits for it). The time may read the item that left. **Ready Ahead** (`setup.readyAhead`): an upstream station with
+*Reserve Exit* may reserve the place once no more than this time of the turnover is left, so its own job overlaps the
+turnover's end; the item that arrives early waits in its slot. Not with *Label Change*, a matrix or *Keep For Process*.
+
 ## 3. Grouping items to avoid setups
 
 A **Queue** in front of a station that changes over on a label change can offer first the items the station is already

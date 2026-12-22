@@ -42,6 +42,72 @@ namespace SimuLean.Signals
         /// <summary>A Paced Line indexed: one signal per vehicle on the line, after the move, with <c>signal.pitch</c> (its
         /// position, 0-based) and <c>signal.stay</c> (the new takt).</summary>
         Indexed,
+        /// <summary>A team's member (a vehicle, a crane, a person carrying) starts to load an item: the item and
+        /// <c>signal.stay</c> = the load's time. A signal of the members of a team (a reaction's <c>sourceTeam</c>).</summary>
+        Loading,
+        /// <summary>A team's member starts to set an item down: the item and <c>signal.stay</c> = the unload's time.</summary>
+        Unloading,
+        /// <summary>A message another reaction sent (<see cref="ReactionActionKind.SendMessage"/>), by its name: the sender's
+        /// item, <c>signal.value</c> and <c>signal.message</c>. Heard by the reactions listening to it — all of them when it is
+        /// sent to nobody in particular, else those whose sources include the element or team it is sent to.</summary>
+        Message,
+        /// <summary>Time: at each time of a list (<c>atTimes</c>, e.g. the carrier cut-offs; no element), in time order; a
+        /// time given twice fires twice.</summary>
+        AtTimes,
+        /// <summary>A lane's photo-eye became blocked: an item's front reached it (the item; <c>signal.sensor</c> names the
+        /// sensor). A signal of a Length-Limited Queue with sensors.</summary>
+        EyeBlocked,
+        /// <summary>A lane's photo-eye cleared: the back of the item that covered it passed it (that item).</summary>
+        EyeCleared,
+        /// <summary>A lane's photo-eye stayed blocked for its jam time (the item covering it): an accumulation reached it.</summary>
+        EyeJammed,
+        /// <summary>A holder of material (a tank) crossed a named level threshold (<c>signal.threshold</c>), rising
+        /// (<c>signal.rising</c> = 1) at its rising level or falling (0) at its falling level — a hysteresis band, so a level
+        /// hovering at a threshold raises one signal, not a stream; <c>signal.level</c> = the level, in the holder's unit.</summary>
+        LevelReached,
+        /// <summary>A holder of material became full (<c>signal.level</c>).</summary>
+        Full,
+        /// <summary>A holder of material became empty.</summary>
+        Empty,
+        /// <summary>A flow element's rate crossed zero or its limit (it started or stopped moving material, or reached or
+        /// left its maximum rate): <c>signal.rate</c> = the new rate.</summary>
+        RateChanged,
+    }
+
+    /// <summary>A signal of an element that carries material (<see cref="Element.FlowSignalled"/>): what, the threshold's
+    /// name and direction, the level and the rate at the event.</summary>
+    public readonly struct FlowSignal
+    {
+        public readonly SignalKind Kind;
+        /// <summary><see cref="SignalKind.LevelReached"/>: the threshold's name, else null.</summary>
+        public readonly string Threshold;
+        /// <summary><see cref="SignalKind.LevelReached"/>: rising (true) or falling.</summary>
+        public readonly bool Rising;
+        /// <summary>The level (the holder's own unit) and the rate at the event (NaN = not carried).</summary>
+        public readonly double Level, Rate;
+
+        public FlowSignal(SignalKind kind, string threshold, bool rising, double level, double rate)
+        {
+            Kind = kind; Threshold = threshold; Rising = rising; Level = level; Rate = rate;
+        }
+    }
+
+    /// <summary>
+    /// An element whose flow a reaction can control (an optional module's: a source, a sink, a continuous unit, a split):
+    /// <see cref="ReactionActionKind.SetRate"/>, <see cref="ReactionActionKind.SetFractions"/>,
+    /// <see cref="ReactionActionKind.Bypass"/>. Each is a rate event of its network: the rates are solved again at once.
+    /// </summary>
+    public interface IFlowControl
+    {
+        /// <summary>Why the element cannot take <paramref name="kind"/> (null = it can); <paramref name="fractions"/>: how many
+        /// fractions a SetFractions gives.</summary>
+        string Refuses(ReactionActionKind kind, int fractions);
+        /// <summary>Its maximum rate from now on (quantity per time unit, ≥ 0; 0 holds it).</summary>
+        void SetRate(double rate);
+        /// <summary>Its split fractions from now on (one per output, ≥ 0, normalised).</summary>
+        void SetFractions(IReadOnlyList<double> fractions);
+        /// <summary>Passes its flow unchanged and unlimited (on), or works again (off).</summary>
+        void SetBypass(bool on);
     }
 
     /// <summary>What a signal kind carries.</summary>
@@ -51,15 +117,28 @@ namespace SimuLean.Signals
         public static bool HasItem(SignalKind kind) => kind == SignalKind.ItemEntered || kind == SignalKind.ItemExited || kind == SignalKind.ProcessEnded
                                                        || kind == SignalKind.WaitTimedOut   // a timeout's item, if any
                                                        || kind == SignalKind.ProcessStarted || kind == SignalKind.ItemReady
-                                                       || kind == SignalKind.ItemBlocked || kind == SignalKind.Indexed;
+                                                       || kind == SignalKind.ItemBlocked || kind == SignalKind.Indexed
+                                                       || kind == SignalKind.Message   // the sender's item, if any
+                                                       || IsMemberOnly(kind) || IsEye(kind);
+        /// <summary>A photo-eye's signal (a lane's sensor; <c>signal.sensor</c> names it, a reaction's <c>sensor</c> filters it).</summary>
+        public static bool IsEye(SignalKind kind) => kind == SignalKind.EyeBlocked || kind == SignalKind.EyeCleared || kind == SignalKind.EyeJammed;
         /// <summary>A time signal: raised by the clock, from no element.</summary>
-        public static bool IsTime(SignalKind kind) => kind == SignalKind.RunStarted || kind == SignalKind.Every || kind == SignalKind.AtTime;
+        public static bool IsTime(SignalKind kind) => kind == SignalKind.RunStarted || kind == SignalKind.Every || kind == SignalKind.AtTime
+                                                       || kind == SignalKind.AtTimes;
         /// <summary>A signal with a state (the state filter applies).</summary>
         public static bool HasState(SignalKind kind) => kind == SignalKind.StateChanged || kind == SignalKind.Stopped || kind == SignalKind.Resumed;
         /// <summary>A signal that can carry <c>signal.stay</c> (the stay known at the event): an entry into an element that
         /// knows its items' stay (<see cref="Element.KnowsStay"/>: Delay, Multi-Server, single-job station, Paced Line), a
         /// process start (its duration), an index (the takt).</summary>
-        public static bool HasStay(SignalKind kind) => kind == SignalKind.ItemEntered || kind == SignalKind.ProcessStarted || kind == SignalKind.Indexed;
+        public static bool HasStay(SignalKind kind) => kind == SignalKind.ItemEntered || kind == SignalKind.ProcessStarted || kind == SignalKind.Indexed
+                                                       || IsMemberOnly(kind);
+        /// <summary>A signal only a team's member raises (a load or an unload it starts).</summary>
+        public static bool IsMemberOnly(SignalKind kind) => kind == SignalKind.Loading || kind == SignalKind.Unloading;
+        /// <summary>A signal a team's member raises: its loads and unloads, its state changes and its stops.</summary>
+        public static bool IsMemberSignal(SignalKind kind) => IsMemberOnly(kind) || HasState(kind);
+        /// <summary>A signal of an element that carries material (<see cref="Element.FlowSignalled"/>).</summary>
+        public static bool IsFlow(SignalKind kind) => kind == SignalKind.LevelReached || kind == SignalKind.Full || kind == SignalKind.Empty
+                                                      || kind == SignalKind.RateChanged;
     }
 
     /// <summary>When a signal reaches a subscriber.</summary>
@@ -94,6 +173,16 @@ namespace SimuLean.Signals
         public readonly double Stay;
         /// <summary><see cref="SignalKind.Indexed"/>: the vehicle's position on the line (0-based), else −1.</summary>
         public readonly int Pitch;
+        /// <summary>A message (<see cref="SignalKind.Message"/>): its name and the value it carries; otherwise null / none.</summary>
+        public readonly string Message;
+        public readonly SimuLean.Expressions.ExprValue Value;
+        /// <summary>A flow signal (<see cref="SignalKinds.IsFlow"/>): the threshold's name (or null), its direction (1 rising,
+        /// 0 falling, −1 none), the level and the rate (NaN = not carried).</summary>
+        public readonly string Threshold;
+        public readonly int Rising;
+        public readonly double Level, Rate;
+        /// <summary>A photo-eye's signal: the sensor's index on its lane (<see cref="LengthLimitedQueue.SensorName"/>), else −1.</summary>
+        public readonly int Sensor;
 
         public SignalArgs(SignalKind kind, Element source, Item item, ElementState from, ElementState to, double time)
             : this(kind, source, item, from, to, time, double.NaN) { }
@@ -103,6 +192,27 @@ namespace SimuLean.Signals
         {
             Kind = kind; Source = source; Item = item; From = from; To = to; Time = time;
             WaitKind = null; WaitAction = null; Waited = double.NaN; Stay = stay; Pitch = pitch;
+            Message = null; Value = default; Sensor = -1;
+            Threshold = null; Rising = -1; Level = double.NaN; Rate = double.NaN;
+        }
+
+        /// <summary>A photo-eye's signal: sensor <paramref name="sensor"/> of the lane <paramref name="source"/> and the item
+        /// that covers (or covered) it.</summary>
+        public SignalArgs(SignalKind kind, Element source, Item item, int sensor, double time)
+        {
+            Kind = kind; Source = source; Item = item; From = default; To = default; Time = time;
+            WaitKind = null; WaitAction = null; Waited = double.NaN; Stay = double.NaN; Pitch = -1;
+            Message = null; Value = default; Sensor = sensor;
+            Threshold = null; Rising = -1; Level = double.NaN; Rate = double.NaN;
+        }
+
+        /// <summary>A message's signal: from (or to) <paramref name="source"/>, with the sender's item and a value.</summary>
+        public SignalArgs(string message, Element source, Item item, SimuLean.Expressions.ExprValue value, double time)
+        {
+            Kind = SignalKind.Message; Source = source; Item = item; From = default; To = default; Time = time;
+            WaitKind = null; WaitAction = null; Waited = double.NaN; Stay = double.NaN; Pitch = -1;
+            Message = message; Value = value; Sensor = -1;
+            Threshold = null; Rising = -1; Level = double.NaN; Rate = double.NaN;
         }
 
         /// <summary>A timeout's signal.</summary>
@@ -111,7 +221,18 @@ namespace SimuLean.Signals
             Kind = SignalKind.WaitTimedOut; Source = source; Item = timeout.Item; From = default; To = default; Time = time;
             // the kind as the metric spells it (resource, queue, list_pull)
             WaitKind = SimuLean.WaitLimit.KindName(timeout.Kind); WaitAction = timeout.Action.ToString(); Waited = timeout.Waited;
-            Stay = double.NaN; Pitch = -1;
+            Stay = double.NaN; Pitch = -1; Message = null; Value = default; Sensor = -1;
+            Threshold = null; Rising = -1; Level = double.NaN; Rate = double.NaN;
+        }
+
+        /// <summary>A flow signal of <paramref name="source"/>.</summary>
+        public SignalArgs(Element source, in FlowSignal flow, double time)
+        {
+            Kind = flow.Kind; Source = source; Item = null; From = default; To = default; Time = time;
+            WaitKind = null; WaitAction = null; Waited = double.NaN; Stay = double.NaN; Pitch = -1;
+            Message = null; Value = default; Sensor = -1;
+            Threshold = flow.Threshold; Rising = flow.Kind == SignalKind.LevelReached ? (flow.Rising ? 1 : 0) : -1;
+            Level = flow.Level; Rate = flow.Rate;
         }
     }
 
@@ -212,8 +333,60 @@ namespace SimuLean.Signals
 
         /// <summary>Unhooks every subscription (a model built again on the same clock). The attached view stays: the
         /// view-only reactions of the new model are hooked as they subscribe.</summary>
+        // ── messages ─────────────────────────────────────────────────────
+
+        // the listeners of each message name: a sink and the elements it listens for (null = every message of that name)
+        private readonly Dictionary<string, List<(ISignalSink sink, HashSet<Element> addressees)>> messageListeners
+            = new Dictionary<string, List<(ISignalSink, HashSet<Element>)>>(StringComparer.Ordinal);
+        private double messageTime = double.NaN;
+        private int messagesNow;
+
+        /// <summary>A message chain stops the run when more than this many messages are sent at one time (a reaction that
+        /// answers its own message for ever).</summary>
+        public const int MessagesAtOneTime = 100000;
+
+        /// <summary><paramref name="sink"/> hears the message <paramref name="name"/> from now on: sent to nobody in
+        /// particular, or to one of <paramref name="addressees"/> (null or empty = every message of that name).</summary>
+        public void ListenMessage(string name, ISignalSink sink, IEnumerable<Element> addressees = null)
+        {
+            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("a message needs a name.");
+            if (sink == null) throw new ArgumentNullException(nameof(sink));
+            HashSet<Element> set = null;
+            if (addressees != null) { set = new HashSet<Element>(addressees); if (set.Count == 0) set = null; }
+            if (!messageListeners.TryGetValue(name, out var list)) messageListeners[name] = list = new List<(ISignalSink, HashSet<Element>)>(2);
+            list.Add((sink, set));
+            Count++;
+        }
+
+        /// <summary>The message names something listens to.</summary>
+        public IEnumerable<string> MessagesHeard => messageListeners.Keys;
+
+        /// <summary>Sends the message <paramref name="name"/> with <paramref name="item"/> and <paramref name="value"/>: to
+        /// <paramref name="to"/> (null = to nobody in particular, so every listener hears it), else to the listeners that
+        /// listen for one of them. Always delivered as the next event (never inside the sender's step), in the order the
+        /// listeners subscribed.</summary>
+        public void Send(string name, Element sender, Item item, SimuLean.Expressions.ExprValue value, IReadOnlyCollection<Element> to = null)
+        {
+            double now = clock.GetSimulationTime();
+            if (now != messageTime) { messageTime = now; messagesNow = 0; }
+            if (++messagesNow > MessagesAtOneTime)
+                throw new InvalidOperationException($"more than {MessagesAtOneTime} messages at t = {now}: the message '{name}' answers itself for ever (a loop of reactions).");
+            if (!messageListeners.TryGetValue(name, out var list)) return;
+            Element source = to != null && to.Count == 1 ? First(to) : sender;
+            var args = new SignalArgs(name, source, item, value, now);
+            foreach (var (sink, addressees) in list)
+            {
+                if (to != null && to.Count > 0 && addressees != null && !Overlaps(addressees, to)) continue;
+                Deliver(sink, args);
+            }
+        }
+
+        private static Element First(IReadOnlyCollection<Element> c) { foreach (var e in c) return e; return null; }
+        private static bool Overlaps(HashSet<Element> a, IReadOnlyCollection<Element> b) { foreach (var e in b) if (a.Contains(e)) return true; return false; }
+
         public void Clear()
         {
+            messageListeners.Clear(); messageTime = double.NaN; messagesNow = 0;
             foreach (var c in channels.Values) c.Detach();
             channels.Clear();
             viewSubscriptions.Clear();
@@ -263,6 +436,8 @@ namespace SimuLean.Signals
             private readonly Action<Element, SimuLean.WaitTimeout> onTimeout;
             private readonly Action<Element, Item, double> onStarted;
             private readonly Action<Element, Item, int, double> onIndexed;
+            private readonly Action<Element, FlowSignal> onFlow;
+            private readonly Action<LengthLimitedQueue, int, Item, SignalKind> onSensor;
 
             public Channel(SignalHub hub, Element element, SignalKind kind)
             {
@@ -283,11 +458,38 @@ namespace SimuLean.Signals
                     case SignalKind.Indexed:
                         onIndexed = (e, i, pitch, takt) => Raise(new SignalArgs(kind, element, i, default, default, hub.clock.GetSimulationTime(), takt, pitch));
                         element.ItemIndexed += onIndexed; break;
+                    case SignalKind.Loading:
+                    case SignalKind.Unloading:
+                    {
+                        if (!(element is SimuLean.Resources.TaskExecutor member))
+                            throw new ArgumentException($"{kind} is a signal of a team's members, not of '{element.Name}'.");
+                        onStarted = (e, i, d) => RaiseItem(i, d);
+                        if (kind == SignalKind.Loading) member.LoadStarted += onStarted; else member.UnloadStarted += onStarted;
+                        break;
+                    }
+                    case SignalKind.EyeBlocked:
+                    case SignalKind.EyeCleared:
+                    case SignalKind.EyeJammed:
+                    {
+                        if (!(element is LengthLimitedQueue lane) || lane.Sensors.Count == 0)
+                            throw new ArgumentException($"{kind} is a signal of a lane with photo-eyes (sensors), not of '{element.Name}'.");
+                        onSensor = (l, k, i, raised) => { if (raised == kind) Raise(new SignalArgs(kind, element, i, k, hub.clock.GetSimulationTime())); };
+                        lane.SensorChanged += onSensor;
+                        break;
+                    }
                     default: throw new ArgumentException($"{kind} is not a signal of an element.");
                     case SignalKind.StateChanged: onState = (e, from, to) => Raise(null, from, to); element.StateChanged += onState; break;
                     case SignalKind.Stopped: onStop = (e, t) => Raise(null, t.State, t.State); element.Stopped += onStop; break;
                     case SignalKind.Resumed: onStop = (e, t) => Raise(null, t.State, t.State); element.Resumed += onStop; break;
                     case SignalKind.WaitTimedOut: onTimeout = (e, t) => Raise(new SignalArgs(element, t, hub.clock.GetSimulationTime())); element.WaitTimedOut += onTimeout; break;
+                    case SignalKind.LevelReached:
+                    case SignalKind.Full:
+                    case SignalKind.Empty:
+                    case SignalKind.RateChanged:
+                        if (!element.RaisesFlowSignal(kind)) throw new ArgumentException($"'{element.Name}' does not raise {kind}.");
+                        onFlow = (e, f) => { if (f.Kind == kind) Raise(new SignalArgs(element, f, hub.clock.GetSimulationTime())); };
+                        element.FlowSignalled += onFlow;
+                        break;
                 }
             }
 
@@ -315,10 +517,19 @@ namespace SimuLean.Signals
                     case SignalKind.ItemReady: element.ItemReady -= onItem; break;
                     case SignalKind.ItemBlocked: element.ItemBlocked -= onItem; break;
                     case SignalKind.Indexed: element.ItemIndexed -= onIndexed; break;
+                    case SignalKind.Loading: ((SimuLean.Resources.TaskExecutor)element).LoadStarted -= onStarted; break;
+                    case SignalKind.Unloading: ((SimuLean.Resources.TaskExecutor)element).UnloadStarted -= onStarted; break;
                     case SignalKind.StateChanged: element.StateChanged -= onState; break;
                     case SignalKind.Stopped: element.Stopped -= onStop; break;
                     case SignalKind.Resumed: element.Resumed -= onStop; break;
                     case SignalKind.WaitTimedOut: element.WaitTimedOut -= onTimeout; break;
+                    case SignalKind.LevelReached:
+                    case SignalKind.Full:
+                    case SignalKind.Empty:
+                    case SignalKind.RateChanged: element.FlowSignalled -= onFlow; break;
+                    case SignalKind.EyeBlocked:
+                    case SignalKind.EyeCleared:
+                    case SignalKind.EyeJammed: ((LengthLimitedQueue)element).SensorChanged -= onSensor; break;
                 }
             }
 

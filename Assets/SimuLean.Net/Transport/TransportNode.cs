@@ -13,9 +13,13 @@ namespace SimuLean.Transport
         /// <summary>Unique id within the network.</summary>
         public string Id { get; }
 
-        public double X { get; }
-        public double Y { get; }
-        public double Z { get; }
+        public double X { get; private set; }
+        public double Y { get; private set; }
+        public double Z { get; private set; }
+
+        // A point without tracks moved during a run (a rail member's give-way point): routes never use it, the travel
+        // models that read coordinates read them live.
+        internal void MoveTo(double x, double y, double z) { X = x; Y = y; Z = z; }
 
         /// <summary>Traffic: vehicles that can stand on it at once; 0 = the network's node capacity (which may be none:
         /// the node is then not reserved).</summary>

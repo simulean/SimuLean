@@ -17,6 +17,7 @@ SimuLean -> SimuLean.Signals
 SimuLean -> SimuLean.Statistics
 SimuLean -> SimuLean.Stochastics
 SimuLean -> SimuLean.Storage
+SimuLean -> SimuLean.Transport # destination routing (SimLink/TowardDestination.cs) searches the connections with the network's Dijkstra; Transport depends on nothing, so no cycle
 SimuLean.Collections -> SimuLean.Data
 SimuLean.Collections -> SimuLean.Expressions
 SimuLean.Collections -> SimuLean.Serialization
@@ -119,5 +120,8 @@ SimuLean.Testing -> SimuLean.Naval
 SimuLean.Testing -> SimuLean.Resources
 SimuLean.Testing -> SimuLean.Results
 SimuLean.Testing -> SimuLean.Serialization
+SimuLean.Testing -> SimuLean.Signals
 SimuLean.Testing -> SimuLean.Storage
 SimuLean.Testing -> SimuLean.Transport
+SimuLean.Testing -> SimuLean.Intralogistics
+SimuLean.Intralogistics -> SimuLean.Serialization

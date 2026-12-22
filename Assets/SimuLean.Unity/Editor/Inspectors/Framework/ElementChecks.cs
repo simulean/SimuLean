@@ -11,6 +11,14 @@ namespace SimuLean.Unity.Editor
     public static class ElementChecks
     {
         public static void Collect(SElement el, List<InspectorIssue> issues, bool checkFed = true)
+            => Collect(el, issues, checkFed, null);
+
+        /// <summary>The checks with the "fed" check answered from <paramref name="fed"/> (from <see cref="FedElements"/>),
+        /// so several elements checked together scan the scene's connections once.</summary>
+        public static void Collect(SElement el, List<InspectorIssue> issues, ISet<SElement> fed)
+            => Collect(el, issues, fed != null, fed);
+
+        private static void Collect(SElement el, List<InspectorIssue> issues, bool checkFed, ISet<SElement> fed)
         {
             System.Action connect = () => SimuLeanConnectTool.Activate();
             if (el.HasOutput && el.sendTo == SElement.SendMode.Elements && !HasAny(el.nextElements))
@@ -19,7 +27,7 @@ namespace SimuLean.Unity.Editor
                 issues.Add(new InspectorIssue(MessageType.Error, "Send To is a list, but no list is chosen (Flow)."));
             if (el.receiveFrom == SElement.ReceiveMode.List && el.pullFromList == null)
                 issues.Add(new InspectorIssue(MessageType.Error, "Receive From is a list, but no list is chosen (Flow)."));
-            if (checkFed && el.HasInput && el.receiveFrom == SElement.ReceiveMode.Connections && !Fed(el))
+            if (checkFed && el.HasInput && el.receiveFrom == SElement.ReceiveMode.Connections && !(fed != null ? fed.Contains(el) : Fed(el)))
                 issues.Add(new InspectorIssue(MessageType.Info, "Nothing sends items to it yet.", "Connect…", connect));
             if (el.transportBy != null && el.transportBy.IsUsed && el.location == null)
                 issues.Add(new InspectorIssue(MessageType.Error, "Its items are carried by a team, so it needs a Location node (Resources)."));
@@ -45,7 +53,7 @@ namespace SimuLean.Unity.Editor
         public static int ProblemCount(SElement el)
         {
             var list = new List<InspectorIssue>();
-            Collect(el, list);
+            Collect(el, list, checkFed: false);   // the fed check only yields an Info
             int n = 0;
             foreach (var i in list) if (i.Severity != MessageType.Info) n++;
             return n;
@@ -61,8 +69,20 @@ namespace SimuLean.Unity.Editor
         private static bool Fed(SElement el)
         {
             foreach (var c in SceneConnections.All())
-                if (c.To == el && (c.Kind == ConnectionKind.Flow || c.Kind == ConnectionKind.PullList || c.Kind == ConnectionKind.CombinerListInput)) return true;
+                if (c.To == el && Feeds(c)) return true;
             return false;
         }
+
+        /// <summary>Every element something sends items to, from one scan of the scene's connections.</summary>
+        public static HashSet<SElement> FedElements()
+        {
+            var fed = new HashSet<SElement>();
+            foreach (var c in SceneConnections.All())
+                if (c.To is SElement to && Feeds(c)) fed.Add(to);
+            return fed;
+        }
+
+        private static bool Feeds(Connection c) =>
+            c.Kind == ConnectionKind.Flow || c.Kind == ConnectionKind.PullList || c.Kind == ConnectionKind.CombinerListInput;
     }
 }

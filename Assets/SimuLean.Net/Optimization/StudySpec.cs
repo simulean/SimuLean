@@ -30,6 +30,9 @@ namespace SimuLean.Optimization
         /// <summary>Named metrics: JSON <c>{"name": "path"}</c> or the shorthand <c>name=path;…</c>.</summary>
         public string Metrics = "";
         public string Scenarios = "", Where = "", Derived = "";
+        /// <summary>How the scenarios are picked from the factors: empty or <c>full</c> = every combination,
+        /// <c>fractional[:III|IV|V]</c>, <c>lhs:n</c> (<see cref="StudyDesign"/>).</summary>
+        public string Design = "";
         /// <summary>Confidence level of the half-widths (0 = 0.95).</summary>
         public double Confidence;
         /// <summary>Warm-up (−1 = the model's).</summary>
@@ -93,12 +96,14 @@ namespace SimuLean.Optimization
                 if (Horizon > 0) study.WithRunTime(Horizon);
                 if (Replications > 1) study.WithReplications(Replications);
                 if (Seed != 1) study.WithSeed(Seed);
+                if (!string.IsNullOrWhiteSpace(Design)) study.Design = StudyDesign.Parse(Design);
             }
             else
             {
                 if (Horizon > 0) study.WithRunTime(Horizon);
                 study.WithReplications(Math.Max(1, Replications)).WithSeed(Seed);
                 foreach (var (path, levels) in factors) study.Factor(path, levels);
+                study.Design = StudyDesign.Parse(Design);
             }
             study.Threads = Threads;
             options.AddMetrics(study, StudyInputs.MetricsOf(Metrics));
@@ -154,6 +159,72 @@ namespace SimuLean.Optimization
         private static IEnumerable<string> OwnStatistics(SummaryObject o)
             => o.Metrics.Where(m => !CommonElementStatistics.Contains(m) && !ResultMetrics.IsState(m) && !ResultMetrics.IsTally(m) && !ResultMetrics.IsField(m)
                                     && !ResultMetrics.TimeInSystem.Contains(m) && !ResultMetrics.QueueStay.Contains(m));
+
+        /// <summary>The split values of one tally a full answer lists per element: those with the most values. A label with
+        /// many values (an order, a product) would otherwise make one scenario too large to page; the others are counted
+        /// under the element's <c>tallySplitsLeftOut</c> and read as metrics or in the export.</summary>
+        public const int MaxTallySplits = 20;
+
+        // an element's item statistics (tally:NAME[split]:stat, the names a study metric takes): each tally in the order the
+        // runs first reported it, its own statistics, then its split values' in that order — at most MaxTallySplits of
+        // them, those with the most values (the first reported on a tie); how many were left out per tally in leftOut
+        private static List<string> TallyStatistics(SummaryObject o, Dictionary<string, object> leftOut)
+        {
+            var names = new List<string>();
+            var own = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var splits = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var ofSplit = new Dictionary<(string, string), List<string>>();
+            foreach (string m in o.Metrics)
+            {
+                if (!SplitTally(m, out string name, out string split)) continue;
+                if (!own.ContainsKey(name)) { names.Add(name); own[name] = new List<string>(); splits[name] = new List<string>(); }
+                if (split == null) { own[name].Add(m); continue; }
+                if (!ofSplit.TryGetValue((name, split), out var stats)) { ofSplit[(name, split)] = stats = new List<string>(); splits[name].Add(split); }
+                stats.Add(m);
+            }
+            var shown = new List<string>();
+            foreach (string name in names)
+            {
+                shown.AddRange(own[name]);
+                var all = splits[name];
+                var kept = all.Count <= MaxTallySplits ? null
+                    : new HashSet<string>(all.OrderByDescending(s => o.TryGet(ResultMetrics.Tally(name, ResultMetrics.TallyCount, s), out StatSummary c) ? c.Mean : 0)
+                                             .Take(MaxTallySplits), StringComparer.Ordinal);
+                foreach (string s in all) if (kept == null || kept.Contains(s)) shown.AddRange(ofSplit[(name, s)]);
+                if (kept != null) leftOut[name] = all.Count - MaxTallySplits;
+            }
+            return shown;
+        }
+
+        // tally:NAME:stat or tally:NAME[split]:stat → NAME and the split value (null without one); a split value may hold
+        // any character, a tally's name no bracket
+        private static bool SplitTally(string metric, out string name, out string split)
+        {
+            name = split = null;
+            if (!ResultMetrics.IsTally(metric)) return false;
+            int last = metric.LastIndexOf(':');
+            if (last <= ResultMetrics.TallyPrefix.Length) return false;
+            string body = metric.Substring(ResultMetrics.TallyPrefix.Length, last - ResultMetrics.TallyPrefix.Length);
+            int open = body.IndexOf('[');
+            if (open > 0 && body.EndsWith("]", StringComparison.Ordinal)) { name = body.Substring(0, open); split = body.Substring(open + 1, body.Length - open - 2); }
+            else name = body;
+            return true;
+        }
+
+        // an element in a full answer: the KPIs of its type, then the statistics its type reports of its own (a picking
+        // station's picks, a storage's putaways, setups, timeouts…: every one the run recorded beyond the common ones), then
+        // its item statistics (tallies)
+        private static Dictionary<string, object> ElementEntry(SummaryObject o)
+        {
+            var leftOut = new Dictionary<string, object>();
+            var entry = new Dictionary<string, object>
+            {
+                ["name"] = o.Name, ["type"] = o.Type,
+                ["stats"] = Stats(o, ElementKpisOf(o.Type).Concat(OwnStatistics(o)).Concat(TallyStatistics(o, leftOut)).ToArray()),
+            };
+            if (leftOut.Count > 0) entry["tallySplitsLeftOut"] = leftOut;
+            return entry;
+        }
         private static readonly string[] SourceKpis = { ResultMetrics.Output };
         private static readonly string[] SinkKpis = { ResultMetrics.Input, ResultMetrics.TisAvg };
         private static readonly string[] HolderKpis =
@@ -213,6 +284,8 @@ namespace SimuLean.Optimization
                 ["confidence"] = study.Confidence,
             };
             if (perScenario != null) settings["replicationsPerScenario"] = perScenario;
+            if (study.Design != null && study.Scenarios.Count == 0)
+                foreach (var kv in study.Design.Describe(study.FactorSizes.Count)) settings[kv.Key == "runs" ? "designScenarios" : kv.Key] = kv.Value;
             return settings;
         }
 
@@ -227,7 +300,7 @@ namespace SimuLean.Optimization
         /// each metric as mean ± half-width over the completed runs (<c>n</c> = the runs that gave a number), and the model
         /// block when a run deadlocked, stalled or ended on no progress. The compact answer (not <paramref name="full"/>)
         /// gives its numbers to <see cref="CompactDigits"/> significant digits; with <paramref name="full"/> every digit, the
-        /// model block always, the elements' KPIs that mean something for their type (a source its output, a sink its input and time in system, an element that only holds items no utilisation) and the resources' KPIs (means), the teams' and lists' statistics (means; only
+        /// model block always, the elements' KPIs that mean something for their type (a source its output, a sink its input and time in system, an element that only holds items no utilisation) with their own statistics and item statistics (tallies, <c>tally:NAME[split]:stat</c>; at most <see cref="MaxTallySplits"/> split values per tally) and the resources' KPIs (means), the teams' and lists' statistics (means; only
         /// when the model has teams / lists) and <c>perRun</c> (each run's seed, end reason and
         /// metric values, or its error). A large answer is paged by <see cref="AnswerPages.Study"/>. <c>errors</c> lists the
         /// scenarios with failed runs; <c>warnings</c> the model's own warnings of the runs (<see cref="ModelWarningNotes"/>).
@@ -298,16 +371,14 @@ namespace SimuLean.Optimization
                     };
                 if (full)
                 {
-                    // each element: the KPIs of its type, then the statistics its type reports of its own (a picking station's
-                    // picks, a storage's putaways, setups, timeouts…: every one the run recorded beyond the common ones)
-                    answer["elements"] = summary?.Of(ResultScope.Element).Select(o => (object)new Dictionary<string, object>
-                        { ["name"] = o.Name, ["type"] = o.Type, ["stats"] = Stats(o, ElementKpisOf(o.Type).Concat(OwnStatistics(o)).ToArray()) }).ToList();
+                    answer["elements"] = summary?.Of(ResultScope.Element).Select(o => (object)ElementEntry(o)).ToList();
                     // each member: the statistics the vocabulary gives a member (fleet distances and energy when it has them)
                     answer["resources"] = summary?.Of(ResultScope.Resource).Select(o => (object)new Dictionary<string, object>
                         { ["name"] = o.Name, ["team"] = o.Group, ["stats"] = Stats(o, ResourceStatistics) }).ToList();
                     // the network's traffic, when the model has it
                     var traffic = summary?.Of(ResultScope.Traffic).FirstOrDefault();
-                    if (traffic != null) answer["traffic"] = Stats(traffic, Vocabulary.TrafficStatistics.ToArray());
+                    // (its zones' statistics, when the network has zones)
+                    if (traffic != null) answer["traffic"] = Stats(traffic, Vocabulary.TrafficStatistics.Concat(traffic.Metrics.Where(ResultMetrics.IsZone)).ToArray());
                     // teams and lists only when the model has them: an answer without them keeps its shape
                     var teams = summary?.Of(ResultScope.Team).Select(o => (object)new Dictionary<string, object>
                         { ["name"] = o.Name, ["stats"] = Stats(o, null) }).ToList();

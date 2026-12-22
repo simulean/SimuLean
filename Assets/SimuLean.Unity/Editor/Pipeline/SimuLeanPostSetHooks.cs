@@ -65,8 +65,16 @@ namespace SimuLean.Unity.Editor
             }),
             // a lane's lengths or spacing changed: its rollers / floor marking follow (the inspector's OnValidate runs only on
             // an inspector edit)
+            // (a lane on a shaped bed keeps its bed's centre line: the value set is replaced, and said)
             PostSetHook.Rebuilds<UnityLengthLimitedQueue>((q, e) => e.Path.StartsWith("laneLengths", StringComparison.Ordinal) || e.Path == "laneSpacing",
-                                                         (q, e) => q.FitLaneViews()),
+                                                         (q, e) =>
+                                                         {
+                                                             for (int i = 0; q.laneLengths != null && i < q.laneLengths.Count; i++)
+                                                                 if (q.ShapedBed(i) is UnityRollerConveyor bed && Mathf.Abs(bed.CentreLength - q.laneLengths[i]) > 1e-3f)
+                                                                     AddWarning(e, $"'{q.name}' lane {i} is drawn by a shaped bed: its length is the bed's centre line " +
+                                                                                   $"({bed.CentreLength:0.###} m), not the value set; change the bed's segments to change it.");
+                                                             q.FitLaneViews();
+                                                         }),
             // a station's look changed (its model, option, turn, hidden parts): the model is rebuilt at once
             PostSetHook.Rebuilds<StationModel>((sm, e) => StationModel.LookFields.Contains(e.Path.Split('.')[0].Split('[')[0]), (sm, e) =>
             {

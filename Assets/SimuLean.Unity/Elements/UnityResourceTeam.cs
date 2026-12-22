@@ -25,9 +25,47 @@ namespace SimuLean.Unity
         [Tooltip("Where its view appears: its own place — e.g. two robots of one team in two cells. Empty = the team's " +
                  "transform. Members moving on the network go to their home node.")]
         public Transform spawnPoint;
-        [Tooltip("Network or Straight travel: the node it starts at and goes back to (Return Home). Empty = the team's next " +
-                 "free parking node, else the team's Home Node.")]
+        [Tooltip("Network, Straight or Axes travel: the node it starts at and goes back to (Return Home); a crane on a rail starts " +
+                 "at its own. Empty = the team's next free parking node, else the team's Home Node.")]
         public UnityTransportNode homeNode;
+        [Tooltip("A team on a rail (Use Rail): the stretch it serves, from / to along the rail's axis, measured from the " +
+                 "team's position (m); To not above From = the whole rail.")]
+        public float zoneFrom, zoneTo;
+        [Tooltip("Network travel under traffic control: its own body length (m); 0 = the team's Vehicle Length.")]
+        [Min(0f)] public float vehicleLength;
+        [Tooltip("A team on a rail with level crossings: its own legs, pairs From, To of offsets along the rail's axis from its " +
+                 "position (m); empty = the rail's Legs.")]
+        public float[] legs = new float[0];
+    }
+
+    /// <summary>A team's rail (<c>rail.*</c>): its members stand along one axis in their order, never pass and keep the gap
+    /// apart (two stacking cranes on one block, the quay cranes along a ship). Positions are measured from the team's
+    /// position along the axis.</summary>
+    [Serializable]
+    public class TeamRailSpec
+    {
+        [Tooltip("The world axis the rail runs along (X or Z; Y for a vertical rail).")]
+        public SimuLean.Resources.RailAxis axis = SimuLean.Resources.RailAxis.X;
+        [Tooltip("The smallest distance between two neighbours' positions: their bodies and the safety distance (m).")]
+        [Min(0f)] public float gap;
+        [Tooltip("The rail's ends along its axis, from the team's position (m); To not above From = open ends.")]
+        public float from, to;
+        [Tooltip("A member gets only the work whose pick-up (and known drop) lies in its zone (the members' Zone From / To).")]
+        public bool assignByZone = true;
+        [Tooltip("At the run's start each member stands at a point drawn uniformly in its zone (within the rail's ends, the " +
+                 "gap apart in rail order), from its own random stream, instead of at its home. Off: at its home.")]
+        public bool startInZone;
+        [Tooltip("Level crossings: Transport Nodes where a vehicle lane crosses this rail. A member's leg over one closes it: the " +
+                 "vehicles wait (CROSSING_WAIT); a move that would bring a leg over one a vehicle is on waits for it to clear.")]
+        public List<UnityTransportNode> crossings = new List<UnityTransportNode>();
+        [Tooltip("The members' legs: pairs From, To of offsets along the axis from a member's position (m), e.g. a quay crane's " +
+                 "two land legs -9, -7, 7, 9; widen them by half a vehicle's width. Empty: no legs, no crossing is closed.")]
+        public float[] legs = new float[0];
+        [Tooltip("Lanes: the name of a member property (e.g. level) whose value is the member's lane. Members with different " +
+                 "values run on separate tracks of this rail (one shuttle per level of an aisle) and pass each other freely; " +
+                 "those with the same value keep their order and the gap. Every member needs the property; route each " +
+                 "lane's work to its members by a requirement on it. Empty: one track.")]
+        public string laneKey = "";
     }
 
     /// <summary>
@@ -102,6 +140,22 @@ namespace SimuLean.Unity
         [Tooltip("Traffic control: time to turn 90° on the spot at a node where the heading changes (in proportion for other " +
                  "angles); 0 = turning takes no time. Seconds with Physical units, else model time units.")]
         [Min(0f)] public float turnTime;
+        [Tooltip("Traffic control: the vehicles drive either end first (a container AGV with all-wheel steer): a turn takes the " +
+                 "smaller angle to either end, so a vehicle backs out of a dead end (a rack bay, a parking spur) instead of " +
+                 "turning round, and its view drives it backwards.")]
+        public bool bidirectional;
+        [Tooltip("Traffic control on reserved nodes (the network's Node Capacity): a member's body length behind its point (m); 0 = " +
+                 "a point. A member holds every node behind it within its length plus the gap and gives each up as its tail " +
+                 "clears it, so vehicles queue nose to tail. A member's own Vehicle Length goes first.")]
+        [Min(0f)] public float vehicleLength;
+        [Tooltip("Traffic control on reserved nodes: the clear distance a member keeps behind its tail to the next vehicle (m).")]
+        [Min(0f)] public float vehicleGap;
+        [Tooltip("Traffic control: a member whose route meets a closed level crossing takes another way round it when there is " +
+                 "one, else waits and looks again when a crossing opens or closes. Counted as reroutes.")]
+        public bool rerouteAtCrossings;
+        [Tooltip("With Re-route Around Closed Crossings: a member still waiting at a closed crossing after this time looks for " +
+                 "another way again (0 = only when a crossing changes). Seconds with Physical units, else model time units.")]
+        [Min(0f)] public float rerouteRetry;
         [Tooltip("Matrix travel: the distance matrix.")]
         public UnityTravelMatrix matrix;
         [Tooltip("Grid travel: the walkable area (free movement around obstacles, paths by A*).")]
@@ -130,11 +184,29 @@ namespace SimuLean.Unity
         [Tooltip("Network or Straight travel with Parking Nodes: a freed member with nothing to do drives to the nearest free " +
                  "parking node and stays available on the way (any request takes it). Replaces Return Home's walk.")]
         public bool parkWhenIdle;
+        [Tooltip("Spatial travel: a task already given to a member that must wait before it starts is waited for where it " +
+                 "starts — the member travels there empty at once, then waits. Off: it waits where it is.")]
+        public bool approachBeforeStart;
+        [Tooltip("Spatial travel: a member carrying to or fetching from an element riding on another member (a crane's platform) " +
+                 "goes to its place when it sets off, and under traffic control re-plans on its way when that member moves. " +
+                 "Off: the place of when the move was given, then on from there.")]
+        public bool followRiders;
         [Tooltip("The members have batteries (the Energy settings): they use energy driving and working and charge at the " +
                  "chargers. Off: no energy (setting any Energy value turns it on).")]
         public bool useEnergy;
         [Tooltip("Batteries and the charging policy (used with Use Energy).")]
         public TeamEnergySpec energy = new TeamEnergySpec();
+        [Tooltip("After each task a member is not free until it is turned round — a bay or a bed cleaned, a vehicle readied: " +
+                 "the Turnaround's time, with its crew when it names a team. The member shows SETUP meanwhile " +
+                 "(WAITING_FOR_RESOURCE while its crew comes). Off: free at once (setting any Turnaround value turns it on).")]
+        public bool useTurnaround;
+        [Tooltip("The turnaround after each task (used with Use Turnaround): its time and its optional crew.")]
+        public TeamTurnaroundSpec turnaround = new TeamTurnaroundSpec();
+        [Tooltip("Axes or Straight travel: the members share one rail (Rail), stand along it in their order and never pass; " +
+                 "a move waits (ZONE_WAIT) for the stretch it sweeps. Off: no rail.")]
+        public bool useRail;
+        [Tooltip("The rail (used with Use Rail) and, per member, its zone (Zone From / To).")]
+        public TeamRailSpec rail = new TeamRailSpec();
         [Tooltip("A member's breakdown or shift end (an Immediate stop) during work that has a preemption mode: Hand Over = the " +
                  "work goes back to the queue and any member that meets the requirements takes it (default); Wait For Same = it " +
                  "waits, paused, for that member. Work without a preemption mode keeps its member through the stop.")]
@@ -163,6 +235,7 @@ namespace SimuLean.Unity
         [Tooltip("Gantries already in the scene driven by the members, in order (e.g. a gantry stacker's own gantry). " +
                  "Members without one get the member prefab; a prefab with a gantry (GantryRig / Head) is fitted to the team's points.")]
         public List<GantryRig> craneRigs = new List<GantryRig>();
+        [Tooltip("Unity Physics travel: where a carried item rides relative to its member (local, m; default 0.75 m up).")]
         public Vector3 carriedItemOffset = new Vector3(0f, 0.75f, 0f);
         [Tooltip("Show the members in Play mode (spatial teams move; abstract ones stand at the team or their spawn point).")]
         public bool showMembers = true;
@@ -171,9 +244,17 @@ namespace SimuLean.Unity
                  "station that presents a face (a Picking Station's face turn, over that turn's time). Off (default): the " +
                  "load turns with the member.")]
         public bool loadKeepsHeading;
+        [Tooltip("Rail vehicles that reach sideways (a tote shuttle's telescopic arms): each member's body stays on its track - " +
+                 "the line through its home node along the heading it keeps - and its load, with the model's Arms / ArmTip, " +
+                 "reaches across to the place it takes it from or sets it down at (a lane point beside the aisle). Off " +
+                 "(default): the body goes to the point. View only.")]
+        public bool reachFromTrack;
         [Tooltip("With Use Energy: a small battery bar over each member, and the Lamp of a charger model standing on a charger " +
                  "node lit while a member charges there (views only; off by default).")]
         public bool showBatteries;
+        [Tooltip("Crane members (a travelling gantry, a quay crane): keep the model's size, the trolley's travel, a part turned " +
+                 "while idle (a boom raised). Defaults: fitted to the points it works at, nothing turned.")]
+        public CraneViewOptions craneView = new CraneViewOptions();
 
         private readonly List<GameObject> memberViews = new List<GameObject>();
         private SimuLean.Transport.TransportNetwork builtNetwork;
@@ -340,12 +421,13 @@ namespace SimuLean.Unity
                     (stacker != null ? stacker : go.AddComponent<StackerCraneView>()).Bind(ex, builtNetwork);
                     continue;
                 }
-                ICraneRig crane = CraneRigOf(go);
+                ICraneRig crane = FitCrane(go);
                 if (crane != null)
                 {
-                    crane.FitAround(ReachPoints(), 1f);   // a crane covers the points it works at
                     var view = go.GetComponent<CraneResourceView>();
-                    Bind(view != null ? view : go.AddComponent<CraneResourceView>(), ex, crane);
+                    if (view == null) view = go.AddComponent<CraneResourceView>();
+                    view.Apply(craneView);
+                    Bind(view, ex, crane);
                     continue;
                 }
                 // A level-luffing crane (nodes Slew / Jib): its hook follows the member's axes; travel, slew and luff
@@ -370,6 +452,7 @@ namespace SimuLean.Unity
                 var animator = go.GetComponent<UnityVehicleAnimator>();
                 if (animator == null) animator = go.AddComponent<UnityVehicleAnimator>();
                 if (loadKeepsHeading) animator.loadKeepsHeading = true;   // the team's choice over the prefab's (a prefab may turn it on by itself)
+                if (reachFromTrack) animator.reachFromTrack = true;
                 animator.Bind(ex, builtNetwork, carriedItemOffset);
             }
         }
@@ -399,10 +482,51 @@ namespace SimuLean.Unity
         /// <summary>The crane rig of a member instance: its own (Goliath, hall crane…), else the library gantry
         /// (<see cref="GantryRig"/>, added) when it has a <c>Bridge</c> and a <c>Head</c>; null when it is not a crane. The
         /// run fits it around <see cref="ReachPoints"/>, and so does the editor's preview of the members.</summary>
+        /// <summary>The crane rig of <paramref name="member"/> (a view of this team's) with the team's <see cref="craneView"/>
+        /// options, covering the points it works at; null when it is no crane.</summary>
+        public ICraneRig FitCrane(GameObject member)
+        {
+            var crane = CraneRigOf(member);
+            if (crane == null) return null;
+            craneView?.ApplyTo(crane);
+            crane.FitAround(ReachPoints(), 1f);   // a crane covers the points it works at (fixed geometry: its runway only)
+            PutOnRail(crane);                     // on the team's rail: its bridge over the whole rail
+            return crane;
+        }
+
+        /// <summary>Whether the team's crane members follow its rail (<see cref="CraneViewOptions.followRail"/> with
+        /// <see cref="useRail"/> on a horizontal axis).</summary>
+        public bool CranesFollowRail
+            => craneView != null && craneView.followRail && useRail && rail != null && rail.axis != SimuLean.Resources.RailAxis.Y;
+
+        /// <summary>Poses a crane's head at member <paramref name="member"/>'s home, up (the editor's preview of cranes on a
+        /// rail: each where its run starts; the run's view does the same from the engine's member).</summary>
+        public void PoseAtHome(ICraneRig crane, int member)
+        {
+            var home = member >= 0 && member < members.Count ? members[member]?.homeNode : null;
+            if (crane != null && home != null) crane.SetHead(crane.PlanOf(home.transform.position), crane.RestCup);
+        }
+
+        // a travelling gantry on the team's rail: its bridge between the rail's ends (measured from the team's position, as
+        // the extractor does)
+        private void PutOnRail(ICraneRig crane)
+        {
+            if (!CranesFollowRail || !(crane is TravelingGantryRig gantry)) return;
+            Vector3 axis = rail.axis == SimuLean.Resources.RailAxis.X ? Vector3.right : Vector3.forward;
+            float origin = Vector3.Dot(transform.position, axis);
+            bool closed = rail.to > rail.from;
+            gantry.FollowRail(axis, closed ? origin + rail.from : float.NaN, closed ? origin + rail.to : float.NaN);
+        }
+
+        /// <summary>The crane rig of a member instance: its own (Goliath, hall crane…); else, for a model with a <c>Bridge</c>
+        /// and a <c>Head</c> (a library model used as it is), the library gantry (<see cref="GantryRig"/>) when it has the
+        /// gantry's posts (<c>Leg_SW</c>), else a travelling gantry (<see cref="TravelingGantryRig"/>: a quay crane, a
+        /// stacking crane); null when it is not a crane.</summary>
         public static ICraneRig CraneRigOf(GameObject member)
         {
             var crane = member.GetComponentInChildren<ICraneRig>();
-            if (crane == null && IsLibraryGantry(member.transform)) crane = member.AddComponent<GantryRig>();
+            if (crane == null && IsLibraryGantry(member.transform))
+                crane = HasChild(member.transform, "Leg_SW") ? member.AddComponent<GantryRig>() : (ICraneRig)member.AddComponent<TravelingGantryRig>();
             return crane;
         }
 

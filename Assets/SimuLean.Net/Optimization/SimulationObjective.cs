@@ -54,10 +54,12 @@ namespace SimuLean.Optimization
         // Preemption statistics appear only where some use of the team has a preemption mode; elsewhere nothing was
         // ever interrupted, and they read 0 (a study may switch the mode on and off between its scenarios).
         // Fleet distances likewise: only a team that moves has them; a study may switch its travel between scenarios.
-        // Energy likewise: only a team with an energy group has it (its mean charge reads NaN without one).
+        // Energy likewise: only a team with an energy group has it (its mean charge reads NaN without one). Re-routes
+        // likewise: only a team that re-routes round closed crossings counts them; re-targets only a team that follows riding
+        // elements.
         private static readonly string[] TeamPreemption =
             { ResultMetrics.Preemptions, ResultMetrics.Interruptions, ResultMetrics.Distance, ResultMetrics.DistanceLoaded, ResultMetrics.DistanceEmpty, ResultMetrics.EmptyTrips,
-              ResultMetrics.ChargeAvg, ResultMetrics.ChargingAvg, ResultMetrics.Charges };
+              ResultMetrics.ChargeAvg, ResultMetrics.ChargingAvg, ResultMetrics.Charges, ResultMetrics.Reroutes, ResultMetrics.Retargets };
 
         /// <summary>Every statistic a team metric (<c>team:T.statistic</c>) reads: <see cref="ResultMetrics.Team"/> and the
         /// preemption counts (0 without a preemption mode), the fleet distances (0 for a team that does not move) and the
@@ -430,7 +432,8 @@ namespace SimuLean.Optimization
         /// <summary>Interval of the time series recorded in the runs handed to an inspector (<see cref="Run"/>,
         /// <see cref="Replicate"/>; <see cref="SeriesRecorder"/>); 0 = none. Plain evaluations never record them.</summary>
         public double SeriesInterval { get; set; }
-        /// <summary>The inspected runs also keep their state intervals (<see cref="RunResults.Timeline"/>, the Gantt).</summary>
+        /// <summary>The inspected runs also keep their detail: their state intervals (<see cref="RunResults.Timeline"/>, the
+        /// Gantt), their jobs and the walk grids' footfall (<see cref="RunResults.Footfall"/>).</summary>
         public bool RecordTimeline { get; set; }
 
         /// <summary>The same problem (model, parameters, metrics and run settings) with another fitness expression.</summary>
@@ -443,8 +446,15 @@ namespace SimuLean.Optimization
 
         public SimulationObjective(SimulationConfig model, IEnumerable<ModelParameter> parameters,
                                    IEnumerable<ModelMetric> metrics, string fitnessExpression)
+            : this(model, parameters, metrics, fitnessExpression, copy: true) { }
+
+        /// <param name="copy">False: the problem holds <paramref name="model"/> itself (a caller that only reads the problem's
+        /// space and changes neither).</param>
+        internal SimulationObjective(SimulationConfig model, IEnumerable<ModelParameter> parameters,
+                                     IEnumerable<ModelMetric> metrics, string fitnessExpression, bool copy)
         {
-            template = model?.Clone() ?? throw new ArgumentNullException(nameof(model));
+            if (model == null) throw new ArgumentNullException(nameof(model));
+            template = copy ? model.Clone() : model;
             Parameters = new List<ModelParameter>(parameters ?? throw new ArgumentNullException(nameof(parameters)));
             Metrics = new List<ModelMetric>(metrics ?? throw new ArgumentNullException(nameof(metrics)));
             var names = new HashSet<string>();
@@ -522,7 +532,7 @@ namespace SimuLean.Optimization
                 if (recorder != null) recorder.RunTo(time);
                 else clock.AdvanceClock(time);
                 if (Metrics.Count == 0 && inspect == null) continue;
-                var results = RunResults.Capture(model, null, inspect != null && RecordTimeline);
+                var results = RunResults.Capture(model, null, inspect != null && RecordTimeline, footfall: inspect != null && RecordTimeline);
                 recorder?.AddTo(results);
                 for (int k = 0; k < Metrics.Count; k++) values[k].Add(MetricCatalog.Read(Metrics[k], results, model));
                 inspect?.Invoke(results);

@@ -11,6 +11,10 @@ namespace SimuLean.Unity.Editor
     /// problems found and their fix, then the sections <b>Parameters → Flow → Resources → Visual → Statistics</b>
     /// (statistics in Play only, the same KPIs as the run-time element panel, <see cref="ElementInspectorReport"/>).
     /// An element's inspector only says what goes into Parameters and Visual (and its own checks); the rest is shared.
+    /// <para>Several elements of one type selected: every serialized field edits them all (mixed values show "—", one undo
+    /// step per change, a notification says how many took the change); what belongs to one element — its connections, its
+    /// location node, its reactions, live statistics, buttons that build or act on one object — is summarised read-only.
+    /// Each concrete inspector carries <c>[CanEditMultipleObjects]</c> (Unity does not inherit it).</para>
     /// </summary>
     public abstract class SElementInspector : UnityEditor.Editor
     {
@@ -24,13 +28,14 @@ namespace SimuLean.Unity.Editor
         /// <summary>Elements that choose their inputs themselves (Combiner) or never receive (sources) say false.</summary>
         protected virtual bool DrawsReceive => true;
 
-        /// <summary>Element-specific problems (added after the shared ones).</summary>
-        protected virtual void CollectIssues(List<InspectorIssue> issues) { }
+        /// <summary>Element-specific problems of <paramref name="element"/> (added after the shared ones). Called once per
+        /// selected element: read the element, not <c>target</c> or <c>serializedObject</c>.</summary>
+        protected virtual void CollectIssues(SElement element, List<InspectorIssue> issues) { }
 
-        /// <summary>More of the Flow section (e.g. the combiner's inputs), drawn after the shared fields.</summary>
+        /// <summary>More of the Flow section (e.g. the combiner's inputs), drawn after the shared fields (one element only).</summary>
         protected virtual void DrawFlowExtra() { }
 
-        /// <summary>More of the Statistics section in Play (live controls, progress), drawn after the KPIs.</summary>
+        /// <summary>More of the Statistics section in Play (live controls, progress), drawn after the KPIs (one element only).</summary>
         protected virtual void DrawPlayExtra() { }
 
         /// <summary>The fields <see cref="DrawParameters"/>, <see cref="DrawVisual"/> and <see cref="DrawFlowExtra"/> draw
@@ -56,17 +61,40 @@ namespace SimuLean.Unity.Editor
         private HashSet<string> Covered => covered ?? (covered = new HashSet<string>(CoveredFields));
         private bool remainingDrawn;   // the section being drawn already called DrawRemaining
 
+        /// <summary>The (first) element inspected.</summary>
         protected SElement Element => (SElement)target;
+
+        /// <summary>Several elements are selected: <c>serializedObject</c> edits them all; per-element things are read-only.</summary>
+        protected bool Multi => targets != null && targets.Length > 1;
+
+        /// <summary>Every element inspected (one when <see cref="Multi"/> is false).</summary>
+        protected IEnumerable<SElement> Elements
+        {
+            get { foreach (var t in targets) if (t is SElement e) yield return e; }
+        }
+
         protected SerializedProperty Prop(string name) => serializedObject.FindProperty(name);
         private string Key(string section) => target.GetType().Name + "." + section;
+
+        /// <summary>The element type's name in the Library (Queue, Multi-Server…).</summary>
+        protected string TypeDisplayName
+        {
+            get
+            {
+                var info = target.GetType().GetCustomAttribute<SimuLeanElementAttribute>();
+                return info != null ? info.DisplayName : ObjectNames.NicifyVariableName(target.GetType().Name);
+            }
+        }
 
         public override bool RequiresConstantRepaint() => Application.isPlaying;
 
         protected virtual void OnEnable()
         {
             // the connection drawing switch is in the Visual section: its component stays out of the inspector
-            if (target != null && Element.GetComponent<SElementConnectionGizmo>() is SElementConnectionGizmo g)
-                g.hideFlags |= HideFlags.HideInInspector;
+            if (target == null) return;
+            foreach (var el in Elements)
+                if (el != null && el.GetComponent<SElementConnectionGizmo>() is SElementConnectionGizmo g)
+                    g.hideFlags |= HideFlags.HideInInspector;
         }
 
         public override void OnInspectorGUI()
@@ -76,29 +104,168 @@ namespace SimuLean.Unity.Editor
 
             if (SimuLeanGUI.Section(Key("Parameters"), "Parameters"))
             { EditorGUI.indentLevel++; remainingDrawn = false; DrawParameters(); if (!remainingDrawn) DrawRemaining(false); DrawProperties(); EditorGUI.indentLevel--; }
-            if (SimuLeanGUI.Section(Key("Flow"), "Flow", true, FlowSummary()))
+            if (SimuLeanGUI.Section(Key("Flow"), "Flow", true, Common(FlowSummary)))
             {
                 EditorGUI.indentLevel++;
-                SElementEditorHelper.DrawFlow(serializedObject, DrawsReceive);
-                DrawFlowExtra();
+                if (Multi) DrawFlowMulti();
+                else
+                {
+                    SElementEditorHelper.DrawFlow(serializedObject, DrawsReceive);
+                    DrawFlowExtra();
+                }
                 if (GUILayout.Button(new GUIContent("Edit connections in the Scene view (Shift+C)", "Opens the SimuLean Connect tool")))
                     SimuLeanConnectTool.Activate();
                 EditorGUI.indentLevel--;
             }
-            if (SimuLeanGUI.Section(Key("Resources"), "Resources", false, ResourcesSummary()))
-            { EditorGUI.indentLevel++; SElementEditorHelper.DrawResourceFields(serializedObject); EditorGUI.indentLevel--; }
+            if (SimuLeanGUI.Section(Key("Resources"), "Resources", false, Common(ResourcesSummary)))
+            {
+                EditorGUI.indentLevel++;
+                if (Multi) DrawResourcesMulti();
+                else SElementEditorHelper.DrawResourceFields(serializedObject);
+                EditorGUI.indentLevel--;
+            }
             // a station's setup before its process: Multi-Server, Combiner, Picking Station
-            if (target is ISetupUser setupUser && SimuLeanGUI.Section(Key("Setup"), "Setup", false, SetupSummary(setupUser)))
+            if (target is ISetupUser && SimuLeanGUI.Section(Key("Setup"), "Setup", false, Common(e => SetupSummary((ISetupUser)e))))
             { EditorGUI.indentLevel++; SElementEditorHelper.DrawSetup(serializedObject); EditorGUI.indentLevel--; }
-            // what reacts to this element, and + Reaction
-            if (SimuLeanGUI.Section(Key("Reactions"), "Reactions", false, ReactionsSection.Summary(Element)))
-            { EditorGUI.indentLevel++; ReactionsSection.Draw(Element); EditorGUI.indentLevel--; }
+            // what reacts to this element, and + Reaction (the scene's reactions looked up once for every selected element)
+            var reactions = ReactionsSection.Scene();
+            if (SimuLeanGUI.Section(Key("Reactions"), "Reactions", false, Common(e => ReactionsSection.Summary(e, reactions))))
+            {
+                EditorGUI.indentLevel++;
+                if (Multi)
+                    EditorGUILayout.LabelField("Reactions are listed per element: select one element to see them or add one.",
+                                               EditorStyles.wordWrappedMiniLabel);
+                else ReactionsSection.Draw(Element);
+                EditorGUI.indentLevel--;
+            }
             if (HasVisual && SimuLeanGUI.Section(Key("Visual"), "Visual", false))
             { EditorGUI.indentLevel++; remainingDrawn = false; DrawVisual(); if (!remainingDrawn) DrawRemaining(true); DrawConnectionSwitch(); EditorGUI.indentLevel--; }
             if (Application.isPlaying && SimuLeanGUI.Section(Key("Statistics"), "Statistics"))
-            { EditorGUI.indentLevel++; DrawStatistics(); DrawPlayExtra(); EditorGUI.indentLevel--; }
+            {
+                EditorGUI.indentLevel++;
+                if (Multi)
+                    EditorGUILayout.LabelField("Statistics are shown per element: select one element.", EditorStyles.wordWrappedMiniLabel);
+                else { DrawStatistics(); DrawPlayExtra(); }
+                EditorGUI.indentLevel--;
+            }
 
+            if (Multi) ApplyToAll();
+            else serializedObject.ApplyModifiedProperties();
+            SimuLeanGUI.FlushNotice();
+        }
+
+        // ── several elements ─────────────────────────────────────────────────
+
+        // Applies the pending edit to every target and, when it changed something, says so once per edit gesture.
+        private void ApplyToAll()
+        {
+            if (!serializedObject.hasModifiedProperties) { serializedObject.ApplyModifiedProperties(); return; }
+            var before = new SerializedObject[targets.Length];
+            for (int i = 0; i < targets.Length; i++) before[i] = new SerializedObject(targets[i]);   // a copy until Update()
             serializedObject.ApplyModifiedProperties();
+            string changed = null;
+            for (int i = 0; i < targets.Length && changed == null; i++)
+            {
+                using (var after = new SerializedObject(targets[i])) changed = FirstChanged(before[i], after);
+            }
+            foreach (var b in before) b.Dispose();
+            if (changed != null) SimuLeanGUI.NotifyApplied(changed, targets.Length, TypeDisplayName);
+        }
+
+        // The display name of the first top-level property whose data differs between two copies of one object.
+        private static string FirstChanged(SerializedObject before, SerializedObject after)
+        {
+            var it = before.GetIterator();
+            for (bool enter = true; it.Next(enter); enter = false)
+            {
+                var other = after.FindProperty(it.propertyPath);
+                if (other == null || !SerializedProperty.DataEquals(it, other)) return it.displayName;
+            }
+            return null;
+        }
+
+        // A section note shared by the elements, "mixed" when they differ.
+        private string Common(System.Func<SElement, string> summary)
+        {
+            if (!Multi) return summary(Element);
+            string first = null;
+            bool any = false;
+            foreach (var e in Elements)
+            {
+                string s = summary(e);
+                if (!any) { first = s; any = true; }
+                else if (s != first) return "mixed";
+            }
+            return first;
+        }
+
+        // Connections are per element; the routing and admission rules are settings and edit them all.
+        private void DrawFlowMulti()
+        {
+            int n = targets.Length;
+            EditorGUILayout.HelpBox($"{n} elements — edit connections one at a time or with the Connect tool.", MessageType.None);
+            bool allOutput = true, allInput = true;
+            foreach (var e in Elements) { allOutput &= e.HasOutput; allInput &= e.HasInput; }
+            if (allOutput)
+                EditorGUILayout.PropertyField(Prop("outputStrategy"), new GUIContent("Routing",
+                    "Which next element gets each item (by the outputs' indexes of each element)."), true);
+            if (DrawsReceive && allInput)
+                EditorGUILayout.PropertyField(Prop("inputStrategy"), new GUIContent("Admission",
+                    "Which items these elements admit (checked before every hand-over)."), true);
+        }
+
+        // The location node is where each element stands: shown, not edited; the team uses edit them all.
+        private void DrawResourcesMulti()
+        {
+            int set = 0;
+            foreach (var e in Elements) if (e.location != null) set++;
+            SimuLeanGUI.Row("Location (node)", Common(e => e.location != null ? e.location.name : "none"),
+                            $"set on {set} of {targets.Length} · per element");
+            if (target is IProcessResourceUser)
+                EditorGUILayout.PropertyField(Prop("processBy"), new GUIContent("Process"));
+            EditorGUILayout.PropertyField(Prop("transportBy"), new GUIContent("Transport"));
+        }
+
+        /// <summary>The problems of several elements, one line per problem: "2 of 5: …" ("All 5: …" when every element has
+        /// it); its fix, when there is one, fixes every element that has it in one undo step.</summary>
+        internal static List<InspectorIssue> Aggregate(IList<List<InspectorIssue>> perElement)
+        {
+            int n = perElement.Count;
+            var order = new List<(MessageType, string)>();
+            var groups = new Dictionary<(MessageType, string), (int count, string label, List<System.Action> fixes)>();
+            foreach (var issues in perElement)
+            {
+                var seen = new HashSet<(MessageType, string)>();
+                foreach (var i in issues)
+                {
+                    var key = (i.Severity, i.Text);
+                    if (!seen.Add(key)) continue;
+                    if (!groups.TryGetValue(key, out var g)) { g = (0, i.FixLabel, new List<System.Action>()); order.Add(key); }
+                    g.count++;
+                    if (i.Fix != null && !g.fixes.Contains(i.Fix)) g.fixes.Add(i.Fix);   // a shared fix (open a tool) runs once
+                    if (g.label == null) g.label = i.FixLabel;
+                    groups[key] = g;
+                }
+            }
+            var result = new List<InspectorIssue>();
+            foreach (var key in order)
+            {
+                var g = groups[key];
+                string prefix = g.count == n ? $"All {n}: " : $"{g.count} of {n}: ";
+                System.Action fix = null;
+                if (g.fixes.Count > 0)
+                {
+                    var fixes = g.fixes;
+                    fix = () =>
+                    {
+                        int group = Undo.GetCurrentGroup();
+                        foreach (var f in fixes) f();
+                        Undo.CollapseUndoOperations(group);
+                    };
+                }
+                result.Add(new InspectorIssue(key.Item1, prefix + key.Item2, g.label, fix));
+            }
+            return result;
         }
 
         // ── header and issues ────────────────────────────────────────────────
@@ -110,7 +277,8 @@ namespace SimuLean.Unity.Editor
             Object source = target is Component c ? PrefabUtility.GetCorrespondingObjectFromSource(c.gameObject) : null;
             if (source == null && !string.IsNullOrEmpty(info?.Prefab))
                 source = AssetDatabase.LoadMainAssetAtPath("Assets/SimuLean.Unity/Prefabs/Elements/" + info.Prefab);
-            if (source == null && !string.IsNullOrEmpty(info?.Icon)) source = AssetDatabase.LoadMainAssetAtPath(info.Icon);
+            if (source == null && !string.IsNullOrEmpty(info?.Icon))
+                source = AssetDatabase.LoadMainAssetAtPath(LibraryModels.Path(info.Icon) ?? info.Icon);
             if (source is Texture t) return t;
             if (source != null)
             {
@@ -124,6 +292,7 @@ namespace SimuLean.Unity.Editor
         private void DrawElementHeader()
         {
             var info = target.GetType().GetCustomAttribute<SimuLeanElementAttribute>();
+            if (Multi) { DrawMultiHeader(info); return; }
             string title = target.name;
             string subtitle = info != null ? $"{info.DisplayName} · {info.Module}" : target.GetType().Name;
             string badge = null;
@@ -139,25 +308,46 @@ namespace SimuLean.Unity.Editor
             if (!string.IsNullOrEmpty(info?.Description)) EditorGUILayout.LabelField(info.Description, EditorStyles.wordWrappedMiniLabel);
 
             var issues = new List<InspectorIssue>();
-            SharedIssues(issues);
-            CollectIssues(issues);
+            SharedIssues(Element, issues);
+            CollectIssues(Element, issues);
             SimuLeanGUI.Issues(issues);
         }
 
-        private void SharedIssues(List<InspectorIssue> issues) => ElementChecks.Collect(Element, issues, DrawsReceive);
-
-        private string FlowSummary()
+        // "5 × Queue", the names, and each problem once with how many of the elements have it.
+        private void DrawMultiHeader(SimuLeanElementAttribute info)
         {
-            var el = Element;
+            var names = new List<string>();
+            foreach (var t in targets) { if (names.Count == 4) { names.Add("…"); break; } names.Add(t.name); }
+            string subtitle = (info != null ? info.Module + " · " : "") + string.Join(", ", names);
+            SimuLeanGUI.Header($"{targets.Length} × {TypeDisplayName}", subtitle, null, Color.gray, HeaderIcon(info));
+            EditorGUILayout.LabelField("Changes apply to every selected element; connections, location, reactions and statistics are per element.",
+                                       EditorStyles.wordWrappedMiniLabel);
+
+            // the "fed" check scans the scene's connections: once for all the selected elements
+            var fed = DrawsReceive ? ElementChecks.FedElements() : null;
+            var perElement = new List<List<InspectorIssue>>();
+            foreach (var el in Elements)
+            {
+                var issues = new List<InspectorIssue>();
+                ElementChecks.Collect(el, issues, fed);
+                CollectIssues(el, issues);
+                perElement.Add(issues);
+            }
+            SimuLeanGUI.Issues(Aggregate(perElement));
+        }
+
+        private void SharedIssues(SElement el, List<InspectorIssue> issues) => ElementChecks.Collect(el, issues, DrawsReceive);
+
+        private static string FlowSummary(SElement el)
+        {
             int outs = 0;
             if (el.nextElements != null) foreach (var x in el.nextElements) if (x != null) outs++;
             string send = !el.HasOutput ? null : el.sendTo == SElement.SendMode.List ? "→ list" : $"→ {outs}";
             return send;
         }
 
-        private string ResourcesSummary()
+        private static string ResourcesSummary(SElement el)
         {
-            var el = Element;
             var parts = new List<string>();
             if (el is IProcessResourceUser && el.processBy?.team != null) parts.Add("process: " + el.processBy.team.name);
             if (el.transportBy?.team != null) parts.Add("transport: " + el.transportBy.team.name);
@@ -168,7 +358,7 @@ namespace SimuLean.Unity.Editor
         {
             var s = user.Setup;
             if (s == null || !s.IsUsed) return "none";
-            string when = s.when == SetupWhen.LabelChange ? "on change of " + s.label : "each item";
+            string when = s.when == SetupWhen.LabelChange ? "on change of " + s.label : s.after ? "after each item" : "each item";
             string who = s.keepForProcess ? "process team" : s.setupBy?.team != null ? s.setupBy.team.name : "machine";
             return when + (s.matrix != null ? " · matrix " + s.matrix.TableName : "") + " · " + who;
         }
@@ -212,6 +402,7 @@ namespace SimuLean.Unity.Editor
 
         private void DrawConnectionSwitch()
         {
+            if (Multi) { DrawConnectionSwitchMulti(); return; }
             var g = Element.GetComponent<SElementConnectionGizmo>();
             if (g == null) return;
             EditorGUI.BeginChangeCheck();
@@ -224,15 +415,47 @@ namespace SimuLean.Unity.Editor
             }
         }
 
+        private void DrawConnectionSwitchMulti()
+        {
+            var gizmos = new List<SElementConnectionGizmo>();
+            foreach (var el in Elements) if (el.GetComponent<SElementConnectionGizmo>() is SElementConnectionGizmo g) gizmos.Add(g);
+            if (gizmos.Count == 0) return;
+            bool first = gizmos[0].showConnections, mixed = false;
+            foreach (var g in gizmos) mixed |= g.showConnections != first;
+            EditorGUI.showMixedValue = mixed;
+            EditorGUI.BeginChangeCheck();
+            bool on = EditorGUILayout.Toggle(new GUIContent("Draw connections", "Draw the connections that start here in the Scene view."), first);
+            EditorGUI.showMixedValue = false;
+            if (!EditorGUI.EndChangeCheck()) return;
+            Undo.RecordObjects(gizmos.ToArray(), "Draw connections");
+            foreach (var g in gizmos) { g.showConnections = on; EditorUtility.SetDirty(g); }
+            SimuLeanGUI.NotifyApplied("Draw connections", gizmos.Count, TypeDisplayName);
+        }
+
         // ── user properties ─────────────────────────────────────────
 
         private void DrawProperties()
         {
+            if (Multi) { DrawPropertiesMulti(); return; }
             var go = Element.gameObject;
             if (go.GetComponent<SElementProperties>() != null) return;   // edited in its own component
             var r = EditorGUILayout.GetControlRect();
             r = EditorGUI.PrefixLabel(r, new GUIContent("Properties", "User properties (key = value) read by expressions, lists and routing."));
             if (GUI.Button(r, "+ Add properties")) Undo.AddComponent<SElementProperties>(go);
+        }
+
+        private void DrawPropertiesMulti()
+        {
+            var missing = new List<GameObject>();
+            foreach (var el in Elements) if (el.GetComponent<SElementProperties>() == null) missing.Add(el.gameObject);
+            if (missing.Count == 0) return;
+            var r = EditorGUILayout.GetControlRect();
+            r = EditorGUI.PrefixLabel(r, new GUIContent("Properties", "User properties (key = value) read by expressions, lists and routing."));
+            if (!GUI.Button(r, $"+ Add properties ({missing.Count} of {targets.Length} have none)")) return;
+            int group = Undo.GetCurrentGroup();
+            foreach (var go in missing) Undo.AddComponent<SElementProperties>(go);
+            Undo.CollapseUndoOperations(group);
+            SimuLeanGUI.NotifyApplied("Properties", missing.Count, TypeDisplayName);
         }
 
         // ── statistics (Play) ────────────────────────────────────────────────

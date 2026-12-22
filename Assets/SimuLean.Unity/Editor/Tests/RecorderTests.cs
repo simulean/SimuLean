@@ -1,3 +1,4 @@
+using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
 
@@ -67,7 +68,7 @@ namespace SimuLean.Unity.Editor.Tests
         public void TheExampleScenesKeepTheirRecorderOff()
         {
             const string recorderScript = "guid: 73300f25ece34b644b967a05802e6843";   // SimRecorder.cs
-            foreach (var path in System.IO.Directory.GetFiles("Assets/Scenes", "*.unity", System.IO.SearchOption.AllDirectories))
+            foreach (var path in SimuLeanModels.ExampleFolders().SelectMany(f => System.IO.Directory.GetFiles(f, "*.unity", System.IO.SearchOption.AllDirectories)))
             {
                 var lines = System.IO.File.ReadAllLines(path);
                 for (int i = 0; i < lines.Length; i++)

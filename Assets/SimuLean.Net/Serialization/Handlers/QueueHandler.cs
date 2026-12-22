@@ -6,6 +6,21 @@ namespace SimuLean.Serialization
     {
         public override string TypeName => "Queue";
 
+        // a platform riding on a crane: its places are model locations, its member one of a team
+        internal override void Place(Element element, ElementConfig config, ModelSpace space)
+        {
+            var s = config.SettingsAs<QueueSettings>();
+            ResourceBuild.CheckRideNodes($"Queue '{config.Name}'", s.RidesOn, s.RideNodes, space);
+        }
+
+        internal override bool ConfigureTransport(Element element, ElementConfig config,
+            System.Collections.Generic.IReadOnlyDictionary<string, SimuLean.Resources.ResourceDispatcher> teams, SimClock clock)
+        {
+            var s = config.SettingsAs<QueueSettings>();
+            element.Ride = ResourceBuild.RideOf($"Queue '{config.Name}'", s.RidesOn, s.RideNodes, teams, null);
+            return true;
+        }
+
         public override Element Build(ElementConfig config, SimClock clock, IVElement vElement)
         {
             var s = config.SettingsAs<QueueSettings>();

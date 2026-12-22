@@ -109,6 +109,17 @@ namespace SimuLean.Headless
                 if (!upstream.TryGetValue(to, out var ups)) upstream[to] = ups = new List<Element>();
                 if (!ups.Contains(from)) ups.Add(from);
             }
+            // a storage publishing its stock to a list (publishTo: the list's id, else its name) supplies it as a push does
+            foreach (var ec in config.Elements)
+                if (ec?.Type == "StorageSystem" && ec.Settings is StorageSystemSettings ss && !string.IsNullOrWhiteSpace(ss.PublishTo)
+                    && elements.TryGetValue(ec.Id ?? "", out var store))
+                {
+                    string to = ss.PublishTo.Trim();
+                    string id = config.Lists?.Find(l => l?.Id == to)?.Id ?? config.Lists?.Find(l => l?.Name == to)?.Id;
+                    if (id == null) continue;
+                    if (!pushesTo.TryGetValue(store, out var ls)) pushesTo[store] = ls = new List<string>();
+                    if (!ls.Contains(id)) ls.Add(id);
+                }
 
             if (config.StopAt != null && config.StopAt.Count > 0 && stopAtCount > 0)
                 foreach (string name in config.StopAt)
@@ -157,11 +168,13 @@ namespace SimuLean.Headless
         private void OnIdle()
         {
             var run = clock.Context.Run;
+            // material flowing is activity with no event pending (a rate held between events): not empty, not stalled
+            if (Flowing()) return;
             var waiting = Waiting(out var holding);
             double now = clock.GetSimulationTime();
             if (waiting.Count == 0)
             {
-                if (holding.Count == 0 && double.IsNaN(run.EmptyTime)) run.EmptyTime = now;
+                if (holding.Count == 0 && !HoldsMaterial() && double.IsNaN(run.EmptyTime)) run.EmptyTime = now;
                 if (double.IsNaN(run.FinishTime))
                 {
                     run.FinishTime = now;
@@ -169,7 +182,7 @@ namespace SimuLean.Headless
                         SimLog.Info($"[SimuLean] Finished at t = {now.ToString("G6", CultureInfo.InvariantCulture)}: nothing left to do " +
                                     $"(items at rest or surplus — {string.Join("; ", holding.ConvertAll(Describe))}).");
                 }
-                if (stopWhenEmpty) End(holding.Count == 0 ? RunEndReason.Empty : RunEndReason.Finished);
+                if (stopWhenEmpty) End(holding.Count == 0 && !HoldsMaterial() ? RunEndReason.Empty : RunEndReason.Finished);
                 return;
             }
             // A stopped element does not excuse the stall: every stop's end (a generator's repair, a reaction's "stop for a
@@ -232,7 +245,7 @@ namespace SimuLean.Headless
             double due = last + noProgressFor;
             if (due > now + SimTime.ToleranceAt(now)) { clock.ScheduleEvent(progressCheck, due - now); return; }
             var waiting = Waiting(out var holding);
-            if (waiting.Count == 0 || PauseEndsLater()) { clock.ScheduleEvent(progressCheck, noProgressFor); return; }
+            if (waiting.Count == 0 || PauseEndsLater() || Flowing()) { clock.ScheduleEvent(progressCheck, noProgressFor); return; }
 
             run.NoProgress = true;
             run.NoProgressTime = now;
@@ -247,6 +260,10 @@ namespace SimuLean.Headless
                            $"{string.Join("; ", waiting.ConvertAll(Describe))}. The run ends (end condition 'stop when no progress for').");
             End(RunEndReason.NoProgress);
         }
+
+        // continuous material (IContinuousActivity): some flowing now, some held (a tank's level, a unit's hold-up)
+        private bool Flowing() { foreach (var e in elements.Values) if (e is IContinuousActivity c && c.IsFlowing) return true; return false; }
+        private bool HoldsMaterial() { foreach (var e in elements.Values) if (e is IContinuousActivity c && c.HoldsMaterial) return true; return false; }
 
         // the elements holding items that wait (not at rest, starved or surplus), and those holding any item
         private List<Element> Waiting(out List<Element> holding)

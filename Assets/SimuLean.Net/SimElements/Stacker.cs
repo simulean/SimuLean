@@ -547,6 +547,7 @@ namespace SimuLean
             request.Priority = Resources.Priority?.Invoke(pickItem) ?? 1;
             request.Preempt = Resources.Preempt;
             request.Location = PickLocation;
+            request.Item = pickItem;
             Resources.Dispatcher.Request(request);
         }
 

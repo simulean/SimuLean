@@ -18,6 +18,9 @@ namespace SimuLean
         /// <summary>Places reserved here by upstream jobs (<see cref="ReserveExit"/>), not entered yet.</summary>
         public int RoomReserved => reservedRoom?.Count ?? 0;
 
+        /// <summary>The items a place here is reserved for (read-only; any order).</summary>
+        public IEnumerable<Item> ReservedItems => (IEnumerable<Item>)reservedRoom ?? System.Array.Empty<Item>();
+
         /// <summary>Promises a place here to <paramref name="item"/> and marks it reserved: every link, a general one too,
         /// keeps it for that item (idempotent).</summary>
         public void ReserveRoom(Item item)
@@ -27,11 +30,15 @@ namespace SimuLean
             (reservedRoom ??= new HashSet<Item>()).Add(item);
         }
 
+        /// <summary>True when a place here is reserved for <paramref name="item"/> (by an upstream job, not entered yet).</summary>
+        public bool IsRoomReservedFor(Item item) => item != null && reservedRoom != null && reservedRoom.Contains(item);
+
         /// <summary>True when <paramref name="item"/> may not take a place here because the free room is reserved for other
         /// items (only when something is reserved; unlimited elements never refuse).</summary>
         public bool RoomReservedForOthers(Item item)
         {
             if (reservedRoom == null || reservedRoom.Count == 0 || (item != null && reservedRoom.Contains(item))) return false;
+            if (RoomByItem) return !HasPlaceNowFor(item);
             int free = GetFreeCapacity();
             return free >= 0 && free - reservedRoom.Count <= 0;
         }
@@ -45,7 +52,8 @@ namespace SimuLean
         private readonly OutputStrategyContext exitContext = new OutputStrategyContext();
 
         /// <summary>A job starts only when a place at its next destination can be reserved (default false). Applies to
-        /// the Multi-Server, the Combiner and the single-job stations (Picking Station) behind a general, carrier or walk
+        /// the Multi-Server, the Combiner, the single-job stations (Picking Station), the Delay (an item's delay) and a storage's
+        /// retrievals (StorageSystem: its carrier takes the load to the reserved element) behind a general, carrier or walk
         /// link; a list or milk-run output has no destination to reserve (the job starts without a reservation).</summary>
         public bool ReserveExit { get; set; }
 
@@ -63,16 +71,59 @@ namespace SimuLean
         /// output link's notification, i.e. <see cref="Unblock"/>).</summary>
         protected bool TryReserveExit(Item item) => ReserveExitFor(item, true);
 
+        /// <summary>Reserves a place for <paramref name="item"/> at <paramref name="dest"/>, a destination the element chose
+        /// itself (a <see cref="Transfer"/> decides its route when the item enters and keeps it): true when reserved there (now
+        /// or before), false when it has no place for the item now — the element is told when it frees one (its output link's
+        /// notification, i.e. <see cref="Unblock"/>, or a promise released there). Independent of <see cref="ReserveExit"/>.</summary>
+        protected bool TryReserveExitAt(Item item, Element dest)
+        {
+            if (item == null || dest == null) return false;
+            if (exitReservations != null && exitReservations.TryGetValue(item, out var held)) return held == dest;
+            if (!ExitHasRoom(dest, item)) return false;
+            dest.ReserveRoom(item);
+            (exitReservations ??= new Dictionary<Item, Element>()).Add(item, dest);
+            return true;
+        }
+
+        // True while an element chooses the output of an item that reaches it only later (one call to its strategy).
+        [System.ThreadStatic] private static bool choosingAhead;
+
+        /// <summary>True while an upstream element chooses the output of an item that reaches it only later (a
+        /// <see cref="Transfer"/>, its out-leg still to run): an element whose entry is covered only for a moment — a lane
+        /// whose last item has not yet moved its own length + gap off the entry — answers by its place, not by that cover.
+        /// The hand-over itself still waits for the entry (the link's check at the hand-over). It is visible to everything
+        /// the strategy reads during that one call (every output's <c>CanAccept</c> / <c>CheckAvailability</c>, its
+        /// <c>Fits</c> and anything they ask in turn), so only room answers that hold for an item arriving later may read
+        /// it; it is thread-static and restored when the call ends.</summary>
+        protected static bool ChoosingAhead => choosingAhead;
+
+        /// <summary>The strategy's choice for an item that reaches the chosen output only later (<see cref="ChoosingAhead"/>
+        /// while it chooses).</summary>
+        protected int SelectOutputAhead(IOutputStrategy strategy, List<Element> outputs, Item item, OutputStrategyContext context)
+        {
+            bool was = choosingAhead;
+            choosingAhead = true;
+            try { return strategy.SelectOutput(outputs, item, this, context); }
+            finally { choosingAhead = was; }
+        }
+
         /// <summary>The same check without reserving (a station securing its resources first, asks it before).</summary>
         protected bool CouldReserveExit(Item item) => ReserveExitFor(item, false);
+
+        /// <summary>True when <see cref="ReserveExit"/> reserves a place for each item: the output names its destinations (not
+        /// a list or a milk run, where nothing is reserved).</summary>
+        protected bool ReservesExitPlaces => ReserveExit && ExitDestinations()?.Count > 0;
+
+        private IReadOnlyList<Element> ExitDestinations()
+            => output is GeneralLink g ? g.Outputs
+             : output is Resources.ResourceTransportLink t ? t.Destinations
+             : output is WalkLink w ? w.Destinations : null;
 
         private bool ReserveExitFor(Item item, bool reserve)
         {
             if (!ReserveExit || item == null) return true;
             if (exitReservations != null && exitReservations.ContainsKey(item)) return true;
-            IReadOnlyList<Element> dests = output is GeneralLink g ? g.Outputs
-                                         : output is Resources.ResourceTransportLink t ? t.Destinations
-                                         : output is WalkLink w ? w.Destinations : null;
+            IReadOnlyList<Element> dests = ExitDestinations();
             if (dests == null || dests.Count == 0) return true;   // a list / milk run: nothing to reserve
             Element dest = null;
             var strategy = GetOutputStrategy();
@@ -103,9 +154,40 @@ namespace SimuLean
         // A place free at d beyond the promised ones (its capacity: not its CheckAvailability, which a station securing its
         // resources first answers only once they are there), that d admits for this item; a stopped destination still
         // counts (the reservation is for later). Refused only for promised room, this station is told when another owner
-        // releases one.
+        // releases one. A place d already promised to this item (a list pull that matched it, its puller fed by this
+        // output) is its own: it does not count against it.
         private bool ExitHasRoom(Element d, Item item)
-            => d.GetFreeCapacity() != 0 && d.ValidateInput(item, this) && d.HasRoomBeyondPromises(this);
+        {
+            if (d.IsRoomPromised(item)) return d.ValidateInput(item, this);   // a place promised to this item already
+            if (d.RoomByItem)
+            {
+                // room by the item's length (a lane): its place, after the promised ones, is the whole question
+                if (!d.ValidateInput(item, this)) return false;
+                if (d.HasPlaceFor(item)) return true;
+                if (d.RoomPromised > 0) d.WaitForPromisedRoom(this);
+                return false;
+            }
+            if (d.GetFreeCapacity() == 0 || !d.ValidateInput(item, this)) return false;
+            // the item's own place taken (by an item there or promised one): told when a promise there is released
+            if (!d.HasPlaceFor(item)) { d.WaitForPromisedRoom(this); return false; }
+            return d.HasRoomBeyondPromises(this);
+        }
+
+        /// <summary>True when one of its free places can take <paramref name="item"/> in particular (default: any can) — an
+        /// element whose places are addressed (a picking station putting each order on the cell its label names) answers
+        /// for the item's own place, counting the items promised one. Read-only; <see cref="CheckAvailability"/> and an
+        /// upstream exit reservation both ask it.</summary>
+        public virtual bool HasPlaceFor(Item item) => true;
+
+        /// <summary><see cref="HasPlaceFor"/> for an item entering now rather than one a place is reserved for: an element
+        /// that counts room about to free for items on their way (a lane with <c>AdmitWhileLeaving</c>) answers by the room
+        /// free now. Default: the same answer.</summary>
+        protected internal virtual bool HasPlaceNowFor(Item item) => HasPlaceFor(item);
+
+        /// <summary>True when its room depends on the item (a lane filled by the items' length): a count of free places
+        /// (<see cref="GetFreeCapacity"/>, an estimate in default-length items) does not say whether this item fits, so an
+        /// upstream reservation and the reserved-room check ask <see cref="HasPlaceFor"/> (promised room counted) instead.</summary>
+        protected internal virtual bool RoomByItem => false;
 
         /// <summary>The place reserved for <paramref name="item"/> is given back (its job gave up and the item leaves by another
         /// way: a max wait's Reroute).</summary>

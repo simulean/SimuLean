@@ -85,6 +85,7 @@ namespace SimuLean.Unity.Editor.Tests
             }
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheSelectivityBankPresetGivesTheBankItsCraneTeam()
         {
@@ -116,6 +117,7 @@ namespace SimuLean.Unity.Editor.Tests
             });
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheCraneCarriesEachBodyToItsCompartmentAndFromItOneAtATime()
         {
@@ -185,6 +187,7 @@ namespace SimuLean.Unity.Editor.Tests
             });
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void ABodySetDownInALongFrameIsDrawnWhereItIsSetDown()
         {

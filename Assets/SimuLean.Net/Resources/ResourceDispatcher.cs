@@ -72,6 +72,10 @@ namespace SimuLean.Resources
         /// distance to the request's location).</summary>
         public SimuLean.Rules.RuleAssignment AssignmentRule { get; set; }
 
+        /// <summary>The rail its members share (null: none): it orders their moves along it and, with
+        /// <see cref="RailZone.AssignByZone"/>, offers a member only the requests inside its zone.</summary>
+        public RailZone Rail { get; set; }
+
         /// <summary>Batches solved so far (with at least one pair to match).</summary>
         public int Batches { get; private set; }
 
@@ -112,6 +116,7 @@ namespace SimuLean.Resources
             tickScheduled = false;
             generation++;   // a batch tick of an earlier run does nothing
             foreach (var u in uses) u.ResetStatistics(Clock.GetSimulationTime(), true);
+            Rail?.Start();   // the members stand at their homes now
             foreach (var m in members) if (m.IsAvailable) List(m);
         }
 
@@ -226,6 +231,8 @@ namespace SimuLean.Resources
         // The member can serve the single-member request: its requirement's filter accepts it.
         private bool Accepts(ResourceRequest r, ListEntry memberEntry)
         {
+            if (Rail != null && !Rail.Serves((TaskExecutor)memberEntry.Value, r)) return false;
+            if (!r.Requirements[0].AcceptsFor((TaskExecutor)memberEntry.Value, r)) return false;
             var filter = r.Requirements[0].Query?.Filter(Resources);
             return filter == null || filter(memberEntry);
         }
@@ -440,18 +447,20 @@ namespace SimuLean.Resources
         {
             chosen = new List<TaskExecutor>();
             choosing = chosen;
+            choosingFor = request;
             victims = null;
             foreach (var m in members) m.MatchLocation = request.Location;
             var requirements = request.Requirements;
             for (int i = 0; i < requirements.Count; i++)
             {
                 var req = requirements[i];
+                choosingReq = req;
                 ListQuery q = ChooseQuery(req.Query);
                 var filter = req.Query?.Filter(Resources);
                 for (int need = req.Count; need > 0; need--)
                 {
                     if (Resources.TryPeek(q, out var e)) { chosen.Add((TaskExecutor)e.Value); continue; }
-                    var victim = Victim(request, filter, chosen);
+                    var victim = Victim(request, req, filter, chosen);
                     if (victim == null) return false;
                     chosen.Add(victim);
                     (victims ?? (victims = new List<TaskExecutor>())).Add(victim);
@@ -460,12 +469,14 @@ namespace SimuLean.Resources
             return victims != null;   // (none: Choose would have served it)
         }
 
-        private TaskExecutor Victim(ResourceRequest request, Func<ListEntry, bool> filter, List<TaskExecutor> chosen)
+        private TaskExecutor Victim(ResourceRequest request, ResourceRequirement req, Func<ListEntry, bool> filter, List<TaskExecutor> chosen)
         {
             TaskExecutor best = null;
             foreach (var m in members)
             {
                 if (chosen.Contains(m) || !m.CanBePreemptedFor(request.Priority, request.Preempt)) continue;
+                if (Rail != null && !Rail.Serves(m, request)) continue;
+                if (!req.AcceptsFor(m, request)) continue;
                 if (filter != null && !filter(ProbeOf(m))) continue;
                 if (best != null)
                 {
@@ -484,6 +495,17 @@ namespace SimuLean.Resources
             return e;
         }
 
+        /// <summary>The members whose fields meet <paramref name="query"/>'s conditions now, in member order (every member for
+        /// a null query). Read through the same filter as a requirement's, so a group of members named by a condition (a
+        /// downtime's <c>Team[shift == day]</c>) is the group a requirement with that condition would draw from.</summary>
+        public List<TaskExecutor> MembersWhere(ListQuery query)
+        {
+            var filter = query?.Filter(Resources);
+            var found = new List<TaskExecutor>();
+            foreach (var m in members) if (filter == null || filter(ProbeOf(m))) found.Add(m);
+            return found;
+        }
+
         /// <summary>Serves what can be served now — e.g. after a requester's stop ended (a stopped station's process
         /// requests wait).</summary>
         public void Retry() => Dispatch();
@@ -499,11 +521,13 @@ namespace SimuLean.Resources
         {
             var chosen = new List<TaskExecutor>();
             choosing = chosen;
+            choosingFor = request;
             foreach (var m in members) m.MatchLocation = request.Location;   // "distance" = to this request
             var requirements = request.Requirements;   // by index: a foreach over the interface boxes its enumerator
             for (int i = 0; i < requirements.Count; i++)
             {
                 var req = requirements[i];
+                choosingReq = req;
                 ListQuery q = ChooseQuery(req.Query);
                 // the best free member, then the next best (the chosen ones are filtered out): the first ones of the
                 // stable order without sorting every free member for every request
@@ -522,6 +546,8 @@ namespace SimuLean.Resources
         private readonly Dictionary<ListQuery, ListQuery> chooseQueries = new Dictionary<ListQuery, ListQuery>();
         private ListQuery chooseAny, chooseOrder;
         private List<TaskExecutor> choosing;
+        private ResourceRequest choosingFor;   // the request being chosen for (a rail's zones)
+        private ResourceRequirement choosingReq;   // its requirement being met (its terms read the request)
 
         private ListQuery ChooseQuery(ListQuery query)
         {
@@ -532,7 +558,9 @@ namespace SimuLean.Resources
         }
 
         private ListQuery ChooseQueryOf(ListQuery query)
-            => query.Where(e => e.Value is TaskExecutor r && r.IsAvailable && !choosing.Contains(r)).Then(ResourceOrder);
+            => query.Where(e => e.Value is TaskExecutor r && r.IsAvailable && !choosing.Contains(r)
+                                && (Rail == null || Rail.Serves(r, choosingFor))
+                                && (choosingReq == null || choosingReq.AcceptsFor(r, choosingFor))).Then(ResourceOrder);
 
         private void Serve(ResourceRequest request, ListEntry reqEntry, List<TaskExecutor> chosen)
         {

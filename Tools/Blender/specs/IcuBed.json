@@ -1,0 +1,37 @@
+{
+  "name": "IcuBed",
+  "description": "DERIVE of hospital_bed.py --variant icu: the ward bed plus a bedside monitor station (pole at the head-end corner, swing-arm vital-signs monitor, two infusion pumps) on the static Body. Same nodes and sockets as HospitalBed (RiderSocket 0.66, DriverSocket 1.40 behind the head). Vehicle frame (turn 0).",
+  "turn": 0,
+  "size": [
+    1.032,
+    1.824,
+    2.24
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "RiderSocket": [
+      0.0,
+      0.66,
+      0.05
+    ],
+    "DriverSocket": [
+      0.0,
+      0.0,
+      -1.4
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      7400,
+      3300,
+      1150
+    ],
+    "renderers": [
+      3,
+      3,
+      3
+    ]
+  }
+}

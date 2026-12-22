@@ -40,17 +40,20 @@ namespace SimuLean.Unity.Editor
                                    [CliArg("detail", "Fields shown: " + DetailHelp + ".")] string detail = "compact",
                                    [CliArg("fields", "Only the fields and catalog keys under these paths, comma-separated (e.g. 'processBy,outputStrategy').")] string fields = "",
                                    [CliArg("pack", "Without 'type': the entries listed — empty = the Core pack's (decoration left out) plus one line per other " +
-                                                   "pack; a pack (Core, Manufacturing, Warehousing, Automotive, Healthcare, Shipbuilding), a group (Flow, Presets, Resources, " +
-                                                   "Transport…) or a module (Storage, Processors…); all = every entry.")] string pack = "",
+                                                   "pack; a pack (Core, Continuous, Manufacturing, Intralogistics, Automotive, Healthcare, Shipbuilding, Ports), a group (Flow, Presets, Resources, " +
+                                                   "Transport…), a module (Storage, Processors…) or a role (Stations, Templates, Visuals…); all = every entry.")] string pack = "",
                                    [CliArg("offset", "One type's answer over ~40 KB comes in pages (each field, tip, catalog key… is one part): the " +
-                                                     "first part of a page, from 0; the page's next gives it.")] int offset = 0)
+                                                     "first part of a page, from 0; the page's next gives it. A pack listing over the limit too: the " +
+                                                     "first entry listed whole, its next gives it.")] int offset = 0)
             => AgentReply.Of(() =>
             {
                 // several types in one call
                 var names = (type ?? "").Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).Distinct().ToList();
                 if (offset < 0) throw new ArgumentException($"offset: {offset} — the first part of a page, from 0.");
-                if (offset > 0 && names.Count != 1) throw new ArgumentException("offset pages one type's answer: give one type.");
-                if (names.Count == 0) return TypeList(pack);
+                if (offset > 0 && names.Count > 1) throw new ArgumentException("offset pages one type's answer: give one type.");
+                if (offset > 0 && names.Count == 0 && string.IsNullOrWhiteSpace(pack))
+                    throw new ArgumentException("offset pages one type's answer or a pack listing: give type or pack.");
+                if (names.Count == 0) return TypeList(pack, offset);
                 if (!string.IsNullOrWhiteSpace(pack)) throw new ArgumentException("pack filters the list (no type): give type or pack, not both.");
                 if (names.Count <= 1) return TypePages(TypesOf(names[0], detail, fields), names[0], detail, fields, offset);
                 // each type on its own: one unknown name does not lose the others; a type without a field under the
@@ -108,7 +111,11 @@ namespace SimuLean.Unity.Editor
         [Newtonsoft.Json.JsonObject(ItemNullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
         private sealed class TypeRow
         {
-            [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)] public string name, group, module, pack, component, variantOf, description, places;
+            [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)] public string name, group, module, role, pack, component, variantOf, description, places;
+            /// <summary>A preset of a pack that is not installed: <c>false</c> (left out when it can be placed).</summary>
+            [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)] public bool? installed;
+            /// <summary>The packs a preset needs besides its own.</summary>
+            [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)] public string[] requires;
             [Newtonsoft.Json.JsonIgnore] public bool decor;
             [Newtonsoft.Json.JsonIgnore] public SimuLeanWindow.Entry entry;
         }
@@ -116,15 +123,17 @@ namespace SimuLean.Unity.Editor
         /// <summary>
         /// The list of <c>simulean_types</c> without a type (~130 entries, mostly sector and
         /// decoration presets, in every first call). Default: the Core pack's entries without decoration, each other pack and the
-        /// decoration as one line (count and names); <paramref name="pack"/> = a pack, a group or a module lists those (with
+        /// decoration as one line (count and names); <paramref name="pack"/> = a pack, a group, a module or a role lists those (with
         /// decoration), <c>all</c> every entry. A preset names the type it places (<c>variantOf</c>: Pallet Rack → Storage Rack).
         /// </summary>
-        private static object TypeList(string pack)
+        private static object TypeList(string pack, int offset = 0)
         {
             var entries = SimuLeanWindow.CollectEntries();
-            var rows = entries.Where(e => !e.Hidden).Select(e => new TypeRow
+            // a preset that needs a pack which is not installed is not listed (simulean_add_element says why it is refused)
+            var rows = entries.Where(e => !e.Hidden && e.Available).Select(e => new TypeRow
             {
-                name = e.Name, group = e.Group, module = e.Subgroup, pack = e.Pack, component = e.Type?.Name, description = e.Description,
+                name = e.Name, group = e.Group, module = e.MenuPath == null ? e.Subgroup : null, role = e.Role, pack = e.Pack, component = e.Type?.Name, description = e.Description,
+                installed = e.NotInstalled ? false : (bool?)null, requires = e.Requires.Length > 0 ? e.Requires : null,
                 variantOf = e.VariantOf != null ? entries.FirstOrDefault(x => x.Type == e.VariantOf && x.MenuPath == null)?.Name ?? e.VariantOf.Name : null,
                 decor = e.Visual, entry = e,
             }).Concat(OtherTools(entries).Select(t => new TypeRow
@@ -133,21 +142,21 @@ namespace SimuLean.Unity.Editor
                 component = t.type.Name, description = t.info.Description,
             })).ToList();
             string key = (pack ?? "").Trim();
-            if (string.Equals(key, "all", StringComparison.OrdinalIgnoreCase)) return Listing(rows, null);
+            if (string.Equals(key, "all", StringComparison.OrdinalIgnoreCase)) return Listing(rows, null, "all", offset);
             if (key.Length > 0)
             {
                 bool Is(string v) => string.Equals(v, key, StringComparison.OrdinalIgnoreCase);
                 var chosen = rows.Where(r => Is(r.pack)).ToList();
-                if (chosen.Count == 0) chosen = rows.Where(r => Is(r.group) || Is(r.module)).ToList();
+                if (chosen.Count == 0) chosen = rows.Where(r => Is(r.group) || Is(r.module) || Is(r.role)).ToList();
                 if (chosen.Count == 0)
                 {
-                    var options = rows.Select(r => r.pack).Concat(rows.Select(r => r.group)).Concat(rows.Select(r => r.module))
+                    var options = rows.Select(r => r.pack).Concat(rows.Select(r => r.group)).Concat(rows.Select(r => r.module)).Concat(rows.Select(r => r.role))
                                       .Where(x => !string.IsNullOrEmpty(x)).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList();
-                    throw new ArgumentException($"pack: no pack, group or module '{pack}'." + SimuLean.Serialization.NameSuggestions.DidYouMean(key, options) +
+                    throw new ArgumentException($"pack: no pack, group, module or role '{pack}'." + SimuLean.Serialization.NameSuggestions.DidYouMean(key, options) +
                                                 $" Options: all, {string.Join(", ", options)}.");
                 }
                 PresetSummaries(chosen);
-                return Listing(chosen, key);
+                return Listing(chosen, key, key, offset);
             }
             var core = rows.Where(r => r.pack == SimuLeanPacks.Core && !r.decor).ToList();
             var packs = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -155,7 +164,8 @@ namespace SimuLean.Unity.Editor
             {
                 var names = g.Where(r => !r.decor).Select(r => r.name).ToList();
                 int decor = g.Count(r => r.decor);
-                packs[g.Key] = $"{g.Count()} entries{(decor > 0 ? $" ({decor} decoration)" : "")}: " +
+                packs[g.Key] = $"{g.Count()} entries{(decor > 0 ? $" ({decor} decoration)" : "")}" +
+                               (LibraryModels.IsInstalled(g.Key) ? "" : $" — not installed, its presets need it (simulean_packs action=install pack={g.Key})") + ": " +
                                string.Join(", ", names.Take(10)) + (names.Count > 10 ? ", …" : "");
             }
             var coreDecor = rows.Where(r => r.pack == SimuLeanPacks.Core && r.decor).Select(r => r.name).ToList();
@@ -163,22 +173,29 @@ namespace SimuLean.Unity.Editor
             return new
             {
                 types = core, packs,
-                more = "pack=<name> lists a pack (or a group / module: pack=Presets), pack=all every entry; type=<name> describes one " +
+                more = "pack=<name> lists a pack (or a group / module / role: pack=Presets, pack=Templates), pack=all every entry; type=<name> describes one " +
                        "(any spelling; a preset's variantOf is the type whose fields it sets).",
             };
         }
 
-        /// <summary>A listing of <c>simulean_types</c> (<c>pack=all</c>, a pack, a group): whole when it fits in
-        /// <see cref="MaxAnswer"/>; else its first rows whole and the others by name, pack and group, with a note that says
-        /// how to read them (a pack or a group at a time, a type by name).</summary>
-        private static object Listing(List<TypeRow> rows, string pack)
+        /// <summary>A listing of <c>simulean_types</c> (<c>pack=all</c>, a pack, a group) from entry <paramref name="offset"/>:
+        /// whole when it fits in <see cref="MaxAnswer"/>; else its first rows whole and the others by name, pack and group,
+        /// with a note that says how to read them (a pack or a group at a time, a type by name) and <c>next</c>, the arguments
+        /// of the page that lists whole the first entry this one gave by name — walked to the end, every entry whole.</summary>
+        private static object Listing(List<TypeRow> all, string pack, string asked, int offset)
         {
+            if (offset >= all.Count && offset > 0)
+                throw new ArgumentException($"offset: {offset} — the listing has {all.Count} entries (0 to {all.Count - 1}).");
             // a module that repeats the pack (a sector pack's presets) says nothing more: left out, it still filters
-            foreach (var r in rows) if (r.module != null && r.module == r.pack) r.module = null;
+            foreach (var r in all) if (r.module != null && r.module == r.pack) r.module = null;
+            var rows = offset > 0 ? all.Skip(offset).ToList() : all;
             var answer = new Dictionary<string, object>();
             if (pack != null) answer["pack"] = pack;
+            if (offset > 0) answer["note"] = $"entries {offset + 1} to {all.Count} of {all.Count}.";
             answer["types"] = rows;
-            if (AnswerSize(answer) <= MaxAnswer) return answer;
+            // the reply adds its errors and warnings arrays (AgentReply.With): the listing leaves room for them
+            int limit = MaxAnswer - 64;
+            if (AnswerSize(answer) <= limit) return answer;
             var listed = new List<object>();
             var brief = new List<string>();
             int size = 0, room = MaxAnswer - 2000;   // the note and the brief rows
@@ -193,23 +210,27 @@ namespace SimuLean.Unity.Editor
             }
             answer["types"] = listed;
             // the estimate never lets the cut answer pass the limit: the last whole rows go brief until it fits
+            string More() => $"simulean_types pack={asked} offset={offset + rows.Count - brief.Count}";
             for (int i = rows.Count - brief.Count - 1; i > 0; i--)
             {
-                answer["note"] = CutNote(brief.Count, rows.Count);
-                if (brief.Count > 0 && AnswerSize(answer) <= MaxAnswer) break;
+                answer["note"] = CutNote(brief.Count, all.Count, offset);
+                answer["next"] = More();
+                if (brief.Count > 0 && AnswerSize(answer) <= limit) break;
                 listed[i] = Brief(rows[i]);
                 brief.Insert(0, rows[i].name);
             }
-            answer["note"] = CutNote(brief.Count, rows.Count);
+            answer["note"] = CutNote(brief.Count, all.Count, offset);
+            answer["next"] = More();
             return answer;
         }
 
         private static Dictionary<string, object> Brief(TypeRow r)
             => new Dictionary<string, object> { ["name"] = r.name, ["pack"] = r.pack, ["group"] = r.group };
 
-        private static string CutNote(int brief, int all)
-            => $"{brief} of {all} entries by name, pack and group only (the whole list would pass ~{MaxAnswer / 1000} KB): " +
-               "pack=<pack> or pack=<group> lists them whole, type=<name> describes one.";
+        private static string CutNote(int brief, int all, int offset)
+            => (offset > 0 ? $"from entry {offset + 1}: " : "") +
+               $"{brief} of {all} entries by name, pack and group only (the whole list would pass ~{MaxAnswer / 1000} KB): " +
+               "next lists them whole from the first of them, pack=<pack> or pack=<group> lists a pack whole, type=<name> describes one.";
 
         // ── what a preset places ───────────────────────────────
 
@@ -225,7 +246,9 @@ namespace SimuLean.Unity.Editor
         /// </summary>
         private static void PresetSummaries(List<TypeRow> rows)
         {
-            var todo = rows.Where(r => r.entry != null && r.entry.MenuPath != null && !r.decor && r.entry.VariantOf != typeof(SElement)).ToList();
+            // a preset of a pack that is not installed is not placed to be read: it would show what it lacks
+            var todo = rows.Where(r => r.entry != null && r.entry.MenuPath != null && !r.decor && r.entry.VariantOf != typeof(SElement)
+                                       && !r.entry.NotInstalled).ToList();
             if (todo.Count == 0) return;
             foreach (var r in todo) if (presetPlaces.TryGetValue(r.name, out string s)) r.places = s;
             var missing = todo.Where(r => r.places == null && !presetPlaces.ContainsKey(r.name)).ToList();
@@ -395,12 +418,20 @@ namespace SimuLean.Unity.Editor
             [CliArg("x", "World X (x, y, z all 0 = not given: a List, Downtime or Reaction then goes beside the model, in a row behind it).")] float x = 0, [CliArg("y", "World Y.")] float y = 0, [CliArg("z", "World Z.")] float z = 0,
             [CliArg("parent", "Parent GameObject (name or path); empty = its hierarchy group.")] string parent = "",
             [CliArg("itemView", "A Delay's drawing (view only, results unchanged): Conveyor — its items travel along a path through its " +
-                                "own model (kit pieces' Path_n in piece order, then conveyor.waypoints), turning on its turntables; " +
-                                "empty = its layout. Changed later with simulean_set key=itemView.")] string itemView = "")
-            => AgentReply.Of(() => AddElementOf(type, name, x, y, z, parent, itemView));
+                                "own model (its pieces' Path_n in piece order, then conveyor.waypoints), turning on its turntables; " +
+                                "empty = its layout. Changed later with simulean_set key=itemView.")] string itemView = "",
+            [CliArg("route", "A conveyor lane (type=Conveyor) along this centre line 'x,z;x,z;…' (world metres, on the floor at y; " +
+                             "x / z are not used): one lane whose bed is shaped by it — a straight per segment and an arc at each " +
+                             "point that turns (radius 1.8 lane widths, at least 0.8 m) —, roller top 0.85 m, the lane's exit at the " +
+                             "last point and its length the centre line's.")] string route = "",
+            [CliArg("laneWidth", "With route: the lane's width in metres (0 = 0.76, a carton lane; 0.56 a tote lane).")] float laneWidth = 0)
+            => AgentReply.Of(() => AddElementOf(type, name, x, y, z, parent, itemView, route, laneWidth));
 
-        private static object AddElementOf(string type, string name, float x, float y, float z, string parent, string itemView = "")
+        private static object AddElementOf(string type, string name, float x, float y, float z, string parent, string itemView = "",
+                                           string route = "", float laneWidth = 0)
         {
+            if (!IsGiven(route) && laneWidth != 0) throw new ArgumentException("laneWidth: only with route= (a conveyor lane along a centre line).");
+            if (laneWidth < 0) throw new ArgumentException($"laneWidth: {laneWidth} — a width in metres (0.76 carton, 0.56 tote).");
             var entries = SimuLeanWindow.CollectEntries();
             Transform under = string.IsNullOrEmpty(parent) ? null : FindObject(parent).transform;
             if (!string.IsNullOrEmpty(name)) EnsureFreeName(name);          // before anything is placed
@@ -410,6 +441,7 @@ namespace SimuLean.Unity.Editor
             var found = TryFindEntry(entries, type);
             if (IsGiven(itemView) && (found == null || (found.Type != null && !typeof(UnityDelay).IsAssignableFrom(found.Type))))
                 throw new ArgumentException($"itemView chooses how a Delay draws its items: '{type}' is not a Delay (nothing placed).");
+            if (NotPlaceable(found) is string notInstalled) throw new InvalidOperationException(notInstalled);
             if (found is SimuLeanWindow.Entry entry)
                 go = SimuLeanWindow.Place(entry, new Vector3(x, y, z), under)
                      ?? throw new InvalidOperationException($"'{entry.Name}' could not be placed.");
@@ -431,6 +463,25 @@ namespace SimuLean.Unity.Editor
                 go.name = wanted;
             }
             if (IsGiven(itemView)) ApplyItemView(go, itemView);
+            if (IsGiven(route))
+            {
+                var lane = go.GetComponent<UnityLengthLimitedQueue>();
+                if (lane == null || ConveyorLayout.StraightOf(lane) == null)
+                {
+                    Undo.DestroyObjectImmediate(go);
+                    throw new ArgumentException($"route lays a conveyor lane: type=Conveyor ('{type}' is not one; nothing placed).");
+                }
+                object laid;
+                try { laid = ConveyorRoute.LayRoute(lane, route, laneWidth, y); }
+                catch
+                {
+                    // a refused route places nothing
+                    Undo.DestroyObjectImmediate(go);
+                    throw;
+                }
+                EditorSceneManager.MarkSceneDirty(go.scene);
+                return new { name = go.name, path = PathOf(go.transform), component = nameof(UnityLengthLimitedQueue), route = laid };
+            }
             EditorSceneManager.MarkSceneDirty(go.scene);
             return Describe(go, placedAt);
         }
@@ -583,8 +634,8 @@ namespace SimuLean.Unity.Editor
                 return PlaceBox(name, box, colour, x, y, z, rotY, parent);
             }
             if (string.IsNullOrWhiteSpace(model))
-                return new { models = AssetDatabase.FindAssets("t:Model", new[] { LibraryPresets.Models.TrimEnd('/') })
-                    .Select(AssetDatabase.GUIDToAssetPath).Select(p => p.Substring(LibraryPresets.Models.Length)).OrderBy(p => p).ToList() };
+                return new { models = AssetDatabase.FindAssets("t:Model", LibraryModels.Roots().Select(r => r.TrimEnd('/')).ToArray())
+                    .Select(AssetDatabase.GUIDToAssetPath).Select(LibraryModels.IdOf).OrderBy(p => p).ToList() };
             // the combinations, before anything is placed
             bool Given(string t) => IsGiven(t);
             string d = (detail ?? "").Trim().ToLowerInvariant();
@@ -615,7 +666,7 @@ namespace SimuLean.Unity.Editor
                 throw new ArgumentException($"{string.Join(" / ", nearArgs)} place it beside another object: give near=<object> too (or x and z).");
 
             if (string.Equals(model?.Trim(), "Marker", StringComparison.OrdinalIgnoreCase)) return PlaceMarker(name, x, y, z, rotY, parent);
-            var asset = ModelAsset(model) ?? throw new ArgumentException($"No library model '{model}' (simulean_place_model without a model lists them).");
+            var asset = LibraryModels.Load(model) ?? throw new ArgumentException($"No library model '{model}' (simulean_place_model without a model lists them).");
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
             Undo.SetCurrentGroupName("Place " + (Given(name) ? name : asset.name));
@@ -810,7 +861,7 @@ namespace SimuLean.Unity.Editor
             if (placing.Count > 0)
                 throw new ArgumentException($"instead= keeps each replaced object's place, turn, parent and name: {string.Join(", ", placing)} — leave them out " +
                                             "(move it afterwards with simulean_move).");
-            var asset = (IsGiven(model) ? ModelAsset(model) : null) ?? throw new ArgumentException($"No library model '{model}' (simulean_place_model without an asset lists them).");
+            var asset = (IsGiven(model) ? LibraryModels.Load(model) : null) ?? throw new ArgumentException($"No library model '{model}' (simulean_place_model without an asset lists them).");
             string key = instead.Trim();
             var scene = EditorSceneManager.GetActiveScene();
             List<GameObject> targets;
@@ -872,25 +923,6 @@ namespace SimuLean.Unity.Editor
             return answer;
         }
 
-        // a library model by folder (its <Folder>.fbx, else its only model), folder/file, or an asset path
-        internal static GameObject ModelAsset(string model)
-        {
-            string m = model.Trim().Replace('\\', '/');
-            if (m.StartsWith("Assets/")) return AssetDatabase.LoadAssetAtPath<GameObject>(m);
-            string folder = LibraryPresets.Models + m;
-            foreach (var ext in new[] { "", ".fbx", ".prefab" })
-            {
-                var direct = AssetDatabase.LoadAssetAtPath<GameObject>(folder + ext);
-                if (direct != null) return direct;
-            }
-            if (!AssetDatabase.IsValidFolder(folder)) return null;
-            string leaf = m.Contains('/') ? m.Substring(m.LastIndexOf('/') + 1) : m;
-            var own = AssetDatabase.LoadAssetAtPath<GameObject>($"{folder}/{leaf}.fbx");
-            if (own != null) return own;
-            var all = AssetDatabase.FindAssets("t:Model", new[] { folder });
-            return all.Length == 1 ? AssetDatabase.LoadAssetAtPath<GameObject>(AssetDatabase.GUIDToAssetPath(all[0])) : null;
-        }
-
         /// <summary>Decoration the commands may move, remove and rename: a library model placed in the scene (an instance of
         /// a model under the library folder), a <see cref="SceneMarker"/> or a <see cref="PlaceholderBox"/> — never part of the
         /// model.</summary>
@@ -901,7 +933,7 @@ namespace SimuLean.Unity.Editor
             if (!PrefabUtility.IsAnyPrefabInstanceRoot(go)) return false;
             var source = PrefabUtility.GetCorrespondingObjectFromSource(go);
             string asset = source != null ? AssetDatabase.GetAssetPath(source) : null;
-            return asset != null && asset.StartsWith(LibraryPresets.Models, StringComparison.Ordinal);
+            return LibraryModels.IsLibraryPath(asset);
         }
 
         /// <summary>A scene object placed from a project prefab or model outside the library (a placeholder, a prefab of the
@@ -932,24 +964,56 @@ namespace SimuLean.Unity.Editor
         }
 
         [CliCommand("simulean_connect", "Connect two elements: 'to' is added to the Next Elements of 'from' (item flow). Two transport " +
-                                        "nodes: a two-way track of their network (paths of walking items and vehicles). Undoable.", Tags = new[] { Tag })]
+                                        "nodes: a two-way track of their network (paths of walking items and vehicles). Two generated " +
+                                        "conveyors (Conveyor lanes drawn by their own rollers, straight or shaped, and Transfers) are joined " +
+                                        "where they meet (piece=): in line, a gap or overlap up to 3 m is closed by the lane before and a side " +
+                                        "offset up to 0.1 m by moving the lane after onto the line; a heading change end to end gets a corner " +
+                                        "Transfer where the centre lines meet, both lanes trimmed to its ports (piece=curve: an arc at the start " +
+                                        "of 'to' instead); 'from' ending on the side of 'to' splits 'to' there around a side Transfer, a merge " +
+                                        "('to' keeps its name upstream, its downstream part is '<to> 2'); 'to' starting on the side of 'from' " +
+                                        "splits 'from' around a side Transfer, a divert (route it by the Transfer's outputStrategy); a lane to " +
+                                        "or from a Transfer gets a port on a free side of it. Each lane's length becomes its drawn centre line " +
+                                        "(the answer's lanes: before → after). Planned before anything changes: a joint that cannot be laid " +
+                                        "refuses the connect with the reason; connecting again lays nothing more. Other elements are connected " +
+                                        "only. Between two flow elements of the Continuous module the connection carries material (a pipe, " +
+                                        "drawn from the outlet to the inlet), else items; ends that do not fit are refused with the reason " +
+                                        "(items reach a flow only through a Flow Discharge, a flow becomes items through a Flow Batcher or Filler). Undoable.", Tags = new[] { Tag })]
         public static object Connect(
             [CliArg("from", "Upstream element (name or path).", Required = true)] string from,
-            [CliArg("to", "Downstream element (name or path).", Required = true)] string to)
-            => AgentReply.Of(() => ConnectOf(from, to));
+            [CliArg("to", "Downstream element (name or path).", Required = true)] string to,
+            [CliArg("piece", "Two conveyors: auto (default: the joint they need — a hand-over in line, a corner Transfer, a side " +
+                             "Transfer, a port — or refused with the reason), none (connect only), curve (an arc at the start of 'to' " +
+                             "instead of a corner Transfer) or transfer (a Transfer where one goes). An angled inlet is a side Transfer (merge is no longer a piece).")] string piece = "auto",
+            [CliArg("laneWidth", "With a joint: the width in metres the lanes it joins are set to first; 0 = as they are.")] float laneWidth = 0)
+            => AgentReply.Of(() => ConnectOf(from, to, piece, laneWidth));
 
-        private static object ConnectOf(string from, string to)
+        private static object ConnectOf(string from, string to, string piece = "auto", float laneWidth = 0)
         {
             // two transport nodes: a two-way track of their network (the walking items' and vehicles' paths)
             var na = FindObject(from).GetComponent<UnityTransportNode>();
             var nb = FindObject(to).GetComponent<UnityTransportNode>();
-            if (na != null && nb != null) return ConnectNodes(na, nb);
+            if (na != null && nb != null)
+            {
+                if (laneWidth != 0) throw new ArgumentException("laneWidth: only between conveyors (two transport nodes have no rollers).");
+                return ConnectNodes(na, nb);
+            }
             var a = FindObject(from).GetComponent<SElement>() ?? throw new ArgumentException($"'{from}' is not a SimuLean element.");
             var b = FindObject(to).GetComponent<SElement>() ?? throw new ArgumentException($"'{to}' is not a SimuLean element.");
             if (a == b) throw new ArgumentException($"'{from}' cannot connect to itself.");
             if (!a.HasOutput) throw new ArgumentException($"'{a.name}' ({a.GetType().Name}) has no output: nothing leaves it.");
             if (!TakesConnections(b)) throw new ArgumentException($"'{b.name}' ({b.GetType().Name}) takes no input.");
+            string refused = SElement.ConnectionRefusal(a, b);
+            if (refused != null && !(a.nextElements != null && a.nextElements.Contains(b))) throw new ArgumentException(refused + " Nothing changed.");
+            if (ConveyorJoiner.Handles(a, b)) return JoinOf(a, b, piece, laneWidth);
             var warnings = new List<string>();
+            var choice = ConveyorJoiner.Parse(piece);
+            // not two generated conveyors: a plain connection
+            if (choice == ConveyorJoiner.Piece.Curve || choice == ConveyorJoiner.Piece.Transfer)
+                throw new ArgumentException($"piece={piece.Trim().ToLowerInvariant()}: '{a.name}' and '{b.name}' are not two conveyors the joiner joins (lanes on " +
+                                            "their own bed, or a lane and a Transfer). Nothing changed.");
+            if (laneWidth != 0) throw new ArgumentException($"laneWidth: '{a.name}' and '{b.name}' are not two conveyors. Nothing changed.");
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
             Undo.RegisterCompleteObjectUndo(a, "Connect " + a.name);
             if (a.nextElements == null) a.nextElements = new List<SElement>();
             if (a.nextElements.Contains(b)) warnings.Add($"'{a.name}' already sends to '{b.name}': nothing changed.");
@@ -970,8 +1034,39 @@ namespace SimuLean.Unity.Editor
                 a.sendTo = SElement.SendMode.Elements;
             }
             EditorUtility.SetDirty(a);
+            Undo.CollapseUndoOperations(group);
             EditorSceneManager.MarkSceneDirty(a.gameObject.scene);
-            return new { from = a.name, next = a.nextElements.Where(e => e != null).Select(e => e.name).ToList(), warnings };
+            var answer = new Dictionary<string, object> { ["from"] = a.name, ["next"] = a.nextElements.Where(e => e != null).Select(e => e.name).ToList() };
+            answer["warnings"] = warnings;
+            return answer;
+        }
+
+        // two generated conveyors: the joiner's joint, planned before anything changes, laid in one undo step
+        private static object JoinOf(SElement a, SElement b, string piece, float laneWidth)
+        {
+            var choice = ConveyorJoiner.Parse(piece);
+            var joint = ConveyorJoiner.Plan(a, b, choice, laneWidth);   // refused whole: nothing changed
+            var warnings = new List<string>();
+            if (a.sendTo == SElement.SendMode.List)
+                warnings.Add($"'{a.name}' sent its items to list '{(a.pushToList != null ? a.pushToList.name : "")}': it now sends to its Next Elements.");
+            bool already = a.nextElements != null && a.nextElements.Contains(b);
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
+            Dictionary<string, object> laid;
+            try { laid = joint.Apply(); }
+            catch
+            {
+                Undo.RevertAllDownToGroup(group);   // failed half-way: nothing changed
+                ConveyorRoute.RebuildRollers(a.gameObject.scene);   // a revert restores the fields, not the meshes rebuilt from them
+                throw;
+            }
+            Undo.CollapseUndoOperations(group);
+            EditorSceneManager.MarkSceneDirty(a.gameObject.scene);
+            if (already && !joint.Lays) warnings.Add($"'{a.name}' already sends to '{b.name}': nothing changed.");
+            var answer = new Dictionary<string, object> { ["from"] = a.name, ["next"] = a.nextElements.Where(e => e != null).Select(e => e.name).ToList() };
+            if (choice != ConveyorJoiner.Piece.None) answer["conveyor"] = laid;
+            answer["warnings"] = warnings;
+            return answer;
         }
 
         /// <summary>Item flow can reach <paramref name="b"/> through an upstream's Next Elements: an element with an input, and the
@@ -981,8 +1076,8 @@ namespace SimuLean.Unity.Editor
 
         /// <summary>A key with list indices (<c>actions[1].kind</c>, a reaction's actions) as a serialized path
         /// (<c>actions.Array.data[1].kind</c>); each list grows to hold the index, the new items with their type's defaults.
-        /// Null when a list is not there.</summary>
-        private static string ItemPath(SerializedObject so, string key)
+        /// Null when a list is not there (or, with <paramref name="grow"/> false, an index is past its end).</summary>
+        private static string ItemPath(SerializedObject so, string key, bool grow = true)
         {
             var m = System.Text.RegularExpressions.Regex.Matches(key, @"\[(\d+)\]");
             if (m.Count == 0) return key;
@@ -996,6 +1091,7 @@ namespace SimuLean.Unity.Editor
                 int i = int.Parse(x.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
                 if (list.arraySize <= i)
                 {
+                    if (!grow) return null;
                     int old = list.arraySize;
                     list.arraySize = i + 1;
                     for (int j = old; j <= i; j++) ResetToDefaults(list.GetArrayElementAtIndex(j));
@@ -1022,15 +1118,22 @@ namespace SimuLean.Unity.Editor
                                     "'capacity', 'delayStrategy.constantValue', 'processBy.team' (object fields take a GameObject " +
                                     "name, or an asset path such as 'Assets/…/Doctor.prefab'), 'mode' (enums by name), lists comma-separated; a list item's " +
                                     "field as 'actions[0].kind' (an index past the end adds items), or items by id or pattern in place of the index: " +
-                                    "'lanes[B0_S0_L0].node', 'lanes[B0_*].node' (* any text, ? one character, | alternatives; answers matched / items); an element's user property as 'properties.NAME' " +
-                                    "(created when missing; a number, or else a text). An expression field is checked as it is set: a text that does not " +
+                                    "'lanes[B0_S0_L0].node', 'lanes[B0_*].node' (* any text, ? one character, | alternatives; answers matched / items), or by a " +
+                                    "field: 'edges[nodeA=In 1a.*].capacity' (an object field by its name; & between terms that must all hold); an element's user property as 'properties.NAME' " +
+                                    "(created when missing; a number, or else a text). remove=true takes items out of a list instead (no value): the key's last " +
+                                    "index chooses them — 'edges[3]', 'zones[Bridge*]', 'edges[nodeA=In 1a.*|nodeB=In 1a.*]' — and the answer lists them " +
+                                    "(removed, items, left); a match of nothing is refused. An expression field is checked as it is set: a text that does not " +
                                     "parse, or reads a root / function its place does not serve, is refused; an element it names that the scene " +
                                     "does not have is a warning. Undoable.", Tags = new[] { Tag })]
         public static object Set(
             [CliArg("object", "The element or tool (GameObject name or hierarchy path).", Required = true)] string @object,
             [CliArg("key", "Field name or path.", Required = true)] string key,
-            [CliArg("value", "The value as text (required); \"\" clears the field: an empty text or list, no object reference.")] string value = NoValue)
-            => AgentReply.Of(() => SetOf(@object, key, GivenValue(value)));
+            [CliArg("value", "The value as text (required unless remove); \"\" clears the field: an empty text or list, no object reference.")] string value = NoValue,
+            [CliArg("remove", "true = take the list items the key's last index chooses out of the list (an index, an id or pattern, or field=pattern); no value.")] bool remove = false)
+            => AgentReply.Of(() => !remove ? SetOf(@object, key, GivenValue(value))
+                                   // remove takes no value: one given would be ignored silently
+                                   : value != NoValue ? throw new ArgumentException("remove=true takes items out of a list: give no value.")
+                                   : RemoveItemsOf(@object, key));
 
         /// <summary>The default of <c>simulean_set</c>'s <c>value</c>: the MCP server refuses an empty required argument, so
         /// <c>value</c> is optional and this marks it missing; an empty text (or null) is a value, the one that clears.
@@ -1173,16 +1276,17 @@ namespace SimuLean.Unity.Editor
             return $" '{value.Trim()}' is the list: set {path} = List and {field} = {value.Trim()}.";
         }
 
-        // a list index that is not a number: an item id or a pattern (lanes[B0_*])
+        // a list index that is not a number: an item id, a pattern (lanes[B0_*]) or a field match (edges[nodeA=In 1a.*])
         private static readonly System.Text.RegularExpressions.Regex Selector = new System.Text.RegularExpressions.Regex(@"\[(?!\d+\])([^\]]+)\]");
 
         /// <summary>The fields that name a list item, in the order looked for (a rack lane's <c>laneId</c>, a milk run stop's
-        /// <c>name</c>…); a list of texts is matched by the texts.</summary>
+        /// <c>name</c>…); a list of texts is matched by the texts, a list of objects by their names.</summary>
         private static readonly string[] ItemIdFields = { "laneId", "id", "name", "sku" };
 
         private static string ItemIdOf(SerializedProperty item)
         {
             if (item.propertyType == SerializedPropertyType.String) return item.stringValue;
+            if (item.propertyType == SerializedPropertyType.ObjectReference) return item.objectReferenceValue != null ? item.objectReferenceValue.name : "";
             foreach (string f in ItemIdFields)
             {
                 var p = item.FindPropertyRelative(f);
@@ -1191,11 +1295,104 @@ namespace SimuLean.Unity.Editor
             return null;
         }
 
+        /// <summary>An item as an answer names it: its id, else its first two object or text fields (a track's two nodes,
+        /// 'In 1a.3 – In 1a.2'), else its index.</summary>
+        private static string ItemLabel(SerializedProperty item, int index)
+        {
+            if (item.propertyType == SerializedPropertyType.ObjectReference && item.objectReferenceValue == null) return "none";
+            string id = ItemIdOf(item);
+            if (id != null) return id;
+            var parts = new List<string>();
+            foreach (var child in ItemFields(item))
+            {
+                string text = child.propertyType == SerializedPropertyType.ObjectReference ? (child.objectReferenceValue != null ? child.objectReferenceValue.name : "none")
+                            : child.propertyType == SerializedPropertyType.String ? child.stringValue : null;
+                if (!string.IsNullOrEmpty(text)) parts.Add(text);
+                if (parts.Count == 2) break;
+            }
+            return parts.Count > 0 ? string.Join(" – ", parts) : $"#{index}";
+        }
+
+        // the fields one level under a list item
+        private static IEnumerable<SerializedProperty> ItemFields(SerializedProperty item)
+        {
+            if (item.propertyType != SerializedPropertyType.Generic) yield break;
+            var it = item.Copy();
+            var end = item.GetEndProperty();
+            if (!it.NextVisible(true)) yield break;
+            int depth = item.depth + 1;
+            do
+            {
+                if (SerializedProperty.EqualContents(it, end)) yield break;
+                if (it.depth == depth) yield return it.Copy();
+            } while (it.NextVisible(false));
+        }
+
+        // a field's value as text, for a match: a text, an object's name ("" for none), an enum's name, a number or a bool
+        private static string FieldText(SerializedProperty p)
+        {
+            switch (p.propertyType)
+            {
+                case SerializedPropertyType.String: return p.stringValue;
+                case SerializedPropertyType.ObjectReference: return p.objectReferenceValue != null ? p.objectReferenceValue.name : "";
+                case SerializedPropertyType.Enum: return p.enumValueIndex >= 0 && p.enumValueIndex < p.enumNames.Length ? p.enumNames[p.enumValueIndex] : "";
+                case SerializedPropertyType.Boolean: return p.boolValue ? "true" : "false";
+                case SerializedPropertyType.Integer: return p.longValue.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                // a float as it was typed (0.4, not the widened 0.4000000059604645)
+                case SerializedPropertyType.Float:
+                    return p.type == "float" ? p.floatValue.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+                                             : p.doubleValue.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+                default: return null;
+            }
+        }
+
+        // * any text, ? one character, the rest as written
+        private static System.Text.RegularExpressions.Regex Glob(string pattern)
+            => new System.Text.RegularExpressions.Regex("^" + System.Text.RegularExpressions.Regex.Escape(pattern.Trim()).Replace(@"\*", ".*").Replace(@"\?", ".") + "$");
+
         /// <summary>
-        /// The keys of a key whose list index is an item id or a pattern (a rack's 36 lanes were set one index at a
-        /// time): <c>lanes[B0_*].node</c> = every lane whose id starts with <c>B0_</c>, <c>lanes[B0_S0_L0].node</c> = that lane,
-        /// <c>lanes[*]</c> = every item; <c>*</c> any text, <c>?</c> one character, <c>|</c> between alternatives
-        /// (<c>lanes[B0_*|B1_*]</c>). An item's id is its <see cref="ItemIdFields"/> text. Returns (concrete key, item id) pairs.
+        /// Whether a list item is chosen by a selector: alternatives between <c>|</c>, each a pattern on the item's id
+        /// (<c>B0_*</c>) or terms joined by <c>&amp;</c>, a term <c>field=pattern</c> on one of its fields (a track's
+        /// <c>nodeA=In 1a.*</c>: an object field is matched by the object's name, an enum by its name, a number as written).
+        /// An alternative without <c>=</c> is one id pattern (an id may hold <c>&amp;</c>); a term whose field the items do
+        /// not have is an id pattern too when they have ids (an id may hold <c>=</c>).
+        /// </summary>
+        private static bool ItemMatches(SerializedProperty item, string selector, string prefix)
+        {
+            string id = ItemIdOf(item);
+            string NoId() => $"'{prefix}': its items have no id ({string.Join(", ", ItemIdFields)}): choose them by index, {prefix}[0], " +
+                             $"or by a field, {prefix}[field=pattern] (fields: {string.Join(", ", ItemFields(item).Select(f => f.name))}).";
+            foreach (string alternative in selector.Split('|'))
+            {
+                bool all = true;
+                foreach (string term in alternative.Contains("=") ? alternative.Split('&') : new[] { alternative })
+                {
+                    int eq = term.IndexOf('=');
+                    var p = eq < 0 ? null : item.FindPropertyRelative(term.Substring(0, eq).Trim());
+                    string text = p != null ? FieldText(p) : null;
+                    string pattern = text != null ? term.Substring(eq + 1) : term;
+                    if (text == null && eq >= 0 && id == null)
+                    {
+                        string field = term.Substring(0, eq).Trim();
+                        var fields = ItemFields(item).Where(f => FieldText(f) != null).Select(f => f.name).ToList();
+                        throw new ArgumentException($"'{prefix}': its items have no field '{field}' to match." + NameSuggestions.DidYouMean(field, fields) +
+                                                    $" Fields: {string.Join(", ", fields)}.");
+                    }
+                    text = text ?? id ?? throw new ArgumentException(NoId());
+                    if (!Glob(pattern).IsMatch(text)) { all = false; break; }
+                }
+                if (all) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The keys of a key whose list index is an item id, a pattern or a field match (a rack's 36 lanes were set one
+        /// index at a time): <c>lanes[B0_*].node</c> = every lane whose id starts with <c>B0_</c>, <c>lanes[B0_S0_L0].node</c> =
+        /// that lane, <c>lanes[*]</c> = every item; <c>*</c> any text, <c>?</c> one character, <c>|</c> between alternatives
+        /// (<c>lanes[B0_*|B1_*]</c>), <c>field=pattern</c> on an item's field (<c>edges[nodeA=In 1a.*].capacity</c>), <c>&amp;</c>
+        /// between terms that must all hold. An item's id is its <see cref="ItemIdFields"/> text. Returns (concrete key, item
+        /// label) pairs.
         /// </summary>
         private static List<(string key, string id)> SelectedKeys(SerializedObject so, string key)
         {
@@ -1205,22 +1402,101 @@ namespace SimuLean.Unity.Editor
             string listPath = prefix.Contains("[") ? ItemPath(so, prefix) : prefix;
             var list = listPath != null ? so.FindProperty(listPath) : null;
             if (list == null || !list.isArray || list.propertyType == SerializedPropertyType.String) return null;
-            var alternatives = pattern.Split('|').Select(a => new System.Text.RegularExpressions.Regex(
-                "^" + System.Text.RegularExpressions.Regex.Escape(a.Trim()).Replace(@"\*", ".*").Replace(@"\?", ".") + "$")).ToList();
             var keys = new List<(string, string)>();
             var ids = new List<string>();
             for (int i = 0; i < list.arraySize; i++)
             {
-                string id = ItemIdOf(list.GetArrayElementAtIndex(i));
-                if (id == null) throw new ArgumentException($"'{prefix}': its items have no id ({string.Join(", ", ItemIdFields)}): choose them by index, {prefix}[0].");
+                var item = list.GetArrayElementAtIndex(i);
+                string id = ItemLabel(item, i);
                 ids.Add(id);
-                if (!alternatives.Any(r => r.IsMatch(id))) continue;
+                if (!ItemMatches(item, pattern, prefix)) continue;
                 foreach (var (k, inner) in SelectedKeys(so, $"{prefix}[{i}]{rest}") ?? new List<(string, string)>())
                     keys.Add((k, inner ?? id));
             }
-            if (keys.Count == 0)
-                throw new ArgumentException($"No item of '{prefix}' matches '{pattern}' (its {ids.Count} ids: {IdRange(ids)}; * = any text, ? = one character, | between alternatives).");
+            if (keys.Count == 0) throw NoMatch(prefix, pattern, ids);
             return keys;
+        }
+
+        private static ArgumentException NoMatch(string prefix, string pattern, List<string> ids)
+            => new ArgumentException($"No item of '{prefix}' matches '{pattern}' (its {ids.Count} items: {IdRange(ids)}; * = any text, ? = one character, " +
+                                     "| between alternatives, field=pattern on a field, & between terms).");
+
+        /// <summary>
+        /// <c>simulean_set remove=true</c>: the items of a list chosen by the key's last index — a number
+        /// (<c>edges[3]</c>), an id or pattern (<c>zones[Bridge*]</c>) or a field match (<c>edges[nodeA=In 1a.*|nodeB=In 1a.*]</c>)
+        /// — taken out of it, one undo step. An outer list's item is chosen by its index (<c>zones[0].nodes[2]</c>). A selector
+        /// that matches nothing, or an index past the end, is refused and nothing changes.
+        /// </summary>
+        private static object RemoveItemsOf(string element, string key, EditSession session = null)
+        {
+            var go = FindObject(element);
+            key = (key ?? "").Trim();
+            int open = key.LastIndexOf('[');
+            if (open <= 0 || !key.EndsWith("]", StringComparison.Ordinal))
+                throw new ArgumentException($"remove takes list items: '{key}' does not end in [index], [id or pattern] or [field=pattern] " +
+                                            "(e.g. edges[3], edges[nodeA=In 1a.*|nodeB=In 1a.*]).");
+            string prefix = key.Substring(0, open), selector = key.Substring(open + 1, key.Length - open - 2).Trim();
+            if (Selector.IsMatch(prefix))
+                throw new ArgumentException($"remove: choose the outer list's item by its index ('{prefix}'): only the last index may be an id, a pattern or a match.");
+            if (selector.Length == 0) throw new ArgumentException($"remove: '{key}' names no item.");
+            foreach (var c in go.GetComponents<MonoBehaviour>().OrderBy(c => IsSimuLean(c) ? 0 : 1))
+            {
+                if (c == null) continue;
+                var so = new SerializedObject(c);
+                string listPath = ItemPath(so, prefix, grow: false);
+                var list = listPath != null ? so.FindProperty(listPath) : null;
+                if (list == null || !list.isArray || list.propertyType == SerializedPropertyType.String) continue;
+                // a rack's lanes are built from its layout: taken out here, its next rebuild would put them back
+                if (c is UnityStorageRack && listPath == "lanes")
+                    throw new ArgumentException($"'{go.name}'.lanes follow the rack's layout (bays, slotsPerBay, levels): change those, not the lanes.");
+                var hit = new List<int>();
+                if (System.Text.RegularExpressions.Regex.IsMatch(selector, @"^\d+$"))
+                {
+                    int index = int.Parse(selector, System.Globalization.CultureInfo.InvariantCulture);
+                    if (index >= list.arraySize)
+                        throw new ArgumentException($"'{go.name}'.{prefix} has {list.arraySize} items (indexes 0–{list.arraySize - 1}): no item {index} to remove.");
+                    hit.Add(index);
+                }
+                else
+                {
+                    var labels = new List<string>();
+                    for (int i = 0; i < list.arraySize; i++)
+                    {
+                        var item = list.GetArrayElementAtIndex(i);
+                        labels.Add(ItemLabel(item, i));
+                        if (ItemMatches(item, selector, prefix)) hit.Add(i);
+                    }
+                    if (hit.Count == 0) throw NoMatch(prefix, selector, labels);
+                }
+                var removed = hit.Select(i => ItemLabel(list.GetArrayElementAtIndex(i), i)).ToList();
+                Undo.IncrementCurrentGroup();                       // its own undo step (a simulean_apply collapses its steps)
+                Undo.SetCurrentGroupName($"Remove {go.name}.{prefix} items");
+                Undo.RegisterCompleteObjectUndo(c, "Remove " + prefix + " items");
+                foreach (int i in hit.OrderByDescending(i => i))
+                {
+                    var item = list.GetArrayElementAtIndex(i);
+                    if (item.propertyType == SerializedPropertyType.ObjectReference) item.objectReferenceValue = null;
+                    list.DeleteArrayElementAtIndex(i);
+                }
+                so.ApplyModifiedProperties();
+                EditorUtility.SetDirty(c);
+                EditorSceneManager.MarkSceneDirty(go.scene);
+                var edit = new FieldEdit { Owner = go, Component = c, Key = prefix, Path = listPath, Session = session };
+                RunPostSetHooks(edit, rebuild: true);
+                RunPostSetHooks(edit, rebuild: false);
+                const int Shown = 40;
+                var items = removed.Take(Shown).ToList();
+                if (removed.Count > Shown) items.Add($"… and {removed.Count - Shown} more");
+                return new
+                {
+                    @object = go.name, component = c.GetType().Name, key, removed = removed.Count, items,
+                    left = new SerializedObject(c).FindProperty(listPath).arraySize, rebuilt = edit.Rebuilt,
+                    warnings = edit.Warnings.Where(w => w != null).ToList(),
+                };
+            }
+            var known = Fields(SimuLeanComponent(go)).Select(f => f.path).ToList();
+            throw new ArgumentException($"'{go.name}' has no list '{prefix}'" + (prefix.Contains("[") ? " (or an index in it is past the end of its list)." : ".") +
+                                        NameSuggestions.DidYouMean(prefix, known));
         }
 
         /// <summary>A list of ids in short: all of them up to 6, else the first three, … the last, (count).</summary>
@@ -1255,7 +1531,8 @@ namespace SimuLean.Unity.Editor
                 if (one.alsoSet != null && !alsoSet.Contains(one.alsoSet)) alsoSet.Add(one.alsoSet);
                 if (one.rebuilt != null) rebuilt.Add(one.rebuilt);
             }
-            var ids = keys.Select(x => x.id).Distinct().ToList();
+            // one per item set: items without an id are named by their fields, and two of them may read alike
+            var ids = keys.Select(x => x.id).ToList();
             return new { @object = go.name, key, value = last, matched = ids.Count, items = IdRange(ids),
                          alsoSet = alsoSet.Count > 0 ? string.Join("; ", alsoSet) : null,
                          rebuilt = rebuilt.Count > 0 ? rebuilt[rebuilt.Count - 1] : null, warnings };
@@ -1456,10 +1733,12 @@ namespace SimuLean.Unity.Editor
                                            "its periods (columns Start, Rate, Name, labels: a table with Start and Rate and no Time " +
                                            "puts the source in RateTable mode), or a station with a setup its setup matrix (columns " +
                                            "from, to, time), from a table file (CSV, .data or Excel): a Data Table named after the " +
-                                           "source / '<station> setup matrix' reads the file (created or reused) and is loaded; with " +
+                                           "source / '<station> setup matrix' reads the file (created or reused) and is loaded; or a " +
+                                           "Storage its stock at time 0 (columns lane, position, type, labels: one row per load; " +
+                                           "Data Table '<storage> contents', checked against its lanes); with " +
                                            "readAtRun the runs read the file as it is when they start.", Tags = new[] { Tag })]
         public static object LoadTable(
-            [CliArg("object", "The Source, or a station with a setup (name or path).", Required = true)] string @object,
+            [CliArg("object", "The Source, a station with a setup, or a Storage (name or path).", Required = true)] string @object,
             [CliArg("file", "Table file: absolute, or relative to the project or to Assets/ — keep it in the model's folder (Assets/SimuLeanModels/<Model>/file.csv; a bare name is not looked up there). Read into the scene, not copied.", Required = true)] string file,
             [CliArg("sheet", "Excel sheet (empty = the first).")] string sheet = "",
             [CliArg("readAtRun", "Read the file at each run start (else the loaded copy).")] bool readAtRun = false)
@@ -1476,14 +1755,20 @@ namespace SimuLean.Unity.Editor
                                             "then set tableName, source = File and fileName.");
             }
             var src = go.GetComponent<UnitySource>();
-            var station = src == null ? go.GetComponent<ISetupUser>() as SElement : null;
-            if (src == null && station == null)
-                throw new ArgumentException($"'{source}' is neither a Source nor a station with a setup (Multi-Server, Combiner, " +
+            var storage = src == null ? go.GetComponent<UnityStorageSystem>() : null;
+            var station = src == null && storage == null ? go.GetComponent<ISetupUser>() as SElement : null;
+            if (src == null && station == null && storage == null)
+                throw new ArgumentException($"'{source}' is neither a Source, a Storage nor a station with a setup (Multi-Server, Combiner, " +
                                             "Picking Station, Assembly Station, Stacker, Erection Dock).");
             // one undo group, reverted when the table cannot be loaded: nothing is left half done
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
-            try { return src != null ? LoadTableInto(src, file, sheet, readAtRun) : LoadMatrixInto(station, file, sheet, readAtRun); }
+            try
+            {
+                return src != null ? LoadTableInto(src, file, sheet, readAtRun)
+                     : storage != null ? LoadContentsInto(storage, file, sheet, readAtRun)
+                     : LoadMatrixInto(station, file, sheet, readAtRun);
+            }
             catch
             {
                 TeamMemberPreviews.Revert(group);
@@ -1618,6 +1903,67 @@ namespace SimuLean.Unity.Editor
                          label = setup.label, read, lookup = SimuLean.SetupMatrix.LookupText, notes = warnings };
         }
 
+        // A storage's stock at time 0: the table read as its build reads it (lane, position, type, labels) and checked against
+        // its lanes now, so a table that does not fit is refused here, naming the rows, not at the next run.
+        private static object LoadContentsInto(UnityStorageSystem storage, string file, string sheet, bool readAtRun)
+        {
+            Undo.RegisterCompleteObjectUndo(storage, "Load contents " + storage.name);
+            var table = storage.contentsFrom;
+            if (table == null)
+            {
+                var go = new GameObject(storage.name + " contents");
+                Undo.RegisterCreatedObjectUndo(go, "Load contents " + storage.name);
+                table = Undo.AddComponent<UnityDataTable>(go);
+                table.tableName = storage.name + " contents";
+                if (ModelHierarchy.AutoOrganize) ModelHierarchy.Place(go);
+                storage.contentsFrom = table;
+            }
+            Undo.RegisterCompleteObjectUndo(table, "Load contents " + storage.name);
+            table.source = SimuLean.Serialization.DataSourceKind.File;
+            table.fileName = file;
+            table.sheetName = sheet ?? "";
+            table.readFileAtRun = readAtRun;
+            if (table.ResolveFile() == null) throw new ArgumentException($"Table file '{file}' not found.");
+            table.Load(ResultsOutput.DatabasePath(ResultsOutput.ProjectRoot));
+            var rows = table.Rows;
+            if (rows.Count == 0) throw new InvalidOperationException($"'{file}' gave no table.");
+            string laneColumn = Trimmed(storage.contentsLaneColumn, SimuLean.Storage.StorageContents.DefaultLaneColumn);
+            string positionColumn = Trimmed(storage.contentsPositionColumn, SimuLean.Storage.StorageContents.DefaultPositionColumn);
+            string typeColumn = Trimmed(storage.contentsTypeColumn, SimuLean.Storage.StorageContents.DefaultTypeColumn);
+            string labelsColumn = Trimmed(storage.contentsLabelsColumn, SimuLean.Storage.StorageContents.DefaultLabelsColumn);
+            List<SimuLean.Storage.InitialLoad> loads;
+            try { loads = SimuLean.Serialization.StorageContentsTable.FromTable(SimuLean.Data.ModelTable.From(table.TableName, rows), laneColumn, positionColumn, typeColumn, labelsColumn); }
+            catch (FormatException e) { throw new ArgumentException($"'{file}': {e.Message}"); }
+            // its lanes as a run builds them (a probe storage on a clock of its own)
+            var probe = new SimuLean.Storage.StorageSystem(storage.name, new SimClock(0))
+            {
+                PhysicalDimensions = storage.physicalDimensions,
+                LengthLabel = storage.lengthLabel, WidthLabel = storage.widthLabel, HeightLabel = storage.heightLabel,
+            };
+            foreach (var lane in storage.ResolveLanes())
+                probe.AddLane(new SimuLean.Storage.StorageLane(lane.LaneId, new SimuLean.Storage.Coordinate(lane.Position.x, lane.Position.y, lane.Position.z),
+                                                               lane.Capacity, lane.Access, lane.Sku)
+                              { SlotWidth = lane.SlotSize.x, SlotHeight = lane.SlotSize.y, SlotLength = lane.SlotSize.z });
+            var problems = SimuLean.Storage.StorageContents.Check(probe, loads);
+            if (problems.Count > 0)
+                throw new ArgumentException($"'{file}' does not fit storage '{storage.name}' ({problems.Count} problem(s)): " +
+                                            string.Join("; ", problems.Take(10)) + (problems.Count > 10 ? $"; … {problems.Count - 10} more" : ""));
+            EditorUtility.SetDirty(table);
+            EditorUtility.SetDirty(storage);
+            EditorSceneManager.MarkSceneDirty(storage.gameObject.scene);
+            int places = probe.Lanes.Sum(l => l.Capacity);
+            int lanesUsed = loads.Select(l => l.LaneId).Distinct().Count();
+            var labels = rows.Keys.Where(k => k != laneColumn && k != positionColumn && k != typeColumn && k != labelsColumn).ToList();
+            string read = $"{loads.Count} loads in {lanesUsed} of {probe.Lanes.Count} lanes ({places} places): " +
+                          (rows.ContainsKey(positionColumn) ? $"stacked by '{positionColumn}' (1 = stored first)" : "stacked in row order") +
+                          (rows.ContainsKey(typeColumn) ? $", type from '{typeColumn}'" : $", type '{SimuLean.Storage.StorageContents.DefaultType}'") +
+                          "; " + (labels.Count > 0 ? "labels " + string.Join(", ", labels) : "no label columns") +
+                          (rows.ContainsKey(labelsColumn) ? $"; label records from '{labelsColumn}'" : "");
+            return new { storage = storage.name, table = table.TableName, rows = loads.Count, columns = rows.Keys.ToList(), read };
+        }
+
+        private static string Trimmed(string name, string fallback) => string.IsNullOrWhiteSpace(name) ? fallback : name.Trim();
+
         // ── reading and checking the whole model ────────────────
 
         [CliCommand("simulean_model", "The scene's model in one compact answer, as a run builds it: the clock (time unit, horizon, " +
@@ -1648,16 +1994,16 @@ namespace SimuLean.Unity.Editor
                                       "fitted to an item poking out of it); rows with objects= or detail=full (per element its " +
                                       "content, items drawn, how high they pile, its view's layout, each item's place, heading, look — model, " +
                                       "material, tint, variant —, carrier and fitted parts; per team each member's state, place, " +
-                                      "way and load); section=layout is refused in Play (the views' own objects carry no mark). An answer over ~40 KB comes a page at a time: page says what it holds, " +
+                                      "way and load); section=layout is refused in Play (the views' own objects carry no mark). section=conveyors answers the conveyors (lanes drawn by their own bed, Transfers): a summary and the problems at their joints (every lane meeting the next one or its Transfer port end to end, within 1 cm and 2°), each with its fix (simulean_connect lays the missing Transfer or closes the joint); rows with objects= or detail=full. An answer over ~40 KB comes a page at a time: page says what it holds, " +
                                       "every section's parts and next, the offset of the rest. Read-only.", Tags = new[] { Tag })]
         public static object Model(
             [CliArg("object", "Only this element / team / list / downtime / reaction / table, or the transport network (network, its name or one of its nodes) (empty = the whole model).")] string @object = "",
             [CliArg("parameters", "Include the parameters (false = the structure only: smaller).")] bool parameters = true,
             [CliArg("root", "Model root GameObject (empty = the scene's model).")] string root = "",
-            [CliArg("section", "What to answer: model (the default: structure and parameters), logic (the decisions: one sentence each with its settings, what it reads / writes, the admission wake-ups and notes) layout (where each object stands, its footprint and 3D model, and the layout's problems) or view (in Play: what the run's views show now and their problems).")] string section = "model",
+            [CliArg("section", "What to answer: model (the default: structure and parameters), logic (the decisions: one sentence each with its settings, what it reads / writes, the admission wake-ups and notes) layout (where each object stands, its footprint and 3D model, and the layout's problems), view (in Play: what the run's views show now and their problems) or conveyors (each conveyor's ends, lengths and shape, and where conveyors meet badly: gaps, overlaps, offsets, height steps, a heading change or a side joint without a Transfer, a lane off its Transfer port, conveyors running through each other, a lane longer or shorter than drawn — each problem with the command that clears it).")] string section = "model",
             [CliArg("detail", "compact (default: empty texts and the scene's automatic points left out, a long or generated list such as a rack's lanes summarised per field) or full (every value; layout: every problem with its kind and severity, every node, the decoration, a storage's lanes).")] string detail = "compact",
             [CliArg("offset", "The first part of a page of an answer over ~40 KB (from 0; each element, team, list… is one part): the page's next gives it.")] int offset = 0,
-            [CliArg("objects", "section=layout: only these objects 'A;B' (their rows, decoration and nodes too, network = every transport node; and the problems naming them); section=view: these elements / teams (their rows and problems).")] string objects = "",
+            [CliArg("objects", "section=layout: only these objects 'A;B' (their rows, decoration and nodes too, network = every transport node; and the problems naming them); section=view: these elements / teams (their rows and problems); section=conveyors: these conveyors (their rows and problems).")] string objects = "",
             [CliArg("fields", "section=layout: the rows, with these fields 'at,footprint' (type, at, y, rotY, footprint, model, stage, members, home, lanes; all = every field; the name is always given). Without it, objects= or detail=full the answer is the summary and the problems.")] string fields = "",
             [CliArg("problems", "section=layout / view: only = the summary and every problem, never rows; none = no problems, the rows (every field unless fields=); empty = the problems (the first 30), and the rows when asked.")] string problems = "",
             [CliArg("aisle", "section=layout: the narrowest clear gap (m) between two elements the flow does not link that is not a problem (1 m: a person with a trolley; 3 for forklifts; 0 = no gap check).")] float aisle = 1f)
@@ -1665,8 +2011,8 @@ namespace SimuLean.Unity.Editor
             {
                 string only = string.IsNullOrWhiteSpace(@object) ? null : @object.Trim();
                 string part = string.IsNullOrWhiteSpace(section) ? "model" : section.Trim().ToLowerInvariant();
-                if (part != "model" && part != "logic" && part != "layout" && part != "view")
-                    throw new System.ArgumentException($"section: '{section}' is not a section (model, logic, layout or view).");
+                if (part != "model" && part != "logic" && part != "layout" && part != "view" && part != "conveyors")
+                    throw new System.ArgumentException($"section: '{section}' is not a section (model, logic, layout, view or conveyors).");
                 string level = string.IsNullOrWhiteSpace(detail) ? "compact" : detail.Trim().ToLowerInvariant();
                 if (level != "compact" && level != "full")
                     throw new System.ArgumentException($"detail: '{detail}' is not compact or full.");
@@ -1682,12 +2028,21 @@ namespace SimuLean.Unity.Editor
                 if (part != "layout")
                 {
                     // the layout's arguments mean nothing to the other sections: said, not ignored (the view takes objects and problems)
-                    bool view = part == "view";
+                    bool view = part == "view" || part == "conveyors";   // they take objects and problems too
                     string given = !view && !string.IsNullOrWhiteSpace(objects) ? "objects" : !string.IsNullOrWhiteSpace(fields) ? "fields"
                                  : !view && !string.IsNullOrWhiteSpace(problems) ? "problems" : aisle != LayoutCheck.DefaultAisle ? "aisle" : null;
                     if (given != null)
                         throw new System.ArgumentException($"{given}: only section=layout takes it (this is section={part})" +
                                                            (given == "objects" ? "; for one object of the model use object=." : "."));
+                }
+                if (part == "conveyors")
+                {
+                    // the conveyors as drawn in the scene and where they meet (read like the layout: as edited)
+                    if (!parameters) throw new System.ArgumentException("parameters: section=conveyors has no parameters to leave out.");
+                    string named = string.IsNullOrWhiteSpace(objects) ? only ?? "" : objects;
+                    more += (string.IsNullOrWhiteSpace(objects) ? "" : " objects=" + Quoted(objects.Trim()))
+                            + (string.IsNullOrWhiteSpace(problems) ? "" : " problems=" + problems.Trim());
+                    return AnswerPages.Parts(ConveyorLayout.Answer(rootObject, named, problems, level == "full"), offset, more, MaxAnswer);
                 }
                 if (part == "view")
                 {
@@ -1741,7 +2096,8 @@ namespace SimuLean.Unity.Editor
                                          "optional study: factors / metrics as simulean_run_headless) and resolve the metrics. Answers ok " +
                                          "plus the errors and warnings a run would meet (extractor, build, study), with \"did you mean\"; a choice rule " +
                                          "without a Why, or used where the primitive it equals would do, is a warning; objects of the scene " +
-                                         "whose prefab asset no longer exists or with a missing script are warned by name (and GUID).",
+                                         "whose prefab asset no longer exists or with a missing script are warned by name (and GUID); " +
+                                         "the clock's levers and scenarios are checked and the model is built with each scenario.",
                      Tags = new[] { Tag })]
         public static object Validate(
             [CliArg("factors", "Catalog overrides 'path=v1|v2;…' or JSON to check too (as simulean_run_headless).")] string factors = "",
@@ -1758,15 +2114,19 @@ namespace SimuLean.Unity.Editor
             [CliArg("horizon", "Horizon the run would use, echoed in settings (-1 = the model's).")] double horizon = -1,
             [CliArg("replications", "Replications the run would use, echoed in settings (a scenario's own replications win).")] int replications = 1,
             [CliArg("seed", "First seed the run would use, echoed in settings.")] int seed = 1,
+            [CliArg("design", DesignHelp)] string design = "",
             [CliArg("maxScenarios", MaxScenariosHelp)] int maxScenarios = 0,
             [CliArg("maxRuns", MaxRunsHelp)] int maxRuns = 0)
         {
             var answer = AgentReply.With(AgentReply.Of(() =>
             {
-                var spec = Spec(horizon, replications, seed, factors, metrics, "", scenarios, where, derived, confidence, warmup, noProgress, compareTo, maxScenarios, maxRuns);
+                var spec = Spec(horizon, replications, seed, factors, metrics, "", scenarios, where, derived, confidence, warmup, noProgress, compareTo, maxScenarios, maxRuns, design);
                 var study = MakeStudy(spec, root, experimenter, out var options);
                 var check = study.Check();
                 var m = study.Model;
+                // the experiment records (levers, scenarios) as the runtime interface reads them; each scenario built
+                var experiment = SimuLean.Optimization.ExperimentCheck.Of(m);
+                var experimentErrors = experiment.Errors.Concat(SimuLean.Optimization.ExperimentCheck.BuildProblems(m, experiment)).ToList();
                 // footprints that overlap on the floor: information, not an error (the run does not care; the picture does)
                 var info = check.Info.Concat(ModelLayout.Overlaps(string.IsNullOrEmpty(root) ? null : FindObject(root))).ToList();
                 return new
@@ -1777,9 +2137,14 @@ namespace SimuLean.Unity.Editor
                     elements = m.Elements.Count, connections = m.Connections.Count, teams = m.ResourceTeams.Count,
                     // counted, never enumerated: a study past its limits is refused in errors with its count
                     scenarios = study.ScenarioCount, runs = study.RunCount, metrics = study.Metrics.Count,
-                    errors = check.Errors, info,
-                    warnings = check.Warnings.Concat(options.Warnings)
-                                    .Concat(SceneIntegrity.Warnings(string.IsNullOrEmpty(root) ? EditorSceneManager.GetActiveScene() : FindObject(root).scene)).ToList(),
+                    // the carrier views' settings (a park socket missing, park options without Park): the scene as edited
+                    errors = check.Errors.Concat(experimentErrors)
+                                  .Concat(ItemCarrier.ProblemsIn(string.IsNullOrEmpty(root) ? null : FindObject(root)))
+                                  // a work place its team's walk grid cannot reach (a room behind a wall without a door)
+                                  .Concat(WalkGridReach.ProblemsIn(string.IsNullOrEmpty(root) ? null : FindObject(root))).ToList(), info,
+                    warnings = check.Warnings.Concat(options.Warnings).Concat(experiment.Warnings)
+                                    .Concat(SceneIntegrity.Warnings(string.IsNullOrEmpty(root) ? EditorSceneManager.GetActiveScene() : FindObject(root).scene))
+                                    .Concat(ConveyorLayout.Warnings(string.IsNullOrEmpty(root) ? null : FindObject(root))).ToList(),
                 };
             }), null, null);
             answer["ok"] = ((Newtonsoft.Json.Linq.JArray)answer["errors"]).Count == 0;
@@ -1807,7 +2172,8 @@ namespace SimuLean.Unity.Editor
             [CliArg("root", "Model root GameObject (empty = the scene's model).")] string root = "",
             [CliArg("detail", "'metrics' = the named metrics per scenario to 6 significant digits, the model block when a run " +
                               "stalled (the default when metrics are given: small enough for an agent's context); 'full' = every digit, the " +
-                              "model block, every element's and resource's KPIs and perRun (each run's end reason and metric values).")] string detail = "",
+                              "model block, every element's and resource's KPIs (an element's tallies too, under their metric names) and " +
+                              "perRun (each run's end reason and metric values).")] string detail = "",
             [CliArg("scenarios", "Explicit scenarios instead of factors (JSON): [{\"name\": \"A\", \"Buf.capacity\": 2, \"replications\": 5}, ...] - every scenario gives every factor.")] string scenarios = "",
             [CliArg("where", "Keep only the combinations of the factors for which this holds, e.g. 'B1_capacity + B2_capacity <= 10' (a factor path with every character that is not a letter or digit as _).")] string where = "",
             [CliArg("derived", "Metrics computed per replication from the others and the study's factors (named as in where: B1.capacity -> B1_capacity), 'name=expression;...' (e.g. 'days=floor(span/24)', 'profit=10*out-100*B1_capacity'); reported as mean +- half-width like them.")] string derived = "",
@@ -1822,11 +2188,12 @@ namespace SimuLean.Unity.Editor
             [CliArg("top", "A page of the answer: how many scenarios it gives (0 = 25); an answer over ~40 KB gives a table of the first ones and the arguments of its pages.")] int top = 0,
             [CliArg("sort", "A page's order: a metric (ascending), -metric or 'metric desc' descending (empty = the plan's order; a large answer's table: the first metric).")] string sort = "",
             [CliArg("offset", "A page's first scenario, from 0 (the answer's page.next gives the next page).")] int offset = 0,
+            [CliArg("design", DesignHelp)] string design = "",
             [CliArg("maxScenarios", MaxScenariosHelp)] int maxScenarios = 0,
             [CliArg("maxRuns", MaxRunsHelp)] int maxRuns = 0)
             => AgentReply.Of(() =>
             {
-                var spec = Spec(horizon, replications, seed, factors, metrics, detail, scenarios, where, derived, confidence, warmup, noProgress, compareTo, maxScenarios, maxRuns);
+                var spec = Spec(horizon, replications, seed, factors, metrics, detail, scenarios, where, derived, confidence, warmup, noProgress, compareTo, maxScenarios, maxRuns, design);
                 var files = RunFiles.Of(file, timeline, compare);
                 var study = BuildStudy(spec, root, experimenter, out var options, out var warnings);
                 study.RecordTimeline = files.Any;               // the state logs and the job recorder, read-only
@@ -1883,7 +2250,7 @@ namespace SimuLean.Unity.Editor
         /// <summary>The study of a command's arguments as data (the engine reads them, as the runner does).</summary>
         private static StudySpec Spec(double horizon, int replications, int seed, string factors, string metrics, string detail,
                                       string scenarios, string where, string derived, double confidence, double warmup, double noProgress,
-                                      string compareTo = "", int maxScenarios = 0, int maxRuns = 0)
+                                      string compareTo = "", int maxScenarios = 0, int maxRuns = 0, string design = "")
         {
             // the limits: the command's, else the project's (the SimuLean window > Settings), else the engine's defaults
             var project = SimuLeanProjectSettings.Load();
@@ -1891,11 +2258,16 @@ namespace SimuLean.Unity.Editor
             {
                 Horizon = horizon, Replications = replications, Seed = seed, Factors = factors ?? "", Metrics = metrics ?? "", Detail = detail ?? "",
                 Scenarios = scenarios ?? "", Where = where ?? "", Derived = derived ?? "", Confidence = confidence, Warmup = warmup,
-                NoProgress = noProgress, CompareTo = compareTo ?? "",
+                NoProgress = noProgress, CompareTo = compareTo ?? "", Design = design ?? "",
                 MaxScenarios = maxScenarios != 0 ? maxScenarios : project.maxStudyScenarios,
                 MaxRuns = maxRuns != 0 ? maxRuns : project.maxStudyRuns,
             };
         }
+
+        internal const string DesignHelp = "How the scenarios are picked from the factors: full (the default, every combination); " +
+                                           "fractional[:III|IV|V] a two-level fractional factorial for screening (two levels per factor; " +
+                                           "the smallest design of that resolution, IV by default); lhs:n a Latin hypercube of n scenarios " +
+                                           "over each factor's range min|max (integers when both bounds are). The settings name the design.";
 
         internal const string MaxScenariosHelp = "Scenarios the study may have (0 = the project's limit, by default 10,000): a larger study is " +
                                                  "refused before anything is enumerated, with its count and what multiplies it. Raise it on purpose only.";
@@ -2132,9 +2504,10 @@ namespace SimuLean.Unity.Editor
             [CliArg("noProgress", "End condition: stop a run when no item has moved for this time while items wait (end reason NoProgress: a stall beside a periodic signal or reaction; 0 = off, -1 = the model's).")] double noProgress = -1,
             [CliArg("compareTo", "A scenario (its name or its 1-based position) the others are compared with: each other scenario gets paired = per metric the mean difference to it over the runs of the same seed and its half-width (common random numbers: far tighter than comparing two means).")] string compareTo = "",
             [CliArg("experimenter", "Run a scene Experimenter's study (its factors, scenarios, metrics and settings); horizon, replications other than 1, seed other than 1 and the metrics given here override / are added.")] string experimenter = "",
+            [CliArg("design", DesignHelp)] string design = "",
             [CliArg("maxScenarios", MaxScenariosHelp)] int maxScenarios = 0,
             [CliArg("maxRuns", MaxRunsHelp)] int maxRuns = 0)
-            => AgentReply.Of(() => RunStartOf(Spec(horizon, replications, seed, factors, metrics, detail, scenarios, where, derived, confidence, warmup, noProgress, compareTo, maxScenarios, maxRuns),
+            => AgentReply.Of(() => RunStartOf(Spec(horizon, replications, seed, factors, metrics, detail, scenarios, where, derived, confidence, warmup, noProgress, compareTo, maxScenarios, maxRuns, design),
                                               root, experimenter, RunFiles.Of(file, timeline, compare)));
 
         private static object RunStartOf(StudySpec spec, string root, string experimenter, RunFiles files = default)
@@ -2505,7 +2878,13 @@ namespace SimuLean.Unity.Editor
             ["Triangular"] = "triangular", ["Expression"] = "expression", ["Gamma"] = "gamma", ["Weibull"] = "weibull",
             ["LogNormal"] = "lognormal", ["Beta"] = "beta", ["ChiSquare"] = "chisquare", ["StudentT"] = "studentt",
             ["FDistribution"] = "fdist", ["Poisson"] = "poisson", ["Binomial"] = "binomial", ["DiscreteUniform"] = "discreteuniform",
+            ["Discrete"] = "discrete",
         };
+
+        // the distribution a field belongs to: the longest prefix it starts with (discreteUniformMin is DiscreteUniform's,
+        // not Discrete's); null for a field of no distribution
+        private static string OwnerPrefix(string leaf)
+            => DistributionPrefixes.Values.Where(v => leaf.StartsWith(v, StringComparison.OrdinalIgnoreCase)).OrderByDescending(v => v.Length).FirstOrDefault();
 
         /// <summary>
         /// A field of a distribution that is not the active one (e.g. <c>delay.constantValue</c> while
@@ -2520,9 +2899,8 @@ namespace SimuLean.Unity.Editor
             if (type == null || type.propertyType != SerializedPropertyType.Enum || type.enumValueIndex < 0) return null;
             string active = type.enumNames[type.enumValueIndex];
             if (!DistributionPrefixes.TryGetValue(active, out string prefix)) return null;
-            bool distributionField = DistributionPrefixes.Values.Any(v => leaf.StartsWith(v, StringComparison.OrdinalIgnoreCase));
-            if (!distributionField || leaf.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                && !(prefix == "uniform" && leaf.StartsWith("discreteuniform", StringComparison.OrdinalIgnoreCase))) return null;
+            string owner = OwnerPrefix(leaf);
+            if (owner == null || string.Equals(owner, prefix, StringComparison.OrdinalIgnoreCase)) return null;
             return $"'{key}' belongs to another distribution: the active one is {active}, so a run does not use it. " +
                    $"Set '{parent}strategyType' too.";
         }
@@ -2543,9 +2921,8 @@ namespace SimuLean.Unity.Editor
                 string parent = dot >= 0 ? f.path.Substring(0, dot + 1) : "";
                 string leaf = dot >= 0 ? f.path.Substring(dot + 1) : f.path;
                 if (!active.TryGetValue(parent, out string prefix) || leaf == "strategyType") return true;
-                bool distributionField = DistributionPrefixes.Values.Any(v => leaf.StartsWith(v, StringComparison.OrdinalIgnoreCase));
-                return !distributionField || leaf.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                       && !(prefix == "uniform" && leaf.StartsWith("discreteuniform", StringComparison.OrdinalIgnoreCase));
+                string owner = OwnerPrefix(leaf);
+                return owner == null || string.Equals(owner, prefix, StringComparison.OrdinalIgnoreCase);
             });
         }
 
@@ -2811,7 +3188,7 @@ namespace SimuLean.Unity.Editor
             try { return ReferenceFor(p, FindObject(value)); }
             catch (ArgumentException)
             {
-                var model = p.type == "PPtr<$GameObject>" ? ModelAsset(value) : null;
+                var model = p.type == "PPtr<$GameObject>" ? LibraryModels.Load(value) : null;
                 if (model != null) return model;
                 throw;
             }

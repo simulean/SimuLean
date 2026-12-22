@@ -11,13 +11,13 @@ namespace SimuLean.Unity.Editor.Tests
     /// </summary>
     public class StackerCraneViewTests
     {
-        private const string Model = "Assets/SimuLean.Unity/Art/Models/ASRS/StackerCrane.fbx";
+        private const string Model = "ASRS/StackerCrane.fbx";
         private GameObject crane;
 
         [SetUp]
         public void SetUp()
         {
-            var asset = AssetDatabase.LoadAssetAtPath<GameObject>(Model);
+            var asset = LibraryModels.Load(Model);
             Assert.IsNotNull(asset, Model);
             crane = Object.Instantiate(asset, Vector3.zero, Quaternion.identity);
         }

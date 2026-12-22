@@ -40,7 +40,7 @@ namespace SimuLean.Expressions
         public Element Out;
 
         /// <summary>An item's built-in values (when it has no property of that name): see <see cref="OfItem"/>.</summary>
-        public static readonly IReadOnlyList<string> ItemBuiltIns = new[] { "id", "type", "priority", "created", "age" };
+        public static readonly IReadOnlyList<string> ItemBuiltIns = new[] { "id", "type", "priority", "created", "age", "content" };
         /// <summary>An element's built-in values (when it has no property of that name): see <see cref="OfElement"/>.</summary>
         public static readonly IReadOnlyList<string> ElementBuiltIns = new[] { "name", "state", "content", "free" };
 
@@ -61,7 +61,8 @@ namespace SimuLean.Expressions
             return ExprValue.None;
         }
 
-        /// <summary>An item's property, else its built-in value of that name (id, type, priority, created, age).</summary>
+        /// <summary>An item's property, else its built-in value of that name (id, type, priority, created, age, content: the
+        /// items it carries — a container's sub-items, 0 for none).</summary>
         public static ExprValue OfItem(Item item, string name, double now)
         {
             if (item == null) return ExprValue.None;
@@ -79,6 +80,7 @@ namespace SimuLean.Expressions
                 case "priority": return ExprValue.Of(item.priority);
                 case "created": return ExprValue.Of(item.GetCreationTime());
                 case "age": return ExprValue.Of(now - item.GetCreationTime());
+                case "content": return ExprValue.Of(item.subItems?.Count ?? 0);
             }
             return ExprValue.None;
         }

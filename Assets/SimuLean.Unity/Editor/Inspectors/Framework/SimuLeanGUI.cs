@@ -77,7 +77,7 @@ namespace SimuLean.Unity.Editor
 
         public static void Number(Rect rect, SerializedProperty p, GUIContent label)
         {
-            EditorGUI.BeginProperty(rect, label, p);
+            EditorGUI.BeginProperty(rect, label, p);   // also sets showMixedValue for several objects ("—")
             EditorGUI.BeginChangeCheck();
             double v = Number(rect, label, p.doubleValue);
             if (EditorGUI.EndChangeCheck()) p.doubleValue = v;
@@ -93,6 +93,53 @@ namespace SimuLean.Unity.Editor
             if (p == null) return;
             if (p.propertyType == SerializedPropertyType.Float && p.type == "double") Number(p, label);
             else EditorGUILayout.PropertyField(p, label ?? new GUIContent(p.displayName, p.tooltip), children);
+        }
+
+        // ── several objects ──────────────────────────────────────────────────
+
+        private static string pendingNotice;
+
+        /// <summary>The note shown when an edit went to several objects: "Capacity → applied to 5 Queues".</summary>
+        internal static string AppliedMessage(string property, int count, string typeName)
+            => $"{property} → applied to {count} {Plural(typeName)}";
+
+        internal static string Plural(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return name;
+            string lower = name.ToLowerInvariant();
+            if (lower.EndsWith("s") || lower.EndsWith("x") || lower.EndsWith("z") || lower.EndsWith("ch") || lower.EndsWith("sh")) return name + "es";
+            if (lower.Length > 1 && lower.EndsWith("y") && "aeiou".IndexOf(lower[lower.Length - 2]) < 0) return name.Substring(0, name.Length - 1) + "ies";
+            return name + "s";
+        }
+
+        /// <summary>Says in the inspector, for a moment, that an edit went to <paramref name="count"/> objects (nothing for
+        /// one). Shown when the edit gesture is over — a slider released, a text committed — so once per change, not per
+        /// keystroke or drag frame; <see cref="FlushNotice"/> shows it.</summary>
+        public static void NotifyApplied(string property, int count, string typeName)
+        {
+            if (count < 2) return;
+            pendingNotice = AppliedMessage(property, count, typeName);
+            FlushNotice();
+        }
+
+        /// <summary>Shows the pending <see cref="NotifyApplied"/> note once no control is dragged and no text is being typed.
+        /// Inspectors call it at the end of their GUI.</summary>
+        public static void FlushNotice()
+        {
+            if (pendingNotice == null || GUIUtility.hotControl != 0 || EditorGUIUtility.editingTextField) return;
+            var window = InspectorWindow();
+            if (window != null) window.ShowNotification(new GUIContent(pendingNotice), 1.5);
+            pendingNotice = null;
+        }
+
+        // The inspector the user is editing in (the one under the mouse, else the focused one).
+        private static EditorWindow InspectorWindow()
+        {
+            var over = EditorWindow.mouseOverWindow;
+            if (over != null && over.GetType().Name.Contains("Inspector")) return over;
+            var focused = EditorWindow.focusedWindow;
+            if (focused != null && focused.GetType().Name.Contains("Inspector")) return focused;
+            return focused != null ? focused : over;
         }
 
         // ── header, issues, rows ─────────────────────────────────────────────

@@ -5,6 +5,7 @@ namespace SimuLean.Unity.Editor
 {
     /// <summary>Sink inspector (<see cref="SElementInspector"/>).</summary>
     [CustomEditor(typeof(UnitySink))]
+    [CanEditMultipleObjects]
     public class UnitySinkEditor : SElementInspector
     {
         protected override bool HasVisual => false;

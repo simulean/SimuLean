@@ -52,30 +52,8 @@ namespace SimuLean.Rules
                 lock (gate)
                 {
                     if (all != null) return all;
-                    var list = new List<Type>();
-                    var engine = typeof(IChoiceRule).Assembly;
-                    string engineName = engine.GetName().Name;
                     // the engine has no Unity reference (no TypeCache): it scans the loaded assemblies itself
-#pragma warning disable UAC0005
-                    foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
-#pragma warning restore UAC0005
-                    {
-                        if (a.IsDynamic) continue;
-                        if (a != engine)
-                        {
-                            bool refs;
-                            try { refs = a.GetReferencedAssemblies().Any(n => n.Name == engineName); }
-                            catch { refs = false; }
-                            if (!refs) continue;
-                        }
-                        Type[] types;
-                        try { types = a.GetTypes(); }
-                        catch (ReflectionTypeLoadException e) { types = e.Types.Where(t => t != null).ToArray(); }
-                        foreach (var t in types)
-                            if (t.IsClass && !t.IsAbstract && typeof(IChoiceRule).IsAssignableFrom(t)) list.Add(t);
-                    }
-                    list.Sort((x, y) => string.CompareOrdinal(x.FullName, y.FullName));
-                    return all = list;
+                    return all = AssemblyScan.ConcreteTypes(typeof(IChoiceRule));
                 }
             }
         }

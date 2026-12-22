@@ -171,7 +171,7 @@ namespace SimuLean.Resources
             closedInterruptedTime = 0; statisticsSince = now;
             if (newRun)
             {
-                pausedJobs.Clear(); aheadPending = null; aheadGranted.Clear();
+                pausedJobs.Clear(); aheadPending = null; aheadGranted.Clear(); traveling.Clear();
                 // a new run: the timers of the last one's waits are cancelled (none may fire into this run)
                 foreach (var a in timed.ToArray()) a.StopTimer();
                 timed.Clear();
@@ -326,21 +326,54 @@ namespace SimuLean.Resources
         }
 
         /// <summary><see cref="ProcessRelease.AtElement"/>: the element where the resources come back (when the item enters
-        /// it). An item that never gets there keeps them.</summary>
+        /// it). An item that leaves the model without getting there (a sink, consumed: cancelled, left without being seen)
+        /// gives them back where it leaves (<see cref="SimContext.ItemLeftModel"/>), so they are never held for an item that
+        /// is gone.</summary>
         public Element ReleaseAt
         {
             get => releaseAt;
             set
             {
                 if (releaseAt == value) return;
-                if (releaseAt != null) releaseAt.ItemEntered -= OnItemAtReleasePoint;
+                if (releaseAt != null)
+                {
+                    releaseAt.ItemEntered -= OnItemAtReleasePoint;
+                    releaseAt.GetSimClock().Context.ItemLeftModel -= OnItemLeftModel;
+                }
                 releaseAt = value;
-                if (releaseAt != null) releaseAt.ItemEntered += OnItemAtReleasePoint;
+                if (releaseAt != null)
+                {
+                    releaseAt.ItemEntered += OnItemAtReleasePoint;
+                    releaseAt.GetSimClock().Context.ItemLeftModel += OnItemLeftModel;
+                }
             }
         }
         private Element releaseAt;
+
+        // the item, or a container it travels in, left the model: whatever still travels with them comes back
+        private void OnItemLeftModel(Element where, Item item)
+        {
+            if (item == null || traveling.Count == 0) return;
+            OnItemAtReleasePoint(where, item);
+            if (item.subItems != null) foreach (var sub in item.subItems) OnItemLeftModel(where, sub);
+        }
         // AtElement: the jobs whose resources travel with each item
         private readonly Dictionary<Item, List<ResourceJob>> traveling = new Dictionary<Item, List<ResourceJob>>();
+
+        /// <summary><see cref="ProcessRelease.AtElement"/>: the item <paramref name="member"/> travels with now (assigned to one
+        /// of its jobs, not yet released), or null. Read-only, for the views (a crew drawn with the patient it holds).</summary>
+        public Item TravelingWith(TaskExecutor member)
+        {
+            if (member == null || traveling.Count == 0) return null;
+            foreach (var kv in traveling)
+                foreach (var job in kv.Value)
+                {
+                    if (job.Released || job.Request == null) continue;
+                    var assigned = job.Executors;
+                    for (int i = 0; i < assigned.Count; i++) if (assigned[i] == member) return kv.Key;
+                }
+            return null;
+        }
 
         // AtElement: a job dropped before its work (Reroute) no longer travels with its item
         private void ForgetTraveling(ResourceJob job)
@@ -431,7 +464,7 @@ namespace SimuLean.Resources
             job.Request = new ResourceRequest(old.Station, Task, a.OnAssigned, JobRequirements(old.Station, old.Item))
             {
                 Priority = m.Priority, Preempt = m.Preempt, Location = m.Location, OldestItemTime = m.OldestItemTime,
-                ServeWhileDown = m.ServeWhileDown,
+                ServeWhileDown = m.ServeWhileDown, Item = m.Item, Destination = m.Destination, Lane = m.Lane,
             };
             if (UsesParts) a.AskParts();
             else Dispatcher.Request(job.Request);
@@ -534,6 +567,7 @@ namespace SimuLean.Resources
             request.Priority = Priority?.Invoke(priorityOf ?? item) ?? 1;
             request.Preempt = preempt;
             request.Location = WorkAt ?? station.Location;   // "nearest operator" rules
+            request.Item = item;                              // item.x of request orders
             request.OldestItemTime = oldestItemTime;
             request.ServeWhileDown = ServeWhileDown;
             var job = assignment.Job = new ResourceJob(request) { WithSetup = withSetup, Assignment = assignment, BeforeEntry = beforeEntry };
@@ -706,7 +740,7 @@ namespace SimuLean.Resources
                 part.Request = new ResourceRequest(Station, Owner.Task, part.OnAssigned, reqs)
                 {
                     Priority = m.Priority, Preempt = m.Preempt, Location = m.Location, OldestItemTime = m.OldestItemTime,
-                    ServeWhileDown = m.ServeWhileDown,
+                    ServeWhileDown = m.ServeWhileDown, Item = m.Item, Destination = m.Destination, Lane = m.Lane,
                 };
                 partTeams[part] = team;
                 return part;
@@ -1031,10 +1065,11 @@ namespace SimuLean.Resources
             var team = need?.Team ?? Dispatcher;   // the requirement's own team
             var again = new TakeOverRequest { Assignment = assignment, Slot = k, OwnTime = ownTime };
             var request = new ResourceRequest(assignment.Station, Task, again.OnAssigned,
-                                              new ResourceRequirement(1, need?.Query, need?.Label))
+                                              ResourceRequirement.OneOf(need))
             {
                 Priority = job.Request.Priority, Preempt = job.Request.Preempt, Location = job.Request.Location,
                 OldestItemTime = job.Request.OldestItemTime, ServeWhileDown = job.Request.ServeWhileDown,
+                Item = job.Request.Item, Destination = job.Request.Destination, Lane = job.Request.Lane,
             };
             assignment.Asked(request);
             team.Request(request);
@@ -1065,6 +1100,8 @@ namespace SimuLean.Resources
         private string WorkPointFor(Element station, TaskExecutor ex, ResourceJob job)
         {
             if (WorkAt != null && ex.Mode == ResourceMode.Spatial) return WorkAt;
+            // the item's own place (slotLabel): every resource of its job works there, sharing it
+            if (ex.Mode == ResourceMode.Spatial && station.SlotNodeOf(job?.Request.Item) is string slot) return slot;
             var points = station.WorkLocations;
             if (points.Count == 0 || ex.Mode != ResourceMode.Spatial) return station.Location;
             foreach (string p in points)

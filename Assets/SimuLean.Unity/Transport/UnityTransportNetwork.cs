@@ -54,6 +54,27 @@ namespace SimuLean.Unity
                  "vehicle only reserves tracks. With 1 or more a vehicle holds the node it stands on (idle, parked and working " +
                  "members too) and reserves the next track and its end node together. A node's own Capacity goes first.")]
         [Min(0)] public int nodeCapacity;
+        [Tooltip("For teams with Traffic avoiding deadlocks: how long a vehicle standing with no end the traffic can see (held " +
+                 "under a load, waiting for a signal) is waited for; then a vehicle held back for it goes in and one queued for " +
+                 "its node is let through, both counted. In the model's time units; 0 (default) = waited for for good.")]
+        [Min(0)] public float trafficPatience;
+
+        /// <summary>A traffic zone (<c>zones[i]</c>): a group of nodes holding at most a number of vehicles.</summary>
+        [Serializable]
+        public class ZoneDefinition
+        {
+            [Tooltip("Its name (unique; not a node's; no '.' or ':'). Results: traffic.zone:<id>:<statistic>.")]
+            public string id = "Zone";
+            [Tooltip("Its nodes: a station's loop, a lane link.")]
+            public List<UnityTransportNode> nodes = new List<UnityTransportNode>();
+            [Tooltip("Vehicles in it at once. A vehicle enters only when there is room and holds the zone until its tail has " +
+                     "left the last of its nodes.")]
+            [Min(1)] public int capacity = 1;
+        }
+
+        [Tooltip("Traffic zones (teams with Traffic): groups of nodes that hold at most a number of vehicles at once; deadlock " +
+                 "avoidance takes each as one resource. Their nodes are reserved.")]
+        public List<ZoneDefinition> zones = new List<ZoneDefinition>();
 
         /// <summary>The traffic control of the current run (built by the model with this network's segment capacity; null
         /// outside a run or without teams under traffic control).</summary>
@@ -172,7 +193,7 @@ namespace SimuLean.Unity
         /// <summary>The network as model data (nodes and tracks) for headless runs.</summary>
         public SimuLean.Serialization.NetworkConfig ToConfig()
         {
-            var cfg = new SimuLean.Serialization.NetworkConfig { SegmentCapacity = segmentCapacity, NodeCapacity = Mathf.Max(0, nodeCapacity) };
+            var cfg = new SimuLean.Serialization.NetworkConfig { SegmentCapacity = segmentCapacity, NodeCapacity = Mathf.Max(0, nodeCapacity), TrafficPatience = Mathf.Max(0f, trafficPatience) };
             foreach (UnityTransportNode n in EffectiveNodes())
             {
                 Vector3 p = n.transform.position;
@@ -188,6 +209,13 @@ namespace SimuLean.Unity
                     track.Capacity = Mathf.Max(0, e.capacity);
                     cfg.Tracks.Add(track);
                 }
+            foreach (ZoneDefinition z in zones ?? new List<ZoneDefinition>())
+            {
+                if (z == null || string.IsNullOrWhiteSpace(z.id)) continue;
+                var zc = new SimuLean.Serialization.NetworkZoneConfig { Id = z.id.Trim(), Capacity = Mathf.Max(1, z.capacity) };
+                foreach (var n in z.nodes) if (n != null) zc.Nodes.Add(n.NodeId);
+                cfg.Zones.Add(zc);
+            }
             return cfg;
         }
 

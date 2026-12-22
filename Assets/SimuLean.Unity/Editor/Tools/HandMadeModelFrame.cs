@@ -7,29 +7,29 @@ namespace SimuLean.Unity.Editor
     /// <summary>
     /// The library's model frame for the hand-made models a station or element model has its front
     /// (operator side, panel, stack light, screens) towards local −Z and its flow along local +X (in on −X, out on +X) —
-    /// what the Blender scripts export (<c>Tools/Blender/simulean_kit.export_fbx</c>, <c>turn</c>). The few models under
-    /// <c>Art/Models/</c> that come from no script were authored in another frame; they are turned into it on import,
+    /// what the Blender scripts export (<c>Tools/Blender/simulean_kit.export_fbx</c>, <c>turn</c>). The few models of
+    /// the library that come from no script were authored in another frame; they are turned into it on import,
     /// about the vertical through their origin: the root's own mesh (its vertices) and the root's children (their poses).
     /// The root keeps its own rotation (a Z-up import turned about X). Every other model is untouched.
     /// </summary>
     public class HandMadeModelFrame : AssetPostprocessor
     {
-        /// <summary>The hand-made models turned on import: asset path → turn about the vertical (degrees, Unity yaw).</summary>
+        /// <summary>The hand-made models turned on import: model id → turn about the vertical (degrees, Unity yaw).</summary>
         public static readonly IReadOnlyDictionary<string, float> Turns = new Dictionary<string, float>
         {
             // a gate: items appear under it and leave along its −Z → flow +X
-            { LibraryPresets.Models + "SourceStation/SourceStation.fbx", -90f },
-            { LibraryPresets.Models + "SinkStation/SinkStation.fbx", -90f },
+            { "SourceStation/SourceStation.fbx", -90f },
+            { "SinkStation/SinkStation.fbx", -90f },
             // work tables / the classic workstation: the operator's side (panel, screen, andon) was +Z
-            { LibraryPresets.Models + "AssemblyWorkstation/AssemblyWorkstation.fbx", 180f },
-            { LibraryPresets.Models + "WorkstationProcessor/WorkstationProcessor.fbx", 180f },
+            { "AssemblyWorkstation/AssemblyWorkstation.fbx", 180f },
+            { "WorkstationProcessor/WorkstationProcessor.fbx", 180f },
         };
 
         public override uint GetVersion() => 1;
 
         private void OnPostprocessModel(GameObject root)
         {
-            if (!Turns.TryGetValue(assetPath.Replace('\\', '/'), out float yaw)) return;
+            if (!Turns.TryGetValue(LibraryModels.IdOf(assetPath), out float yaw)) return;
             Turn(root.transform, yaw);
         }
 

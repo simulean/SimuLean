@@ -36,6 +36,7 @@ static class Program
         Run("Tooltips: every inspector field of a Library entry (element or tool) has a tooltip", TestTooltips);
         Run("Statistics: every name of ResultMetrics is in the vocabulary", TestStatisticsInVocabulary);
         Run("Statistics: every one is produced by a reference model, resolves as a study metric and a KPI path, is in the full answer and the export", TestStatisticsEndToEnd);
+        Run("Experiment records: every reference model's records resolve; every catalog key is a possible lever, a structural one is refused naming why; every data table is its own data set", TestExperimentRecords);
         foreach (var k in known.Keys.Where(k => !knownSeen.Contains(k)))
         { failed++; Console.WriteLine($"  FAIL: stale known exception (it no longer fails: remove it from known-exceptions.txt): {k}"); }
         Console.WriteLine();
@@ -108,14 +109,16 @@ static class Program
         model.Network.Nodes.Add(NetworkNodeConfig.Of("a", 0, 0, 0));
         model.Network.Nodes.Add(NetworkNodeConfig.Of("b", 1, 0, 0));
         model.Network.Tracks.Add(NetworkTrackConfig.Of("a", "b", -1, true, SimuLean.Transport.TrackType.TravelPath));
+        model.Network.Zones.Add(NetworkZoneConfig.Of("z", 1, "a", "b"));
         var undecided = ModelParameterCatalog.Undecided(model);
         Check(undecided.Count == 0, "kind", "network", "undecided keys: " + string.Join(", ", undecided));
         // every public member of the network records is a key the network scope knows (a new field must be decided there)
         foreach (var (owner, t, keys) in new[] { ("network", typeof(NetworkConfig), ModelParameterCatalog.ForNetwork(model).Select(p => p.Key)),
                                                  ("node", typeof(NetworkNodeConfig), ModelParameterCatalog.ForNetwork(model, "a").Select(p => p.Key).Concat(new[] { "x", "y", "z", "id" })),
-                                                 ("track", typeof(NetworkTrackConfig), ModelParameterCatalog.ForNetwork(model, "a-b").Select(p => p.Key).Concat(new[] { "from", "to" })) })
+                                                 ("track", typeof(NetworkTrackConfig), ModelParameterCatalog.ForNetwork(model, "a-b").Select(p => p.Key).Concat(new[] { "from", "to" })),
+                                                 ("zone", typeof(NetworkZoneConfig), ModelParameterCatalog.ForNetwork(model, "z").Select(p => p.Key).Concat(new[] { "id", "nodes" })) })
         {
-            var known = new HashSet<string>(keys, StringComparer.OrdinalIgnoreCase) { "nodes", "tracks" };
+            var known = new HashSet<string>(keys, StringComparer.OrdinalIgnoreCase) { "nodes", "tracks", "zones" };
             foreach (string m in t.GetFields(BindingFlags.Public | BindingFlags.Instance).Select(f => f.Name)
                                   .Concat(t.GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => p.CanWrite).Select(p => p.Name)))
                 Check(known.Contains(m), "kind", $"{owner}.{m}", "a member of the network records the network scope does not decide (ModelParameterCatalog.NetworkBag)");
@@ -124,13 +127,15 @@ static class Program
 
     static void TestListKeys()
     {
-        // lists have no parameter scope: a list setting a study could vary is an offender until it gets one
+        // every list setting is a factor of the list scope or structural (its id, name and fields)
+        var known = new HashSet<string>(new[] { nameof(ListConfig.Id), nameof(ListConfig.Name), nameof(ListConfig.Fields),
+                                                nameof(ListConfig.DefaultOrderBy), nameof(ListConfig.DefaultDescending) });
+        var model = new SimulationConfig();
+        model.Lists.Add(new ListConfig { Id = "l", Name = "l" });
+        var keys = ModelParameterCatalog.ForList(model, "l").Select(p => p.Key).ToList();
+        Check(keys.Contains("orderBy") && keys.Contains("descending"), "factor-scope", "list", "a list's default order is a factor (list:L.orderBy, list:L.descending)");
         foreach (var p in typeof(ListConfig).GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => p.CanWrite))
-        {
-            bool structural = p.Name == nameof(ListConfig.Id) || p.Name == nameof(ListConfig.Name) || p.Name == nameof(ListConfig.Fields)
-                              || p.PropertyType == typeof(string);   // an order expression, a name
-            Check(structural, "factor-scope", "list." + p.Name, $"a {p.PropertyType.Name} setting of a list no study can vary (lists have no parameter scope)");
-        }
+            Check(known.Contains(p.Name), "factor-scope", "list." + p.Name, "a list setting the list scope does not decide (ModelParameterCatalog.ListBag)");
     }
 
     static void TestFactors()
@@ -165,6 +170,65 @@ static class Program
                           "a structural key is not refused naming why: " + (problem ?? "accepted"));
                 }
             }
+        }
+    }
+
+    // every catalog key a study accepts as a factor can be a lever of the runtime interface: a number with a range around
+    // its value (the catalog's bounds when it has them), a choice with its options, a declared text with its value as the
+    // option; a structural key is refused naming why; every data table accepts itself as a data set (data:T.from=T)
+    static void TestExperimentRecords()
+    {
+        string Num(double v) => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        foreach (var (name, model) in ReferenceModels.All())
+        {
+            var own = ExperimentCheck.Of(model);
+            Check(own.Ok && ExperimentCheck.BuildProblems(model, own).Count == 0, "experiment", name,
+                  "the model's own experiment records do not resolve: " + string.Join("; ", own.Errors.Concat(ExperimentCheck.BuildProblems(model, own))));
+            var owners = new List<(ParameterScope scope, string owner, string prefix)>();
+            owners.AddRange(model.Elements.Select(e => (ParameterScope.Element, e.Name, "")));
+            owners.AddRange(model.ResourceTeams.Select(t => (ParameterScope.Team, t.Name ?? t.Id, "team:")));
+            owners.AddRange(model.Downtimes.Select(d => (ParameterScope.Downtime, d.Id, "downtime:")));
+            owners.AddRange(model.Reactions.Select(r => (ParameterScope.Reaction, r.Id, "reaction:")));
+            owners.AddRange(ModelParameterCatalog.NetworkOwners(model).Select(o => (ParameterScope.Network, o, "network:")));
+            var records = new List<(string path, string record)>();
+            foreach (var (scope, owner, prefix) in owners)
+                foreach (var p in ModelParameterCatalog.For(model, scope, owner))
+                {
+                    string path = prefix + owner + "." + p.Key;
+                    if (p.Length > 1) continue;                               // a lever sets one value: an array is a study's
+                    if (p.IsNumber)
+                    {
+                        double v = p.Current, lo = p.Min < p.Max ? p.Min : v - 1, hi = p.Min < p.Max ? p.Max : v + 1;
+                        if (p.Kind == VariableKind.Integer) { lo = Math.Max(0, Math.Floor(Math.Min(lo, v))); hi = Math.Ceiling(Math.Max(hi, v)); if (hi <= lo) hi = lo + 1; }
+                        records.Add((path, $"{path}: min={Num(lo)} max={Num(hi)}"));
+                    }
+                    else if (p.Kind == VariableKind.Binary || p.Kind == VariableKind.Choice && p.Options.Count > 0) records.Add((path, path + ":"));
+                    // a free text (an expression, an order): its value as the one option; an unset one has nothing to offer
+                    else if (p.IsText && p.CurrentText.Length > 0 && p.CurrentText.IndexOfAny(new[] { '"', '|' }) < 0)
+                        records.Add((path, $"{path}: options=\"{p.CurrentText}\""));
+                }
+            foreach (var t in model.Tables) records.Add(("data:" + t.Name + ".from", $"data:{t.Name}.from: options=\"{t.Name}\""));
+            // each key alone: the model's own levers would claim their paths, and its own scenarios (checked above, with
+            // them) would be checked again at every key — most of this suite's time
+            var c = model.Clone();
+            c.Scenarios.Clear();
+            foreach (var (path, record) in records)
+            {
+                c.Levers.Clear();
+                c.Levers.Add(record);
+                var lever = ExperimentCheck.Of(c).Levers[0];
+                Check(lever.Ok, "lever", $"{name}/{path}", $"a catalog key refused as a lever ({record}): {string.Join("; ", lever.Errors)}");
+            }
+            foreach (var element in model.Elements)
+                foreach (var (key, _) in element.Values())
+                {
+                    if (!ModelParameterCatalog.IsStructural(element, key) || key.Contains("[")) continue;
+                    c.Levers.Clear();
+                    c.Levers.Add($"{element.Name}.{key}: options=x|y");
+                    var lever = ExperimentCheck.Of(c).Levers[0];
+                    Check(!lever.Ok && lever.Errors.Any(e => e.Contains("is structural")), "structural lever", $"{element.Type}.{key}",
+                          "a structural key is not refused as a lever naming why: " + (lever.Ok ? "accepted" : string.Join("; ", lever.Errors)));
+                }
         }
     }
 
@@ -232,7 +296,8 @@ static class Program
         var checkedPath = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (name, model) in ReferenceModels.All())
         {
-            var study = new Study(model) { Threads = 1 };
+            // a study keeps the walk grids' footfall with its runs' detail only: asked for where there is a grid
+            var study = new Study(model) { Threads = 1, RecordTimeline = model.WalkGrids.Count > 0 };
             ResultSet set;
             try { set = study.Run(); }
             catch (Exception e) { Check(false, "run", name, e.Message); continue; }
@@ -250,9 +315,11 @@ static class Program
                     {
                         string stat = kv.Key;
                         if (ResultMetrics.IsTally(stat)) produced.Add(stat.Substring(stat.LastIndexOf(':') + 1));   // a tally's statistic
-                        if (ResultMetrics.IsState(stat) || ResultMetrics.IsField(stat) || ResultMetrics.IsTally(stat) || stat.StartsWith(ResultMetrics.KpiPrefix, StringComparison.Ordinal)) continue;
-                        produced.Add(stat);
-                        // once per scope and statistic: the paths resolve, the full answer and the export carry it
+                        if (ResultMetrics.IsZone(stat)) produced.Add(stat.Substring(stat.LastIndexOf(':') + 1));    // a traffic zone's
+                        if (ResultMetrics.IsState(stat) || ResultMetrics.IsField(stat) || stat.StartsWith(ResultMetrics.KpiPrefix, StringComparison.Ordinal)) continue;
+                        if (!ResultMetrics.IsTally(stat)) produced.Add(stat);
+                        // once per scope and statistic (a tally's by its full name, each split value apart): the paths
+                        // resolve, the full answer and the export carry it
                         if (!checkedPath.Add(scope + "/" + stat)) continue;
                         Check(exported.Find(scope, o.Id)?.TryGet(stat, out _) ?? exported.Find(scope, o.Name)?.TryGet(stat, out _) ?? false,
                               "export", $"{scope.ToString().ToLowerInvariant()}.{stat}", $"{name}: lost by the result-set export (ResultSetJson)");
@@ -270,6 +337,27 @@ static class Program
                               $"{name}: missing from the detail=full answer ({o.Name})");
                     }
             CheckPortPaths(name, results, built);
+            // the tracks' traffic is a table of its own (one row per track), not a metric of an object
+            if (results.Segments.Count > 0)
+            {
+                if (results.Segments.Any(x => x.Traversals > 0)) produced.Add(ResultMetrics.Traversals);
+                if (results.Segments.Any(x => x.OccupancyAvg > 0)) produced.Add(ResultMetrics.OccupancyAvg);
+                Check(exported.Segments.Count == results.Segments.Count
+                      && exported.Segments.Sum(x => x.Traversals) == results.Segments.Sum(x => x.Traversals),
+                      "export", "segments", $"{name}: the tracks' traffic lost by the result-set export (ResultSetJson)");
+                Check(results.ToSegmentsTable().Rows.Count == results.Segments.Count, "export", "segments", $"{name}: the segments table");
+            }
+            // the walk grids' footfall: a table of its own too (a row per grid, walker and footfall cell walked)
+            if (results.Footfall.Count > 0)
+            {
+                produced.Add(ResultMetrics.Passes);
+                if (results.Footfall.Any(x => x.OccupancyAvg > 0)) produced.Add(ResultMetrics.OccupancyAvg);
+                Check(exported.Footfall.Count == results.Footfall.Count
+                      && exported.Footfall.Sum(x => x.Passes) == results.Footfall.Sum(x => x.Passes)
+                      && Math.Abs(exported.Footfall.Sum(x => x.OccupancyAvg) - results.Footfall.Sum(x => x.OccupancyAvg)) < 1e-9,
+                      "export", "footfall", $"{name}: the walk grids' footfall lost by the result-set export (ResultSetJson)");
+                Check(results.ToFootfallTable().Rows.Count == results.Footfall.Count, "export", "footfall", $"{name}: the footfall table");
+            }
         }
         foreach (string s in Vocabulary.DeclaredStatistics())
             Check(produced.Contains(s), "exercised", s, "no reference model produces it: add one (ReferenceModels) that exercises it");
@@ -321,8 +409,9 @@ static class Program
         }
     }
 
-    // the detail=full answer gives: the model block whole; an element its type's KPIs and its own statistics (the common
-    // ones a type leaves out are left out by design: a sink's utilisation); a member, a team, a list and the traffic
+    // the detail=full answer gives: the model block whole; an element its type's KPIs, its own statistics and its item
+    // statistics (tallies) — the common ones a type leaves out are left out by design: a sink's utilisation; a member, a
+    // team, a list and the traffic
     static bool InFullAnswer(Dictionary<string, object> scenario, ResultScope scope, ResultObject o, string stat)
     {
         bool Has(object block) => block is Dictionary<string, object> d && d.ContainsKey(stat);
@@ -333,7 +422,12 @@ static class Program
             case ResultScope.Model: return Has(scenario.TryGetValue("model", out object m) ? m : null);
             case ResultScope.Element:
                 if (ResultMetrics.Element.Contains(stat) || ResultMetrics.TimeInSystem.Contains(stat) || ResultMetrics.QueueStay.Contains(stat)) return true;
-                return Has(Named("elements", d => (string)d["name"] == o.Name));
+                if (Has(Named("elements", d => (string)d["name"] == o.Name))) return true;
+                // a split value past StudySpec.MaxTallySplits is counted under the element's tallySplitsLeftOut instead
+                int open = stat.IndexOf('[');
+                var element = (scenario.TryGetValue("elements", out object all) ? all as List<object> : null)?.Cast<Dictionary<string, object>>().FirstOrDefault(d => (string)d["name"] == o.Name);
+                return ResultMetrics.IsTally(stat) && open > 0 && element != null && element.TryGetValue("tallySplitsLeftOut", out object left)
+                       && ((Dictionary<string, object>)left).ContainsKey(stat.Substring(ResultMetrics.TallyPrefix.Length, open - ResultMetrics.TallyPrefix.Length));
             case ResultScope.Resource: return Has(Named("resources", d => (string)d["name"] == o.Name));
             case ResultScope.Team: return Has(Named("teams", d => (string)d["name"] == o.Name));
             case ResultScope.List: return Has(Named("lists", d => (string)d["name"] == o.Name));

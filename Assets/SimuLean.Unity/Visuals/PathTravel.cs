@@ -10,7 +10,9 @@ namespace SimuLean.Unity
     /// <c>u</c> (metres along the path plus the turns it has passed, 0 … <see cref="TravelLength"/>); its heading is the chord
     /// between the points half its span behind and ahead of it within its leg (the stretch between two turntables), so it
     /// turns gradually through a plain corner and arrives at / leaves a turntable straight. <see cref="Space"/> keeps the
-    /// travellers in order with a minimum gap along the path. Pure geometry, view side only — read by the Delay's derived
+    /// travellers in order with a minimum gap along the path. A path may have a <b>reversing point</b>
+    /// (<see cref="BackFrom"/>): the travellers drive forward up to it and back along the rest, facing the way they came
+    /// (<see cref="Facing"/>; a corner there is never rounded). Pure geometry, view side only — read by the Delay's derived
     /// view (<see cref="ConveyorDelayView"/>).
     /// </summary>
     public sealed class PathTravel
@@ -18,6 +20,8 @@ namespace SimuLean.Unity
         private readonly List<PolylinePath> legs = new List<PolylinePath>();
         private readonly List<float> legArc = new List<float>();      // arc length at each leg's start
         private readonly List<float> legTravel = new List<float>();   // travel at each leg's start
+        private readonly List<int> tableLegs = new List<int>();       // the leg ending at each turntable, in path order
+        private int backLeg = -1;                                      // the first leg travelled backing (-1: none)
 
         /// <summary>Length of the path (the rounded corners included, the turns not).</summary>
         public float Length { get; private set; }
@@ -26,30 +30,43 @@ namespace SimuLean.Unity
         /// <summary>The travel a turn on a turntable takes (the item stands on it meanwhile).</summary>
         public float TurnLength { get; private set; }
         /// <summary>The number of turntables (legs − 1).</summary>
-        public int Turntables => Mathf.Max(0, legs.Count - 1);
+        public int Turntables => tableLegs.Count;
+        /// <summary>The travel at the reversing point, from which the travellers back along the rest of the path
+        /// (+∞: none).</summary>
+        public float BackFrom => backLeg > 0 ? legTravel[backLeg] : float.PositiveInfinity;
 
         /// <summary>
         /// The path through <paramref name="points"/>; the interior points whose index is in <paramref name="turntables"/>
-        /// are turntables (the path's ends are not), the other corners are rounded with <paramref name="cornerRadius"/>.
+        /// are turntables (the path's ends are not), the other corners are rounded with <paramref name="cornerRadius"/>; the
+        /// interior point <paramref name="backFrom"/> (if any) is the reversing point: from it on the travellers back
+        /// (<see cref="Facing"/>), its corner not rounded.
         /// </summary>
-        public static PathTravel Build(IList<Vector3> points, ICollection<int> turntables, float cornerRadius, float turnLength)
+        public static PathTravel Build(IList<Vector3> points, ICollection<int> turntables, float cornerRadius, float turnLength,
+                                       int backFrom = -1)
         {
             var p = new PathTravel { TurnLength = Mathf.Max(0f, turnLength) };
             var leg = new List<Vector3>();
+            bool afterTable = false;
             for (int i = 0; i < (points?.Count ?? 0); i++)
             {
                 leg.Add(points[i]);
-                bool split = i > 0 && i < points.Count - 1 && turntables != null && turntables.Contains(i);
-                if (split) { p.AddLeg(leg, cornerRadius); leg = new List<Vector3> { points[i] }; }
+                bool interior = i > 0 && i < points.Count - 1;
+                bool table = interior && turntables != null && turntables.Contains(i), cusp = interior && i == backFrom;
+                if (!table && !cusp) continue;
+                p.AddLeg(leg, cornerRadius, afterTable);
+                if (cusp) p.backLeg = p.legs.Count;
+                afterTable = table;
+                leg = new List<Vector3> { points[i] };
             }
-            p.AddLeg(leg, cornerRadius);
+            p.AddLeg(leg, cornerRadius, afterTable);
             return p;
         }
 
-        private void AddLeg(List<Vector3> corners, float radius)
+        // the next leg: a turn between it and the one before when they meet at a turntable, none at the reversing point
+        private void AddLeg(List<Vector3> corners, float radius, bool afterTable)
         {
             if (corners.Count == 0) return;
-            if (legs.Count > 0) TravelLength += TurnLength;
+            if (legs.Count > 0 && afterTable) { TravelLength += TurnLength; tableLegs.Add(legs.Count - 1); }
             legArc.Add(Length);
             legTravel.Add(TravelLength);
             var leg = PolylinePath.Build(corners, radius);
@@ -101,31 +118,49 @@ namespace SimuLean.Unity
                     heading = Chord(legs[k], s, halfSpan);
                     return;
                 }
-                if (u < legTravel[k + 1])
+                if (u < legTravel[k + 1])   // only at a turntable: the reversing point adds no travel
                 {
                     position = legs[k].PointAt(legs[k].Length);
                     float f = TurnLength > 0f ? Mathf.Clamp01((u - end) / TurnLength) : 1f;
                     Vector3 from = Chord(legs[k], legs[k].Length, halfSpan), to = Chord(legs[k + 1], 0f, halfSpan);
                     heading = Turned(from, to, f * f * (3f - 2f * f));
-                    turntable = k; turn = f;
+                    turntable = tableLegs.IndexOf(k); turn = f;
                     return;
                 }
             }
+        }
+
+        /// <summary>
+        /// The way a traveller of half span <paramref name="halfSpan"/> at travel <paramref name="u"/> faces, for its
+        /// <paramref name="heading"/> (<see cref="Pose"/>): the heading up to the reversing point; past it the opposite (it
+        /// backs, facing the way it came), turned to that from the way it arrived over its own length of travel — eased, never
+        /// a snap (no turn at all when the leg after the reversing point starts back along the way in).
+        /// </summary>
+        public Vector3 Facing(float u, float halfSpan, Vector3 heading)
+        {
+            if (backLeg <= 0 || u < BackFrom) return heading;
+            Vector3 back = -heading;
+            float f = (u - BackFrom) / (2f * Mathf.Max(halfSpan, 0.01f));
+            if (f >= 1f) return back;
+            var came = legs[backLeg - 1];
+            return Turned(Chord(came, came.Length, halfSpan), back, f * f * (3f - 2f * f));
         }
 
         /// <summary>The yaw (degrees about +Y, signed) a turntable turns its item through: from the way in to the way out.</summary>
         public float TurnAngle(int turntable, float halfSpan)
         {
             if (turntable < 0 || turntable >= Turntables) return 0f;
-            Vector3 from = Chord(legs[turntable], legs[turntable].Length, halfSpan), to = Chord(legs[turntable + 1], 0f, halfSpan);
+            int k = tableLegs[turntable];
+            Vector3 from = Chord(legs[k], legs[k].Length, halfSpan), to = Chord(legs[k + 1], 0f, halfSpan);
             return Vector3.SignedAngle(Flat(from), Flat(to), Vector3.up);
         }
 
         /// <summary>The corner of a turntable (in the path's frame) and the travel at which its turn starts.</summary>
         public Vector3 TurntableCorner(int turntable, out float turnStart)
         {
-            turnStart = legTravel[turntable] + legs[turntable].Length;
-            return legs[turntable].PointAt(legs[turntable].Length);
+            int k = tableLegs[turntable];
+            turnStart = TurnStart(turntable);
+            return legs[k].PointAt(legs[k].Length);
         }
 
         /// <summary>
@@ -255,17 +290,84 @@ namespace SimuLean.Unity
             return 1f - back * back * (3f - 2f * back);
         }
 
+        /// <summary>
+        /// The travel of the point of the path nearest <paramref name="q"/> (in the path's frame), the path going on straight
+        /// back from its start (a negative travel: before the entry, along the way in) — where an item handed over off the
+        /// path's entry stands on it. <paramref name="closest"/> is that point; the distance to it says how far off the path
+        /// <paramref name="q"/> is.
+        /// </summary>
+        public float Project(Vector3 q, out Vector3 closest)
+        {
+            closest = q;
+            float best = float.PositiveInfinity, travel = 0f;
+            for (int k = 0; k < legs.Count; k++)
+            {
+                var pts = legs[k].Points;
+                float arc = 0f;
+                for (int j = 0; j + 1 < pts.Count; j++)
+                {
+                    Vector3 a = pts[j], d = pts[j + 1] - a;
+                    float len2 = d.sqrMagnitude, len = Mathf.Sqrt(len2);
+                    if (len2 < 1e-10f) continue;
+                    float f = Vector3.Dot(q - a, d) / len2;
+                    f = k == 0 && j == 0 ? Mathf.Min(f, 1f) : Mathf.Clamp01(f);   // only the first stretch goes on back
+                    Vector3 c = a + d * f;
+                    float dist = (q - c).sqrMagnitude;
+                    if (dist < best - 1e-10f)
+                    {
+                        best = dist;
+                        closest = c;
+                        travel = legTravel[k] + arc + f * len;
+                    }
+                    arc += len;
+                }
+            }
+            return travel;
+        }
+
+        /// <summary>
+        /// The way a traveller of half span <paramref name="halfSpan"/> at travel <paramref name="u"/> faces when only the
+        /// path between travels <paramref name="from"/> and <paramref name="to"/> counts (±∞: open; the path going on
+        /// straight beyond its ends): the chord over its span kept inside that stretch — the way in up to a corner, the way
+        /// out after it, with no turn before the item gets there.
+        /// </summary>
+        public Vector3 ChordWithin(float u, float halfSpan, float from, float to)
+        {
+            float h = Mathf.Max(halfSpan, 0.01f), s = ArcOf(u);
+            float lo = float.IsNegativeInfinity(from) ? float.NegativeInfinity : ArcOf(from);
+            float hi = float.IsPositiveInfinity(to) ? float.PositiveInfinity : ArcOf(to);
+            float a = Mathf.Clamp(s - h, lo, hi), b = Mathf.Clamp(s + h, lo, hi);
+            if (b - a < 0.01f)
+            {
+                // squeezed to a point at an end of the stretch: the way the path goes into it there
+                if (a >= hi) a = hi - 0.01f;
+                else b = a + 0.01f;
+            }
+            Vector3 d = PointAtArc(b) - PointAtArc(a);
+            return d.sqrMagnitude > 1e-10f ? d.normalized : Vector3.right;
+        }
+
+        // the point at arc length s (before the start and past the end the path goes on straight)
+        private Vector3 PointAtArc(float s)
+        {
+            if (legs.Count == 0) return Vector3.zero;
+            for (int k = 0; k < legs.Count; k++)
+                if (s < legArc[k] + legs[k].Length || k == legs.Count - 1) return legs[k].PointAt(s - legArc[k]);
+            return Vector3.zero;
+        }
+
         /// <summary>The direction a turntable's way in arrives with (unit, in the path's frame): the chord over half a
         /// <see cref="TurnLength"/> before its corner — what the table aligns with to take the next traveller.</summary>
         public Vector3 WayIn(int turntable)
         {
             if (turntable < 0 || turntable >= Turntables) return Vector3.right;
-            return Chord(legs[turntable], legs[turntable].Length, TurnLength * 0.5f);
+            int k = tableLegs[turntable];
+            return Chord(legs[k], legs[k].Length, TurnLength * 0.5f);
         }
 
         // the travel at which a turntable's turn starts; the arc of its corner; the travel a table takes to turn back
-        private float TurnStart(int k) => legTravel[k] + legs[k].Length;
-        private float CornerArc(int k) => legArc[k + 1];
+        private float TurnStart(int t) => legTravel[tableLegs[t]] + legs[tableLegs[t]].Length;
+        private float CornerArc(int t) => legArc[tableLegs[t] + 1];
         private float ReturnLength => Mathf.Max(TurnLength, 0.01f);
 
         // the travel of one held to arc s: as TravelOf, but past a turntable's corner it turns while the limit moves on
@@ -274,7 +376,7 @@ namespace SimuLean.Unity
         {
             for (int k = 0; k < Turntables; k++)
             {
-                float corner = CornerArc(k), w = Mathf.Min(2f * TurnLength, legs[k + 1].Length);
+                float corner = CornerArc(k), w = Mathf.Min(2f * TurnLength, legs[tableLegs[k] + 1].Length);
                 if (s >= corner && s < corner + w && w > 0f) return TurnStart(k) + (s - corner) * (TurnLength + w) / w;
             }
             return TravelOf(s);

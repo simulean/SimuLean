@@ -8,8 +8,14 @@ namespace SimuLean.Unity
     /// View of a milk run's trains, read-only: it schedules nothing and moves no item in the model.
     /// <list type="bullet">
     /// <item><b>Tractor</b>: a spatial team's member view (its prefab, moved by <see cref="UnityVehicleAnimator"/> along the
-    /// leg) is used as it is; an abstract team's train gets its own tractor (<see cref="UnityMilkRun.tractorPrefab"/>, else a
-    /// box), moved straight between the stops' scene positions over the leg's time (<see cref="TravelLeg.Fraction"/>).</item>
+    /// leg) is used as it is; an abstract team's train gets its own tractor (<see cref="UnityMilkRun.tractorPrefab"/>), moved
+    /// straight between the stops' scene positions over the leg's time (<see cref="TravelLeg.Fraction"/>). Without a member
+    /// view or a prefab nothing is drawn — a stand-in box would show a movement the model does not have — and one warning
+    /// names the keys to set; the carriers are shown where they are handed over.</item>
+    /// <item><b>Model part</b> (<see cref="MilkRunVehicleView.ModelPart"/>): a node of the milk run's own model
+    /// (<see cref="UnityMilkRun.vehiclePart"/>, e.g. a lift's <c>Carriage</c>) draws the train: moved over the leg's time to
+    /// each stop — only in height with <see cref="UnityMilkRun.vehicleVerticalOnly"/> (a lift) — the depot without a node
+    /// being its rest pose in the model; restored by <see cref="Clear"/>.</item>
     /// <item><b>Trailers</b>: the carriers on board (<see cref="TaskExecutor.Carried"/>, in loading order — their item
     /// visuals) are coupled behind the tractor: each is placed where the tractor was a given distance earlier along its own
     /// path (a breadcrumb trail of the tractor's positions), so the train follows curves. With hitch nodes the couplings
@@ -28,10 +34,17 @@ namespace SimuLean.Unity
         private readonly Dictionary<GameObject, (Transform front, Transform rear, float length)> hitches =
             new Dictionary<GameObject, (Transform, Transform, float)>();
 
+        private readonly List<Train> made = new List<Train>();                               // drawn trains (Clear)
+        private readonly Dictionary<string, Train> byMember = new Dictionary<string, Train>();  // by the member driving it
+        private readonly HashSet<string> warned = new HashSet<string>();
+
         private sealed class Train
         {
-            public Transform tractor;
+            public Transform tractor;         // null: nothing draws this train
+            public bool none;                 // nothing to draw it with (warned once)
             public bool own;
+            public bool part;                 // a node of the milk run's own model (its rest pose in restLocal)
+            public Vector3 restLocal;
             public float rearOffset;          // distance from the tractor's pivot back to its coupling
             public readonly List<Vector3> trail = new List<Vector3>();   // tractor positions, newest last
             // On Board: the slot of each carrier (kept while it is on board) and the indexing offset along the track
@@ -49,10 +62,19 @@ namespace SimuLean.Unity
             this.owner = owner;
         }
 
-        /// <summary>Removes the tractors this view created (the next run binds again).</summary>
+        /// <summary>Removes the tractors this view created and puts a model part back in its rest pose (the next run binds
+        /// again).</summary>
         public void Clear()
         {
-            foreach (var t in trains.Values) if (t.own && t.tractor != null) UnityCompat.DestroyObject(t.tractor.gameObject);
+            foreach (var t in made)
+            {
+                if (t.tractor == null) continue;
+                if (t.own) UnityCompat.DestroyObject(t.tractor.gameObject);
+                else if (t.part) t.tractor.localPosition = t.restLocal;
+            }
+            made.Clear();
+            byMember.Clear();
+            warned.Clear();
             trains.Clear();
             hitches.Clear();
             slotsOf.Clear();
@@ -68,8 +90,10 @@ namespace SimuLean.Unity
             {
                 var ex = mt.Executor;
                 if (ex == null) continue;
-                if (!trains.TryGetValue(mt, out var tv) || tv.tractor == null) trains[mt] = tv = MakeTrain(mt, ex);
-                if (tv.own) MoveOwnTractor(tv, mt, ex, now);
+                if (!trains.TryGetValue(mt, out var tv) || (tv.tractor == null && !tv.none)) trains[mt] = tv = MakeTrain(ex.Name);
+                if (tv.tractor == null) continue;   // nothing draws it: the carriers stay where they are handed over
+                if (tv.part) MovePart(tv, mt, ex, now);
+                else if (tv.own) MoveOwnTractor(tv, mt, ex, now);
                 if (owner.carrierView == MilkRunCarrierView.OnBoard) { PlaceOnBoard(tv, mt, ex, now); continue; }
                 Record(tv);
                 PlaceTrailers(tv, ex);
@@ -95,33 +119,66 @@ namespace SimuLean.Unity
 
         // ── tractor ──────────────────────────────────────────────────────────
 
-        private Train MakeTrain(MilkRunTrain mt, TaskExecutor ex)
+        /// <summary>The object that draws the train driven by team member <paramref name="memberName"/>: the milk run's model
+        /// part (<see cref="MilkRunVehicleView.ModelPart"/>; the first train only), else the member's view, else a tractor made
+        /// from <see cref="UnityMilkRun.tractorPrefab"/> (removed by <see cref="Clear"/>); null when there is none (a warning,
+        /// once). The same object for the same member until <see cref="Clear"/> — the one the view moves.</summary>
+        public Transform VehicleFor(string memberName) => MakeTrain(memberName).tractor;
+
+        // A member's train, made once per run: a drawn one is made again only when its object is gone (a member view
+        // rebuilt); one with nothing to draw it stays so (no search and no warning every frame).
+        private Train MakeTrain(string memberName)
         {
+            if (byMember.TryGetValue(memberName, out var known) && (known.none || known.tractor != null)) return known;
             var tv = new Train();
-            // a spatial team shows its members (UnityResourceTeam names each view after its member)
-            var team = owner.transportBy != null ? owner.transportBy.team : null;
-            Transform member = team != null ? team.transform.Find(ex.Name) : null;
-            if (member != null) tv.tractor = member;
+            byMember[memberName] = tv;
+            if (owner.vehicleView == MilkRunVehicleView.ModelPart)
+            {
+                Transform part = string.IsNullOrEmpty(owner.vehiclePart) ? null : FindDeep(owner.transform, owner.vehiclePart);
+                if (part == null)
+                {
+                    Warn($"Milk run '{owner.name}': no node '{owner.vehiclePart}' under it for Vehicle View = Model Part; its " +
+                         "trains are not drawn — set vehiclePart to a node of its model (e.g. Carriage).");
+                    tv.none = true;
+                    return tv;
+                }
+                if (made.Exists(t => t.part && t.tractor == part))
+                {
+                    Warn($"Milk run '{owner.name}': '{part.name}' already draws another of its trains; the train of {memberName} " +
+                         "is not drawn (one model part per milk run: trains = 1 for a lift).");
+                    tv.none = true;
+                    return tv;
+                }
+                tv.tractor = part;
+                tv.part = true;
+                tv.restLocal = part.localPosition;
+            }
             else
             {
-                GameObject go;
-                if (owner.tractorPrefab != null) go = Instantiate(owner.tractorPrefab);
+                // a spatial team shows its members (UnityResourceTeam names each view after its member)
+                var team = owner.transportBy != null ? owner.transportBy.team : null;
+                Transform member = team != null ? team.transform.Find(memberName) : null;
+                if (member != null) tv.tractor = member;
+                else if (owner.tractorPrefab != null)
+                {
+                    var go = Instantiate(owner.tractorPrefab);
+                    go.name = owner.name + " " + memberName;
+                    go.transform.SetParent(transform, worldPositionStays: true);
+                    if (owner.TryStopPosition(owner.depotName, out Vector3 p)) go.transform.position = p;
+                    tv.tractor = go.transform;
+                    tv.own = true;
+                }
                 else
                 {
-                    go = new GameObject();
-                    var box = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                    box.transform.SetParent(go.transform, false);
-                    box.transform.localPosition = new Vector3(0f, 0.4f, 0f);
-                    box.transform.localScale = new Vector3(0.9f, 0.8f, 1.4f);
-                    var col = box.GetComponent<Collider>();
-                    if (col != null) UnityCompat.DestroyObject(col);
+                    // no stand-in box: it would glide between the stops' positions, a movement the model does not have
+                    Warn($"Milk run '{owner.name}': its team shows no member views and tractorPrefab is empty, so its trains " +
+                         "are not drawn (carriers shown where they are handed over) — set tractorPrefab, or vehicleView = " +
+                         "ModelPart with vehiclePart (a lift's Carriage).");
+                    tv.none = true;
+                    return tv;
                 }
-                go.name = owner.name + " " + ex.Name;
-                go.transform.SetParent(transform, worldPositionStays: true);
-                if (owner.TryStopPosition(owner.depotName, out Vector3 p)) go.transform.position = p;
-                tv.tractor = go.transform;
-                tv.own = true;
             }
+            made.Add(tv);
             var rear = FindDeep(tv.tractor, "Hitch_Rear");
             if (rear != null) tv.rearOffset = Mathf.Max(0f, -tv.tractor.InverseTransformPoint(rear.position).z);
             else
@@ -131,6 +188,51 @@ namespace SimuLean.Unity
             }
             return tv;
         }
+
+        private void Warn(string message)
+        {
+            if (warned.Add(message)) Debug.LogWarning("[SimuLean] " + message, owner);
+        }
+
+        // a model part: over a leg from the leg's start stop to its end stop, else at its stop (only in height when vertical)
+        private void MovePart(Train tv, MilkRunTrain mt, TaskExecutor ex, double now)
+        {
+            var leg = ex.CurrentLeg;
+            if (leg != null && mt.LegFrom != null && mt.LegTo != null
+                && TryPartPosition(tv, mt.LegFrom.Name, out Vector3 a) && TryPartPosition(tv, mt.LegTo.Name, out Vector3 b))
+                tv.tractor.position = Vector3.Lerp(a, b, (float)leg.Fraction(now));
+            else if ((mt.At ?? mt.Position) is MilkRunStop at && TryPartPosition(tv, at.Name, out Vector3 s))
+                tv.tractor.position = s;
+        }
+
+        /// <summary>Where the model part (<see cref="MilkRunVehicleView.ModelPart"/>) stands on the leg <paramref name="from"/>
+        /// → <paramref name="to"/> (stop names) at fraction <paramref name="u"/> of its time, as the view draws it; false
+        /// without a part or with a stop of no position.</summary>
+        public bool TryPartPosition(string from, string to, float u, out Vector3 position)
+        {
+            position = default;
+            var tv = made.Find(t => t.part && t.tractor != null);
+            if (tv == null || !TryPartPosition(tv, from, out Vector3 a) || !TryPartPosition(tv, to, out Vector3 b)) return false;
+            position = Vector3.Lerp(a, b, Mathf.Clamp01(u));
+            return true;
+        }
+
+        private bool TryPartPosition(Train tv, string stop, out Vector3 position)
+        {
+            Transform parent = tv.tractor.parent;
+            Vector3 rest = parent != null ? parent.TransformPoint(tv.restLocal) : tv.restLocal;
+            // the depot without a node is where the part rests in the model (a lift's I/O): its first flow's origin may be
+            // anywhere along a conveyor, or a level buffer
+            if (stop == owner.depotName && owner.depotNode == null) { position = rest; return true; }
+            position = default;
+            if (!owner.TryStopPosition(stop, out Vector3 at)) return false;
+            position = PartAt(rest, at, owner.vehicleVerticalOnly);
+            return true;
+        }
+
+        /// <summary>A model part at a stop standing at <paramref name="stop"/>: there, or — <paramref name="verticalOnly"/> —
+        /// at its rest position raised or lowered to the stop's height.</summary>
+        public static Vector3 PartAt(Vector3 rest, Vector3 stop, bool verticalOnly) => verticalOnly ? new Vector3(rest.x, stop.y, rest.z) : stop;
 
         private void MoveOwnTractor(Train tv, MilkRunTrain mt, TaskExecutor ex, double now)
         {
@@ -156,31 +258,46 @@ namespace SimuLean.Unity
         private readonly Dictionary<Item, Vector3> loadFrom = new Dictionary<Item, Vector3>();
         private readonly List<Item> onBoard = new List<Item>();
 
-        // Slot i: the vehicle's node CargoSlot_i, else a row along the local X of its Deck / LoadSocket node (or its top).
-        private Vector3 SlotPosition(Train tv, int i, out Quaternion rotation)
+        /// <summary>Where carriers ride on a vehicle: its nodes <c>CargoSlot_0</c>, <c>CargoSlot_1</c>…, else
+        /// <c>Place_1</c>, <c>Place_2</c>… (a lift carriage's places), else a transfer car's lane sockets
+        /// (<see cref="LaneSlots"/>), else its <c>Deck</c> / <c>LoadSocket</c> node (or the vehicle itself), the row's basis.</summary>
+        public static List<Transform> SlotsOf(Transform vehicle)
         {
-            if (!slotsOf.TryGetValue(tv.tractor, out var slots) || slots.Exists(x => x == null || !x.gameObject.activeInHierarchy))
+            var slots = new List<Transform>();
+            for (int k = 0; ; k++)
             {
-                slots = new List<Transform>();
-                for (int k = 0; ; k++)
+                var s = FindDeep(vehicle, "CargoSlot_" + k);
+                if (s == null) break;
+                slots.Add(s);
+            }
+            if (slots.Count == 0)
+                for (int k = 1; ; k++)
                 {
-                    var s = FindDeep(tv.tractor, "CargoSlot_" + k);
+                    var s = FindDeep(vehicle, "Place_" + k);
                     if (s == null) break;
                     slots.Add(s);
                 }
-                if (slots.Count == 0) slots.AddRange(LaneSlots(tv.tractor));
-                Transform deck = FindDeep(tv.tractor, "Deck") ?? FindDeep(tv.tractor, "LoadSocket");
-                if (slots.Count == 0) slots.Add(deck != null ? deck : tv.tractor);
-                slotsOf[tv.tractor] = slots;
-            }
-            if (i < slots.Count && (slots.Count > 1 || slots[0].name.StartsWith("CargoSlot_") || slots[0].name.StartsWith("Slot_")))
+            if (slots.Count == 0) slots.AddRange(LaneSlots(vehicle));
+            Transform deck = FindDeep(vehicle, "Deck") ?? FindDeep(vehicle, "LoadSocket");
+            if (slots.Count == 0) slots.Add(deck != null ? deck : vehicle);
+            return slots;
+        }
+
+        private static bool IsSlotNode(Transform t) => t.name.StartsWith("CargoSlot_") || t.name.StartsWith("Slot_") || t.name.StartsWith("Place_");
+
+        // Slot i: the vehicle's slot nodes (SlotsOf), else a row along the local X of its Deck / LoadSocket node (or its top).
+        private Vector3 SlotPosition(Train tv, int i, out Quaternion rotation)
+        {
+            if (!slotsOf.TryGetValue(tv.tractor, out var slots) || slots.Exists(x => x == null || !x.gameObject.activeInHierarchy))
+                slotsOf[tv.tractor] = slots = SlotsOf(tv.tractor);
+            if (i < slots.Count && (slots.Count > 1 || IsSlotNode(slots[0])))
             {
                 rotation = slots[i].rotation;
                 return slots[i].position;
             }
             Transform basis = slots.Count > 0 && i >= slots.Count ? slots[slots.Count - 1] : slots[0];
             rotation = basis.rotation;
-            if (basis.name.StartsWith("CargoSlot_") || basis.name.StartsWith("Slot_"))   // more carriers than slots: continue the row past the last slot
+            if (IsSlotNode(basis))   // more carriers than slots: continue the row past the last slot
                 return basis.position + basis.right * owner.deckSpacing * (i - slots.Count + 1);
             int n = Mathf.Max(1, CarriedCount);
             return basis.position + basis.right * owner.deckSpacing * (i - (n - 1) * 0.5f);
@@ -286,7 +403,9 @@ namespace SimuLean.Unity
                 foreach (var c in mt.Cargo)
                     if (c.Item == served) { tp = TransferPointOf(ViewOf(loadStep ? c.Origin : c.Destination)); break; }
 
-            bool aligning = owner.alignLanes && served != null && tp != null;
+            // a model part moves only to its stops (a lift's carriage does not index along a track)
+            bool indexes = owner.alignLanes && !tv.part;
+            bool aligning = indexes && served != null && tp != null;
             if (!aligning) tv.stepShare = 0f;
             if (aligning)
             {
@@ -301,7 +420,7 @@ namespace SimuLean.Unity
                 }
                 tv.offset = Mathf.Lerp(tv.stepFrom, tv.stepTarget, IndexProgress(u, tv.stepShare));
             }
-            else if (ex.CurrentLeg != null)
+            else if (ex.CurrentLeg != null && indexes)
             {
                 // a travel leg: the visual end of the leg is retargeted so the lane served first at the next stop arrives in
                 // line with its transfer point; the shift follows the vehicle's progress along the leg, so the vehicle never

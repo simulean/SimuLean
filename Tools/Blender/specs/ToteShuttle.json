@@ -1,0 +1,24 @@
+{
+  "name": "ToteShuttle",
+  "description": "Level-bound tote shuttle. Vehicle frame: travels local Z; origin at the deck top, which is level with the rack beam top, so a tote slides across without changing height. Body 0.12 under the deck (end blocks, wheels, drive), fingers beside the tote reach 0.10 above the deck at the tote's ends only. Clearance under the body to a tote (or a loaded shuttle) on the level below = 0.45 - 0.28 - 0.12 = 0.05. Arms slide along local X, reach = tote-centre travel to the rear position 1.38 plus margin.",
+  "turn": 180,
+  "size": [0.85, 0.22, 0.7],
+  "size_tolerance": 0.01,
+  "base": -0.12,
+  "sockets": {
+    "LoadSocket": [0.0, 0.0, 0.0]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [3000, 1200, 250],
+    "renderers": [7, 3, 3]
+  },
+  "values": {
+    "below_deck": [0.12, 0.002],
+    "clearance_below": [0.05, 0.002],
+    "arm_reach": [1.45, 0.005],
+    "travel_front": [0.76, 0.002],
+    "travel_rear": [1.38, 0.002],
+    "travel_buffer": [1.1, 0.002]
+  }
+}

@@ -102,6 +102,12 @@ namespace SimuLean.Serialization
         /// (values separated by <c>|</c>; an empty value = not given), or none of them, <c>maxWait!=|0</c>; conditions separated
         /// by <c>;</c> must all hold. A setting its owning mode does not use is neither shown nor read.</summary>
         public string LogicWhen { get; set; }
+        /// <summary>The catalog offers it as a parameter only when its <see cref="LogicWhen"/> holds: a key of one mode of its
+        /// group that the other modes do not read, so a study varying it there would change nothing.</summary>
+        public bool OfferOnlyWhen { get; set; }
+        /// <summary>The index of one of the element's outputs, in connection order (−1 = none): a model's catalog bounds it by
+        /// the element's connections, so a study never builds an index past its last output.</summary>
+        public bool OutputIndex { get; set; }
     }
 
     /// <summary>The decision sites of a model (the logic viewer): what each setting decides.</summary>

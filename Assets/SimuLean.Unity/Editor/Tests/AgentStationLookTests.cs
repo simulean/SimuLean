@@ -12,8 +12,9 @@ namespace SimuLean.Unity.Editor.Tests
     {
         private const string Root = "LookModel";
         protected override string RootName => Root;
-        private const string Tunnel = "Assets/SimuLean.Unity/Art/Models/PaintTunnel/PaintTunnel.fbx";
+        private const string Tunnel = "PaintTunnel/PaintTunnel.fbx";
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void ALookFieldAddsTheStationModelAndRebuildsIt()
         {
@@ -26,6 +27,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsNotNull(booth.transform.Find(StationModel.ModelChild), "and built its model at once");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void HiddenPartsStayHiddenWhenTheModelIsRebuilt()
         {
@@ -43,15 +45,16 @@ namespace SimuLean.Unity.Editor.Tests
                 if (t.name == "Glazing") Assert.IsFalse(t.gameObject.activeSelf, "still hidden after the rebuild");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void AnObjectFieldNamesAPartOfTheElementsOwnModel()
         {
             SimuLeanCommands.AddElement("UnityMultiServer", "Booth2", 0, 0, 0, Root);
             SimuLeanCommands.Set("Booth2", "custom", Tunnel);
-            SimuLeanCommands.Set("Booth2", "inItemPosition", "ExitSocket");
+            SimuLeanCommands.Set("Booth2", "inItemPosition", "Way_Out");
             var srv = GameObject.Find("Booth2").GetComponent<UnityMultiServer>();
             Assert.IsNotNull(srv.inItemPosition, "found inside the element");
-            Assert.AreEqual("ExitSocket", srv.inItemPosition.name);
+            Assert.AreEqual("Way_Out", srv.inItemPosition.name);
             Assert.IsTrue(srv.inItemPosition.IsChildOf(srv.transform), "its own part, not another element's");
         }
     }

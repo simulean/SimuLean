@@ -14,7 +14,7 @@ namespace SimuLean.Unity.Editor.Tests
     /// </summary>
     public class ItemLooksTests
     {
-        private const string Items = "Assets/SimuLean.Unity/Prefabs/Items/Shipbuilding/";
+        private const string Items = LibraryPresets.Items;
         private readonly List<Object> created = new List<Object>();
 
         [TearDown]
@@ -26,7 +26,7 @@ namespace SimuLean.Unity.Editor.Tests
 
         private GameObject Spawn(string prefab)
         {
-            var go = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(Items + prefab + ".prefab"));
+            var go = (GameObject)PrefabUtility.InstantiatePrefab(LibraryModels.Load(Items + prefab + ".prefab"));
             created.Add(go);
             return go;
         }
@@ -57,13 +57,14 @@ namespace SimuLean.Unity.Editor.Tests
 
         // A look variant shows the scene's Item Materials entry named <own material>_<variant> (a model's texture set), else
         // the one named <variant>; an unknown or empty variant puts the own material back. Library CarBody sets.
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void ALookVariantShowsTheMaterialOfItsSetAndAnUnknownOneTheOwn()
         {
-            const string folder = "Assets/SimuLean.Unity/Art/Models/CarBody/";
-            var own = AssetDatabase.LoadAssetAtPath<Material>(folder + "CarBody.mat");
-            var primer = AssetDatabase.LoadAssetAtPath<Material>(folder + "CarBody_Primer.mat");
-            var red = AssetDatabase.LoadAssetAtPath<Material>(folder + "CarBody_Red.mat");
+            const string folder = "CarBody/";
+            var own = LibraryModels.Load<Material>(folder + "CarBody.mat");
+            var primer = LibraryModels.Load<Material>(folder + "CarBody_Primer.mat");
+            var red = LibraryModels.Load<Material>(folder + "CarBody_Red.mat");
             Assert.IsNotNull(own); Assert.IsNotNull(primer); Assert.IsNotNull(red);
             var tool = new GameObject("Item Materials").AddComponent<ItemMaterials>();
             created.Add(tool.gameObject);
@@ -88,6 +89,26 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(own, r.sharedMaterial, "an empty variant: the own material");
         }
 
+        // the variant's material is looked up in the lists as they are now: one added after an earlier lookup of the same
+        // frame is found (only the materials' names are remembered within a frame)
+        [Test]
+        public void ALookVariantFindsAMaterialAddedToTheListInTheSameFrame()
+        {
+            const string folder = "CarBody/";
+            var own = LibraryModels.Load<Material>(folder + "CarBody.mat");
+            var primer = LibraryModels.Load<Material>(folder + "CarBody_Primer.mat");
+            var red = LibraryModels.Load<Material>(folder + "CarBody_Red.mat");
+            var tool = new GameObject("Item Materials").AddComponent<ItemMaterials>();
+            created.Add(tool.gameObject);
+            tool.materials.Add(primer);
+            tool.enabled = false; tool.enabled = true;   // registered
+            Assert.IsNull(ItemMaterials.Find(own, "Red"), "not listed yet");
+            tool.materials.Add(red);
+            Assert.AreEqual(red, ItemMaterials.Find(own, "Red"), "listed now, in the same frame");
+            Assert.AreEqual(primer, ItemMaterials.Find(own, "primer"));
+        }
+
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
         [Test]
         public void ASubBlockTakesTheModelOfItsKindAndItsSize()
         {
@@ -109,6 +130,7 @@ namespace SimuLean.Unity.Editor.Tests
             StringAssert.Contains("Flat", flat.GetComponent<ParametricBlockLook>().Look.GetComponentInChildren<Renderer>().name);
         }
 
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
         [Test]
         public void ABlockWithoutItsOwnSizeTakesItsSubBlocks()
         {
@@ -125,6 +147,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual("B4", go.GetComponent<ItemLabelView>().Text);
         }
 
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
         [Test]
         public void ALabelValuePicksTheLook()
         {
@@ -132,8 +155,8 @@ namespace SimuLean.Unity.Editor.Tests
             created.Add(go);
             var byLabel = go.AddComponent<LookByLabel>();
             byLabel.label = "stage";
-            byLabel.looks.Add(new LookByLabel.Entry { value = "kit", prefab = AssetDatabase.LoadAssetAtPath<GameObject>(Items + "PlateKit.prefab") });
-            byLabel.looks.Add(new LookByLabel.Entry { value = "sub", prefab = AssetDatabase.LoadAssetAtPath<GameObject>(Items + "SubBlock.prefab") });
+            byLabel.looks.Add(new LookByLabel.Entry { value = "kit", prefab = LibraryModels.Load(Items + "PlateKit.prefab") });
+            byLabel.looks.Add(new LookByLabel.Entry { value = "sub", prefab = LibraryModels.Load(Items + "SubBlock.prefab") });
             var item = SubBlock("5", "flat", 12, 16, 1.6);
             item.SetLabelText("stage", "kit");
             ItemViews.Bind(item, go);
@@ -185,11 +208,12 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(new Vector3(2f, 2f, 2f), replaced.transform.localScale);
         }
 
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
         [Test]
         public void TheShipItemsAreInTheLibraryFolder()
         {
             foreach (var n in new[] { "SteelPlate", "ProfileBundle", "PlateKit", "SubBlock", "Block", "BlockOrder" })
-                Assert.IsNotNull(AssetDatabase.LoadAssetAtPath<GameObject>(Items + n + ".prefab"), n);
+                Assert.IsNotNull(LibraryModels.Load(Items + n + ".prefab"), n);
         }
     }
 }

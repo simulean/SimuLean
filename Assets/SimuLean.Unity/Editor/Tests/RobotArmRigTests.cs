@@ -61,7 +61,7 @@ namespace SimuLean.Unity.Editor.Tests
         public void MountedToolPutsItsCentrePointOnTheTarget([Values("Gripper", "VacuumGripper")] string toolName)
         {
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath);
-            var tool = AssetDatabase.LoadAssetAtPath<GameObject>($"Assets/SimuLean.Unity/Art/Models/RobotTools/{toolName}.fbx");
+            var tool = LibraryModels.Load($"RobotTools/{toolName}.fbx");
             Assert.IsNotNull(tool, toolName);
             var scene = EditorSceneManager.NewPreviewScene();
             try

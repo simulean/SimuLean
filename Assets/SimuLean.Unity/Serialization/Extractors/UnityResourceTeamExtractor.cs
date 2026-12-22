@@ -31,6 +31,11 @@ namespace SimuLean.Unity
                 WalkGrid = ExtractionRules.UsesWalkGrid(travel, team.physicsEstimate) ? gridId : null,
                 Traffic = travel == TeamTravel.Network && team.traffic,
                 TrafficDeadlocks = team.trafficDeadlocks, TurnTime = team.turnTime,
+                Bidirectional = travel == TeamTravel.Network && team.bidirectional,
+                VehicleLength = travel == TeamTravel.Network ? team.vehicleLength : 0,
+                VehicleGap = travel == TeamTravel.Network ? team.vehicleGap : 0,
+                RerouteAtCrossings = travel == TeamTravel.Network && team.rerouteAtCrossings,
+                RerouteRetry = travel == TeamTravel.Network ? team.rerouteRetry : 0,
                 AxisSpeed = new double[] { team.axisSpeed.x, team.axisSpeed.y, team.axisSpeed.z },
                 AxisAccel = new double[] { team.axisAccel.x, team.axisAccel.y, team.axisAccel.z },
                 AxesSequential = team.axesSequential,
@@ -42,6 +47,8 @@ namespace SimuLean.Unity
                     ? team.assignmentRule.Trim() : "",
                 ParkingNodes = OnNodes(travel) ? ParkingNodes(team.parkingNodes) : null,
                 ParkWhenIdle = OnNodes(travel) && team.parkWhenIdle,
+                ApproachBeforeStart = travel != TeamTravel.Abstract && team.approachBeforeStart,
+                FollowRiders = travel != TeamTravel.Abstract && team.followRiders,
                 Energy = team.useEnergy ? Energy(team.energy, OnNodes(travel)) : null,
             };
             if (travel == TeamTravel.UnityPhysics && sceneRun)
@@ -58,6 +65,14 @@ namespace SimuLean.Unity
                         "Run the scene, then use Travel Calibration ▸ Fit from this run.");
                 team.calibration.ApplyTo(tc, ExtractionRules.EstimateTravel(team.physicsEstimate));
             }
+            if (team.useTurnaround && team.turnaround != null) tc.Turnaround = team.turnaround.ToSettings();
+            if (team.useRail && team.rail != null)
+            {
+                var r = team.rail;
+                tc.Rail = new RailSettings { Axis = r.axis, Gap = r.gap, AssignByZone = r.assignByZone, StartInZone = r.startInZone, Crossings = ParkingNodes(r.crossings), Legs = Numbers(r.legs),
+                                             LaneKey = string.IsNullOrWhiteSpace(r.laneKey) ? null : r.laneKey.Trim() };
+                if (r.to > r.from) { tc.Rail.From = RailOrigin(team) + r.from; tc.Rail.To = RailOrigin(team) + r.to; }
+            }
             for (int i = 0; i < team.members.Count; i++)
             {
                 var m = team.members[i];
@@ -65,14 +80,37 @@ namespace SimuLean.Unity
                 {
                     Name = ExtractionRules.MemberName(m?.name, team.TeamName, i),
                     LoadTime = m?.loadTime ?? 0, UnloadTime = m?.unloadTime ?? 0,
-                    HomeNode = OnNodes(travel) && m?.homeNode != null ? m.homeNode.NodeId : null,
+                    HomeNode = ExtractionRules.MemberHomes(travel) && m?.homeNode != null ? m.homeNode.NodeId : null,
+                    VehicleLength = travel == TeamTravel.Network && m != null ? m.vehicleLength : 0,
+                    Legs = tc.Rail != null ? Numbers(m?.legs) : null,
                 };
+                if (tc.Rail != null && m != null && m.zoneTo > m.zoneFrom)
+                {
+                    mc.ZoneFrom = RailOrigin(team) + m.zoneFrom;
+                    mc.ZoneTo = RailOrigin(team) + m.zoneTo;
+                }
                 if (m?.properties != null)   // name = expression records (LabelAssignments)
                     foreach (var l in m.properties)
                         if (!string.IsNullOrWhiteSpace(l)) mc.Properties.Add(l.Trim());
                 tc.Members.Add(mc);
             }
             return tc;
+        }
+
+        // where the team stands along its rail's axis: the rail's and the zones' positions are measured from there
+        private static double RailOrigin(UnityResourceTeam team)
+        {
+            var p = team.transform.position;
+            return team.rail.axis == SimuLean.Resources.RailAxis.X ? p.x : team.rail.axis == SimuLean.Resources.RailAxis.Y ? p.y : p.z;
+        }
+
+        // a list of numbers as the engine reads it (null: none)
+        private static double[] Numbers(float[] values)
+        {
+            if (values == null || values.Length == 0) return null;
+            var d = new double[values.Length];
+            for (int i = 0; i < values.Length; i++) d[i] = values[i];
+            return d;
         }
 
         // the travels whose members go between transport nodes (their homes and parking places are nodes)

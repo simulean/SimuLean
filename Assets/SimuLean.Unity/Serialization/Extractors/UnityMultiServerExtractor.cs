@@ -24,6 +24,7 @@ namespace SimuLean.Serialization
                 ExtractorHelpers.ExtractRandomProcessConfig(multiServer.delayStrategy, config, "delayStrategy");
             multiServer.setup?.Export(config);   // its setup (also the rule None); the crew's team in SceneExtractor
             config.Set("reserveExit", multiServer.reserveExit);
+            if (!string.IsNullOrWhiteSpace(multiServer.slotLabel)) config.Set("slotLabel", multiServer.slotLabel.Trim());
 
         }
     }

@@ -3,7 +3,11 @@ SimuLean kit: load units -- the things the resources carry and the stations hold
 
 Run (headless):
     blender -b --factory-startup -P Tools/Blender/assets/load_units.py -- [--bake 2048] [--save 1024]
-            [--quick] [--cpu]
+            [--quick] [--cpu] [--look [--no-render]]
+
+    --look     no bake / export: the spec check of each piece against specs/<Piece>.json (sizes, sockets, triangles
+               per LOD; exit code 1 on a miss) and one contact sheet per piece (simulean_look; --no-render: the check
+               only).  Nothing is written under Assets/.
 
 Outputs (a kit: one FBX per unit, one shared texture set / material LoadUnits.mat)
     Assets/SimuLean.Unity/Art/Models/LoadUnits/RollCage.fbx     roll container 800 x 720 x 1800 mm
@@ -34,15 +38,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 import simulean_kit as K                    # noqa: E402
 import simulean_materials as M              # noqa: E402
 import simulean_modular as KM               # noqa: E402
+import simulean_look as L                   # noqa: E402
 from simulean_kit import V, Part, rrect, finish, boolean  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'LoadUnits')
+OUT_DIR = library_dir('LoadUnits')
 BUILD_DIR = os.path.join(KIT, 'build')
 PREFIX = 'LoadUnits'
 
@@ -202,7 +208,8 @@ def main():
     ap.add_argument('--save', type=int, default=1024)
     ap.add_argument('--quick', action='store_true')
     ap.add_argument('--cpu', action='store_true')
-    ap.add_argument('--no-render', action='store_true', help='(accepted for symmetry: no previews)')
+    ap.add_argument('--no-render', action='store_true', help='with --look: the spec check only')
+    ap.add_argument('--look', action='store_true', help='spec check and contact sheet, no bake / export')
     args = ap.parse_args(argv)
     if args.quick:
         args.bake, args.save = 1024, 1024
@@ -212,6 +219,12 @@ def main():
     if args.cpu:
         from rail_shuttle import use_cpu
         use_cpu(scene)
+    if args.look:
+        ok = look(args)
+        print(f'[units] look done in {time.time() - t0:.1f}s')
+        if not ok:
+            sys.exit(1)
+        return
     os.makedirs(BUILD_DIR, exist_ok=True)
     pieces = build_kit()
     KM.bake_kit(pieces, OUT_DIR, PREFIX, args.bake, args.save, ao_distance=0.2)
@@ -222,6 +235,26 @@ def main():
     export_one_by_one(pieces)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(BUILD_DIR, f'{PREFIX}.blend'))
     print(f'[units] done in {time.time() - t0:.1f}s')
+
+
+def look(args):
+    """--look: LODs with the source materials, the spec check of every piece that has a spec file (the kit frame:
+    an authored point (x, y, z) is Unity (x, z, y), the spec's turn 180) and one contact sheet per piece."""
+    ok = True
+    for pc in build_kit():
+        frame = next(p for p in pc.parts if p.name == 'RC_Frame') if pc.name == 'RollCage' else None
+        KM.build_lods(pc)
+        levels = [[ms[lvl] for ms in pc.meshes.values() if len(ms) > lvl] for lvl in range(pc.levels)]
+        values = {}
+        if frame is not None:                                       # tube centre lines (posts r 0.011)
+            lo, hi = L.bounds([frame])
+            values = {'frame_width': float(hi[0] - lo[0]) - 0.022, 'frame_depth': float(hi[1] - lo[1]) - 0.022,
+                      'deck_height': pc.sockets['LoadSocket'][2]}
+        spec = L.load_spec(pc.name, required=False)
+        ok &= L.check(pc.name, {pc.name: levels}, dict(pc.sockets), values, turn=180 if spec is None else None)
+        if not args.no_render:
+            L.contact_sheet(pc.name, levels[0], '', lods=levels[1:], quick=args.quick)
+    return ok
 
 
 def export_one_by_one(pieces):

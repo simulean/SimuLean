@@ -11,7 +11,7 @@ namespace SimuLean.Unity.Editor
     {
         /// <summary>Serialized fields drawn by <see cref="DrawConnections"/> (exclude them from default drawing).</summary>
         public static readonly string[] ConnectionFields =
-            { "m_Script", "nextElements", "sendTo", "receiveFrom", "pushToList", "pullFromList", "pullQuery", "pullMaxWait", "pullsInTransit", "processBy", "transportBy", "location",
+            { "m_Script", "nextElements", "sendTo", "receiveFrom", "pushToList", "pullFromList", "pullQuery", "pullMaxWait", "pullsInTransit", "processBy", "transportBy", "location", "placeModels",
               "outputStrategy", "inputStrategy", "entryLabels", "exitLabels", "tallies", "tallySplit", "setup" };
 
         /// <summary>The Setup section (stations with a setup, <see cref="ISetupUser"/>): when, the label and first item (on a
@@ -22,7 +22,7 @@ namespace SimuLean.Unity.Editor
             if (setup == null) return;
             var when = setup.FindPropertyRelative("when");
             EditorGUILayout.PropertyField(when, new GUIContent("When", when.tooltip));
-            if (when.enumValueIndex == (int)SetupWhen.None) return;
+            if (when.enumValueIndex == (int)SetupWhen.None || when.hasMultipleDifferentValues) return;   // several stations, different rules: the rule only
             var matrix = setup.FindPropertyRelative("matrix");
             if (when.enumValueIndex == (int)SetupWhen.LabelChange || matrix.objectReferenceValue != null)
                 EditorGUILayout.PropertyField(setup.FindPropertyRelative("label"), new GUIContent("Label",
@@ -31,6 +31,20 @@ namespace SimuLean.Unity.Editor
             if (when.enumValueIndex == (int)SetupWhen.LabelChange)
                 EditorGUILayout.PropertyField(setup.FindPropertyRelative("setupFirst"), new GUIContent("First Item",
                     "The first item of each server / assembly needs a setup too."));
+            bool turnsHere = so.targetObject is UnityMultiServer || so.targetObject is UnityCombiner;
+            var after = setup.FindPropertyRelative("after");
+            if (after.boolValue || when.enumValueIndex == (int)SetupWhen.EachItem && turnsHere)
+            {
+                EditorGUILayout.PropertyField(after, new GUIContent("After The Item", after.tooltip));
+                if (after.boolValue)
+                {
+                    var ahead = setup.FindPropertyRelative("readyAhead");
+                    EditorGUILayout.PropertyField(ahead, new GUIContent("Ready Ahead", ahead.tooltip));
+                    if (!turnsHere || when.enumValueIndex != (int)SetupWhen.EachItem)
+                        EditorGUILayout.HelpBox("A setup after the item needs When = Each Item on a Multi-Server or a " +
+                                                "Combiner: the model will not build.", MessageType.Error);
+                }
+            }
             EditorGUILayout.PropertyField(setup.FindPropertyRelative("time"), new GUIContent("Setup Time",
                 "Any distribution, as the process time (its own random stream)."), true);
             EditorGUILayout.PropertyField(matrix, new GUIContent("Setup Matrix", matrix.tooltip));
@@ -91,6 +105,9 @@ namespace SimuLean.Unity.Editor
             if (so.targetObject is IProcessResourceUser)
                 EditorGUILayout.PropertyField(so.FindProperty("processBy"), new GUIContent("Process"));
             EditorGUILayout.PropertyField(so.FindProperty("transportBy"), new GUIContent("Transport"));
+            if (ServiceRule.DrawsItemsOf(so.targetObject as Component))
+                EditorGUILayout.PropertyField(so.FindProperty("placeModels"), new GUIContent("Place models",
+                    "Models whose places its items and staff take besides its own (bay models, chair rows). A view."));
         }
 
         // The Flow section: where the items go (a compact list of the next elements, the routing), where
@@ -99,6 +116,8 @@ namespace SimuLean.Unity.Editor
         {
             var element = so.targetObject as SElement;
             bool hasOutput = element == null || element.HasOutput, hasInput = element == null || element.HasInput;
+            // Items enter a Combiner although it has no admission: its labels on entry and item statistics apply.
+            bool entered = element == null || element.TakesConnections;
 
             var send = so.FindProperty("sendTo");
             EditorGUILayout.PropertyField(send, new GUIContent("Send To"));
@@ -153,6 +172,9 @@ namespace SimuLean.Unity.Editor
             {
                 var admissionType = admission.FindPropertyRelative("strategyType");
                 if (admissionType != null && admissionType.enumValueIndex != 0) set++;
+            }
+            if (drawReceive && entered)
+            {
                 if (entryLabels.arraySize > 0) set++;
                 if (tallies.arraySize > 0) set++;
             }
@@ -167,9 +189,10 @@ namespace SimuLean.Unity.Editor
                     "'name = expression' set on every item that leaves (before the next element takes it)."), true);
             }
             if (drawReceive && hasInput)
-            {
                 EditorGUILayout.PropertyField(admission, new GUIContent("Admission",
                     "Which items this element admits (checked before every hand-over)."), true);
+            if (drawReceive && entered)
+            {
                 EditorGUILayout.PropertyField(entryLabels, new GUIContent("Labels on Entry",
                     "'name = expression' set on every item that enters (before this element takes it): counters, " +
                     "timestamps, random draws."), true);

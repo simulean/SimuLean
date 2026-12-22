@@ -131,6 +131,11 @@ static class Program
         item.SetLabelValue("id", 99);
         Near(N("item.id"), 99, "a property wins over a built-in of the same name");
         Near(N("item.age"), 0, "age = now - created");
+        Near(N("item.content"), 0, "content: an item carrying nothing has 0");
+        item.AddItem(new Item(0)); item.AddItem(new Item(0));
+        Check(C("item.content == 2") && C("content > 1"), "content counts the items it carries (a container's sub-items)");
+        item.SetLabelValue("content", 5);
+        Near(N("item.content"), 5, "a label named content hides the built-in");
         Near(Expression.Parse("item.weight").Number(new EntityScope()), 0, "nothing in scope: 0");
     }
 

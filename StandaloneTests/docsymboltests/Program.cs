@@ -148,6 +148,9 @@ static class Program
         return bad.Count == 0 ? null : $"{call.Groups["cmd"].Value} has no argument {string.Join(", ", bad)} (it takes {string.Join(", ", args.OrderBy(a => a, StringComparer.Ordinal))})";
     }
 
+    const string PacksRoot = "Assets/SimuLean.Packs/";
+    const string PackManifest = "pack.json";      // each pack's own list of what it holds
+
     static bool Classified(string t) => Pascal.IsMatch(t) || Snake.IsMatch(t) || PathLike.IsMatch(t);
 
     /// <summary>Why <paramref name="t"/> is not in the code (null: present, or not a code name).</summary>
@@ -157,6 +160,8 @@ static class Program
         {
             string p = t.Replace('\\', '/').TrimStart('/');
             if (files.Contains(p) || files.Any(f => f.EndsWith("/" + p, StringComparison.OrdinalIgnoreCase))) return null;
+            // a content pack's file in a tree without the packs (the core as released: they are installed apart)
+            if ((p.StartsWith(PacksRoot, StringComparison.Ordinal) || p == PackManifest) && !files.Any(f => f.StartsWith(PacksRoot, StringComparison.Ordinal))) return null;
             return "no such file";
         }
         if (Snake.IsMatch(t)) return words.Contains(t) ? null : "not in the code";

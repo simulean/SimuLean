@@ -30,11 +30,16 @@ namespace SimuLean
         /// Each change that adds some appends them (several reactions, or one firing again, add several pieces).</summary>
         public IReadOnlyList<ItemContentModel> Contents { get; }
 
+        /// <summary>The fill drawn inside the item from its labels (a stock tote's <c>stock_*</c> units against its capacity),
+        /// following them as they change; null = none.</summary>
+        public ItemFill Fill { get; }
+
         private static readonly ItemContentModel[] NoContents = new ItemContentModel[0];
 
         public ItemLook(LookColor? color, double scale = double.NaN, string variant = null, string model = null, bool keepScale = false,
-                        IReadOnlyList<ItemContentModel> contents = null)
+                        IReadOnlyList<ItemContentModel> contents = null, ItemFill fill = null)
         {
+            Fill = fill;
             if (!double.IsNaN(scale) && !(scale > 0) || double.IsInfinity(scale))
                 throw new ArgumentOutOfRangeException(nameof(scale), $"the scale {scale} must be > 0.");
             Color = color;
@@ -46,7 +51,7 @@ namespace SimuLean
         }
 
         /// <summary>True when it sets nothing.</summary>
-        public bool IsEmpty => Color == null && double.IsNaN(Scale) && Variant == null && Model == null && Contents.Count == 0;
+        public bool IsEmpty => Color == null && double.IsNaN(Scale) && Variant == null && Model == null && Contents.Count == 0 && Fill == null;
 
         /// <summary>This look with what <paramref name="change"/> sets (what it leaves unset stays; its contents are added to
         /// these).</summary>
@@ -62,13 +67,14 @@ namespace SimuLean
                 contents = all;
             }
             return new ItemLook(change.Color ?? Color, double.IsNaN(change.Scale) ? Scale : change.Scale, change.Variant ?? Variant,
-                                change.Model ?? Model, change.Model != null ? change.KeepScale : KeepScale, contents);
+                                change.Model ?? Model, change.Model != null ? change.KeepScale : KeepScale, contents, change.Fill ?? Fill);
         }
 
         public override string ToString()
         {
             var parts = new List<string>();
             if (Model != null) parts.Add("model " + Model + (KeepScale ? " (own scale)" : ""));
+            if (Fill != null) parts.Add(Fill.ToString());
             foreach (var c in Contents) parts.Add("+ " + c);
             if (Color != null) parts.Add(Color.Value.ToString());
             if (!double.IsNaN(Scale)) parts.Add("×" + Scale.ToString("0.###", CultureInfo.InvariantCulture));
@@ -107,6 +113,78 @@ namespace SimuLean
         public bool Fitted => double.IsNaN(Scale);
 
         public override string ToString() => Model + (Fitted ? " (fitted)" : " ×" + Scale.ToString("0.###", CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>
+    /// The fill an item's view draws inside it from its labels (<see cref="ItemLook.Fill"/>): a container whose content is
+    /// counted in labels, not carried as sub-items (a stock tote's <c>stock_&lt;sku&gt;</c> units), shows a fill level of
+    /// <see cref="ValueOf"/> / <see cref="CapacityOf"/>, updated as the labels change. View-only data, as the rest of the look.
+    /// </summary>
+    public sealed class ItemFill
+    {
+        /// <summary>The label read, or with <see cref="IsPrefix"/> the prefix of the labels added up (<c>stock_</c>).</summary>
+        public string Label { get; }
+        /// <summary>True when every numeric label starting with <see cref="Label"/> counts (written <c>stock_*</c>).</summary>
+        public bool IsPrefix { get; }
+        /// <summary>The value drawn full; NaN = the item's <see cref="CapacityLabel"/> label.</summary>
+        public double Capacity { get; }
+
+        /// <summary>The item label read as the capacity when none is given.</summary>
+        public const string CapacityLabel = "capacity";
+
+        /// <param name="label">A label name, or a prefix ending in <c>*</c> (<c>stock_*</c>: every label starting with
+        /// <c>stock_</c>, added up).</param>
+        /// <param name="capacity">The value drawn full (NaN = the item's <c>capacity</c> label).</param>
+        public ItemFill(string label, double capacity = double.NaN)
+        {
+            string t = label?.Trim() ?? "";
+            IsPrefix = t.EndsWith("*", StringComparison.Ordinal);
+            if (IsPrefix) t = t.Substring(0, t.Length - 1);
+            if (t.Length == 0) throw new ArgumentException("give the label (or a prefix ending in *) the fill reads.", nameof(label));
+            if (!double.IsNaN(capacity) && !(capacity > 0) || double.IsInfinity(capacity))
+                throw new ArgumentOutOfRangeException(nameof(capacity), $"the capacity {capacity} must be > 0.");
+            Label = t;
+            Capacity = capacity;
+        }
+
+        /// <summary>True when a change of <paramref name="label"/> changes the fill (the capacity label too).</summary>
+        public bool Reads(string label)
+            => label != null && ((IsPrefix ? label.StartsWith(Label, StringComparison.Ordinal) : label == Label)
+                                 || double.IsNaN(Capacity) && label == CapacityLabel);
+
+        /// <summary>The item's content: the label's value, or the sum of the numeric labels with the prefix (0 when none).</summary>
+        public double ValueOf(Item item)
+        {
+            if (item == null || !item.HasProperties) return 0;
+            var bag = item.Properties;
+            if (!IsPrefix) return bag.TryGetDouble(Label, out double v) && !double.IsNaN(v) ? v : 0;
+            double sum = 0;
+            bool capLabel = double.IsNaN(Capacity);   // the capacity label is never content, even when the prefix matches it
+            foreach (string name in bag.Names)
+                if (name.StartsWith(Label, StringComparison.Ordinal) && !(capLabel && name == CapacityLabel)
+                    && bag.TryGetDouble(name, out double x) && !double.IsNaN(x)) sum += x;
+            return sum;
+        }
+
+        /// <summary>The value drawn full: <see cref="Capacity"/>, else the item's <c>capacity</c> label; NaN when neither.</summary>
+        public double CapacityOf(Item item)
+        {
+            if (!double.IsNaN(Capacity)) return Capacity;
+            return item != null && item.HasProperties && item.Properties.TryGetDouble(CapacityLabel, out double c) && c > 0 ? c : double.NaN;
+        }
+
+        /// <summary>The share drawn, 0..1 (0 when the capacity is unknown).</summary>
+        public double FractionOf(Item item)
+        {
+            double cap = CapacityOf(item);
+            if (double.IsNaN(cap)) return 0;
+            double f = ValueOf(item) / cap;
+            return f > 1 ? 1 : f > 0 ? f : 0;
+        }
+
+        public override string ToString()
+            => "fill " + Label + (IsPrefix ? "*" : "") + " / "
+               + (double.IsNaN(Capacity) ? CapacityLabel : Capacity.ToString("0.###", CultureInfo.InvariantCulture));
     }
 
     /// <summary>A colour of an <see cref="ItemLook"/>: red, green, blue and alpha in 0..1. Written <c>#RRGGBB</c>,

@@ -23,6 +23,9 @@
         {
             StatsCollector.TracksStay = false;   // nothing leaves a sink: no stay to measure, no entry times kept
             StatsCollector.RecordTimeInSystem(); // its items' time in system instead (tis_*)
+            // the item has left the model once the link has recorded its entry (not inside Receive): what waits for it
+            // (resources released at an element it never reached) comes back with the transfer complete
+            ItemEntered += (e, item) => simClock.Context.RaiseItemLeftModel(e, item);
         }
 
         /// <summary>Items received since the last <see cref="Start"/>.</summary>

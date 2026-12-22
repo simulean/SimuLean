@@ -60,6 +60,21 @@ namespace SimuLean.Unity
                 case RandomProcessType.Poisson: return D("poissonLambda");
                 case RandomProcessType.Binomial: return D("binomialN") * D("binomialP");
                 case RandomProcessType.DiscreteUniform: return (D("discreteUniformMin") + D("discreteUniformMax")) / 2;
+                case RandomProcessType.Discrete:
+                {
+                    var values = p.FindPropertyRelative("discreteValues");
+                    var weights = p.FindPropertyRelative("discreteWeights");
+                    if (values == null || values.arraySize == 0) return double.NaN;
+                    bool weighted = weights != null && weights.arraySize == values.arraySize;
+                    double sum = 0, total = 0;
+                    for (int i = 0; i < values.arraySize; i++)
+                    {
+                        double w = weighted ? weights.GetArrayElementAtIndex(i).doubleValue : 1;
+                        sum += values.GetArrayElementAtIndex(i).doubleValue * w;
+                        total += w;
+                    }
+                    return total > 0 ? sum / total : double.NaN;
+                }
                 default: return double.NaN;
             }
         }
@@ -78,19 +93,41 @@ namespace SimuLean.Unity
             var field = EditorGUI.PrefixLabel(r, label);
             int indent = EditorGUI.indentLevel;
             EditorGUI.indentLevel = 0;
-            double mean = Mean(property, type);
+            // several objects: a different type each shows no parameters (they are not the same ones); different
+            // parameters show "—" and no mean
+            bool mixedType = typeProp.hasMultipleDifferentValues;
+            double mean = mixedType ? double.NaN : Mean(property, type);
+            bool mixedMean = false;
+            if (!mixedType && property.hasMultipleDifferentValues)
+                foreach (var (f, _) in Parameters(type))
+                    mixedMean |= property.FindPropertyRelative(f)?.hasMultipleDifferentValues ?? false;
             float meanWidth = double.IsNaN(mean) ? 0 : Mathf.Min(110, field.width * 0.4f);
             EditorGUI.PropertyField(new Rect(field.x, field.y, field.width - meanWidth - 4, Line), typeProp, GUIContent.none);
             if (meanWidth > 0)
-                GUI.Label(new Rect(field.xMax - meanWidth, field.y, meanWidth, Line), "mean " + SimuLeanGUI.Format(mean) + " " + SimuLeanGUI.TimeUnit, EditorStyles.miniLabel);
+                GUI.Label(new Rect(field.xMax - meanWidth, field.y, meanWidth, Line),
+                          mixedMean ? "mean —" : "mean " + SimuLeanGUI.Format(mean) + " " + SimuLeanGUI.TimeUnit, EditorStyles.miniLabel);
 
             // line 2: the parameters side by side (or the expression)
             var row = new Rect(field.x, position.y + Line + Gap, field.width, Line);
-            if (type == RandomProcessType.Expression)
+            if (mixedType) { }
+            else if (type == RandomProcessType.Expression)
             {
                 var expr = property.FindPropertyRelative("expression");
                 row.height = EditorGUI.GetPropertyHeight(expr, GUIContent.none);
                 EditorGUI.PropertyField(row, expr, GUIContent.none);
+            }
+            else if (type == RandomProcessType.Discrete)
+            {
+                // the values and weights as one line, value:weight; ... (a value alone weighs 1)
+                string text = SimuLeanCommands.DistributionText(property);
+                string shown = text.StartsWith("Discrete~") ? text.Substring("Discrete~".Length).Replace("~", "; ") : "";
+                var tip = new GUIContent("", "value:weight; value:weight ... (e.g. 1:0.6; 2:0.3; 5:0.1); a value alone weighs 1");
+                string edited = EditorGUI.DelayedTextField(row, tip, shown);
+                if (edited != shown)
+                {
+                    try { SimuLeanCommands.AssignDistribution(property, "Discrete~" + edited.Replace(";", "~")); }
+                    catch (System.ArgumentException e) { Debug.LogWarning("[SimuLean] " + e.Message); }
+                }
             }
             else
             {
@@ -118,8 +155,11 @@ namespace SimuLean.Unity
 
         public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
         {
-            var type = (RandomProcessType)property.FindPropertyRelative("strategyType").enumValueIndex;
+            var typeProp = property.FindPropertyRelative("strategyType");
+            if (typeProp.hasMultipleDifferentValues) return Line;
+            var type = (RandomProcessType)typeProp.enumValueIndex;
             if (type == RandomProcessType.Expression) return Line + Gap + EditorGUI.GetPropertyHeight(property.FindPropertyRelative("expression"), GUIContent.none);
+            if (type == RandomProcessType.Discrete) return Line * 2 + Gap;
             return Parameters(type).Length > 0 ? Line * 2 + Gap : Line;
         }
     }

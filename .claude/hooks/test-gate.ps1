@@ -3,7 +3,9 @@
 #   post      - Claude Code hook after every edit (Edit / Write / Bash / PowerShell; .claude/settings.json):
 #               if the sources the standalone tests compile changed since the last run, run
 #               StandaloneTests/run-all.ps1, and if any C# under Assets changed, compile-check the Unity
-#               code without the editor (StandaloneTests/unity-compile-check.ps1); on failure exit 2 so
+#               code without the editor (StandaloneTests/unity-compile-check.ps1), and if only exported files the
+#               suites do not read changed (scenes, prefabs, data tables), run the public-export check
+#               (Tools/Release/export_public.py --gate, run-all's last step) on its own; on failure exit 2 so
 #               the failure is reported back immediately (a broken bulk-edit script is caught at once).
 #               Cheap when nothing changed (2026-11-13; it fires on every Bash call, read-only ones too): an edit of a
 #               file outside the repository returns at once, the fingerprints are one directory walk (~0.2 s) checked
@@ -13,7 +15,7 @@
 #               one checks again. Hook timeout (.claude/settings.json): 600 s = that wait + a cold build and run.
 #   precommit - git pre-commit hook (.githooks/pre-commit; every commit: console, GitHub Desktop,
 #               Claude). Fails the commit (exit 1) unless
-#               1. the standalone tests pass, the Unity code compiles, and
+#               1. the standalone tests pass, the public-export check passes, the Unity code compiles, and
 #               2. the Unity EditMode tests pass:
 #                  a. a FULL run in the open editor (SimuLeanTestRunner.Start(""), results in
 #                     Temp/simulean_test_results_full.json) completed with no failure and no skipped test counts
@@ -128,7 +130,7 @@ if ($Mode -eq 'post') {
 # Engine.props / Tests.props; StandaloneTests) and what they read (architecturelint: every C# file under Assets;
 # docsymboltests: the docs, the code and script corpus of Assets / StandaloneTests / Tools / .claude/hooks / .githooks;
 # agentinterfacetests: docs/agents; run-all's commands.md check: Tools/Docs and the pipeline commands; its public-export
-# check: every exported text but Unity's YAML, which the release check covers). Files outside
+# check: the exported texts of these kinds - the other kinds it reads have their own fingerprint, $peFp below). Files outside
 # StandaloneTests that a suite's csproj includes or imports (Tools/Runner/RunnerCli.cs, Fingerprint.targets) are added
 # from the csproj files themselves, so a new one is covered without editing this list.
 $saPaths = @('Assets', 'StandaloneTests', 'Tools', 'docs', '.claude\hooks', '.claude\skills', '.githooks', '.github')
@@ -146,6 +148,18 @@ foreach ($proj in [IO.Directory]::EnumerateFiles((Join-Path $root 'StandaloneTes
 }
 $saExts = @('.cs', '.csproj', '.props', '.proj', '.targets', '.json', '.ps1', '.md', '.py', '.txt', '.tsv', '.asmdef', '.sh', '.cff', '.yml', '.yaml', '.html', '')
 $saFp = Get-Fingerprint $saPaths $saExts
+# The same without Markdown. Unchanged since a full pass, only documents differ: the suites that compile or read code
+# would answer as they did, so the gate runs the ones that read documents (run-all.ps1 -Docs) and its checks.
+$saCodeFp = Get-Fingerprint $saPaths @($saExts | Where-Object { $_ -ne '.md' })
+# The public-export check reads more kinds of file than the suites (Unity's YAML, data tables, UI and shader text): a
+# commit changing only those (a scene's embedded table, a .csv) left the standalone fingerprint as it was, so the cached
+# pass let a deny term through. Their own fingerprint runs the check alone (export_public.py --gate rescans only the files
+# changed since its last run). Every kind it reads must be in $saExts or $peExts: its self-test checks this list.
+$peExport = Join-Path $root 'Tools/Release/export_public.py'
+$pePython = $null -ne (Get-Command python -ErrorAction SilentlyContinue)
+$pePaths = $saPaths + @('ProjectSettings', 'Packages', 'bench')
+$peExts = @('.unity', '.prefab', '.asset', '.mat', '.controller', '.anim', '.csv', '.tsv', '.xml', '.shader', '.uss', '.uxml', '.cfg', '.gitignore', '.gitattributes', '.slnx')
+$peFp = if ((Test-Path $peExport) -and $pePython) { Get-Fingerprint $pePaths $peExts } else { $null }
 $ccPaths = @('Assets', 'Assembly-CSharp.csproj', 'Assembly-CSharp-Editor.csproj', 'StandaloneTests\unity-compile-check.ps1')
 $ccFp = Get-Fingerprint $ccPaths @('.cs', '.asmdef', '.csproj', '.ps1')
 
@@ -212,8 +226,9 @@ function Fail([string]$message, [string[]]$summary) {
 # lock, so an ordinary call costs the fingerprints only.
 if ($Mode -eq 'post') {
     $quiet = $true
-    foreach ($c in @(@('standalone', $saFp), @('unitycompile', $ccFp))) {
+    foreach ($c in @(@('standalone', $saFp), @('publicexport', $peFp), @('unitycompile', $ccFp))) {
         if ($c[0] -eq 'unitycompile' -and -not $onWindows) { continue }
+        if ($null -eq $c[1]) { continue }   # publicexport without the release tools or python
         $v = Get-Cached $c[0] $c[1]
         if ($null -eq $v -or (-not $v.ok -and -not (Test-Reported $c[0] $c[1]))) { $quiet = $false }
     }
@@ -258,9 +273,13 @@ $blocked = if ($Mode -eq 'precommit') { 'Commit blocked: ' } else { '' }
 
 if ($null -eq $cached) {
     $runAll = Join-Path $root 'StandaloneTests/run-all.ps1'
+    $codeVerdict = Get-Cached 'standalone-code' $saCodeFp
+    $docsOnly = $null -ne $codeVerdict -and $codeVerdict.ok
+    $runCommand = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $runAll)
+    if ($docsOnly) { $runCommand += '-Docs' }
     # Windows PowerShell 5.1 turns a native command's stderr into errors: do not stop on them.
     $ErrorActionPreference = 'Continue'
-    $out = & $psExe -NoProfile -ExecutionPolicy Bypass -File $runAll 2>&1 | ForEach-Object { "$_" }
+    $out = & $psExe @runCommand 2>&1 | ForEach-Object { "$_" }
     $code = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     $summary = @()
@@ -280,11 +299,34 @@ if ($null -eq $cached) {
         if ($summary.Count -eq 0) { $summary = @($out | Select-Object -Last 40) }
     }
     Set-Cached 'standalone' $saFp ($code -eq 0) $summary
-    if ($code -ne 0) { Set-Reported 'standalone' $saFp; Fail "${blocked}standalone tests FAILED (StandaloneTests/run-all.ps1):" $summary }
-    if ($Mode -eq 'post') { Write-Output 'Standalone tests passed.' }
+    # a full pass is what a later documents-only run stands on (a failure leaves the last one in place: another tree)
+    if ($code -eq 0 -and -not $docsOnly) { Set-Cached 'standalone-code' $saCodeFp $true @() }
+    if ($code -ne 0) { Set-Reported 'standalone' $saFp; Fail "${blocked}standalone tests FAILED (StandaloneTests/run-all.ps1$(if ($docsOnly) { ' -Docs' })):" $summary }
+    # run-all ended with the public-export check on this same tree
+    if ($null -ne $peFp) { Set-Cached 'publicexport' $peFp $true @() }
+    if ($Mode -eq 'post') { Write-Output $(if ($docsOnly) { 'Documents only: the suites that read them passed.' } else { 'Standalone tests passed.' }) }
 } elseif (-not $cached.ok -and -not ($Mode -eq 'post' -and (Test-Reported 'standalone' $saFp))) {
     $what = if ($Mode -eq 'precommit') { 'Commit blocked: the standalone tests fail' } else { 'Standalone tests still failing (sources unchanged since the failing run)' }
     Set-Reported 'standalone' $saFp
+    Fail $what $cached.summary
+}
+
+# ── 1b. public-export check of the files the suites do not read (scenes, prefabs, data tables) ──
+
+$cached = if ($null -ne $peFp) { Get-Cached 'publicexport' $peFp } else { @{ ok = $true } }
+if ($null -eq $cached) {
+    $ErrorActionPreference = 'Continue'
+    $out = & python $peExport --gate 2>&1 | ForEach-Object { "$_" }
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    $summary = if ($code -ne 0) { @($out | Where-Object { $_ -match 'ERROR|warning' } | Select-Object -First 40) } else { @() }
+    if ($code -ne 0 -and $summary.Count -eq 0) { $summary = @($out | Select-Object -Last 20) }
+    Set-Cached 'publicexport' $peFp ($code -eq 0) $summary
+    if ($code -ne 0) { Set-Reported 'publicexport' $peFp; Fail "${blocked}public-export check FAILED (Tools/Release/export_public.py --gate):" $summary }
+    if ($Mode -eq 'post') { Write-Output 'Public-export check passed.' }
+} elseif (-not $cached.ok -and -not ($Mode -eq 'post' -and (Test-Reported 'publicexport' $peFp))) {
+    $what = if ($Mode -eq 'precommit') { 'Commit blocked: the public-export check fails' } else { 'Public-export check still failing (files unchanged since the failing run)' }
+    Set-Reported 'publicexport' $peFp
     Fail $what $cached.summary
 }
 
@@ -420,6 +462,15 @@ function Get-RunnerFolder {
             [pscustomobject]@{ Name = 'UserLogic/' + $_.FullName.Substring($userLogic.Length + 1).Replace('\', '/'); Full = $_.FullName } })
         $rules = [Linq.Enumerable]::ToArray([Linq.Enumerable]::OrderBy([object[]]$rules, [Func[object, string]] { param($f) $f.Name }, [StringComparer]::Ordinal))
         $files = @($files) + @($rules)
+    }
+    # then the Continuous module's engine sources (EngineFingerprint.OfSources' continuousRoot)
+    $continuousDir = Join-Path $root 'Assets/SimuLean.Continuous/Engine'
+    if (Test-Path $continuousDir) {
+        $continuous = (Resolve-Path $continuousDir).Path.TrimEnd('\', '/')
+        $mod = @(Get-ChildItem -Path $continuous -Recurse -File -Filter '*.cs' | Where-Object { $_.Extension -eq '.cs' } | ForEach-Object {
+            [pscustomobject]@{ Name = 'Continuous/' + $_.FullName.Substring($continuous.Length + 1).Replace('\', '/'); Full = $_.FullName } })
+        $mod = [Linq.Enumerable]::ToArray([Linq.Enumerable]::OrderBy([object[]]$mod, [Func[object, string]] { param($f) $f.Name }, [StringComparer]::Ordinal))
+        $files = @($files) + @($mod)
     }
     $fp = Get-Sha $files 8
     $suffix = ''

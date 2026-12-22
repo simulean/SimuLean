@@ -1,0 +1,69 @@
+{
+  "name": "CrossBeltSorter_Chute",
+  "description": "Stainless gravity chute: origin ON THE FLOOR below the carrier centre line; the parcel path starts at the carrier centre (deck 1.50), crosses the carrier edge (0.425) and slides at 15.4 deg over 2.0 m horizontal to the lip at 0.95 over a roll cage; Path_4 is over the cage centre at lip height, from where the parcel drops onto its layer in the cage (a fall). Width 0.9 at the carrier, pitch 1.2. Station frame: discharge along local +X. The body spans local x 0.425-2.425 (size x = the 2.0 m horizontal run). The pack gives 2.2 m at 25 deg, which contradicts its own 0.95 m lip under a 1.50 m deck (a 2.2 m run at 25 deg drops 0.93-1.03 m, to a lip at 0.47-0.57); the design keeps the 0.95 lip over the roll cage and so builds 2.0 m horizontal at 15.4 deg (review item 11). A blank number plate on the outside of the lamp-side (-Z) wall takes the chute number as a decal.",
+  "turn": 180,
+  "size": [
+    2.0,
+    1.55,
+    0.9
+  ],
+  "size_tolerance": 0.02,
+  "base": 0.0,
+  "sockets": {
+    "Path_1": [
+      0.0,
+      1.5,
+      0.0
+    ],
+    "Path_2": [
+      0.425,
+      1.5,
+      0.0
+    ],
+    "Path_3": [
+      2.425,
+      0.95,
+      0.0
+    ],
+    "Path_4": [
+      2.825,
+      0.95,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.003,
+  "budget": {
+    "tris": [
+      1500,
+      600,
+      150
+    ],
+    "renderers": [
+      1,
+      1,
+      1
+    ]
+  },
+  "values": {
+    "horizontal": [
+      2.0,
+      0.005
+    ],
+    "slope_deg": [
+      15.4,
+      0.2
+    ],
+    "lip": [
+      0.95,
+      0.005
+    ],
+    "width": [
+      0.9,
+      0.005
+    ],
+    "pitch": [
+      1.2,
+      0.001
+    ]
+  }
+}

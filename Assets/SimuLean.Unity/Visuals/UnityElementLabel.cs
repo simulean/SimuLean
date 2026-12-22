@@ -25,6 +25,9 @@ namespace SimuLean.Unity
         [TextArea(1, 3)] public string text = "{n} waiting";
         [Tooltip("Hide the element's items (they still flow; only their drawing is switched off).")]
         public bool hideItems;
+        [Tooltip("Draw the text. Off: no text at all - the label only hides the element's items (Hide Items), e.g. for an " +
+                 "element that is not on the floor. Read when the label is enabled.")]
+        public bool showText = true;
         [Tooltip("Camera: parallel to the view (upright on screen). Floor: lying on the floor, read from above.")]
         public Facing facing = Facing.Camera;
         [Tooltip("Height of the text above this object (m).")]
@@ -58,7 +61,13 @@ namespace SimuLean.Unity
         private void OnEnable()
         {
             source = Source;
-            var go = new GameObject("LabelText") { hideFlags = HideFlags.DontSave };
+            if (showText) BuildText();
+            Refresh();
+        }
+
+        private void BuildText()
+        {
+            var go = new GameObject(TextChild) { hideFlags = HideFlags.DontSave };
             go.transform.SetParent(transform, false);
             go.transform.localPosition = Vector3.up * height;
             mesh = go.AddComponent<TextMesh>();
@@ -72,8 +81,10 @@ namespace SimuLean.Unity
             mesh.fontStyle = FontStyle.Bold;
             mesh.color = color;
             if (facing == Facing.Floor) go.transform.rotation = Quaternion.Euler(90f, transform.eulerAngles.y, 0f);
-            Refresh();
         }
+
+        /// <summary>The name of the child that draws the text (none with <see cref="showText"/> off).</summary>
+        public const string TextChild = "LabelText";
 
         private void OnDisable()
         {
@@ -116,7 +127,12 @@ namespace SimuLean.Unity
 
         private void Refresh()
         {
-            if (mesh == null) return;
+            if (mesh != null) DrawText();
+            if (hideItems && Application.isPlaying) HideItems();
+        }
+
+        private void DrawText()
+        {
             if (textDirty || !Application.isPlaying) { mesh.text = CurrentText; textDirty = false; }   // the rest every frame
             if (facing == Facing.Camera)
             {
@@ -125,7 +141,6 @@ namespace SimuLean.Unity
                 // direction to the camera nearly vertical) and every label leaned off the screen's centre
                 if (cam != null) mesh.transform.rotation = cam.transform.rotation;
             }
-            if (hideItems && Application.isPlaying) HideItems();
         }
 
         // The items an element holds, for the element types that keep them visible.

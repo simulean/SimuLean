@@ -304,4 +304,35 @@ namespace SimuLean.Unity
             if (route == WalkRoute.Matrix && matrix != null) ec.Set("walkBy.matrix", spaceId(matrix));
         }
     }
+
+    /// <summary>
+    /// A team's turnaround after each task (<see cref="UnityResourceTeam.turnaround"/>, the engine's <c>turnaround.*</c>):
+    /// its time and the crew that turns a member round — members of another team who come to the member and work for the
+    /// time. Empty team and requirements = the member is turned round alone.
+    /// </summary>
+    [Serializable]
+    public class TeamTurnaroundSpec
+    {
+        [Tooltip("The turnaround's time, drawn for each turnaround (the member's own random numbers).")]
+        public RandomProcessConfig time = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 1 };
+        [Tooltip("The team whose members turn a member round (empty = none: the member alone). Not the team itself.")]
+        public UnityResourceTeam team;
+        [Tooltip("Crew members per turnaround, all at once (empty = one member of the team); e.g. skill == cleaning.")]
+        public List<ResourceRequirementSpec> requirements = new List<ResourceRequirementSpec>();
+        [Tooltip("Priority of the crew's requests: an expression over the member (empty = 1; larger = more important).")]
+        [SimuLean.Unity.SimuLeanExpression("priority")]
+        public string priority = "1";
+
+        /// <summary>The engine's turnaround settings: the time and the crew (team, requirements, priority).</summary>
+        public TurnaroundSettings ToSettings()
+        {
+            var t = new TurnaroundSettings { Time = (time ?? new RandomProcessConfig()).ToSettings() };
+            t.Team = team != null ? SceneExtractor.TeamId(team) : null;
+            var typed = new List<RequirementSettings>();
+            if (requirements != null) foreach (var r in requirements) if (r != null) typed.Add(r.ToSettings(team));
+            t.Requirements = typed.Count > 0 ? typed : null;
+            t.Priority = string.IsNullOrWhiteSpace(priority) ? null : priority.Trim();
+            return t;
+        }
+    }
 }

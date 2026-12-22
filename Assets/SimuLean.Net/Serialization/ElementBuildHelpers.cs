@@ -142,6 +142,16 @@ namespace SimuLean.Serialization
                         s.DiscreteUniformMin ?? 3,
                         s.DiscreteUniformMax ?? 7);
 
+                case "Discrete":
+                {
+                    // no hidden default: a discrete distribution without values is a model error
+                    if (s.DiscreteValues == null || s.DiscreteValues.Length == 0)
+                        throw new FormatException($"Element '{owner}': its {(string.IsNullOrEmpty(prefix) ? "sampler" : prefix.TrimEnd('.'))} is Discrete with no values (e.g. 'Discrete~1:0.6~2:0.3~5:0.1').");
+                    var weights = s.DiscreteWeights != null && s.DiscreteWeights.Length > 0 ? s.DiscreteWeights : null;
+                    try { return new EmpiricalDiscreteDistribution(s.DiscreteValues, weights); }
+                    catch (ArgumentException e) { throw new FormatException($"Element '{owner}': {e.Message}"); }
+                }
+
                 default:
                     // Fail loudly: a silent Constant(5) made a typo look like a valid model.
                     throw new FormatException($"Unknown random process '{strategyType}' for element " +
@@ -150,8 +160,14 @@ namespace SimuLean.Serialization
         }
 
         public static IOutputStrategy BuildOutputStrategy(ElementConfig config)
+            => BuildOutputStrategy(config.Settings?.OutputStrategy, config.Name, config.Settings, "outputStrategy");
+
+        /// <summary>The routing <paramref name="o"/> (null = first available) of the element <paramref name="name"/>, whose
+        /// <paramref name="settings"/> hold the parameters of a rule; <paramref name="key"/> names the setting in errors (an
+        /// element's <c>outputStrategy</c>, a picking station's <c>returnsStrategy</c>).</summary>
+        public static IOutputStrategy BuildOutputStrategy(OutputStrategySettings o, string name, ElementSettings settings, string key)
         {
-            var o = config.Settings?.OutputStrategy ?? new OutputStrategySettings();
+            o = o ?? new OutputStrategySettings();
             switch (BuilderChoices.Routing(o.StrategyType))
             {
                 case HeadlessOutputStrategyType.FirstAvailable:
@@ -167,7 +183,7 @@ namespace SimuLean.Serialization
                 case HeadlessOutputStrategyType.Expression:
                 {
                     string ex = o.RoutingExpression ?? "";
-                    return string.IsNullOrWhiteSpace(ex) ? (IOutputStrategy)new FirstAvailableStrategy() : new ExpressionRoutingStrategy(ex, null, config.Name);
+                    return string.IsNullOrWhiteSpace(ex) ? (IOutputStrategy)new FirstAvailableStrategy() : new ExpressionRoutingStrategy(ex, null, name);
                 }
                 case HeadlessOutputStrategyType.Probability:
                     return new ProbabilityRoutingStrategy(o.Weights ?? new double[0]);
@@ -175,17 +191,25 @@ namespace SimuLean.Serialization
                 {
                     string ex = o.ScoreExpression;
                     if (string.IsNullOrWhiteSpace(ex))
-                        throw new FormatException($"Element '{config.Name}': a BestScore routing needs its outputStrategy.scoreExpression.");
-                    return o.WhenBestFull == BestScoreFull.Wait ? new BestScoreWaitRoutingStrategy(ex, config.Name) : new BestScoreRoutingStrategy(ex, config.Name);
+                        throw new FormatException($"Element '{name}': a BestScore routing needs its {key}.scoreExpression.");
+                    return o.WhenBestFull == BestScoreFull.Wait ? new BestScoreWaitRoutingStrategy(ex, name) : new BestScoreRoutingStrategy(ex, name);
                 }
                 case HeadlessOutputStrategyType.Rule:
                 {
-                    string owner = $"Element '{config.Name}'";
-                    if (string.IsNullOrWhiteSpace(o.Rule)) throw new FormatException($"{owner}: a Rule routing needs its outputStrategy.rule (the rule's type name).");
-                    var rule = (SimuLean.Rules.IRoutingRule)SimuLean.Rules.ChoiceRules.Create(o.Rule, SimuLean.Rules.RuleSite.Routing, config.Settings?.Rule,
-                                                                                              SimuLean.Rules.ChoiceRules.RulesOf(config.Settings), owner);
-                    return o.WhenBestFull == BestScoreFull.Wait ? new SimuLean.Rules.RuleWaitRoutingStrategy(rule, config.Name)
-                                                                : new SimuLean.Rules.RuleRoutingStrategy(rule, config.Name);
+                    string owner = $"Element '{name}'";
+                    if (string.IsNullOrWhiteSpace(o.Rule)) throw new FormatException($"{owner}: a Rule routing needs its {key}.rule (the rule's type name).");
+                    var rule = (SimuLean.Rules.IRoutingRule)SimuLean.Rules.ChoiceRules.Create(o.Rule, SimuLean.Rules.RuleSite.Routing, settings?.Rule,
+                                                                                              SimuLean.Rules.ChoiceRules.RulesOf(settings), owner);
+                    return o.WhenBestFull == BestScoreFull.Wait ? new SimuLean.Rules.RuleWaitRoutingStrategy(rule, name)
+                                                                : new SimuLean.Rules.RuleRoutingStrategy(rule, name);
+                }
+                case HeadlessOutputStrategyType.TowardDestination:
+                {
+                    if (double.IsNaN(o.LoadWeight) || double.IsInfinity(o.LoadWeight) || o.LoadWeight < 0)
+                        throw new FormatException($"Element '{name}': outputStrategy.loadWeight = {o.LoadWeight} — give a number ≥ 0.");
+                    return o.RequireRoom
+                        ? new TowardDestinationStrategy(o.DestinationLabel, o.LoadWeight, o.FallbackOutput)
+                        : (IOutputStrategy)new TowardDestinationWaitStrategy(o.DestinationLabel, o.LoadWeight, o.FallbackOutput);
                 }
                 case HeadlessOutputStrategyType.Parameterized:
                 {
@@ -272,6 +296,26 @@ namespace SimuLean.Serialization
             element.SetOutputStrategy(BuildOutputStrategy(config));
         }
 
+        /// <summary>The element's merge priority (<see cref="Element.SetInputPriority"/>), when the config names origins; applied
+        /// once the links exist: a name that does not feed the element fails, naming it.</summary>
+        public static void ApplyInputPriority(Element element, ElementConfig config)
+        {
+            var s = config.Settings?.InputStrategy;
+            if (s == null) return;
+            if (s.PriorityLimit < 0) throw new FormatException($"'{config.Name}': the priority limit {s.PriorityLimit} must be ≥ 0 (0 = strict priority).");
+            if (s.Priority == null || s.Priority.Count == 0) return;
+            element.SetInputPriority(s.Priority, s.PriorityLimit);
+            var stray = element.PriorityNamesNotFeeding();
+            if (stray.Count > 0)
+                throw new FormatException($"'{config.Name}': inputStrategy.priority names {string.Join(", ", stray.ConvertAll(n => "'" + n + "'"))}, " +
+                                          "not connected to it by a plain connection (a merge priority serves elements connected to it directly, " +
+                                          "not items carried by a team, walking, pulled from a list or through a port).");
+            var twice = element.PriorityNamesAmbiguous();
+            if (twice.Count > 0)
+                throw new FormatException($"'{config.Name}': inputStrategy.priority names {string.Join(", ", twice.ConvertAll(n => "'" + n + "'"))}, " +
+                                          "which two elements feeding it are called: rename one of them.");
+        }
+
         public static void ApplyInputStrategy(Element element, ElementConfig config)
         {
             if (config.Settings?.InputStrategy?.StrategyType == null) return;
@@ -301,7 +345,7 @@ namespace SimuLean.Serialization
     internal enum HeadlessOutputStrategyType
     {
         FirstAvailable, ShortestQueue, RoundRobin,
-        MostAvailableCapacity, PriorityBased, Parameterized, Expression, Probability, BestScore, Rule
+        MostAvailableCapacity, PriorityBased, Parameterized, Expression, Probability, BestScore, Rule, TowardDestination
 
     }
 }

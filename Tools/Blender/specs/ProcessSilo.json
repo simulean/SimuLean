@@ -1,0 +1,21 @@
+{
+  "name": "ProcessSilo",
+  "description": "Outdoor insulated storage silo (about 100 m3) on a skirt: clad shell, conical roof with guard rail, caged ladder, top fill line. The visual of a Continuous Tank used as bulk storage (raw milk, juice, water). Station frame: flow along Unity +X (inlet low on -X, rising to the roof; outlet under the silo towards +X), front (ladder, gauge) on Unity -Z; pivot on the floor under the silo axis.",
+  "turn": 180,
+  "size": [5.01, 13.46, 4.85],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "InletSocket": [-2.50, 0.90, 0.0],
+    "OutletSocket": [2.50, 0.60, 0.0]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [32000, 9000, 2500], "renderers": [3, 3, 2]},
+  "values": {
+    "shell_diameter": [3.80, 0.002],
+    "skirt_top": [1.80, 0.002],
+    "shell_top": [12.40, 0.002],
+    "gauge_bottom": [2.20, 0.002],
+    "gauge_top": [11.80, 0.002]
+  }
+}

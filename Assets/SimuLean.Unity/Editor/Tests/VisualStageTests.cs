@@ -79,7 +79,7 @@ namespace SimuLean.Unity.Editor.Tests
             delay.transform.position = new Vector3(5f, 0f, 0f);
             delay.delayStrategy = Constant(stay);
             table = Node(delay, "Table", new Vector3(0f, 0.5f, 0f));
-            exit = Node(delay, "ExitSocket", new Vector3(3f, 0.5f, 0f));
+            exit = Node(delay, "Way_Out", new Vector3(3f, 0.5f, 0f));
             return delay;
         }
 
@@ -226,14 +226,14 @@ namespace SimuLean.Unity.Editor.Tests
                 press.transform.position = new Vector3(8f, 0f, 0f);
                 press.capacity = 1;
                 press.delayStrategy = Constant(30);
-                var socket = Node(press, "WorkSocket", new Vector3(0f, 1f, 0f));
+                var socket = Node(press, "Place_Occupant_Stand_0", new Vector3(0f, 1f, 0f));
                 var sink = test.Make<UnitySink>("Out");
                 src.nextElements = new List<SElement> { cure };
                 cure.nextElements = new List<SElement> { buffer };
                 buffer.nextElements = new List<SElement> { press };
                 press.nextElements = new List<SElement> { sink };
                 Reaction(test, "RideOn", cure, SignalKind.ItemEntered, Act(ReactionActionKind.MoveItem, place: "Next.Take", mode: VisualDuration.Fraction, duration: 1));
-                Reaction(test, "ToSocket", press, SignalKind.ItemEntered, Act(ReactionActionKind.MoveItem, place: "WorkSocket", duration: 2));
+                Reaction(test, "ToSocket", press, SignalKind.ItemEntered, Act(ReactionActionKind.MoveItem, place: "Place_Occupant_Stand_0", duration: 2));
                 using (var run = new Run(test))
                 {
                     run.To(40);
@@ -270,7 +270,7 @@ namespace SimuLean.Unity.Editor.Tests
                     var src = Source(test, "Src", 10, Vector3.zero);
                     var delay = test.Make<UnityDelay>("Hold");
                     delay.delayStrategy = Constant(100);
-                    var exit = Node(delay, "ExitSocket", new Vector3(3f, 0f, 0f));
+                    var exit = Node(delay, "Way_Out", new Vector3(3f, 0f, 0f));
                     src.nextElements = new List<SElement> { delay };
                     Reaction(test, "Out", delay, SignalKind.ItemEntered, Act(ReactionActionKind.MoveItem, place: "Exit", mode: mode, duration: duration));
                     using (var run = new Run(test))
@@ -319,7 +319,7 @@ namespace SimuLean.Unity.Editor.Tests
                 var src = Source(test, "Src", 10, Vector3.zero);
                 var delay = test.Make<UnityDelay>("Hold");
                 delay.delayStrategy = Constant(60);
-                var exit = Node(delay, "ExitSocket", new Vector3(6f, 0f, 0f));
+                var exit = Node(delay, "Way_Out", new Vector3(6f, 0f, 0f));
                 src.nextElements = new List<SElement> { delay };
                 Reaction(test, "RideOut", delay, SignalKind.ItemEntered,
                          Act(ReactionActionKind.MoveItem, place: "Exit", mode: VisualDuration.Speed, duration: 2),
@@ -349,11 +349,11 @@ namespace SimuLean.Unity.Editor.Tests
                 booth.transform.rotation = Quaternion.Euler(0f, 30f, 0f);      // its axes turned: the corner is in its own frame
                 booth.capacity = 1;
                 booth.delayStrategy = Constant(8);
-                var socket = Node(booth, "WorkSocket", new Vector3(0f, 0.5f, 0f));
+                var socket = Node(booth, "Place_Occupant_Stand_0", new Vector3(0f, 0.5f, 0f));
                 var sink = test.Make<UnitySink>("Out");
                 src.nextElements = new List<SElement> { booth };
                 booth.nextElements = new List<SElement> { sink };
-                var ride = Act(ReactionActionKind.MoveItem, place: "WorkSocket", duration: 4);
+                var ride = Act(ReactionActionKind.MoveItem, place: "Place_Occupant_Stand_0", duration: 4);
                 ride.motion = VisualMotion.Square;
                 Reaction(test, "RideIn", booth, SignalKind.ItemEntered, ride);
                 using (var run = new Run(test))
@@ -387,7 +387,7 @@ namespace SimuLean.Unity.Editor.Tests
                 var booth = test.Make<UnityMultiServer>("Booth");
                 booth.capacity = 1;
                 booth.delayStrategy = Constant(5);
-                var socket = Node(booth, "WorkSocket", new Vector3(0f, 0.5f, 0f));
+                var socket = Node(booth, "Place_Occupant_Stand_0", new Vector3(0f, 0.5f, 0f));
                 // the element after it draws the box it took on the booth's work socket for 8 s (a transfer not yet away)
                 var after = test.Make<UnityDelay>("After");
                 after.transform.position = new Vector3(6f, 0f, 0f);
@@ -397,7 +397,7 @@ namespace SimuLean.Unity.Editor.Tests
                 src.nextElements = new List<SElement> { booth };
                 booth.nextElements = new List<SElement> { after };
                 after.nextElements = new List<SElement> { sink };
-                Reaction(test, "RideIn", booth, SignalKind.ItemEntered, Act(ReactionActionKind.MoveItem, place: "WorkSocket", duration: 2));
+                Reaction(test, "RideIn", booth, SignalKind.ItemEntered, Act(ReactionActionKind.MoveItem, place: "Place_Occupant_Stand_0", duration: 2));
                 using (var run = new Run(test))
                 {
                     run.To(20.05);   // the first box: in at 10, on the socket at 12, out at 15, drawn there until 23; the second in at 20
@@ -429,7 +429,7 @@ namespace SimuLean.Unity.Editor.Tests
                 var booth = test.Make<UnityMultiServer>("Booth");
                 booth.capacity = 1;
                 booth.delayStrategy = Constant(10);
-                var socket = Node(booth, "WorkSocket", new Vector3(0f, 0.5f, 0f));
+                var socket = Node(booth, "Place_Occupant_Stand_0", new Vector3(0f, 0.5f, 0f));
                 var after = test.Make<UnityDelay>("After");
                 after.transform.position = new Vector3(6f, 0f, 0f);
                 after.delayStrategy = Constant(40);
@@ -442,7 +442,7 @@ namespace SimuLean.Unity.Editor.Tests
                                     new UnityReaction.ActionSpec { kind = ReactionActionKind.SetItemLook, color = Color.red });
                 look.timing = SignalDelivery.Immediate;
                 var ride = Reaction(test, "RideIn", booth, SignalKind.ItemEntered,
-                                    Act(ReactionActionKind.MoveItem, place: "WorkSocket", duration: 2),
+                                    Act(ReactionActionKind.MoveItem, place: "Place_Occupant_Stand_0", duration: 2),
                                     Act(ReactionActionKind.TurnItem, duration: 2, amount: 90, withPrevious: true, motion: VisualMotion.Rotate));
                 ride.timing = SignalDelivery.Immediate;
                 Vector3 onSocket = socket.position + Vector3.up * 0.2f;
@@ -514,7 +514,8 @@ namespace SimuLean.Unity.Editor.Tests
                     Assert.IsFalse(VisualStage.Drives(item), "handed back to the lane at the end of the ride (23)");
                     Assert.IsTrue(lane.SlotOf(item, out Vector3 slot, out _));
                     Assert.Less(Vector3.Distance(go.transform.position, slot), 1e-3f, "where the lane draws it now");
-                    Assert.Less(Vector3.Distance(slot, new Vector3(-4.5f, 0.5f, 0f)), 1e-3f, "carried 5 m along the lane since it entered");
+                    // a conveyor draws an item's centre from its entry (−10) to its exit over the model's travel
+                    Assert.Less(Vector3.Distance(slot, new Vector3(-5f, 0.5f, 0f)), 1e-3f, "its centre carried 5 m along the lane since it entered");
                     Assert.Less(jump, 0.4f, "no jump between two frames: the ride followed its moving place");
                     Assert.AreEqual(0, run.Stage.Count(StageCheck.PoseJump), "no jump at the hand-back");
                 }
@@ -570,7 +571,7 @@ namespace SimuLean.Unity.Editor.Tests
                 var booth = test.Make<UnityMultiServer>("Booth");
                 booth.capacity = 1;
                 booth.delayStrategy = Constant(5);
-                var socket = Node(booth, "WorkSocket", new Vector3(0f, 0.5f, 0f));
+                var socket = Node(booth, "Place_Occupant_Stand_0", new Vector3(0f, 0.5f, 0f));
                 var lane = test.Make<UnityLengthLimitedQueue>("Conveyor");
                 lane.transform.position = new Vector3(20f, 0f, 0f);
                 lane.laneLengths = new List<float> { 10f };
@@ -582,7 +583,7 @@ namespace SimuLean.Unity.Editor.Tests
                 src.nextElements = new List<SElement> { booth };
                 booth.nextElements = new List<SElement> { lane };
                 lane.nextElements = new List<SElement> { sink };
-                Reaction(test, "ToSocket", booth, SignalKind.ItemEntered, Act(ReactionActionKind.MoveItem, place: "WorkSocket", duration: 2));
+                Reaction(test, "ToSocket", booth, SignalKind.ItemEntered, Act(ReactionActionKind.MoveItem, place: "Place_Occupant_Stand_0", duration: 2));
                 Reaction(test, "RideIn", lane, SignalKind.ItemEntered, Act(ReactionActionKind.MoveItem, place: "MySlot", duration: 3));
                 using (var run = new Run(test))
                 {
@@ -608,7 +609,7 @@ namespace SimuLean.Unity.Editor.Tests
                 var delay = test.Make<UnityDelay>("Oven");
                 delay.delayStrategy = Constant(5);
                 delay.layoutMode = QueueLayoutMode.Line;
-                var exit = Node(delay, "ExitSocket", new Vector3(3f, 0f, 0f));
+                var exit = Node(delay, "Way_Out", new Vector3(3f, 0f, 0f));
                 var press = test.Make<UnityMultiServer>("Press");
                 press.transform.position = new Vector3(8f, 0f, 0f);
                 press.capacity = 1;
@@ -908,7 +909,7 @@ namespace SimuLean.Unity.Editor.Tests
                 sm.options.Add(new StationModel.Option
                 {
                     name = "Column palletizer",
-                    model = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(LibraryPresets.Models + "Palletizer/Palletizer.fbx"),
+                    model = LibraryModels.Load("Palletizer/Palletizer.fbx"),
                 });
                 sm.selected = 0;
                 sm.Rebuild();
@@ -941,6 +942,96 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void AMainItemWhosePartsAllWaitedIsDrawnOnTheWorkPointWhileItIsProcessed()
+        {
+            Scene(test =>
+            {
+                // the parts come every 1, the main item at 10: its parts are all there, so it is processed as it arrives
+                var totes = Source(test, "Totes", 10, new Vector3(-4f, 0f, 3f));
+                var bottles = Source(test, "Bottles", 1, new Vector3(-4f, 0f, -3f));
+                var packer = test.Make<UnityCombiner>("Packer");
+                packer.requirements = new[] { 2 };
+                packer.delayStrategy = Constant(5);
+                packer.componentLayout = UnityCombiner.ComponentLayout.OnLoad;
+                totes.nextElements = new List<SElement> { packer };
+                bottles.nextElements = new List<SElement> { packer };
+                packer.inputOrder = new List<SElement> { totes, bottles };
+                using (var run = new Run(test))
+                {
+                    run.To(11);
+                    var a = ((Combiner)packer.GetElement()).Assemblies[0];
+                    Assert.AreEqual(ElementState.PROCESSING, a.State, "processed as it arrived");
+                    ((IStagePlaces)packer).PlaceItems(null);   // the view's frame step
+                    Vector3 at = Visual(a.Process.theItem).transform.position - packer.transform.position;
+                    at.y = 0f;
+                    Assert.Less(at.magnitude, 0.05f, "the main item stands on the work point, not where its source drew it");
+                }
+            });
+        }
+
+        // two assemblies, one operator: the first is processed, the second has its set complete and waits for the operator
+        private static void WithACompleteSetWaiting(UnityCombiner.ComponentLayout layout, Action<UnityCombiner, Item, List<GameObject>, GameObject> check)
+        {
+            Scene(test =>
+            {
+                var crew = test.Make<UnityResourceTeam>("Crew");
+                crew.travel = TeamTravel.Abstract;
+                crew.AddMembers(1);
+                var orders = Source(test, "Orders", 1, new Vector3(-9f, 0f, 3f));
+                var panels = Source(test, "Panels", 1, new Vector3(-9f, 0f, 0f));
+                var kits = Source(test, "Kits", 1, new Vector3(-9f, 0f, -3f));
+                orders.itemPrefab.transform.localScale = new Vector3(2f, 0.1f, 1f);   // the size of what the panels make
+                panels.itemPrefab.transform.localScale = new Vector3(1f, 0.1f, 1f);
+                var bay = test.Make<UnityCombiner>("Bay");
+                bay.capacity = 2;
+                bay.assemblySpacing = 4f;
+                bay.requirements = new[] { 2, 1 };
+                bay.delayStrategy = Constant(1000);
+                bay.processBy = new ProcessResourceUse { team = crew };
+                bay.componentLayout = layout;
+                bay.visualMode = UnityCombiner.VisualMode.NewItem;
+                bay.combinedItemPrefab = orders.itemPrefab;
+                bay.componentEntries = new List<Transform> { null, Node(bay, "Kit Place", new Vector3(0f, 0f, 5f)) };
+                foreach (var src in new[] { orders, panels, kits }) src.nextElements = new List<SElement> { bay };
+                bay.inputOrder = new List<SElement> { orders, panels, kits };
+                using (var run = new Run(test))
+                {
+                    run.To(8, () => ((IStagePlaces)bay).PlaceItems(null));
+                    var a = ((Combiner)bay.GetElement()).Assemblies.First(x => x.State == ElementState.WAITING_FOR_RESOURCE);
+                    var subs = a.Main.GetSubItems().Select(Visual).ToList();
+                    Assert.AreEqual(3, subs.Count, "two panels and a kit");
+                    check(bay, a.Main, subs.Take(2).ToList(), subs[2]);
+                }
+            });
+        }
+
+        [Test]
+        public void OnLoadAKitWaitsAtItsEntryAndThePanelsLieSideBySideInTheOrdersFootprint()
+        {
+            WithACompleteSetWaiting(UnityCombiner.ComponentLayout.OnLoad, (bay, order, panels, kit) =>
+            {
+                Vector3 at = Visual(order).transform.position;
+                var x = panels.Select(p => p.transform.position.x - at.x).OrderBy(v => v).ToList();
+                Assert.AreEqual(-0.5f, x[0], 0.02f, "one panel on the left half of the order's footprint");
+                Assert.AreEqual(0.5f, x[1], 0.02f, "the other on the right half");
+                foreach (var p in panels) Assert.AreEqual(at.z, p.transform.position.z, 0.02f, "in one row");
+                Assert.AreEqual(5f, kit.transform.position.z - bay.transform.position.z, 0.02f, "the kit beside the bay, at its entry");
+            });
+        }
+
+        [Test]
+        public void ThePartsOfACompleteSetStayInTheirPlacesWhileItWaitsForItsCrew()
+        {
+            // the last part in is not left where its carrier (here its source) set it down
+            WithACompleteSetWaiting(UnityCombiner.ComponentLayout.Behind, (bay, order, panels, kit) =>
+            {
+                foreach (var p in panels)
+                    Assert.Greater(p.transform.position.x, bay.transform.position.x - 5f, "at the bay, not at its source");
+                Assert.AreEqual(5f, kit.transform.position.z - bay.transform.position.z, 0.02f, "the kit at its entry");
+            });
+        }
+
+        [Test]
         public void APalletizerCarriesACaseAReactionWasMovingFromWhereItWasDrawn()
         {
             Scene(test =>
@@ -953,7 +1044,7 @@ namespace SimuLean.Unity.Editor.Tests
                 sm.options.Add(new StationModel.Option
                 {
                     name = "Column palletizer",
-                    model = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(LibraryPresets.Models + "Palletizer/Palletizer.fbx"),
+                    model = LibraryModels.Load("Palletizer/Palletizer.fbx"),
                 });
                 sm.selected = 0;
                 sm.Rebuild();
@@ -990,7 +1081,7 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         // Reverted (every node by name, the first in hierarchy order winning), the reaction moves the body to the decoration
-        // booth's WorkSocket, 7 m past the station's own.
+        // booth's Place_Occupant_Stand_0, 7 m past the station's own.
         [Test]
         public void AReactionsPlaceIsTheStationModelsSocketNotADecorationsOfTheSameName()
         {
@@ -1004,27 +1095,27 @@ namespace SimuLean.Unity.Editor.Tests
                 sm.options.Add(new StationModel.Option
                 {
                     name = "Paint booth",
-                    model = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(LibraryPresets.Models + "PaintBooth/PaintBooth.fbx"),
+                    model = LibraryModels.Load("PaintBooth/PaintBooth.fbx"),
                 });
                 sm.selected = 0;
                 sm.Rebuild();
                 Transform own = null;
-                foreach (var t in sm.Instance.GetComponentsInChildren<Transform>()) if (t.name == "WorkSocket") own = t;
-                Assert.IsNotNull(own, "the booth model has its WorkSocket");
+                foreach (var t in sm.Instance.GetComponentsInChildren<Transform>()) if (t.name == "Place_Occupant_Stand_0") own = t;
+                Assert.IsNotNull(own, "the booth model has its Place_Occupant_Stand_0");
                 // a second booth placed under the element as decoration, first in its hierarchy
                 var decoration = new GameObject("Second Booth").transform;
                 decoration.SetParent(booth.transform, false);
                 decoration.SetSiblingIndex(0);
-                Node(decoration, "WorkSocket", own.localPosition + new Vector3(-7f, 0f, 0f));
+                Node(decoration, "Place_Occupant_Stand_0", own.localPosition + new Vector3(-7f, 0f, 0f));
                 src.nextElements = new List<SElement> { booth };
-                Reaction(test, "RideIn", booth, SignalKind.ItemEntered, Act(ReactionActionKind.MoveItem, place: "WorkSocket", duration: 2));
+                Reaction(test, "RideIn", booth, SignalKind.ItemEntered, Act(ReactionActionKind.MoveItem, place: "Place_Occupant_Stand_0", duration: 2));
                 using (var run = new Run(test))
                 {
                     run.To(23);
                     var item = Inside(booth);
                     Assert.IsNotNull(item);
                     Assert.Less(Vector3.Distance(Visual(item).transform.position, own.position + Vector3.up * 0.2f), 1e-3f,
-                                "on the station model's own WorkSocket");
+                                "on the station model's own Place_Occupant_Stand_0");
                 }
             });
         }
@@ -1041,11 +1132,50 @@ namespace SimuLean.Unity.Editor.Tests
                 using (var run = new Run(test))
                 {
                     run.To(26.0);   // inside the roll to the exit (Rest, 24–30): no step starts or ends in the frames below
-                    for (int i = 0; i < 5; i++) run.Stage.Tick(26.0 + i * 0.01);   // warm up
-                    // Unity's allocation recorder (the editor's Mono counts no allocations per thread)
                     var stage = run.Stage;
-                    Assert.That(() => { for (int i = 0; i < 100; i++) stage.Tick(26.1 + i * 0.02); },
-                                UnityEngine.TestTools.Constraints.Is.Not.AllocatingGCMemory(), "a frame of the stage allocates nothing");
+                    FrameAllocation.AssertNone(
+                        () => { for (int i = 0; i < 5; i++) stage.Tick(26.0 + i * 0.01); },
+                        () => { for (int i = 0; i < 100; i++) stage.Tick(26.1 + i * 0.02); },
+                        "a frame of the stage allocates nothing");
+                }
+            });
+        }
+
+        [Test]
+        public void ARideToTheNextTakePointWaitsOnItsOwnPlaceWhileTheNextElementIsFull()
+        {
+            Scene(test =>
+            {
+                // a table rides each body to the next element's take point; the next (a buffer of one) is full while the
+                // press behind it is busy: the body waits on the table, not on top of the buffer's body
+                var src = Source(test, "Src", 10, new Vector3(-4f, 0f, 0f));
+                var table = test.Make<UnityDelay>("Table");
+                table.delayStrategy = Constant(5);
+                var buffer = test.Make<UnityQueue>("Buffer");
+                buffer.transform.position = new Vector3(4f, 0f, 0f);
+                buffer.capacity = 1;
+                var press = test.Make<UnityMultiServer>("Press");
+                press.transform.position = new Vector3(8f, 0f, 0f);
+                press.capacity = 1;
+                press.delayStrategy = Constant(100);
+                var sink = test.Make<UnitySink>("Out");
+                src.nextElements = new List<SElement> { table };
+                table.nextElements = new List<SElement> { buffer };
+                buffer.nextElements = new List<SElement> { press };
+                press.nextElements = new List<SElement> { sink };
+                Reaction(test, "Ride", table, SignalKind.ItemEntered, Act(ReactionActionKind.MoveItem, place: "Next.Take", mode: VisualDuration.Fraction, duration: 1));
+                using (var run = new Run(test))
+                {
+                    // bodies at 10, 20, 30: the first in the press, the second in the buffer, the third on the table from 30
+                    run.To(37);
+                    var onTable = Inside(table);
+                    var inBuffer = Inside(buffer);
+                    Assert.IsNotNull(onTable, "a body on the table at 37");
+                    Assert.IsNotNull(inBuffer, "the buffer full at 37");
+                    Vector3 a = Visual(onTable).transform.position, b = Visual(inBuffer).transform.position;
+                    Assert.Greater(Vector2.Distance(new Vector2(a.x, a.z), new Vector2(b.x, b.z)), 1f,
+                                   $"the body waits on the table ({a}), not on the buffer's body ({b})");
+                    Assert.Less(Mathf.Abs(a.x - table.transform.position.x), 1f, "on its own place on the table");
                 }
             });
         }

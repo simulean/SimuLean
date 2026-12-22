@@ -68,6 +68,7 @@ namespace SimuLean.Unity.Editor.Tests
                                              "an unknown key is refused, never ignored");
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void ACarrierIsSetByItsLibraryName()
         {
@@ -197,7 +198,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsTrue(pods.All(p => p.GetComponent<PlaceholderBox>() == null && PrefabUtility.IsAnyPrefabInstanceRoot(p.gameObject)));
             var at3 = pods.Single(p => Mathf.Abs(p.position.x - 3f) < 1e-3f);
             Assert.AreEqual(4f, at3.position.z, 1e-3f, "at the box's place");
-            var fence = SimuLeanCommands.ModelAsset("SafetyFence/Fence_Panel");
+            var fence = LibraryModels.Load("SafetyFence/Fence_Panel");
             Assert.Less(Quaternion.Angle(at3.rotation, Quaternion.Euler(0f, 90f, 0f) * fence.transform.localRotation), 0.1f, "turned as the box was");
             Assert.AreEqual("Decor", at3.parent.name, "under the box's parent");
         }
@@ -207,7 +208,7 @@ namespace SimuLean.Unity.Editor.Tests
         {
             // the pitch documented in the kit (Tools/Blender/README.md): 1.00 m post to post; the box adds the post's foot
             // plate behind the origin and the clamps round the next post, so a row is stepped at 1 m, not at the box size
-            var panel = SimuLeanCommands.ModelAsset("SafetyFence/Fence_Panel");
+            var panel = LibraryModels.Load("SafetyFence/Fence_Panel");
             var box = ModelCheck.BoundsIn(panel.GetComponentsInChildren<Renderer>(true), Matrix4x4.identity).Value;
             float run = Mathf.Max(box.size.x, box.size.z);
             Assert.That(run, Is.InRange(1.0f, 1.06f), "the box along the run: " + box);

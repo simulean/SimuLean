@@ -7,7 +7,7 @@ namespace SimuLean.Unity
     /// <summary>
     /// Inspector for every <see cref="ModularAssetBehaviour"/> (wall, column, strip, crane):
     /// summary, a Rebuild button and a reminder never to scale; plus the
-    /// GameObject → SimuLean → Building menu (single pieces and a complete workshop).
+    /// GameObject → SimuLean → Visuals → Building menu (single pieces and a complete workshop).
     /// </summary>
     [CustomEditor(typeof(ModularAssetBehaviour), true)]
     public class ModularAssetEditor : UnityEditor.Editor
@@ -54,7 +54,7 @@ namespace SimuLean.Unity
 
         // ------------------------------------------------------------------ menu
 
-        const string Menu = "GameObject/SimuLean/Building/";
+        const string Menu = SimuLeanRoles.MenuRoot + SimuLeanRoles.Visuals + "/Building/";
 
         static T Create<T>(MenuCommand cmd, string name) where T : ModularAssetBehaviour
         {
@@ -66,23 +66,23 @@ namespace SimuLean.Unity
             return c;
         }
 
-        [SimuLeanPresetIcon("Assets/SimuLean.Unity/Art/Models/IndustrialBuilding/Wall_Window.fbx")]
+        [SimuLeanPresetIcon("IndustrialBuilding/Wall_Window.fbx")]
         [MenuItem(Menu + "Wall", false, 30)]
         static void CreateWall(MenuCommand cmd) => Create<UnityModularWall>(cmd, "Wall");
 
-        [SimuLeanPresetIcon("Assets/SimuLean.Unity/Art/Models/IndustrialBuilding/Column_Shaft.fbx")]
+        [SimuLeanPresetIcon("IndustrialBuilding/Column_Shaft.fbx")]
         [MenuItem(Menu + "Steel Column", false, 31)]
         static void CreateColumn(MenuCommand cmd) => Create<UnitySteelColumn>(cmd, "SteelColumn");
 
-        [SimuLeanPresetIcon("Assets/SimuLean.Unity/Art/Models/IndustrialBuilding/Beam_Segment.fbx")]
-        [MenuItem(Menu + "Steel Beam (IPE)", false, 32)]
+        [SimuLeanPresetIcon("IndustrialBuilding/Beam_Segment.fbx")]
+        [MenuItem(Menu + "Steel Beam", false, 32)]
         static void CreateBeam(MenuCommand cmd)
         {
             var s = Create<UnityModularStrip>(cmd, "SteelBeam");
             SetStrip(s, ModularKit.BuildingKit, "Beam_Segment", "Beam_End", null);
         }
 
-        [SimuLeanPresetIcon("Assets/SimuLean.Unity/Art/Models/OverheadCrane/Runway_Segment.fbx")]
+        [SimuLeanPresetIcon("OverheadCrane/Runway_Segment.fbx")]
         [MenuItem(Menu + "Crane Runway", false, 33)]
         static void CreateRunway(MenuCommand cmd)
         {
@@ -90,7 +90,7 @@ namespace SimuLean.Unity
             SetStrip(s, ModularKit.CraneKit, "Runway_Segment", "Runway_EndStop", null);
         }
 
-        [SimuLeanPresetIcon("Assets/SimuLean.Unity/Art/Models/OverheadCrane/Trolley.fbx")]
+        [SimuLeanPresetIcon("OverheadCrane/Trolley.fbx")]
         [MenuItem(Menu + "Overhead Crane", false, 34)]
         static void CreateCrane(MenuCommand cmd) => Create<UnityOverheadCrane>(cmd, "OverheadCrane");
 
@@ -107,8 +107,8 @@ namespace SimuLean.Unity
         /// same layout as Tools/Blender workshop_preview; the hall is <see cref="IndustrialHall"/>'s, as a
         /// dressed scene's.
         /// </summary>
-        [SimuLeanPresetIcon("Assets/SimuLean.Unity/Art/Models/IndustrialBuilding/Door_Sectional.fbx")]
-        [MenuItem(Menu + "Workshop (24 x 18 m with crane)", false, 50)]
+        [SimuLeanPresetIcon("IndustrialBuilding/Door_Sectional.fbx")]
+        [MenuItem(Menu + "Workshop with Crane", false, 50)]
         static void CreateWorkshop(MenuCommand cmd)
         {
             const float rail = 6f;

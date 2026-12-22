@@ -33,12 +33,12 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.EndHorizontal();
             var shown = ShownPacks();
             DrawPacks(shown);
-            EditorGUILayout.LabelField(tools ? "Model tools: lists, downtimes, logic and data."
+            EditorGUILayout.LabelField(tools ? "Model tools: lists, downtimes, logic, data and analysis."
                                              : "Click a tile to place it at the view's centre, or drag it into the Scene view.", EditorStyles.miniLabel);
 
             bool visuals = PackSettings().showVisuals;
             var visible = entries.Where(e => e.IsTool == tools && !e.Hidden && shown.Contains(e.Pack) && (visuals || !e.Visual)
-                                             && Matches(e.Name, e.Description)).ToList();
+                                             && e.Available && Matches(e.Name, e.Description)).ToList();
             if (string.IsNullOrEmpty(search)) FoldVariants(visible);   // a search shows every match on its own
             else variantsOf.Clear();
             // each tab keeps its own scroll position (switching packs or tabs does not jump to the top)
@@ -47,28 +47,28 @@ namespace SimuLean.Unity.Editor
             float width = position.width - 24;
             int cols = Mathf.Max(1, Mathf.FloorToInt(width / (TileW + 4)));
             if (tools)
-                foreach (string group in LibraryGroups)
-                    Section(group, group, visible.Where(e => e.Group == group).ToList(), width, cols);
+                foreach (string role in SimuLeanRoles.Tools)
+                    Section(SimuLeanRoles.Heading(role), role, visible.Where(e => e.Role == role).ToList(), width, cols);
             else
             {
-                foreach (string section in CoreSections)
-                    Section(section, section == "Resources & paths" ? "Resources" : "Flow",
-                            visible.Where(e => e.Pack == SimuLeanPacks.Core && e.Section == section)
-                                   .OrderBy(e => e.Group == "Transport" ? 1 : 0)   // resources first, then their paths
-                                   .ThenBy(e => e.SectionOrder).ThenBy(e => e.Name).ToList(), width, cols);
-                Section("Visuals", "Presets", visible.Where(e => e.Pack == SimuLeanPacks.Core && e.Visual).ToList(), width, cols);
+                // the core: a section per role; then each pack under its name, its roles as captions
+                foreach (string role in SimuLeanRoles.Elements)
+                {
+                    var own = InSection(visible, SimuLeanPacks.Core, role);
+                    if (own.Count == 0) continue;
+                    // the header counts the captioned entries too (a section's examples): a search may show only them
+                    GroupHeader(SimuLeanRoles.Heading(role), RoleColour(role), $"{own.Count}");
+                    Captioned(own, null, width, cols);
+                }
                 foreach (string pack in SimuLeanPacks.Optional)
                 {
-                    var own = visible.Where(e => e.Pack == pack).ToList();
-                    if (own.Count == 0) continue;
-                    GroupHeader(pack, "Flow", $"{own.Count}");
-                    Tiles(own.Where(e => !e.Visual).ToList(), width, cols);
-                    var decor = own.Where(e => e.Visual).ToList();
-                    if (decor.Count > 0)
-                    {
-                        EditorGUILayout.LabelField("Visuals", EditorStyles.miniBoldLabel);
-                        Tiles(decor, width, cols);
-                    }
+                    int count = visible.Count(e => e.Pack == pack);
+                    if (count == 0) continue;
+                    bool installed = LibraryModels.IsInstalled(pack);
+                    GroupHeader(pack, "Flow", installed ? $"{count}" : $"{count} · not installed");
+                    if (!installed) NotInstalledNote(pack);
+                    foreach (string role in SimuLeanRoles.Elements)
+                        Captioned(InSection(visible, pack, role), SimuLeanRoles.Heading(role), width, cols);
                 }
             }
             // a search also finds what is hidden (a pack, the visuals): say so, with a switch
@@ -93,29 +93,64 @@ namespace SimuLean.Unity.Editor
             Tiles(list, width, cols);
         }
 
+        /// <summary>A pack's entries of one role, in the section's order: resources before their paths, then by their
+        /// order and name.</summary>
+        internal static List<Entry> InSection(IEnumerable<Entry> entries, string pack, string role)
+            => entries.Where(e => e.Pack == pack && e.Role == role)
+                      .OrderBy(e => e.Group == "Transport" ? 1 : 0).ThenBy(e => e.SectionOrder).ThenBy(e => e.Name).ToList();
+
+        // the colour strip of a core section's header
+        private static string RoleColour(string role)
+            => role == SimuLeanRoles.Resources ? "Resources" : role == SimuLeanRoles.Templates || role == SimuLeanRoles.Visuals ? "Presets" : "Flow";
+
+        /// <summary>A section's tiles: those without a sub-heading under <paramref name="caption"/> (null = none, the
+        /// section has its header), then each sub-heading's under its own caption.</summary>
+        private void Captioned(List<Entry> own, string caption, float width, int cols)
+        {
+            if (own.Count == 0) return;
+            foreach (var group in own.GroupBy(e => e.Subheading ?? "").OrderBy(g => g.Key.Length == 0 ? 0 : 1))
+            {
+                string title = group.Key.Length == 0 ? caption : caption == null ? group.Key : $"{caption} · {group.Key}";
+                if (title != null) EditorGUILayout.LabelField(title, EditorStyles.miniBoldLabel);
+                Tiles(group.ToList(), width, cols);
+            }
+        }
+
         // ── variants folded under their element ─────────────────
 
         // tile → its folded variants (this draw); the tiles opened (per user session)
         private readonly Dictionary<Entry, List<Entry>> variantsOf = new Dictionary<Entry, List<Entry>>();
         private readonly HashSet<string> unfolded = new HashSet<string>();
 
-        // Takes the variants out of the visible list and hangs them under their element's tile; an element left out of the
-        // Library is drawn by its first variant (the Conveyor for the lanes). A variant whose element is not shown stays.
         private void FoldVariants(List<Entry> visible)
         {
             variantsOf.Clear();
-            foreach (var group in visible.Where(e => e.VariantOf != null).GroupBy(e => (e.VariantOf, e.Family)).ToList())
+            foreach (var fold in Fold(visible, entries)) variantsOf[fold.Key] = fold.Value;
+        }
+
+        /// <summary>Takes the variants out of the visible list and answers them by the tile they hang under. A variant
+        /// folds only under a tile of its own pack and role that shares its script: its element's tile, or the first
+        /// preset of its family; an element left out of the Library is drawn by its first variant (the Conveyor for the
+        /// lanes). A sector's variant of another pack's element stays a tile of its sector, and a variant with another
+        /// role a tile of its own section, so a section shows what it holds and nothing of it turns up under a tile
+        /// elsewhere.</summary>
+        internal static Dictionary<Entry, List<Entry>> Fold(List<Entry> visible, IReadOnlyCollection<Entry> all)
+        {
+            var folds = new Dictionary<Entry, List<Entry>>();
+            foreach (var group in visible.Where(e => e.VariantOf != null).GroupBy(e => (e.VariantOf, e.Family, e.Pack, e.Role)).ToList())
             {
                 var variants = group.OrderBy(e => e.SectionOrder).ThenBy(e => e.Name).ToList();
                 bool family = !string.IsNullOrEmpty(group.Key.Family);   // a family: its first preset is the tile
-                Entry tile = family ? null : visible.FirstOrDefault(e => e.Group == "Flow" && e.Type == group.Key.VariantOf && e.MenuPath == null);
-                bool baseHidden = family || entries.Any(e => e.Group == "Flow" && e.Type == group.Key.VariantOf && e.Hidden);
-                if (tile == null && !baseHidden) continue;   // the element is in a hidden pack: the variants stay as tiles
+                bool OwnElement(Entry e) => e.MenuPath == null && e.Type == group.Key.VariantOf && e.Pack == group.Key.Pack && e.Role == group.Key.Role;
+                Entry tile = family ? null : visible.FirstOrDefault(OwnElement);
+                bool baseHidden = family || all.Any(e => OwnElement(e) && e.Hidden);
+                if (tile == null && !baseHidden) continue;   // no tile of its pack, role and script: the variants stay as tiles
                 if (tile == null) { tile = variants[0]; variants.RemoveAt(0); }
                 if (variants.Count == 0) continue;
                 foreach (var v in variants) visible.Remove(v);
-                variantsOf[tile] = variants;
+                folds[tile] = variants;
             }
+            return folds;
         }
 
         // the list as drawn: an unfolded tile followed by its variants
@@ -154,18 +189,21 @@ namespace SimuLean.Unity.Editor
         // the pack switches: the optional packs that have entries; a pack an open scene uses is shown while it does
         private void DrawPacks(HashSet<string> shown)
         {
-            var packs = SimuLeanPacks.Optional.Where(p => entries.Any(e => e.Pack == p)).ToList();
+            var packs = SimuLeanPacks.Optional.Where(p => SimuLeanPacks.CanHide(p) && entries.Any(e => e.Pack == p)).ToList();
             var settings = PackSettings();
             EditorGUILayout.BeginHorizontal();
             EditorGUILayout.LabelField(new GUIContent("Packs", "Sector libraries shown in the Library. Core (elements, resources, transport, " +
-                                                      "storage, building kit, tools) is always shown. A pack the open scene uses is shown " +
+                                                      "storage, building kit, tools) and the modules (Continuous) are always shown. A pack the open scene uses is shown " +
                                                       "while it does. The choice is the project's (ProjectSettings/SimuLeanSettings.json)."),
                                        EditorStyles.miniBoldLabel, GUILayout.Width(40));
             foreach (string p in packs)
             {
                 bool on = settings.shownPacks.Contains(p);
                 bool inScene = !on && scenePacks.Contains(p);
-                var label = new GUIContent(inScene ? p + " (in scene)" : p, inScene ? $"Hidden, but the open scene uses it: shown while it does." : "");
+                bool missing = !LibraryModels.IsInstalled(p);
+                var label = new GUIContent((inScene ? p + " (in scene)" : p) + (missing ? " ⤓" : ""),
+                                           (inScene ? "Hidden, but the open scene uses it: shown while it does. " : "") +
+                                           (missing ? "Its content is not installed (Pack content, below)." : ""));
                 bool now = GUILayout.Toggle(on || inScene, label, EditorStyles.miniButton, GUILayout.ExpandWidth(false));
                 if (now != (on || inScene)) SetPackShown(p, now);
             }
@@ -176,6 +214,114 @@ namespace SimuLean.Unity.Editor
                                            EditorStyles.miniButton, GUILayout.ExpandWidth(false));
             if (nowVis != vis) SetVisualsShown(nowVis);
             GUILayout.FlexibleSpace();
+            EditorGUILayout.EndHorizontal();
+            DrawPackContent();
+        }
+
+        // ── pack content: installed, not installed, update available ─────────
+
+        private const string PrefPackContent = "SimuLean_PackContent";
+        private List<PackStatus> packStatus;
+        private double packStatusAt = -10;
+
+        private List<PackStatus> PackStatuses()
+        {
+            if (packStatus == null || EditorApplication.timeSinceStartup - packStatusAt > 2)
+            {
+                packStatusAt = EditorApplication.timeSinceStartup;
+                packStatus = PackInstaller.Packs().Select(PackInstaller.Status).ToList();
+            }
+            return packStatus;
+        }
+
+        // a pack's content changed: its state, the tiles' previews and the examples are read again
+        private void PackContentChanged()
+        {
+            packStatus = null;
+            previews.Clear();
+            exampleList = null;
+            Repaint();
+            GUIUtility.ExitGUI();
+        }
+
+        /// <summary>The content of each pack — its models, prefabs and example scenes, installed apart from the code —
+        /// with what can be done about it: Install, Update, Remove, and an archive downloaded by hand.</summary>
+        private void DrawPackContent()
+        {
+            var all = PackStatuses();
+            if (all.Count == 0) return;
+            int pending = all.Count(s => s.State != PackState.Installed);
+            bool open = EditorPrefs.GetBool(PrefPackContent, pending > 0);
+            bool now = EditorGUILayout.Foldout(open, new GUIContent(pending == 0 ? "Pack content: all installed" : $"Pack content: {pending} to install or update",
+                "A pack's models, prefabs and example scenes are installed apart from SimuLean itself, from the files of its release " +
+                "(Assets/SimuLean.Packs/<Pack>). Nothing is downloaded until you click Install."), true);
+            if (now != open) EditorPrefs.SetBool(PrefPackContent, now);
+            if (!now) return;
+            foreach (var s in all)
+            {
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Space(14);
+                EditorGUILayout.LabelField(s.Pack, EditorStyles.miniBoldLabel, GUILayout.Width(96));
+                EditorGUILayout.LabelField(s.Label(), EditorStyles.miniLabel, GUILayout.MinWidth(60));
+                if (s.State != PackState.Installed)
+                {
+                    using (new EditorGUI.DisabledScope(s.Archive == null))
+                        if (GUILayout.Button(new GUIContent(s.State == PackState.UpdateAvailable ? "Update" : "Install", s.Archive == null
+                                ? $"This SimuLean ({PackRelease.Version}) lists no archive for the pack: packs are installed from a release."
+                                : $"Downloads {s.Archive.file} from the SimuLean {PackRelease.Version} release, checks it and installs it."),
+                                EditorStyles.miniButton, GUILayout.Width(54))
+                            && PackInstaller.InstallWithProgress(s.Pack)) PackContentChanged();
+                }
+                if (s.State != PackState.NotInstalled && !s.Development
+                    && GUILayout.Button(new GUIContent("Remove", "Moves the pack's folder to the system's bin."), EditorStyles.miniButton, GUILayout.Width(58))
+                    && EditorUtility.DisplayDialog("SimuLean — " + s.Pack + " pack",
+                           $"Remove the {s.Pack} pack? Its folder (Assets/SimuLean.Packs/{s.Pack}) goes to the system's bin; scenes that use its " +
+                           "models show them as missing until it is installed again.", "Remove", "Cancel"))
+                {
+                    string error = PackInstaller.Remove(s.Pack);
+                    if (error != null) EditorUtility.DisplayDialog("SimuLean — " + s.Pack + " pack", $"The {s.Pack} pack was not removed: {error}.", "OK");
+                    PackContentChanged();
+                }
+                EditorGUILayout.EndHorizontal();
+            }
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(14);
+            if (GUILayout.Button(new GUIContent("Install from file…", "Installs a pack from its archive downloaded by hand (a machine without a " +
+                                                "connection): the file of this version's release, checked like a download."),
+                                 EditorStyles.miniButton, GUILayout.Width(120)))
+            {
+                string file = EditorUtility.OpenFilePanel("A pack's archive of SimuLean " + PackRelease.Version, "", "unitypackage");
+                string pack = PackOfArchive(file);
+                if (!string.IsNullOrEmpty(file) && pack == null)
+                    EditorUtility.DisplayDialog("SimuLean — packs", $"'{System.IO.Path.GetFileName(file)}' is not a pack's archive " +
+                                                $"(SimuLean-<Pack>-{PackRelease.Version}.unitypackage).", "OK");
+                else if (pack != null && PackInstaller.InstallWithProgress(pack, file)) PackContentChanged();
+            }
+            EditorGUILayout.LabelField($"{RunnerRelease.Repository}/releases", EditorStyles.miniLabel);
+            EditorGUILayout.EndHorizontal();
+        }
+
+        /// <summary>The pack an archive's file name says (<c>SimuLean-&lt;Pack&gt;-&lt;version&gt;.unitypackage</c>); null when it is not one.</summary>
+        internal static string PackOfArchive(string file)
+        {
+            if (string.IsNullOrEmpty(file)) return null;
+            var m = System.Text.RegularExpressions.Regex.Match(System.IO.Path.GetFileName(file), @"^SimuLean-([A-Za-z0-9]+)-\d+\.\d+\.\d+\.unitypackage$");
+            return m.Success ? m.Groups[1].Value : null;
+        }
+
+        // under a pack's header when its content is not in the project
+        private void NotInstalledNote(string pack)
+        {
+            EditorGUILayout.BeginHorizontal();
+            EditorGUILayout.LabelField("Its presets need the pack's models: install it to place them (its element types place without).",
+                                       EditorStyles.wordWrappedMiniLabel);
+            var status = PackStatuses().FirstOrDefault(s => s.Pack == pack);
+            using (new EditorGUI.DisabledScope(status?.Archive == null))
+                if (GUILayout.Button(new GUIContent("Install", status?.Archive == null
+                        ? $"This SimuLean ({PackRelease.Version}) lists no archive for the pack: packs are installed from a release."
+                        : $"Downloads {status.Archive.file} ({PackInstaller.Megabytes(status.Archive.size)}) from the release, checks it and installs it."),
+                        EditorStyles.miniButton, GUILayout.Width(54))
+                    && PackInstaller.InstallWithProgress(pack)) PackContentChanged();
             EditorGUILayout.EndHorizontal();
         }
 
@@ -197,7 +343,7 @@ namespace SimuLean.Unity.Editor
             settings.Save();
         }
 
-        /// <summary>The packs whose entries the Library shows: core, the project's choice, and the packs of the components
+        /// <summary>The packs whose entries the Library shows: core, the module packs, the project's choice, and the packs of the components
         /// in the open scenes (looked up every 2 s).</summary>
         private HashSet<string> ShownPacks()
         {
@@ -207,6 +353,7 @@ namespace SimuLean.Unity.Editor
                 scenePacks = ScenePacks(entries);
             }
             var shown = new HashSet<string>(PackSettings().shownPacks) { SimuLeanPacks.Core };
+            shown.UnionWith(SimuLeanPacks.Modules);
             shown.UnionWith(scenePacks);
             return shown;
         }
@@ -231,6 +378,7 @@ namespace SimuLean.Unity.Editor
                 tileGlyph = new GUIStyle(EditorStyles.boldLabel) { alignment = TextAnchor.MiddleCenter, fontSize = 22 };
             }
             Color col = GroupColor(e.Group);
+            bool notInstalled = e.NotInstalled;
             bool hover = r.Contains(Event.current.mousePosition);
             bool variant = IsVariantShown(e);
             EditorGUI.DrawRect(r, EditorGUIUtility.isProSkin ? new Color(0.22f, 0.22f, 0.24f) : new Color(0.86f, 0.86f, 0.88f));
@@ -260,10 +408,23 @@ namespace SimuLean.Unity.Editor
                 GUI.Label(thumbRect, Initials(e.Name), tileGlyph);
             }
             GUI.Label(new Rect(r.x + 2, r.y + 8 + Thumb + 2, r.width - 4, r.height - Thumb - 10), new GUIContent(e.Name, e.Description), tileName);
-            GUI.Label(r, new GUIContent("", $"{e.Name}\n{e.Description}"));   // tooltip over the whole tile
+            // a preset of a pack that is not installed: greyed, and a click offers the install instead of placing it bare
+            if (notInstalled) EditorGUI.DrawRect(r, EditorGUIUtility.isProSkin ? new Color(0.16f, 0.16f, 0.17f, 0.62f) : new Color(0.80f, 0.80f, 0.82f, 0.62f));
+            GUI.Label(r, new GUIContent("", notInstalled ? $"{e.Name}\nThe {e.Pack} pack is not installed: click to install it.\n{e.Description}"
+                                                         : $"{e.Name}\n{e.Description}"));   // tooltip over the whole tile
 
             // click = place at the view's centre; drag = place where dropped
             var ev = Event.current;
+            if (notInstalled)
+            {
+                if (ev.type == EventType.MouseDown && ev.button == 0 && r.Contains(ev.mousePosition))
+                {
+                    ev.Use();
+                    if (PackInstaller.OfferInstall(e.Pack)) PackContentChanged();
+                    GUIUtility.ExitGUI();
+                }
+                return;
+            }
             if (ev.type == EventType.MouseDown && ev.button == 0 && r.Contains(ev.mousePosition)) { pressed = e; pressPos = ev.mousePosition; ev.Use(); }
             else if (ev.type == EventType.MouseDrag && pressed == e && Vector2.Distance(ev.mousePosition, pressPos) > 6)
             {
@@ -288,13 +449,14 @@ namespace SimuLean.Unity.Editor
             return words.Length >= 2 ? $"{char.ToUpper(words[0][0])}{char.ToUpper(words[1][0])}" : name.Substring(0, Mathf.Min(2, name.Length));
         }
 
-        // the element's prefab, else a preset's icon asset ([SimuLeanPresetIcon]: a model / prefab preview or a texture)
+        // the element's prefab, else a preset's icon asset ([SimuLeanPresetIcon]: a library model id, a model / prefab
+        // preview or a texture)
         private Texture2D Preview(Entry e)
         {
             string path = e.HasPrefab ? e.PrefabPath : e.IconPath;
             if (string.IsNullOrEmpty(path)) return null;
             if (previews.TryGetValue(path, out var cached) && cached != null) return cached;
-            var asset = AssetDatabase.LoadMainAssetAtPath(path);
+            var asset = AssetDatabase.LoadMainAssetAtPath(LibraryModels.Path(path) ?? path);
             if (asset == null) return null;
             if (asset is Texture2D texture) { previews[path] = texture; return texture; }
             var p = AssetPreview.GetAssetPreview(asset);
@@ -338,7 +500,20 @@ namespace SimuLean.Unity.Editor
         private static Vector3 ScenePivot()
         {
             var sv = SceneView.lastActiveSceneView;
-            return sv == null ? Vector3.zero : new Vector3(sv.pivot.x, 0f, sv.pivot.z);
+            Vector3 p = sv == null ? Vector3.zero : new Vector3(sv.pivot.x, 0f, sv.pivot.z);
+            // a view looking away from the floor would put the element in the void: keep it on the floor (its nearest
+            // point), and bring the view to it so the new element is seen
+            var floor = UnityCompat.FindAny<SimuLeanFloor>();
+            if (floor != null && floor.GetComponentInChildren<Renderer>() is Renderer r)
+            {
+                Bounds b = r.bounds;
+                if (p.x < b.min.x || p.x > b.max.x || p.z < b.min.z || p.z > b.max.z)
+                {
+                    p = new Vector3(Mathf.Clamp(p.x, b.min.x + 1f, b.max.x - 1f), 0f, Mathf.Clamp(p.z, b.min.z + 1f, b.max.z - 1f));
+                    if (sv != null) sv.LookAt(p, sv.rotation, Mathf.Max(5f, Mathf.Min(sv.size, 30f)));
+                }
+            }
+            return p;
         }
 
         /// <summary>Creates the entry at <paramref name="position"/> (it lands in its hierarchy group by itself, or under

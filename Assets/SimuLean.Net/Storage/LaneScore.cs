@@ -58,7 +58,7 @@ namespace SimuLean
         public const string ToPrefix = "to:";
 
         /// <summary>The lane built-ins (<c>lane.x</c>).</summary>
-        public static readonly IReadOnlyList<string> LaneBuiltIns = new[] { "id", "node", "free", "count", "capacity", "reserved", "x", "y", "z", "distance" };
+        public static readonly IReadOnlyList<string> LaneBuiltIns = new[] { "id", "node", "free", "count", "capacity", "reserved", "x", "y", "z", "distance", "level" };
 
         internal void Set(StorageSystem storage, StorageLane lane, Item item, string point)
         {
@@ -97,7 +97,11 @@ namespace SimuLean
                 case "y": return ExprValue.Of(lane.Coordinate.Y);
                 case "z": return ExprValue.Of(lane.Coordinate.Z);
                 case "distance": return ExprValue.Of(storage.LaneDistance(lane, point));
+                case "level": return ExprValue.Of(lane.Level);
             }
+            if (lane.Properties.TryGetValue(name, out string prop))   // its own values: a number when it reads as one
+                return double.TryParse(prop, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double n)
+                    ? ExprValue.Of(n) : ExprValue.Of(prop);
             if (name.StartsWith(ToPrefix, StringComparison.Ordinal))
             {
                 string node = name.Substring(ToPrefix.Length).Trim();

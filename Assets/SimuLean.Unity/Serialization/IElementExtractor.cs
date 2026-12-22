@@ -69,6 +69,7 @@ namespace SimuLean.Serialization
             r.Register(new UnitySourceExtractor());
             r.Register(new UnityQueueExtractor());
             r.Register(new UnityLengthLimitedQueueExtractor());
+            r.Register(new UnityTransferExtractor());
             r.Register(new UnityStackerExtractor());
             r.Register(new UnityMultiServerExtractor());
             r.Register(new UnityDelayExtractor());
@@ -78,7 +79,7 @@ namespace SimuLean.Serialization
             r.Register(new UnitySinkExtractor());
             r.Register(new UnitySeparatorExtractor());
             r.Register(new UnityLineSideUnpackerExtractor());
-            r.Register(new UnityPickFaceExtractor());   // Warehousing pack
+            r.Register(new UnityPickFaceExtractor());   // Intralogistics pack
             r.Register(new UnityBaseStockReplenisherExtractor());
             r.Register(new UnityMilkRunExtractor());
             r.Register(new UnityCallOffPointExtractor());   // line supply (Manufacturing pack)
@@ -90,7 +91,53 @@ namespace SimuLean.Serialization
             r.Register(new UnityPickingStationExtractor());
             r.Register(new UnityAssemblyStationExtractor());
             r.Register(new UnityErectionDockExtractor());   // naval library
+            foreach (var module in ExtractorModule.All)
+                foreach (var x in module.Extractors())
+                {
+                    if (r.extractors.TryGetValue(x.ComponentName, out var other))
+                        throw new System.InvalidOperationException($"Extractor module {module.GetType().FullName} registers '{x.ComponentName}', already read by {other.GetType().FullName}.");
+                    r.Register(x);
+                }
             return r;
         }
+    }
+
+    /// <summary>
+    /// The Unity side of an optional engine module (<see cref="SimuLean.Serialization.EngineModule"/>): the extractors of its
+    /// wrappers. Derive a public class with a public parameterless constructor; <see cref="ElementExtractorRegistry.CreateDefault"/>
+    /// finds it among the loaded assemblies and adds its extractors after the core's (a component read twice fails, naming
+    /// both), so the module needs no core edit.
+    /// </summary>
+    public abstract class ExtractorModule
+    {
+        private static System.Collections.Generic.List<ExtractorModule> all;
+        private static readonly object gate = new object();
+
+        /// <summary>The extractors of its wrappers; a new instance of each on every call.</summary>
+        public abstract IEnumerable<IElementExtractor> Extractors();
+
+        /// <summary>Every extractor module of the loaded assemblies (sorted by type name; cached until <see cref="Refresh"/>).</summary>
+        public static IReadOnlyList<ExtractorModule> All
+        {
+            get
+            {
+                lock (gate)
+                {
+                    if (all != null) return all;
+                    var found = new List<ExtractorModule>();
+                    foreach (var t in SimuLean.Serialization.AssemblyScan.ConcreteTypes(typeof(ExtractorModule)))
+                    {
+                        if (!t.IsVisible) continue;   // a module is a public class (a test's private one is built by hand)
+                        if (t.GetConstructor(System.Type.EmptyTypes) == null)
+                            throw new System.InvalidOperationException($"Extractor module {t.FullName} has no public parameterless constructor.");
+                        found.Add((ExtractorModule)System.Activator.CreateInstance(t));
+                    }
+                    return all = found;
+                }
+            }
+        }
+
+        /// <summary>Forgets the modules (an assembly loaded since).</summary>
+        public static void Refresh() { lock (gate) all = null; }
     }
 }

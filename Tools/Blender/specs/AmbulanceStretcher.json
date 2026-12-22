@@ -1,0 +1,47 @@
+{
+  "name": "AmbulanceStretcher",
+  "description": "DERIVE of stretcher.py --variant ambulance: power-load ambulance cot, 0.56 m deck, deck top 0.88 m (RiderSocket 0.89), crossed X-frame under four telescoping posts, green pad, lift -0.20..0 (lowest deck 0.68 m, the vehicle's 0.70 m tail-lift sill, read from specs/Ambulance.json UnloadSocket y when that spec exists), 200 mm castors, 1.40 m wheelbase. Vehicle frame (turn 0), foot end first.",
+  "turn": 0,
+  "size": [
+    0.67,
+    1.091,
+    2.067
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "RiderSocket": [
+      0.0,
+      0.89,
+      0.05
+    ],
+    "DriverSocket": [
+      0.0,
+      0.0,
+      -1.3
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      6000,
+      2700,
+      950
+    ],
+    "renderers": [
+      3,
+      3,
+      3
+    ]
+  },
+  "values": {
+    "deck_top": [
+      0.88,
+      0.005
+    ],
+    "deck_low_minus_sill": [
+      -0.02,
+      0.02
+    ]
+  }
+}

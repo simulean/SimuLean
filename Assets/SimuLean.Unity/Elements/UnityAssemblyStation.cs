@@ -116,7 +116,18 @@ namespace SimuLean.Unity
 
 
 
-        protected override void OnBound(Element built) => station = (AssemblyStation)built;
+        protected override void OnBound(Element built)
+        {
+            station = (AssemblyStation)built;
+            ServiceRule.Reset(this);
+        }
+
+        // where its jobs pile: on its models' first occupant place (ServiceRule), else above its origin
+        private Vector3 PilePoint(int n)
+        {
+            var place = ServiceRule.FirstOccupant(this);
+            return place != null ? place.position + Vector3.up * (0.25f * n) : transform.position + Vector3.up * (0.5f + 0.25f * n);
+        }
 
         // The item views this station positioned (its jobs / containers and stock): destroyed when the run is cleared,
         // as every element's (they stayed in the scene after Restart / Stop).
@@ -134,7 +145,7 @@ namespace SimuLean.Unity
         {
             if (!(item?.vItem is GameObject go) || go == null || VisualStage.Drives(item, this)) return;
             int n = station != null ? station.GetQueueLength() : 0;
-            go.transform.position = transform.position + Vector3.up * (0.5f + 0.25f * n);
+            go.transform.position = PilePoint(n);
         }
 
         void IVElement.ReportState(string msg) { }
@@ -149,7 +160,7 @@ namespace SimuLean.Unity
             itemViews.Add(go);
             if (VisualStage.Drives(theItem, this)) return;   // a visual reaction draws it (the visual stage): not placed here
             int n = station != null ? station.GetQueueLength() : 0;
-            go.transform.position = transform.position + Vector3.up * (0.5f + 0.25f * n);
+            go.transform.position = PilePoint(n);
         }
 
         void IVElement.UnloadItem(Item theItem)

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace SimuLean.Unity
@@ -30,6 +31,12 @@ namespace SimuLean.Unity
     /// measured to the centre of the conveyor, so very long runs are best split into several conveyors
     /// (≈ 10 m) placed end to end (rollers continue the same lattice across the joints).</para>
     ///
+    /// <para><b>Shape and surface.</b> With <see cref="segments"/> (straights, arcs, inclines; <see cref="ConveyorShape"/>)
+    /// the bed is swept along that centre line from the object's origin, heading +Z, and the lane it belongs to draws its
+    /// items along it and takes its model length from it (<see cref="CentreLength"/>); <see cref="surface"/> picks rollers,
+    /// a belt, gravity rollers or a slide. An empty shape with rollers is the straight bed of <see cref="length"/>, fitted
+    /// to its lane by <see cref="FitTo"/>.</para>
+    ///
     /// Purely visual: this component does not participate in the DES engine,
     /// serialization, or headless runs. Rollers are separate geometry in the
     /// one mesh; in Play under a conveying lane they turn — their material's texture (marks round each roller, U = arc
@@ -49,6 +56,14 @@ namespace SimuLean.Unity
 
         [Tooltip("Height of the conveying surface (roller tops) above the floor.")]
         [Min(0.05f)] public float bedHeight = 0.5f;
+
+        [Header("Shape")]
+        [Tooltip("The conveyor's centre line in flow order (straights, arcs, inclines), from this object's origin along +Z. " +
+                 "Empty = one straight of Length. A shaped conveyor gives its lane its length and drawn path.")]
+        public List<ConveyorSegment> segments = new List<ConveyorSegment>();
+
+        [Tooltip("The conveying surface: driven rollers, a belt, gravity rollers or a slide.")]
+        public ConveyorSurface surface = ConveyorSurface.Roller;
 
         [Header("Rollers")]
         [Tooltip("Target spacing between roller centres. The actual pitch is adjusted " +
@@ -103,6 +118,14 @@ namespace SimuLean.Unity
         [Tooltip("Side with the chain guard and the gear motor (None = no drive shown).")]
         public RollerDriveSide driveSide = RollerDriveSide.None;
 
+        [Header("Guide rails")]
+        [Tooltip("A guide rail along each side above the conveying surface, on posts from the frame: keeps bottles or cans " +
+                 "on a narrow belt. Off by default.")]
+        public bool guideRails;
+
+        [Tooltip("Height of the guide rails above the conveying surface (m): about half the height of the items it guides.")]
+        [Min(0.02f)] public float guideRailHeight = 0.10f;
+
         [Header("LOD")]
         [Tooltip("Add a cheap LOD1 (rollers merged into one striped bed quad) under a LODGroup.")]
         public bool generateLod = true;
@@ -146,6 +169,31 @@ namespace SimuLean.Unity
                    (generateLegs ? $"  |  legs every ≤{legSpacing:0.##} m" : "  |  no legs") + tris;
         }
 
+        /// <summary>True when the bed follows <see cref="segments"/> (more than one straight of <see cref="length"/>).</summary>
+        public bool IsShaped => ConveyorShape.IsShaped(segments);
+
+        /// <summary>The segments the bed is built from: <see cref="segments"/> when shaped, else one straight of <see cref="length"/>.</summary>
+        public IReadOnlyList<ConveyorSegment> Shape => IsShaped ? (IReadOnlyList<ConveyorSegment>)segments : new[] { ConveyorSegment.Straight(length) };
+
+        /// <summary>The length of the conveying centre line (m): the shape's, or <see cref="length"/>.</summary>
+        public float CentreLength => IsShaped ? ConveyorShape.Length(segments) : length;
+
+        /// <summary>The conveying centre line in world space, at the roller tops (<see cref="bedHeight"/>), from the entry to
+        /// the exit: what the lane draws its items along.</summary>
+        public List<Vector3> CentreLineWorld()
+        {
+            var pts = ConveyorShape.Points(Shape);
+            for (int i = 0; i < pts.Count; i++) pts[i] = transform.TransformPoint(pts[i] + Vector3.up * bedHeight);
+            return pts;
+        }
+
+        /// <summary>The heading of the centre line at its entry, in world space: the shape's start tangent (its frame's +Z),
+        /// not the chord of its first sampled step (an arc there would read half a step off).</summary>
+        public Vector3 EntryHeadingWorld => transform.TransformDirection(Vector3.forward);
+
+        /// <summary>The heading of the centre line at its exit, in world space: the shape's end tangent.</summary>
+        public Vector3 ExitHeadingWorld => transform.TransformDirection(ConveyorShape.End(Shape).Heading);
+
         private void Reset()
         {
             Rebuild();
@@ -159,6 +207,7 @@ namespace SimuLean.Unity
         /// </summary>
         public void FitTo(float laneLength, float across)
         {
+            if (IsShaped) return;   // a shaped bed stands where it is placed and gives the lane its length
             laneLength = Mathf.Max(0.1f, laneLength);
             var at = new Vector3(-laneLength, 0f, -across);
             if (Mathf.Approximately(length, laneLength) && transform.localPosition == at && transform.localRotation == ItemVisuals.AlongFlow
@@ -178,6 +227,7 @@ namespace SimuLean.Unity
             frameThickness = frameThickness, frameTopGap = frameTopGap,
             legs = generateLegs, legSpacing = legSpacing, legSize = legSize, legFeet = legFeet,
             crossBraces = crossBraces, diagonalBraceEvery = diagonalBraceEvery, driveSide = driveSide,
+            guideRails = guideRails, guideRailHeight = guideRailHeight,
         };
 
         // ── generation ───────────────────────────────────────────────────────
@@ -188,6 +238,18 @@ namespace SimuLean.Unity
             var spec = ToSpec();
 
             var mf = GetComponent<MeshFilter>();
+            if (IsShaped || surface != ConveyorSurface.Roller)
+            {
+                // swept along the shape, one detail level: the sections of an arc are too short for a striped bed
+                mf.sharedMesh = ConveyorSweepMesh.Build(spec, Shape, surface, Reuse(mf.sharedMesh, Lod0Name), Lod0Name);
+                GetComponent<MeshRenderer>().sharedMaterials = new[] { ResolveFrameMat(), surface == ConveyorSurface.Roller || surface == ConveyorSurface.GravityRoller ? ResolveRollerMat() : ResolveBedMat() };
+                if (TryGetComponent(out LODGroup g)) UnityCompat.DestroyObject(g);
+                var lod1 = transform.Find(Lod1Child);
+                if (lod1 != null) UnityCompat.DestroyObject(lod1.gameObject);
+                // the lane it draws takes its length from the shape: kept in step for what reads the field
+                if (IsShaped && transform.parent != null && transform.parent.TryGetComponent(out UnityLengthLimitedQueue lane)) lane.SyncShapedLengths();
+                return;
+            }
             mf.sharedMesh = RollerConveyorMesh.Build(spec, 0, Reuse(mf.sharedMesh, Lod0Name), Lod0Name);
             var mr = GetComponent<MeshRenderer>();
             mr.sharedMaterials = new[] { ResolveFrameMat(), ResolveRollerMat() };
@@ -215,6 +277,15 @@ namespace SimuLean.Unity
         }
 
         private static Mesh Reuse(Mesh m, string meshName) => m != null && m.name == meshName ? m : null;
+
+        /// <summary>Lets go of its meshes without destroying them (a copy of a bed still holds its original's): the next
+        /// <see cref="Rebuild"/> builds its own. Visual only.</summary>
+        public void ReleaseMeshes()
+        {
+            if (TryGetComponent(out MeshFilter mf)) mf.sharedMesh = null;
+            var lod1 = transform.Find(Lod1Child);
+            if (lod1 != null && lod1.TryGetComponent(out MeshFilter f1)) f1.sharedMesh = null;
+        }
 
         // ── default materials ────────────────────────────────────────────────
 
@@ -273,7 +344,7 @@ namespace SimuLean.Unity
             lastSimTime = now;
             var e = lane.GetElement();
             bool stopped = e != null && MachineStateView.LampFor(e.CurrentState.Name) == MachineStateView.Lamp.Red;
-            if (dt <= 0 || stopped) return;
+            if (dt <= 0 || stopped || surface == ConveyorSurface.Slide || surface == ConveyorSurface.GravityRoller) return;
             turned = (turned + (float)(lane.speed * dt)) % 1000f;
             var mr = GetComponent<MeshRenderer>();
             if (mr == null || mr.sharedMaterials.Length < 2) return;

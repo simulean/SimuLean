@@ -194,6 +194,23 @@ namespace SimuLean.Stochastics.Fitting
             return new BinomialFit(n, Math.Min(1, s.Mean / n));
         }
 
+        /// <summary>The data's own discrete distribution, <c>Discrete~v1:f1~v2:f2…</c> (each distinct value with its relative
+        /// frequency), when it has at most <paramref name="maxDistinct"/> distinct values; null otherwise. Not ranked with
+        /// the fitted families: it reproduces the sample by construction.</summary>
+        public static string EmpiricalDiscrete(FitSample s, int maxDistinct = 20)
+        {
+            if (s == null || s.N == 0) return null;
+            var counts = new SortedDictionary<double, int>();
+            foreach (double v in s.Values)
+            {
+                counts.TryGetValue(v, out int c);
+                counts[v] = c + 1;
+                if (counts.Count > maxDistinct) return null;
+            }
+            return SimuLean.Serialization.SamplerSpec.DiscreteText(counts.Keys.ToList(),
+                                                                   counts.Values.Select(c => Math.Round(c / (double)s.N, 6)).ToList());
+        }
+
         public static FittedDistribution FitDiscreteUniform(FitSample s)
             => s.Max > s.Min ? new DiscreteUniformFit((int)Math.Round(s.Min), (int)Math.Round(s.Max)) : null;
 

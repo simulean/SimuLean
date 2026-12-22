@@ -87,6 +87,15 @@ namespace SimuLean.Unity.Editor
                 "How KPIs show in the runtime interface and videos: name: label=\"…\" unit=… format=N1|P1 target=… warn=… " +
                 "better=higher|lower trend=sparkline show=both. name = a KPI or a metric path (Exit.output, team:Ops.utilization)."), true);
 
+            // ── Experiment (what the runtime interface lets its user try; inert in a run) ──
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("levers"), new GUIContent("Levers",
+                "path: label=\"…\" unit=… min=… max=… step=… | options=a|b | load=true (data:Table) group=… — the parameters " +
+                "the runtime interface lets its user change; path = a study factor path."), true);
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("scenarios"), new GUIContent("Scenarios",
+                "Named scenarios: name, title, one-line description, values 'path=value', at most one base."), true);
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("experimentReplications"), new GUIContent("Experiment Replications",
+                "Replications a comparison of scenarios starts with (0 = 10, at most 100)."));
+
             // ── Results (the fields were serialized but never drawn: Record Timeline could not be switched on) ──
             // (the "Results" heading is the field's [Header], so the field is not drawn with its own)
             EditorGUILayout.PropertyField(serializedObject.FindProperty("exportOnFinish"), new GUIContent("Export On Finish",

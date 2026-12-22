@@ -198,8 +198,11 @@ static class Program
 
         // every model element of the Library has an extractor (Unity) and a handler (engine), registered (architecture §3.5)
         Console.WriteLine("- element-registries: every [SimuLeanElement] SElement has a registered extractor and handler");
-        string extractors = sources.First(s => s.path.EndsWith("Serialization/IElementExtractor.cs")).raw;     // aliases are strings
-        string handlers = sources.First(s => s.path.EndsWith("Serialization/ElementHandlerRegistry.cs")).raw;
+        // the core registries, and the optional modules that register by discovery (an ExtractorModule / EngineModule)
+        string extractors = sources.First(s => s.path.EndsWith("Serialization/IElementExtractor.cs")).raw     // aliases are strings
+                            + string.Concat(sources.Where(s => Regex.IsMatch(s.text, @":\s*ExtractorModule\b")).Select(s => s.raw));
+        string handlers = sources.First(s => s.path.EndsWith("Serialization/ElementHandlerRegistry.cs")).raw
+                          + string.Concat(sources.Where(s => Regex.IsMatch(s.text, @":\s*EngineModule\b")).Select(s => s.raw));
         var elementClass = new Regex(@"\[(SimuLean\.Unity\.)?SimuLeanElement\([^\]]*\)\]\s*(\[[^\]]*\]\s*)*public\s+(sealed\s+)?class\s+(?<name>\w+)\s*:\s*(?<base>[\w.]+)");
         int elements = 0;
         foreach (var (path, text, _) in sources)

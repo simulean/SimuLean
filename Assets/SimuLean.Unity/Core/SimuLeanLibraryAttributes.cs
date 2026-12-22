@@ -25,7 +25,8 @@ namespace SimuLean.Unity
         /// GameObject with the component).</summary>
         public string Prefab { get; set; } = "";
 
-        /// <summary>The tile icon when there is no prefab: a model / prefab (its preview) or a texture asset path.</summary>
+        /// <summary>The tile icon when there is no prefab: a library model id, a model / prefab (its preview) or a
+        /// texture asset path.</summary>
         public string Icon { get; set; } = "";
 
         /// <summary>Sort order inside the module.</summary>
@@ -36,37 +37,19 @@ namespace SimuLean.Unity
         /// the pipeline commands still list it.</summary>
         public bool InLibrary { get; set; } = true;
 
-        /// <summary>For an element without a prefab: the library model it shows when placed (a path under
-        /// <c>Art/Models/</c>, as the presets' models: a <see cref="StationModel"/> child); empty = none. Without it the
+        /// <summary>For an element without a prefab: the library model it shows when placed (a model id,
+        /// as the presets' models: a <see cref="StationModel"/> child); empty = none. Without it the
         /// Separator and other elements are placed as empty objects.</summary>
         public string Model { get; set; } = "";
 
         /// <summary>The library pack it belongs to (<see cref="SimuLeanPacks"/>; empty = by its module:
         /// <see cref="SimuLeanPacks.OfModule"/>).</summary>
         public string Pack { get; set; } = "";
+
+        /// <summary>Its role in the Library (<see cref="SimuLeanRoles"/>; empty = by its module:
+        /// <see cref="SimuLeanRoles.OfModule"/>).</summary>
+        public string Role { get; set; } = "";
     }
-
-    /// <summary>
-    /// The library pack of a preset (a <c>GameObject/SimuLean/…</c> menu method) when its menu folder does not say it
-    /// (<see cref="SimuLeanPacks.OfPresetFolder"/>), e.g. the hospital porters among the resource teams. Pure metadata.
-    /// </summary>
-    [AttributeUsage(AttributeTargets.Method, Inherited = false)]
-    public sealed class SimuLeanPresetPackAttribute : Attribute
-    {
-        public SimuLeanPresetPackAttribute(string pack) { Pack = pack; }
-
-        /// <summary>A <see cref="SimuLeanPacks"/> constant.</summary>
-        public string Pack { get; }
-    }
-
-    /// <summary>
-    /// A preset that is decoration only — a building, furniture, fences: it adds models, no element or resource, and a
-    /// run is the same without it. The Library lists such presets under <i>Visuals</i>, hidden unless its
-    /// <i>Visuals</i> switch is on. A preset under a <c>Building/</c> or <c>…/Decor/</c> menu folder is visual without it.
-    /// Pure metadata.
-    /// </summary>
-    [AttributeUsage(AttributeTargets.Method, Inherited = false)]
-    public sealed class SimuLeanVisualAttribute : Attribute { }
 
     /// <summary>
     /// A decoration rule of a library pack: every element with the role <see cref="Role"/> gets the library model
@@ -89,7 +72,7 @@ namespace SimuLean.Unity
         public string Pack { get; }
         /// <summary>The role of the elements it decorates.</summary>
         public string Role { get; }
-        /// <summary>A library model under <c>Art/Models/</c>: a folder (its own model) or <c>Folder/File</c> (a kit piece).</summary>
+        /// <summary>A library model id: a folder (its own model) or <c>Folder/File</c> (a kit piece).</summary>
         public string Asset { get; }
         /// <summary>The name of the decoration after its element's: '&lt;element&gt; &lt;Name&gt;' (empty = the model's).</summary>
         public string Name { get; set; } = "";
@@ -108,9 +91,11 @@ namespace SimuLean.Unity
     }
 
     /// <summary>
-    /// The element a preset is a variant of: the Library draws it folded under that element's tile (its ▾),
-    /// not as a tile of its own; an element left out of the Library (<see cref="SimuLeanElementAttribute.InLibrary"/>)
-    /// is drawn by its first variant. E.g. the CNC Machine and the Paint Booth under the Multi-Server. Pure metadata.
+    /// The element a preset is a variant of — the script it places and sets: the Library draws it folded under that
+    /// element's tile (its ▾) when the tile is of its own pack and role, not as a tile of its own; an element left out of
+    /// the Library (<see cref="SimuLeanElementAttribute.InLibrary"/>) is drawn by its first variant. E.g. the Pallet Rack
+    /// under the Storage Rack. A preset of several elements declares none: it is a template
+    /// (<see cref="SimuLeanRoles.Templates"/>). Pure metadata.
     /// </summary>
     [AttributeUsage(AttributeTargets.Method, Inherited = false)]
     public sealed class SimuLeanVariantOfAttribute : Attribute
@@ -124,6 +109,22 @@ namespace SimuLean.Unity
     }
 
     /// <summary>
+    /// A pack a preset needs besides its own (<see cref="SimuLeanPacks"/>): it places an element type of that pack — a
+    /// sector's preset built on a module's element, say a dairy's tank on the <i>Continuous</i> module. The Library and
+    /// <c>simulean_types</c> list the preset only while that pack is installed (<see cref="LibraryModels.IsInstalled"/>),
+    /// and an EditMode test fails on a preset that places another pack's type without declaring it. One attribute per
+    /// pack. Pure metadata.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true, Inherited = false)]
+    public sealed class SimuLeanRequiresAttribute : Attribute
+    {
+        public SimuLeanRequiresAttribute(string pack) { Pack = pack ?? ""; }
+
+        /// <summary>The pack whose element types the preset places.</summary>
+        public string Pack { get; }
+    }
+
+    /// <summary>
     /// The SimuLean window's tile icon of a preset (a <c>GameObject/SimuLean/…</c> menu method): an asset path — a model
     /// or prefab (its asset preview is drawn) or a texture (drawn as it is). Presets without it show their initials.
     /// Pure metadata.
@@ -133,7 +134,7 @@ namespace SimuLean.Unity
     {
         public SimuLeanPresetIconAttribute(string assetPath) { AssetPath = assetPath; }
 
-        /// <summary>Project path of the icon asset (e.g. <c>Assets/SimuLean.Unity/Art/Models/CncMachine/CncMachine.fbx</c>).</summary>
+        /// <summary>The icon asset: a library model id (e.g. <c>CncMachine/CncMachine.fbx</c>) or a project path.</summary>
         public string AssetPath { get; }
     }
 
@@ -191,7 +192,8 @@ namespace SimuLean.Unity
         /// <summary>Added to the main camera instead of a new GameObject (camera tools).</summary>
         public bool OnMainCamera { get; set; }
 
-        /// <summary>The tile icon: a model / prefab (its preview) or a texture asset path (empty = the initials).</summary>
+        /// <summary>The tile icon: a library model id, a model / prefab (its preview) or a texture asset path (empty =
+        /// the initials).</summary>
         public string Icon { get; set; } = "";
 
         /// <summary>Sort order inside the category.</summary>
@@ -203,36 +205,158 @@ namespace SimuLean.Unity
 
     /// <summary>
     /// The library's packs: <see cref="Core"/> — the general elements, resources, transport, storage,
-    /// building kit and the model tools — is always shown; the others are sector libraries the user shows or hides in
-    /// the Library tab (the project's choice in <c>ProjectSettings/SimuLeanSettings.json</c>; a pack an open scene uses
-    /// is shown while it does). Hiding a pack only filters the window: its types still build and run, and the MCP
-    /// commands see every entry.
+    /// building kit and the model tools — is always shown; the others the user shows or hides in the Library tab (the
+    /// project's choice in <c>ProjectSettings/SimuLeanSettings.json</c>; a pack an open scene uses is shown while it
+    /// does). Hiding a pack only filters the window: its types still build and run, and the MCP commands see every entry.
+    /// A pack is of one of two kinds: a <b>module</b> (<see cref="Modules"/>) brings element types of its own, for a
+    /// kind of system (material that flows); a <b>sector</b> brings presets of the elements there are, for one
+    /// industry. A sector's preset that places a module's element declares it (<see cref="SimuLeanRequiresAttribute"/>).
+    /// A pack's content — models, prefabs, example scenes — is installed apart from its code
+    /// (<see cref="LibraryModels.IsInstalled"/>).
     /// </summary>
     public static class SimuLeanPacks
     {
         public const string Core          = "Core";
+        /// <summary>The <i>Continuous</i> module: material that flows (tanks, flow stations, pipes, batches poured in or cut
+        /// out), with its process equipment as examples.</summary>
+        public const string Continuous    = "Continuous";
         public const string Manufacturing = "Manufacturing";
-        public const string Warehousing   = "Warehousing";
+        public const string Intralogistics   = "Intralogistics";
         /// <summary>The car-plant presets (dip tank, curing oven, paint tunnel stations, skid conveyors and turntables, the final line).</summary>
         public const string Automotive    = "Automotive";
         public const string Healthcare    = "Healthcare";
         public const string Shipbuilding  = "Shipbuilding";
+        /// <summary>The container-terminal presets (container ship, quay crane, quay sequence, container AGVs and chargers,
+        /// stacking-crane block, truck gate and appointments).</summary>
+        public const string Ports         = "Ports";
+        /// <summary>Content only (the large example scenes): it has no library entries, so it is never shown or hidden.</summary>
+        public const string Showcases     = "Showcases";
 
-        /// <summary>The packs that can be hidden, in display order.</summary>
-        public static readonly string[] Optional = { Manufacturing, Warehousing, Automotive, Healthcare, Shipbuilding };
+        /// <summary>The packs beside core, in display order. A sector pack can be hidden; a module pack is always shown.</summary>
+        public static readonly string[] Optional = { Continuous, Manufacturing, Intralogistics, Automotive, Healthcare, Shipbuilding, Ports };
 
-        /// <summary>The packs shown in a new project.</summary>
-        public static readonly string[] DefaultShown = { Manufacturing, Warehousing };
+        /// <summary>The module packs: each brings element types of its own (the others are sectors). Their entries are
+        /// always shown, like core's: a module's elements are part of what SimuLean models, not a field of application.</summary>
+        public static readonly string[] Modules = { Continuous };
 
-        /// <summary>The pack of an element module (the sector modules are their packs; the rest is core).</summary>
+        /// <summary>The sector packs shown in a new project.</summary>
+        public static readonly string[] DefaultShown = { Manufacturing, Intralogistics };
+
+        /// <summary>True for a pack the Library can hide: a sector pack.</summary>
+        public static bool CanHide(string pack) => Array.IndexOf(Optional, pack) >= 0 && !IsModule(pack);
+
+        /// <summary>True for a module pack (<see cref="Modules"/>).</summary>
+        public static bool IsModule(string pack) => Array.IndexOf(Modules, pack) >= 0;
+
+        /// <summary>The pack of an element module (the sector modules and the Continuous module are their packs; the rest
+        /// is core).</summary>
         public static string OfModule(string module)
-            => module == SimuLeanModules.Healthcare ? Healthcare : module == SimuLeanModules.Shipbuilding ? Shipbuilding : Core;
+            => module == SimuLeanModules.Healthcare ? Healthcare : module == SimuLeanModules.Shipbuilding ? Shipbuilding
+               : module == SimuLeanModules.Continuous ? Continuous : Core;
 
-        /// <summary>The pack of a preset by the first folder of its menu path (<c>GameObject/SimuLean/Healthcare/…</c>).</summary>
-        public static string OfPresetFolder(string folder)
+    }
+
+    /// <summary>
+    /// The roles of the Library: what an entry is for in a model. A role is one section of the Library tab — under
+    /// <i>Elements</i> or <i>Tools</i>, in its pack — and one folder of the <c>GameObject/SimuLean/…</c> menu, so the
+    /// window and the menu share one path. An element's role comes from its module (<see cref="OfModule"/>, or
+    /// <see cref="SimuLeanElementAttribute.Role"/>), a tool's from its category (<see cref="OfToolCategory"/>); a preset
+    /// declares it in its menu path, <c>GameObject/SimuLean/[Pack/]Role[/Sub-heading]/Name</c>, written with these
+    /// constants (<see cref="TryParseMenu"/>).
+    /// </summary>
+    public static class SimuLeanRoles
+    {
+        /// <summary>Where items enter and leave the model.</summary>
+        public const string Arrivals  = "Arrivals";
+        /// <summary>Where items wait or travel between stations.</summary>
+        public const string Queues    = "Queues";
+        /// <summary>Where work is done on items.</summary>
+        public const string Stations  = "Stations";
+        public const string Storage   = "Storage";
+        /// <summary>Teams and the paths they travel on.</summary>
+        public const string Resources = "Resources";
+        /// <summary>Ready groups of several elements (a room with its team, a whole pathway).</summary>
+        public const string Templates = "Templates";
+        /// <summary>Decoration only — buildings, furniture, fences: models, no element or resource, and a run is the same
+        /// without it. Hidden unless the Library's <i>Visuals</i> switch is on.</summary>
+        public const string Visuals   = "Visuals";
+
+        public const string Lists     = "Lists";
+        public const string Downtimes = "Downtimes";
+        public const string Logic     = "Logic";
+        public const string Data      = "Data";
+        public const string Analysis  = "Analysis";
+
+        /// <summary>The roles of the Library's <i>Elements</i> switch, in their order.</summary>
+        public static readonly string[] Elements = { Arrivals, Queues, Stations, Storage, Resources, Templates, Visuals };
+
+        /// <summary>The roles of the Library's <i>Tools</i> switch — what has no place in the layout and carries no
+        /// items — in their order.</summary>
+        public static readonly string[] Tools = { Lists, Downtimes, Logic, Data, Analysis };
+
+        public static bool IsKnown(string role) => Array.IndexOf(Elements, role) >= 0 || Array.IndexOf(Tools, role) >= 0;
+
+        public static bool IsTool(string role) => Array.IndexOf(Tools, role) >= 0;
+
+        /// <summary>The heading the Library draws a role under.</summary>
+        public static string Heading(string role)
         {
-            foreach (string p in Optional) if (string.Equals(folder, p, StringComparison.OrdinalIgnoreCase)) return p;
-            return Core;
+            switch (role)
+            {
+                case Arrivals: return "Arrivals & exits";
+                case Queues: return "Queues & conveyors";
+                case Resources: return "Resources & paths";
+                default: return role ?? "";
+            }
+        }
+
+        /// <summary>The role of an element by its module.</summary>
+        public static string OfModule(string module)
+        {
+            switch (module)
+            {
+                case SimuLeanModules.Sources: case SimuLeanModules.Sinks: return Arrivals;
+                case SimuLeanModules.Buffers: case SimuLeanModules.Transport: return Queues;
+                case SimuLeanModules.Storage: return Storage;
+                default: return Stations;   // processors, assembly, the sector modules, a module pack's units
+            }
+        }
+
+        /// <summary>The role of a tool by its category; null = not a Library entry (the clock, experiments and views are
+        /// in the window's other tabs).</summary>
+        public static string OfToolCategory(string category)
+        {
+            switch (category)
+            {
+                case SimuLeanToolCategories.Resources: case SimuLeanToolCategories.Transport: return Resources;
+                case SimuLeanToolCategories.Lists: return Lists;
+                case SimuLeanToolCategories.Downtime: return Downtimes;
+                case SimuLeanToolCategories.Logic: return Logic;
+                case SimuLeanToolCategories.Data: return Data;
+                case SimuLeanToolCategories.Analysis: return Analysis;
+                default: return null;
+            }
+        }
+
+        /// <summary>The root of the presets' menu.</summary>
+        public const string MenuRoot = "GameObject/SimuLean/";
+
+        /// <summary>Reads a preset's menu path, <c>GameObject/SimuLean/[Pack/]Role[/Sub-heading]/Name</c>: no pack folder
+        /// = <see cref="SimuLeanPacks.Core"/>; the sub-heading is a caption inside the role's section (<i>Examples</i>,
+        /// <i>Rooms</i>). False when the path is not of that form (an unknown role, more folders).</summary>
+        public static bool TryParseMenu(string menuItem, out string pack, out string role, out string subheading, out string name)
+        {
+            pack = SimuLeanPacks.Core; role = subheading = name = "";
+            if (menuItem == null || !menuItem.StartsWith(MenuRoot, StringComparison.Ordinal)) return false;
+            string[] parts = menuItem.Substring(MenuRoot.Length).Split('/');
+            name = parts[parts.Length - 1];
+            int i = 0;
+            if (parts.Length > 1 && Array.IndexOf(SimuLeanPacks.Optional, parts[0]) >= 0) pack = parts[i++];
+            int folders = parts.Length - 1 - i;   // role, then an optional sub-heading
+            if (folders < 1 || folders > 2 || !IsKnown(parts[i]) || name.Length == 0) return false;
+            role = parts[i];
+            if (folders == 2) subheading = parts[i + 1];
+            return true;
         }
     }
 
@@ -250,9 +374,12 @@ namespace SimuLean.Unity
         public const string Shipbuilding = "Shipbuilding";
         /// <summary>The healthcare library (agenda, …).</summary>
         public const string Healthcare = "Healthcare";
+        /// <summary>Material that flows (tanks, flow stations, pipes, batches poured in or cut out): the optional engine
+        /// module <i>Continuous</i>, whose wrappers register here by name only.</summary>
+        public const string Continuous = "Continuous";
 
         /// <summary>Display order of the modules.</summary>
-        public static readonly string[] Order = { Sources, Buffers, Processors, Assembly, Sinks, Transport, Storage, Shipbuilding, Healthcare };
+        public static readonly string[] Order = { Sources, Buffers, Processors, Assembly, Sinks, Transport, Storage, Shipbuilding, Healthcare, Continuous };
     }
 
     /// <summary>Tool categories of the library.</summary>

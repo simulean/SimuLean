@@ -203,9 +203,10 @@ namespace SimuLean.Resources
                 if (k < n) need = reqs[i];
             }
             var take = new Replacement(this, k);
-            var r = new ResourceRequest(requester, TaskType.Transport, take.OnAssigned, new ResourceRequirement(1, need?.Query, need?.Label))
+            var r = new ResourceRequest(requester, TaskType.Transport, take.OnAssigned, ResourceRequirement.OneOf(need))
             {
                 Priority = request.Priority, Preempt = request.Preempt, Location = pickup ?? request.Location,
+                Item = request.Item, Destination = request.Destination, Lane = request.Lane,
             };
             dispatcher.Request(r);
         }

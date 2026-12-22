@@ -14,7 +14,7 @@ is and which **function families** it may call. The same value has one name ever
 | a job's crew (`crew`) | Resources ▸ Process *Crew* (`processBy.crew`): the members' names, separated by `;` | `item`, `element` (the requesting station) | item label | ✓ | ✓ | ✓ |
 | a routing expression (`routing`) | output strategy *Expression* | `item`, `element` (the router) | item label | ✓ | ✓ | ✓ |
 | a routing score (`score`) | output strategy *BestScore* (`scoreExpression`): one value per next element, the highest wins | `item`, `element` (the router), `out` (the next element scored) | item label | — | ✓ | ✓ |
-| a storage's lane score (`storageScore`) | Storage *Score* policy (`placementScore`), `retrievalScore` (and its pulls with `scorePulls`): one value per candidate lane, the highest wins | `item` (the load), `element` (the storage), `lane` (the lane scored), `top` (the load at its face) | item label | — | ✓ | ✓ |
+| a storage's lane score (`storageScore`) | Storage *Score* policy (`placementScore`), `retrievalScore` (and its pulls with `scorePulls`): one value per candidate lane, the highest wins; `placementFilter`: a lane is a candidate only when it is not 0 | `item` (the load), `element` (the storage), `lane` (the lane scored), `top` (the load at its face) | item label | — | ✓ | ✓ |
 | a queue's offer order (`offerSort`) | Queue *Offer by* (`offerSort`): each order key | `item` (the held item), `element` (the queue) | item label | — | ✓ | ✓ |
 | an admission condition (`admission`) | input strategy *Condition* | `item`, `element` (the receiver), `origin` (the sender) | item label | ✓ | ✓ | ✓ |
 | a label record (`label`) | creation, entry and exit labels (`name = expression`) | `item`, `element` | item label | ✓ | ✓ | ✓ |
@@ -29,7 +29,7 @@ is and which **function families** it may call. The same value has one name ever
 | a milk run's request field (`requestField`) | milk run *Request fields* (`name = formula`) | `item` (the carrier), `origin`, `destination`, `entry` (the request) | the request's field | ✓ | ✓ | ✓ |
 | a reaction, item signal (`reaction`) | condition, action values, *only if* | `item`, `element` (the signalling element), `signal` | item label | ✓ | ✓ | ✓ |
 | a reaction, element signal (`reactionElement`) | as above, on StateChanged, stops… | `element`, `signal` | — | ✓ | ✓ | ✓ |
-| a reaction, time signal (`reactionTime`) | as above, on Every / AtTime / RunStarted | `signal` | — | ✓ | ✓ | ✓ |
+| a reaction, time signal (`reactionTime`) | as above, on Every / AtTime / AtTimes / RunStarted | `signal` | — | ✓ | ✓ | ✓ |
 | a fitness (`fitness`) | optimiser *Fitness* | — | a metric or numeric parameter | — | — | — |
 | a study formula (`study`) | study `where`, `derived` | — | a factor / a metric | — | — | — |
 
@@ -55,14 +55,15 @@ reproducible for a model seed.
 - **Roots** — one meaning each:
   - `item.x` — the item: its label `x`, else the built-in `id`, `type`, `priority`, `created` (when its source created
     it), `age` (now − `created`: since creation, not since entering this element; in a list's order or pull query a bare
-    `age` is the time since the entry was pushed);
+    `age` is the time since the entry was pushed), `content` (the items it carries: a container's sub-items — a batch
+    tote's pieces, a pallet's cases — 0 for none);
   - `element.x` — the element of the context: its property `x` (*Element Properties*, or set by a reaction), else the
     built-in `name`, `state` (its current state's name: `'IDLE'`, `'PROCESSING'`, `'BLOCKED'`…), `content`, `free`;
   - `origin.x` / `destination.x` — the element an item comes from / goes to (same properties and built-ins);
   - `out.x` — in a routing score, the next element being scored (same properties and built-ins; `out.name` gives its
     name to the model functions: `count(out.name, 'family', item.family)`);
   - `lane.x` — in a storage's lane score, the lane scored: `id`, `node`, `free` (free positions), `count`, `capacity`,
-    `reserved`, `x` / `y` / `z`, `distance` (from the point of the move: the load's I/O node for a put-away, where a
+    `reserved`, `x` / `y` / `z`, `level` (its level in a multi-level rack), its properties (`lane.aisle`), `distance` (from the point of the move: the load's I/O node for a put-away, where a
     retrieval delivers; along the network when both are nodes) and `lane['to:NODE']` (the distance to a named node);
     `top.x` — the load at the lane's face (its labels and built-ins; missing for an empty lane);
   - `entry.x` — a list entry's field (the bare name in list and request fields);
@@ -160,7 +161,9 @@ Pull queries, a list's default order, team request / member orders, requirement 
 - fields: the entry's own (a list's `age`, `pushTime`, its defined fields), `item.x` (the entry's item — `item.type`,
   `item.priority`, a label) and `origin.x` (where it comes from — `origin.name`, `origin.content`); in a list of items a
   bare name may also be one of the item's labels;
-- team requests: `priority`, `requestTime`, `count`, `oldestItemTime`, `location`, `taskType`, `skill`, `origin.x`;
+- team requests: `priority`, `requestTime`, `count`, `oldestItemTime`, `location`, `taskType`, `skill`, `origin.x`,
+  `item.x`, `destination.x` and, for a storage's move, `lane.x` (the lane it works at); a requirement's query may compare
+  a member's field with one of these, unquoted (`level == lane.level`);
 - team members: `idleTime`, `utilization`, `tasks`, `capacity`, `distance`, `name`, `location` and their properties;
 - milk-run requests: `distance`, `onBoard`, `originFill`, `kind`, `stop`, its request fields, `item.x`, `origin.x`,
   `destination.x`.
@@ -174,7 +177,7 @@ expression — `| item.prio * 10 + age desc`, `| max(prio, 1)`. Their commas, `;
 split them (`||` is the "or"). Team request / member orders and milk-run orders take field names only.
 
 **A Queue's offer order** (`offerSort`) uses the same order grammar: `priority desc, due`, `item.prio * 10 + age desc`;
-each key reads the held item (a bare name: its label, else `id`, `type`, `priority`, `created`, `age`) and the queue
+each key reads the held item (a bare name: its label, else `id`, `type`, `priority`, `created`, `age`, `content`) and the queue
 (`element.x`), and may count or read tables; no random functions (keys are read again at every offer).
 
 ## Examples

@@ -12,7 +12,7 @@ namespace SimuLean
     /// an assembly waiting for its resources already gathers the components of its next job.
     /// </summary>
     public class Combiner : Element, IWorkStation, SimuLean.Resources.IResourceUser, SimuLean.Resources.IInterruptibleStation,
-                            ISetupStation, ISetupHost
+                            ISetupStation, ITurnHost
     {
         /// <summary>One assembly of the combiner: its job slot, main item, components per input and matching.</summary>
         public sealed class Assembly
@@ -25,6 +25,8 @@ namespace SimuLean
             internal int[] Requirements;
             internal List<Item>[] Parts;
             internal readonly List<Item> Cycle = new List<Item>();
+            // the stock labels its main item gets when the process ends (StockFromComponents), and how much each adds
+            internal readonly List<KeyValuePair<string, double>> Stock = new List<KeyValuePair<string, double>>();
 
             public ElementState State => Process.GetState();
             /// <summary>The main item (with the components attached once assembled), or null when idle.</summary>
@@ -32,9 +34,12 @@ namespace SimuLean
             /// <summary>The components gathered on input <paramref name="input"/> (not attached yet).</summary>
             public IReadOnlyList<Item> PartsOf(int input) => Parts[input];
             /// <summary>Gathering: the main item is here (also while waiting for resources or setting up: components of its
-            /// next job).</summary>
-            public bool Gathering => State == ElementState.RECEIVING || State == ElementState.WAITING_FOR_RESOURCE
-                                     || State == ElementState.SETUP;
+            /// next job; and while the assembly still turns over after the previous job, for the main item that came in during
+            /// its ready-ahead window).</summary>
+            public bool Gathering => State == ElementState.RECEIVING
+                                     || (State == ElementState.WAITING_FOR_RESOURCE || State == ElementState.SETUP) && Process.GetItem() != null;
+            /// <summary>Turning over after its job left (<see cref="StationSetup.After"/>), with no main item yet.</summary>
+            internal bool TurnHeld => Process.Turning && Process.GetItem() == null;
         }
 
         private readonly int[] requirements;      // the template of every assembly
@@ -96,6 +101,33 @@ namespace SimuLean
         /// <summary>Components per layer of the load (in arrival order); 0 = from the footprints (labels <c>length</c> /
         /// <c>width</c> of the main item and the components), packed as the view lays them out.</summary>
         public int PartsPerLayer { get; set; }
+
+        /// <summary>
+        /// Decanting: each component's units are added to the main item's stock label <see cref="StockLabelPrefix"/><c>&lt;SKU&gt;</c>
+        /// when the assembly's process ends — a case decanted into a tote adds its pieces to the tote's stock, which a
+        /// <see cref="PickingStation"/> in source-container mode then picks from. The SKU is the component's label
+        /// <see cref="StockSkuLabel"/> (else its type), the units its label <see cref="StockUnitsLabel"/> (else 1; 0 or less adds
+        /// nothing); a label the main item already holds is added to. Off by default. Independent of the batch mode (with it the
+        /// components also travel on as sub-items).
+        /// </summary>
+        public bool StockFromComponents { get; set; }
+
+        /// <summary>When an assembly's set is complete, each label of a component that the main item does not hold is
+        /// copied onto it (components in input order, so the first that carries a label wins; the main item's own labels are
+        /// kept). Off by default. Lets a main item take a value from what it is matched with, such as a place token.</summary>
+        public bool CopyComponentLabels { get; set; }
+
+        /// <summary>The component's label that names its SKU (default <c>sku</c>, as a pick face's loads).</summary>
+        public string StockSkuLabel { get; set; } = PickFace.SkuLabel;
+
+        /// <summary>The component's numeric label that holds its units (default <c>units</c>; absent = 1).</summary>
+        public string StockUnitsLabel { get; set; } = DefaultStockUnitsLabel;
+
+        /// <summary>The main item's stock label of SKU X is <c>&lt;prefix&gt;X</c> (default <c>stock_</c>, the picking station's).</summary>
+        public string StockLabelPrefix { get; set; } = PickingStation.DefaultStockLabelPrefix;
+
+        /// <summary>The default units label of <see cref="StockFromComponents"/>.</summary>
+        public const string DefaultStockUnitsLabel = "units";
 
         /// <summary>Resources each assembly needs (dispatcher, requirements, release); null = none.</summary>
         public SimuLean.Resources.StationResources Resources { get; set; }
@@ -282,7 +314,26 @@ namespace SimuLean
             if (assemblies == null) return false;
             int idle = 0;
             foreach (var a in assemblies) if (a.State == ElementState.IDLE) idle++;
-            return idle > 0;
+            // else an assembly turning over within its ready-ahead window, kept for the main items reserved here
+            return idle > 0 || ReadyTurn() != null && IsRoomReservedFor(theItem);
+        }
+
+        // the first assembly turning over within its ready-ahead window with no main item yet, or null
+        private Assembly ReadyTurn()
+        {
+            foreach (var a in assemblies) if (a.TurnHeld && a.Process.TurnReady) return a;
+            return null;
+        }
+
+        /// <summary>A turn after the job left counts as work in hand (an AfterCurrent stop waits for it, also while its crew
+        /// comes): the turn after a day's last job is done that day.</summary>
+        protected override bool HasWorkInProgress
+        {
+            get
+            {
+                if (assemblies != null) foreach (var a in assemblies) if (a.Process.Turning) return true;
+                return base.HasWorkInProgress;
+            }
         }
 
         // Assemblies whose set is complete and waits for a place downstream, oldest first.
@@ -292,7 +343,7 @@ namespace SimuLean
         {
             if (assemblies == null) return 0;
             int n = 0;
-            foreach (var a in assemblies) if (a.State == ElementState.IDLE) n++;
+            foreach (var a in assemblies) if (a.State == ElementState.IDLE || a.TurnHeld && a.Process.TurnReady) n++;
             return n;
         }
 
@@ -308,10 +359,11 @@ namespace SimuLean
         {
             Assembly a = null;
             foreach (var x in assemblies) if (x.State == ElementState.IDLE) { a = x; break; }
+            a ??= ReadyTurn();   // still turning over: it gathers now and assembles when the turn ends
             if (a == null) return false;
             a.Process.SetItem(theItem);
             a.Process.job = null;
-            SetSlot(a, ElementState.RECEIVING);
+            if (!a.Process.Turning) SetSlot(a, ElementState.RECEIVING);
             // The main item sets what its assembly admits and needs; the inputs offer what they have and ask for more.
             a.Match.UpdateStrategy(theItem);
             UpdateRequirements(a, theItem);
@@ -357,8 +409,42 @@ namespace SimuLean
                 double h = LoadHeight(main, a.Cycle, HeightLabel, PartsPerLayer);
                 if (!double.IsNaN(h)) main.SetLabelValue(HeightLabel, h);
             }
+            if (CopyComponentLabels)
+                foreach (Item c in a.Cycle) SequencingStation.CopyLabelsKeeping(c, main);
+            a.Stock.Clear();
+            if (StockFromComponents)
+                foreach (Item c in a.Cycle)
+                {
+                    var s = StockOf(c);
+                    if (s.Value > 0) a.Stock.Add(s);   // no units, nothing to add (a negative count would take stock away)
+                }
             StartJob(a);
             return true;
+        }
+
+        // the stock label a component adds to and its units (read when the set is assembled: consumed components are gone at
+        // the end of the process)
+        private KeyValuePair<string, double> StockOf(Item component)
+        {
+            string sku = string.IsNullOrEmpty(StockSkuLabel) ? null : component.GetLabelText(StockSkuLabel);
+            if (string.IsNullOrEmpty(sku)) sku = component.Name;
+            double units = 1;
+            if (!string.IsNullOrEmpty(StockUnitsLabel) && component.HasLabel(StockUnitsLabel))
+            {
+                double? n = component.GetLabelValue(StockUnitsLabel);
+                if (n.HasValue) units = n.Value;
+                else if (double.TryParse(component.GetLabelText(StockUnitsLabel), System.Globalization.NumberStyles.Float,
+                                         System.Globalization.CultureInfo.InvariantCulture, out double parsed))
+                    units = parsed;   // a count kept as text
+            }
+            return new KeyValuePair<string, double>((StockLabelPrefix ?? "") + sku, units);
+        }
+
+        // the main item gets its components' stock (decanting): added to the labels it holds
+        private static void WriteStock(Assembly a, Item main)
+        {
+            foreach (var s in a.Stock) main.SetLabelValue(s.Key, main.GetLabelOrDefault(s.Key, 0) + s.Value);
+            a.Stock.Clear();
         }
 
         /// <summary>
@@ -483,6 +569,7 @@ namespace SimuLean
                 // Not batch mode: the components are consumed — only the main item (with what it carried in) continues.
                 List<Item> subs = p.GetItem().GetSubItems();
                 if (subs != null) foreach (Item c in a.Cycle) subs.Remove(c);
+                foreach (Item c in a.Cycle) simClock.Context.RaiseItemLeftModel(this, c);
             }
             a.Cycle.Clear();
             var work = ScheduleWork(p, time);
@@ -510,6 +597,7 @@ namespace SimuLean
             var a = assemblies[p.Index];
             totalServiceTime += p.lastDelay;
             completedJobs++;
+            WriteStock(a, p.GetItem());   // the tote is full when its process ends (seen by the end's reactions and downstream)
             RaiseProcessEnded(p.GetItem());
             Resources?.ProcessEnded(p.job);   // released now, or kept (HELD) until the job leaves
             if (blocked.Count == 0 && SendOut(p.GetItem())) JobLeft(a);
@@ -544,11 +632,36 @@ namespace SimuLean
 
         private void JobLeft(Assembly a)
         {
-            SetSlot(a, ElementState.IDLE);
+            Item left = a.Process.GetItem();
             Resources?.ItemLeft(a.Process.job);
             a.Process.job = null;
             vElement.ReportState("Exit");
+            if (Setup != null && Setup.After && Setup.IsActive)
+            {
+                // a setup after the job (a turnover): the assembly takes no main item until it ends
+                a.Process.SetItem(null);
+                Setup.BeginAfter(this, a.Process, left, this);
+            }
+            else SetSlot(a, ElementState.IDLE);
             NotifyInput();
+        }
+
+        void ITurnHost.TurnReady(ServerProcess slot)
+        {
+            if (!IsInputBlocked) NotifyInput();   // an upstream job waiting for room here may reserve it now
+        }
+
+        void ITurnHost.TurnEnded(ServerProcess slot)
+        {
+            var a = assemblies[slot.Index];
+            if (a.Process.GetItem() == null)
+            {
+                SetSlot(a, ElementState.IDLE);
+                if (!IsInputBlocked) NotifyInput();
+                return;
+            }
+            SetSlot(a, ElementState.RECEIVING);   // the main item that came in during the ready-ahead window
+            TryAssemble(a);
         }
 
         // The slot's state, and the element's: one assembly = its state; several = the busiest one (as a Multi-Server).

@@ -121,14 +121,16 @@ namespace SimuLean.Unity.Editor.Tests
             CollectionAssert.Contains(names, "Storage Rack");
             Assert.IsTrue(compact["types"].All(t => (string)t["pack"] == SimuLeanPacks.Core), "only Core by default");
             CollectionAssert.DoesNotContain(names, "Wall", "no decoration by default");
-            StringAssert.Contains("Pick Face", (string)compact["packs"][SimuLeanPacks.Warehousing], "a pack's line names its entries");
+            StringAssert.Contains("Pick Face", (string)compact["packs"][SimuLeanPacks.Intralogistics], "a pack's line names its entries");
             Assert.AreEqual("Storage Rack", (string)compact["types"].First(t => (string)t["name"] == "Pallet Rack")["variantOf"],
                             "a preset names the type it places");
 
             var all = J(SimuLeanCommands.Types(pack: "all"))["types"];
             Assert.Greater(all.Count(), names.Count);
-            var warehousing = J(SimuLeanCommands.Types(pack: "warehousing"))["types"];
-            Assert.IsTrue(warehousing.All(t => (string)t["pack"] == SimuLeanPacks.Warehousing) && warehousing.Any(t => (string)t["name"] == "Pick Face"));
+            var intralogistics = J(SimuLeanCommands.Types(pack: "intralogistics"))["types"];
+            Assert.IsTrue(intralogistics.All(t => (string)t["pack"] == SimuLeanPacks.Intralogistics) && intralogistics.Any(t => (string)t["name"] == "Pick Face"));
+            var templates = J(SimuLeanCommands.Types(pack: "templates"))["types"];
+            Assert.IsTrue(templates.All(t => (string)t["role"] == SimuLeanRoles.Templates) && templates.Any(t => (string)t["name"] == "Operator Workstation"), "a role lists its entries of every pack");
             var presets = J(SimuLeanCommands.Types(pack: "Presets"))["types"];
             Assert.IsTrue(presets.All(t => (string)t["group"] == "Presets"), "a group");
             var e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Types(pack: "Healthcar"));

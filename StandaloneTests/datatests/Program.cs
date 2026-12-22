@@ -163,8 +163,8 @@ static class Program
             Check(timed.Tables[0].Source == DataSourceKind.Inline && timed.Tables[0].Columns["time"][0] == "5", "the study never changes the model it was given");
             Check(new SimuLean.Optimization.Study(timed).Factor("data:nope.file", "x.csv").Validate()?.Contains("'nope'") == true,
                   "an unknown table is invalid, naming it");
-            Check(new SimuLean.Optimization.Study(timed).Factor("data:times.rows", "1").Validate()?.Contains("'file' or 'sql'") == true,
-                  "only file / sql vary");
+            Check(new SimuLean.Optimization.Study(timed).Factor("data:times.rows", "1").Validate()?.Contains("'file', 'sql' or 'from'") == true,
+                  "only file / sql / from vary");
 
             Console.WriteLine("- A Schedule Source reads its arrivals from a data table");
             var fromTable = TimedLine();

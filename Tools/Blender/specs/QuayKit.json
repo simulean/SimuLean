@@ -1,0 +1,60 @@
+{
+  "name": "QuayKit",
+  "description": "Quay dressing kit of a container terminal: one FBX per piece, one shared atlas (QuayKit.mat). Kit frame (authored +Y = Unity +Z, exported turned 180 like the TruckTrailer kit): the quay runs along Unity X, the water is on Unity -Z (the front), the apron on +Z. QuayEdge and CraneRail are segments that tile along Unity +X over [0, period]; the other pieces are fixed props, pivot on their base centre (RailStop: the rail end, its buffer facing +X along the rail). Each piece has its own size, sockets and budget under pieces.",
+  "turn": 180,
+  "pieces": {
+    "QuayEdge": {
+      "size": [20.0, 9.0, 2.85], "base": -8.0,
+      "sockets": {"BerthLine": [0.0, 0.0, -1.35]},
+      "notes": "BerthLine: the berthing line, the front of the fender panels (Unity z -1.35) at apron level; a moored ship's hull side lies on it. The sea-side crane rail centre is sea_rail_setback behind the quay face (the wall face, z 0). Water level deck_above_water below the apron.",
+      "budget": {"tris": [1500, 1100, 400], "renderers": [1, 1, 1]},
+      "values": {"period_x": [20.0, 0.0], "capping_beam_depth": [1.50, 0.0], "coping_overhang": [0.30, 0.0],
+                 "kerb_height": [0.25, 0.0], "fender_x": [5.0, 0.0], "fender_projection": [1.05, 0.02],
+                 "ladder_x": [15.0, 0.0], "wall_bottom": [-8.0, 0.0],
+                 "deck_above_water": [4.5, 0.0], "sea_rail_setback": [3.0, 0.0]}
+    },
+    "Bollard": {
+      "size": [0.80, 0.72, 0.75], "base": 0.0,
+      "sockets": {"RopeSocket": [0.0, 0.45, 0.0]},
+      "budget": {"tris": [600, 250, 80], "renderers": [1, 1, 1]},
+      "values": {"height": [0.72, 0.01], "base_plate": [0.75, 0.0]}
+    },
+    "MastLight": {
+      "size": [3.55, 30.0, 3.55], "base": 0.0,
+      "sockets": {"LampRing": [0.0, 28.9, 0.0]},
+      "budget": {"tris": [1800, 700, 200], "renderers": [1, 1, 1]},
+      "values": {"height": [30.0, 0.01], "ring_diameter": [2.80, 0.0], "lamps": [8, 0], "base_diameter": [0.64, 0.0]}
+    },
+    "CraneRail": {
+      "size": [6.0, 0.31, 1.20], "base": -0.30,
+      "sockets": {"RailTop": [0.0, 0.01, 0.0]},
+      "budget": {"tris": [700, 700, 150], "renderers": [1, 1, 1]},
+      "values": {"period_x": [6.0, 0.0], "rail_top": [0.01, 0.0], "rail_head_width": [0.15, 0.0], "clip_pitch": [0.75, 0.0]}
+    },
+    "RailStop": {
+      "size": [1.25, 1.14, 1.00], "base": -0.14,
+      "sockets": {"BufferFace": [0.0, 0.60, 0.0]},
+      "budget": {"tris": [500, 200, 60], "renderers": [1, 1, 1]},
+      "values": {"buffer_centre_height": [0.60, 0.0]}
+    },
+    "LashingCage": {
+      "size": [2.438, 1.30, 6.058], "base": 0.0,
+      "sockets": {"Base": [0.0, 0.0, 0.0]},
+      "budget": {"tris": [2000, 700, 150], "renderers": [1, 1, 1]},
+      "values": {"height": [1.30, 0.002], "corner_pitch_z": [5.853, 0.002], "corner_pitch_x": [2.259, 0.002]}
+    },
+    "HatchRests": {
+      "size": [2.40, 2.25, 1.26], "base": 0.0,
+      "sockets": {"TopSocket": [0.0, 2.25, 0.0]},
+      "budget": {"tris": [1000, 400, 120], "renderers": [1, 1, 1]},
+      "values": {"trestle_height": [0.75, 0.0], "stack": [3, 0]}
+    },
+    "AgvRack": {
+      "size": [4.40, 2.30, 12.80], "base": 0.0,
+      "sockets": {"Place": [0.0, 1.93, 0.0]},
+      "notes": "A lifting AGV's container rack: two rows of three posts 3.5 m apart in the clear (a 3.0 m AGV drives in between, either end first), each carrying a cantilever arm in under the box's bottom side rail. Place, the arms' top, is just under the AGV's raised deck (deck_top 1.60 + lift_stroke 0.35 = 1.95) and the arms' underside above its container guides at rest (1.85): an AGV lowering its deck leaves the box on the arms and drives out under them; one driving in lowered lifts it off. Length along Unity Z, as a container; pivot on the floor at the centre.",
+      "budget": {"tris": [1800, 700, 150], "renderers": [1, 1, 1]},
+      "values": {"arm_top": [1.93, 0.002], "arm_bottom": [1.86, 0.002], "clear_width": [3.5, 0.002], "arm_reach": [0.8, 0.002], "post_pitch": [6.0, 0.002]}
+    }
+  }
+}

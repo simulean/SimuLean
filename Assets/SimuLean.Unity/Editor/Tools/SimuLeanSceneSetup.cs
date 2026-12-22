@@ -62,7 +62,23 @@ namespace SimuLean.Unity.Editor
         private static void OnNewScene(Scene scene, NewSceneSetup setup, NewSceneMode mode)
         {
             if (mode == NewSceneMode.Single && Load().autoSetUpNewScenes)
+            {
                 SetUpScene(scene);
+                CentreViewOnFloor();
+            }
+        }
+
+        /// <summary>Points the Scene view at the middle of the floor from a three-quarter view. Unity keeps the Scene view
+        /// camera of the previous scene, so without this a new model can start off the floor, and the library's click
+        /// placement (at the view's centre) lands there too.</summary>
+        public static void CentreViewOnFloor()
+        {
+            SceneView view = SceneView.lastActiveSceneView;
+            if (view == null) return;
+            Vector3 centre = Vector3.zero;
+            var floor = UnityCompat.FindAny<SimuLeanFloor>();
+            if (floor != null && floor.GetComponentInChildren<Renderer>() is Renderer r) centre = new Vector3(r.bounds.center.x, 0f, r.bounds.center.z);
+            view.LookAt(centre, Quaternion.Euler(40f, 0f, 0f), 15f);
         }
 
         private static void OnComponentAdded(Component c)

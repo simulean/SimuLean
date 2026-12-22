@@ -13,6 +13,11 @@ Real-world reference: electric acute-care beds -- mattress platform 2.0 x 0.90 m
 height 0.40 .. 0.80 m on two lifting columns, split side rails, 150 mm central-locking castors, removable head /
 foot boards.  Hospital palette (hospital_parts), no marks.
 
+Variant `--variant icu` (model IcuBed, specs/IcuBed.json): the same bed with a bedside monitor station on a pole
+at the head-end corner -- a vital-signs monitor on a swing arm over the head board and two infusion pumps on the pole,
+all on the static `Body` (the lift and the backrest move under them).  Same node names, axes, ranges and sockets as
+HospitalBed; the root is `IcuBed` and its materials are its own (own folder, own atlas).
+
 Frame as the vehicles: authored front = -Y (Unity +Z = the travel direction: the foot end goes first, the porter
 pushes from the head end), +Z up (Unity +Y), origin on the floor at the bed centre.
 
@@ -22,7 +27,7 @@ Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD
     |- Lift                 platform, mattress, boards and side rails, pivot (0, 0.50, 0): translate along
     |   |                   local Y (-0.10 .. +0.30: deck 0.40 .. 0.80 m)
     |   |- Backrest         head section, hinge (0, 0.50, -0.15): rotate about local X (0 .. +60 deg raises it)
-    |   '- PatientSocket    on the mattress, hips (0, 0.66, 0.05): a lying patient goes here (head towards -Z
+    |   '- RiderSocket    on the mattress, hips (0, 0.66, 0.05): a lying patient goes here (head towards -Z
     |                       of Unity, i.e. the head end)
     '- DriverSocket         where the pushing porter stands, behind the head board (0, 0, -1.40)
 """
@@ -46,12 +51,53 @@ HALF_W = 0.45                    # platform half width
 Y_FOOT, Y_HEAD = -1.00, 1.00     # platform ends
 HINGE_Y = 0.15                   # backrest hinge
 CASTER_R = 0.075
+NAME = 'HospitalBed'
+ICU = False                      # the monitor-pole variant (--variant icu)
+POLE_X, POLE_Y = -0.40, 1.10     # ICU monitor pole, head-end corner (inside the push handles' y 1.15)
 
 MATS = {}
 
 
 def build_materials():
     MATS.update(HP.materials(M))
+    if ICU:
+        MATS['Trace'] = M.lens('Trace', (0.12, 0.85, 0.30))
+        MATS['TraceR'] = M.lens('TraceR', (0.90, 0.20, 0.15))
+        MATS['TraceB'] = M.lens('TraceB', (0.20, 0.55, 0.95))
+
+
+def monitor_station(p):
+    """Pole in a socket on the chassis, a swing arm with a 0.36 x 0.05 x 0.27 monitor above the head board, two
+    syringe / infusion pumps on a clamp."""
+    x, y = POLE_X, POLE_Y
+    p.box_minmax((x - 0.04, y - 0.04, 0.17), (x + 0.04, y + 0.04, 0.30), 'Shroud')               # socket on the chassis
+    p.cylinder((x, y, 0.28), (x, y, 1.78), 0.016, 'Chrome', n=12)                                # pole
+    p.cylinder((x, y, 1.78), (x, y, 1.81), 0.022, 'Grey', n=12)                                  # cap
+    HP.tube_path(p, [(x - 0.08, y, 1.76), (x - 0.08, y, 1.82), (x + 0.08, y, 1.82), (x + 0.08, y, 1.76)], 0.005,
+                 'Chrome', n=8)                                                                  # IV hooks
+    # swing arm: collar on the pole, two links, the head bracket
+    p.cylinder((x, y, 1.36), (x, y, 1.42), 0.026, 'Grey', n=12)
+    ax, az = x + 0.20, 1.40
+    p.cylinder((x, y, az), (ax, y - 0.02, az), 0.014, 'Chrome', n=10)
+    p.cylinder((ax, y - 0.02, az - 0.025), (ax, y - 0.02, az + 0.03), 0.020, 'Grey', n=12)
+    p.cylinder((ax, y - 0.02, az), (ax + 0.10, y - 0.05, az), 0.012, 'Chrome', n=10)
+    mx, my, mz = ax + 0.10, y - 0.05, az                                                         # monitor, screen to -Y
+    p.box_minmax((mx - 0.012, my - 0.012, mz - 0.03), (mx + 0.012, my + 0.012, mz + 0.03), 'Grey')
+    p.extrude(K.rrect(0.36, 0.27, 0.03, 4, mx, mz + 0.01), 'Y', my - 0.058, my - 0.008, 'Shroud')  # housing
+    p.extrude(K.rrect(0.31, 0.21, 0.015, 3, mx, mz + 0.015), 'Y', my - 0.0615, my - 0.058, 'Screen')
+    for k, (yy, tr) in enumerate(((0.10, 'Trace'), (0.04, 'TraceR'), (-0.02, 'TraceB'))):        # traces on the screen
+        p.box_minmax((mx - 0.14, my - 0.0635, mz + 0.015 + yy), (mx + 0.04, my - 0.0615, mz + 0.019 + yy), tr)
+        p.box_minmax((mx + 0.07, my - 0.0635, mz + 0.012 + yy), (mx + 0.14, my - 0.0615, mz + 0.026 + yy), tr)
+    p.box_minmax((mx - 0.10, my - 0.062, mz - 0.075), (mx + 0.10, my - 0.058, mz - 0.062), 'Teal')   # alarm bar
+    for sx in (-1, 1):                                                                           # grab handles
+        p.box_minmax((mx + sx * 0.17, my - 0.045, mz - 0.07), (mx + sx * 0.19, my - 0.018, mz + 0.06), 'Grey')
+    # two infusion pumps clamped on the pole
+    for zz in (0.98, 1.12):
+        p.box_minmax((x - 0.035, y - 0.045, zz + 0.04), (x + 0.035, y - 0.02, zz + 0.07), 'Grey')   # clamp
+        p.extrude(K.rrect(0.20, 0.11, 0.02, 3, x + 0.10, zz + 0.055), 'Y', y - 0.115, y - 0.03, 'White')
+        p.box_minmax((x + 0.03, y - 0.1165, zz + 0.07), (x + 0.12, y - 0.115, zz + 0.12), 'Screen')   # window
+        p.box_minmax((x + 0.13, y - 0.1165, zz + 0.04), (x + 0.18, y - 0.115, zz + 0.085), 'Teal')    # keys
+        p.box_minmax((x + 0.03, y - 0.1165, zz + 0.012), (x + 0.07, y - 0.115, zz + 0.026), 'TraceB')  # lamp
 
 
 def mk(name, fn, bevel=0.003):
@@ -72,6 +118,8 @@ def build_body():
             p.box_minmax((-0.10, y - 0.07, 0.30), (0.10, y + 0.07, DECK_Z - 0.16), 'Shroud')
         p.box_minmax((-0.10, 0.80, 0.24), (0.10, 0.84, 0.36), 'Teal')         # central brake pedal (head end)
         p.box_minmax((-0.10, -0.84, 0.24), (0.10, -0.80, 0.36), 'Teal')       # (foot end)
+        if ICU:
+            monitor_station(p)
     return mk('Body', f)
 
 
@@ -144,11 +192,17 @@ def build_bed():
 
 LOD_PLAN = {'Body': (0.45, 0.15), 'Lift': (0.45, 0.15), 'Backrest': (0.45, 0.15)}
 TEXEL_WEIGHTS = {'Body': 0.9, 'Lift': 1.0, 'Backrest': 1.0}
-NODES = {'Body': ((0, 0, 0), 'HospitalBed'),
-         'Lift': ((0, 0, DECK_Z), 'HospitalBed'),
-         'Backrest': ((0, HINGE_Y, DECK_Z), 'Lift'),
-         'PatientSocket': ((0, -0.05, DECK_Z + MAT_T + 0.02), 'Lift'),
-         'DriverSocket': ((0, 1.40, 0), 'HospitalBed')}
+
+
+def nodes():
+    return {'Body': ((0, 0, 0), NAME),
+            'Lift': ((0, 0, DECK_Z), NAME),
+            'Backrest': ((0, HINGE_Y, DECK_Z), 'Lift'),
+            'RiderSocket': ((0, -0.05, DECK_Z + MAT_T + 0.02), 'Lift'),
+            'DriverSocket': ((0, 1.40, 0), NAME)}
+
+
+NODES = nodes()
 
 
 def build_preview():
@@ -164,5 +218,17 @@ def build_preview():
     return objs
 
 
+def _variant():
+    argv = sys.argv
+    if '--variant' in argv:
+        i = argv.index('--variant')
+        v = argv[i + 1]
+        del argv[i:i + 2]
+        return v
+    return 'ward'
+
+
 if __name__ == '__main__':
-    SP.station_main('HospitalBed', build_bed, LOD_PLAN, NODES, TEXEL_WEIGHTS)
+    if _variant() == 'icu':
+        NAME, ICU = 'IcuBed', True
+    SP.station_main(NAME, build_bed, LOD_PLAN, nodes(), TEXEL_WEIGHTS)

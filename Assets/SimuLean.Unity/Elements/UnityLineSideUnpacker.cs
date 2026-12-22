@@ -14,7 +14,7 @@ namespace SimuLean.Unity
     [AddComponentMenu("SimuLean/Line-Side Unpacker")]
     [SimuLeanElement(SimuLeanModules.Assembly, "Line-Side Unpacker", Model = "BufferPosition/BufferPosition.fbx",
         Description = "Empties carriers (wagons, totes) at the line piece by piece as the line takes them; the empty carriers wait to be collected",
-        Order = 21, Pack = SimuLeanPacks.Manufacturing, Icon = "Assets/SimuLean.Unity/Art/Models/TuggerTrain/ToteTrolley.fbx")]
+        Order = 21, Pack = SimuLeanPacks.Intralogistics, Icon = "TuggerTrain/ToteTrolley.fbx")]
     public class UnityLineSideUnpacker : SElement, IVElement, IViewState, IStagePlaces
     {
         [Header("Carriers")]
@@ -34,9 +34,11 @@ namespace SimuLean.Unity
         [Header("Times")]
         [Tooltip("Model a time to take each piece out (off = as soon as the line takes the previous one).")]
         public bool usePieceTime = false;
+        [Tooltip("With Model Piece Time: time to take one piece out of the carrier (s).")]
         public RandomProcessConfig pieceTime = new RandomProcessConfig();
         [Tooltip("Model a time to change to the next carrier (off = none).")]
         public bool useChangeTime = false;
+        [Tooltip("With Model Change Time: time to change to the next carrier (s).")]
         public RandomProcessConfig changeTime = new RandomProcessConfig();
         [Tooltip("The change time comes before the first carrier too (off = the line starts with the first carrier in place).")]
         [SimuLeanHelp("On = the change time is a handling time for every carrier, the first included (off, the default: " +

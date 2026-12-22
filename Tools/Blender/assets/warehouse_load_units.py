@@ -7,7 +7,8 @@ Run (headless):
             [--bake 4096] [--save 2048] [--quick] [--cpu] [--no-render] [--look] [--only A,B]
 
     --quick      1024 px bake, small previews (iteration)
-    --look       no bake / export: render the LOD0 source materials in Cycles (fast look check)
+    --look       no bake / export: render the LOD0 source materials in Cycles (fast look check) and check the
+                 pieces that have a spec file (specs/<Piece>.json: size, sockets, triangles; exit code 1 on a miss)
     --only A,B   build only these pieces (with --look, or a test bake into build/WarehouseLoadUnits_test/)
 
 Outputs (a kit: one FBX per piece, one shared texture set + one colour variant)
@@ -41,7 +42,8 @@ Pieces (W = X, L = Z in Unity, H = height; sockets are bare Transforms):
                                8 mm), ribbed outer walls, rim band, open handle slots through the
                                short (+-Z) walls, label holder with a barcode card on both long
                                (+-X) walls, floor 14 mm.  Grey (WarehouseLoadUnits) / blue (WarehouseLoadUnits_Blue).
-                               TopSocket (0, H, 0) = rim top (stack pitch H).
+                               TopSocket (0, H, 0) = rim top (stack pitch H).  _600x400x280 also has
+                               ContentSocket (0, 0.014, 0) = the inside floor: picked pieces stand on it.
     CardboardCarton_300x200x200, _400x300x250, _600x400x300
                                brown corrugated cartons (L x W x H): top flaps meeting along L,
                                packing tape over the seam and 70 mm down both ends, white shipping
@@ -78,6 +80,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 import numpy as np                          # noqa: E402
@@ -85,10 +88,11 @@ from mathutils import Matrix                # noqa: E402
 import simulean_kit as K                    # noqa: E402
 import simulean_materials as M              # noqa: E402
 import simulean_modular as KM               # noqa: E402
+import simulean_look as SL                  # noqa: E402
 from simulean_kit import V, Part, NB, rrect, finish, finalize_material  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'WarehouseLoadUnits')
+OUT_DIR = library_dir('WarehouseLoadUnits')
 BUILD_DIR = os.path.join(KIT, 'build')
 PREVIEW_DIR = os.path.join(KIT, 'previews')
 PREFIX = 'WarehouseLoadUnits'
@@ -639,6 +643,9 @@ def build_pallet(name, W, L, widths, top_mat):
 # small load carriers (KLT type)
 # =============================================================================
 
+KLT_FLOOR = 0.014                           # top of the bin floor (inside)
+
+
 def klt_profile(W, L, H, seg, r=0.018):
     """Closed cup solid: foot, wall (draft), rim band, rim top, inner wall, floor."""
     return [ring(W, L, 0.008, 0.0, r, seg), ring(W, L, 0.008, 0.008, r, seg),
@@ -646,7 +653,7 @@ def klt_profile(W, L, H, seg, r=0.018):
             ring(W, L, 0.0006, H - 0.026, r, seg), ring(W, L, -0.002, H - 0.024, r, seg),
             ring(W, L, -0.002, H - 0.003, r, seg), ring(W, L, 0.0005, H, r, seg),
             ring(W, L, 0.010, H, r, seg), ring(W, L, 0.0105, H - 0.012, r, seg),
-            ring(W, L, 0.012, 0.014, r, seg)]
+            ring(W, L, 0.012, KLT_FLOOR, r, seg)]
 
 
 def klt_shell(p, W, L, H, mat):
@@ -680,7 +687,10 @@ def build_klt(L, W, H):
         p.loft(rings, 'Lid')
     l1 = proxy(f'{name}_P1', lod1, W1)
     l2 = proxy(f'{name}_P2', lambda p: bx(p, -w / 2, w / 2, -l / 2, l / 2, 0, h, 'Lid'), W2)
-    return Unit(name, parts, l1, l2, (0.04, h + 0.05), {'TopSocket': (0, 0, h)})
+    sockets = {'TopSocket': (0, 0, h)}
+    if (L, W, H) == (600, 400, 280):                  # the fulfilment tote: pieces stand on its floor
+        sockets['ContentSocket'] = (0, 0, KLT_FLOOR)
+    return Unit(name, parts, l1, l2, (0.04, h + 0.05), sockets)
 
 
 # =============================================================================
@@ -1089,6 +1099,18 @@ def assemble_lods(units):
 # previews
 # =============================================================================
 
+def look_check(units):
+    """--look: the spec check of every piece with a spec file (kit frame: an authored point (x, y, z) is Unity
+    (x, z, y), the spec's turn 180); LOD0 = the source parts (joined into one renderer at export)."""
+    ok = True
+    for u in units:
+        if SL.load_spec(u.name, required=False) is None:
+            continue
+        levels = [(list(u.parts), 1)] + [[p] for p in u.proxies]
+        ok &= SL.check(u.name, {u.name: levels}, dict(u.piece.sockets))
+    return ok
+
+
 def look_renders(units, quick):
     """--look: Cycles renders of the LOD0 source materials (no bake)."""
     scene = bpy.context.scene
@@ -1239,11 +1261,15 @@ def main():
     os.makedirs(BUILD_DIR, exist_ok=True)
     units = build_kit(only)
     if args.look:
+        ok = look_check(units)
         for u in units:
             for p in u.proxies:
                 p.hide_render = True
-        look_renders(units, args.quick)
+        if not args.no_render:
+            look_renders(units, args.quick)
         print(f'[loadunits] look done in {time.time() - t0:.1f}s')
+        if not ok:
+            sys.exit(1)
         return
     out_dir = os.path.join(BUILD_DIR, 'WarehouseLoadUnits_test') if only else OUT_DIR
     paths, blue = bake(units, out_dir, args.bake, args.save)

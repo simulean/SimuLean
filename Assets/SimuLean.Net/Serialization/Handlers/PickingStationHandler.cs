@@ -31,9 +31,25 @@ namespace SimuLean.Serialization
         // the order containers leave by a plain link when its team carries only the source containers (transportOrders off)
         internal override bool OutputByTransport(ElementConfig config) => config.SettingsAs<PickingStationSettings>().TransportOrders;
 
-        // ── extraction ───────────────────────────────────────────────────────
-
-
+        // its lines take the process resources (lineResources): the use must exist and give them back after each line
+        internal override void ConfigureProcessUse(Element element, ElementConfig config,
+            IReadOnlyDictionary<string, SimuLean.Resources.ResourceDispatcher> teams, SimuLean.Resources.StationResources use)
+        {
+            var s = config.SettingsAs<PickingStationSettings>();
+            if (!s.LineResources) return;
+            if (!s.SourceContainers)
+                throw new FormatException($"Picking Station '{config.Name}': lineResources gives each order line the process resources, " +
+                                          "but it picks lines from source containers only: set sourceContainers, or switch lineResources off.");
+            if (use == null)
+                throw new FormatException($"Picking Station '{config.Name}': lineResources gives each order line the process resources, " +
+                                          "but it has none: set processBy.team (the operator's team), or switch lineResources off.");
+            if (use.Release == SimuLean.Resources.ProcessRelease.AtElement)
+                throw new FormatException($"Picking Station '{config.Name}': with lineResources each line releases its resources when it " +
+                                          "ends; processBy.release = AtElement would send them on with the order: use EndOfProcess or ItemLeaves.");
+            if (use.HoldFor != null)
+                throw new FormatException($"Picking Station '{config.Name}': with lineResources each line holds its resources for its turn " +
+                                          "and pick; processBy.holdFor gives them a time of their own: remove it, or switch lineResources off.");
+        }
 
         // ── build ────────────────────────────────────────────────────────────
 
@@ -51,7 +67,7 @@ namespace SimuLean.Serialization
                 throw new FormatException($"Picking Station '{config.Name}': openOrders {s.OpenOrders} holds several orders open " +
                                           "while it picks from source containers: set sourceContainers, or openOrders 1.");
 
-            return new PickingStation(
+            var station = new PickingStation(
                 name:           config.Name,
                 simClock:       clock,
                 delayStrategy:  delay,
@@ -72,7 +88,14 @@ namespace SimuLean.Serialization
                 LineTime = ElementBuildHelpers.SamplerOf(s.LineTime, clock, config.Name, "lineTime", "lineTime"),
                 OpenOrders = s.OpenOrders,
                 OpenOrderRule = s.OpenOrderRule,
+                CellLabel = string.IsNullOrWhiteSpace(s.CellLabel) ? null : s.CellLabel.Trim(),
+                SubItemStock = s.SubItemStock,
+                LineResources = s.LineResources,
             };
+            // its returns port routes among the returns destinations (one link to them all)
+            if (s.ReturnsStrategy?.StrategyType != null)
+                station.GetReturnsPort().SetOutputStrategy(ElementBuildHelpers.BuildOutputStrategy(s.ReturnsStrategy, config.Name, s, "returnsStrategy"));
+            return station;
         }
 
         private static IPickListSource BuildPickListSource(ElementConfig config, PickingStationSettings s, SimClock clock)

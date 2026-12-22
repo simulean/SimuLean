@@ -38,6 +38,7 @@ namespace SimuLean.Serialization
             ["ChiSquare"] = new[] { "chiSquareDf" }, ["StudentT"] = new[] { "studentTDf", "studentTClamp" },
             ["FDistribution"] = new[] { "fDistD1", "fDistD2" }, ["Poisson"] = new[] { "poissonLambda" },
             ["Binomial"] = new[] { "binomialN", "binomialP" }, ["DiscreteUniform"] = new[] { "discreteUniformMin", "discreteUniformMax" },
+            ["Discrete"] = new[] { "discreteValues", "discreteWeights" },
         };
 
         /// <summary>A distribution as text <c>Type~p1~p2…</c> (its fields in order, an absent one ends the list; numbers in
@@ -47,6 +48,7 @@ namespace SimuLean.Serialization
             if (s == null) return "";
             string type = string.IsNullOrEmpty(s.StrategyType) ? "Constant" : s.StrategyType;
             if (type == "Expression") return "Expression~" + (s.Expression ?? "");
+            if (type == "Discrete") return DiscreteText(s.DiscreteValues, s.DiscreteWeights);
             var sb = new System.Text.StringBuilder(type);
             if (Fields.TryGetValue(type, out var fields))
                 foreach (string f in fields)
@@ -129,11 +131,53 @@ namespace SimuLean.Serialization
                 case "DiscreteUniform":
                     cfg.DiscreteUniformMin = I(p, 0);
                     cfg.DiscreteUniformMax = I(p, 1); break;
+                case "Discrete":
+                    ParseDiscrete(p, cfg); break;
                 default:
                     throw new System.FormatException($"Sampler spec '{spec}': unknown type '{type}'.");
             }
 
             return cfg;
+        }
+
+        /// <summary>A Discrete distribution as text: <c>Discrete~v1:w1~v2:w2…</c> (equal weights: the values alone).</summary>
+        public static string DiscreteText(IReadOnlyList<double> values, IReadOnlyList<double> weights)
+        {
+            var sb = new System.Text.StringBuilder("Discrete");
+            if (values == null) return sb.ToString();
+            bool weighted = weights != null && weights.Count == values.Count;
+            for (int i = 0; i < values.Count; i++)
+            {
+                sb.Append('~').Append(values[i].ToString("R", CultureInfo.InvariantCulture));
+                if (weighted) sb.Append(':').Append(weights[i].ToString("R", CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
+        }
+
+        // Discrete~v1:w1~v2:w2… — each part a value and its weight (a value alone weighs 1); at least one value
+        private static void ParseDiscrete(string[] p, SamplerSettings cfg)
+        {
+            var values = new List<double>();
+            var weights = new List<double>();
+            bool anyWeight = false;
+            for (int i = 0; i < p.Length; i++)
+            {
+                string part = p[i].Trim();
+                if (part.Length == 0) continue;
+                int colon = part.IndexOf(':');
+                string v = colon < 0 ? part : part.Substring(0, colon), w = colon < 0 ? "1" : part.Substring(colon + 1);
+                anyWeight |= colon >= 0;
+                if (!double.TryParse(v.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
+                    throw new System.FormatException($"Sampler spec '{Spec}': value {i + 1} ('{v}') is not a number.");
+                if (!double.TryParse(w.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double weight) || weight < 0)
+                    throw new System.FormatException($"Sampler spec '{Spec}': the weight of value {i + 1} ('{w}') is not a number >= 0.");
+                values.Add(value);
+                weights.Add(weight);
+            }
+            if (values.Count == 0)
+                throw new System.FormatException($"Sampler spec '{Spec}': a Discrete distribution gives its values, 'Discrete~1:0.6~2:0.3~5:0.1'.");
+            cfg.DiscreteValues = values.ToArray();
+            cfg.DiscreteWeights = anyWeight ? weights.ToArray() : null;
         }
 
         // The spec being decoded, for error messages (Decode is not re-entrant per thread).

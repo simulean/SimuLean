@@ -40,7 +40,7 @@ namespace SimuLean.Unity
         [Tooltip("Add the yellow/black impact guard at the base.")]
         public bool guard = true;
 
-        [Header("Kit pieces (auto-filled from Art/Models/IndustrialBuilding)")]
+        [Header("Kit pieces (auto-filled from the library's IndustrialBuilding kit)")]
         public Pieces pieces = new Pieces();
 
         public override string GetSummary()

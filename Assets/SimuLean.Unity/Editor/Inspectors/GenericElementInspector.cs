@@ -7,6 +7,7 @@ namespace SimuLean.Unity.Editor
     /// Visual by kind (<see cref="SElementInspector.DrawRemaining"/>), the shared Flow / Resources / Statistics.
     /// </summary>
     [CustomEditor(typeof(SElement), true, isFallback = true)]
+    [CanEditMultipleObjects]
     public class GenericElementInspector : SElementInspector
     {
         // every field is drawn by the base's DrawRemaining (Parameters / Visual by kind)

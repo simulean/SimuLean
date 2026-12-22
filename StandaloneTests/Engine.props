@@ -12,10 +12,14 @@
     <!-- the choice rules (assembly SimuLean.UserLogic in Unity): compiled with the engine here and in the
          runner, so a headless run outside the editor has them; the runner's fingerprint covers them -->
     <UserLogicRoot>$(MSBuildThisFileDirectory)..\Assets\SimuLean.UserLogic</UserLogicRoot>
+    <!-- the engine part of the Continuous module (assembly SimuLean.Continuous in Unity): compiled with the engine here
+         and in the runner, found by EngineModule discovery; the runner's fingerprint covers it -->
+    <ContinuousRoot>$(MSBuildThisFileDirectory)..\Assets\SimuLean.Continuous\Engine</ContinuousRoot>
     <NoWarn>$(NoWarn);CS8632;CS0618</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(EngineRoot)\**\*.cs" />
     <Compile Include="$(UserLogicRoot)\**\*.cs" Condition="Exists('$(UserLogicRoot)')" />
+    <Compile Include="$(ContinuousRoot)\**\*.cs" Condition="Exists('$(ContinuousRoot)')" />
   </ItemGroup>
 </Project>

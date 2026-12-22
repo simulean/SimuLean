@@ -89,6 +89,20 @@ receiver's input strategy with the queue's release mode — and the queue choose
   every period, a kanban that releases one per item leaving the station; also the Release button of the inspector in
   Play. Items waiting for a release are not BLOCKED. (A gate a reaction opens by a property needs no queue: the write
   offers the refused items again — [recipes.md](recipes.md#routing-and-priorities): *Open a gate by a reaction*.)
+- **Riding on a crane** (`ridesOn`, `rideNodes`; also on a Length-Limited Lane): a buffer carried by a team member — a
+  quay crane's platform. Carriers drop and take its items at the node of *Ride Nodes* nearest to that member (one per
+  bay along the crane's rail), and a vehicle on its way when the crane moved drives on to the new place. The items stay
+  in the buffer, counted as usual. *Ride sockets* (`rideSockets`, view only) draw its items on those sockets of the
+  member's model instead of at the queue — item 1 on the first, the rest stacked on the last — and they follow the
+  member: a quay crane's two platforms on `BackreachSlot_1..3` and `BackreachSlot_4..6`. *Hand-over* (`rideHandOver`,
+  view only, default *Off*) draws a carrier's load or unload there as a lift: *Set Down* — the load rises from the
+  carrier's deck to its socket over the unload time (the crane's portal trolley lifting the box off the AGV, which is
+  seen to wait under the crane until the box is up); *Pick Up* — it comes down from its socket to the deck over the
+  load time; *Both*. Give *Set Down* to one buffer only of those riding one member. The lifted load passes over the
+  loads already on the other sockets. *Lifter part* (`rideLifter`, view only, empty = the load moves alone) names the part
+  of the member's model that lifts it — the library quay crane's `PortalTrolley`: it travels over the carrier's deck,
+  lowers its spreader on its ropes, carries the load to its socket and is hoisted clear (the reverse for *Pick Up*). A
+  crane that sets a load down on a buffer riding on it lowers it onto the buffer's free socket.
 
 ## Length-Limited Lane and Conveyor
 
@@ -107,6 +121,36 @@ pallets of several lengths), its outline painted on the floor.
   buffer); with a speed it is a **conveyor** — each item takes its lane's length ÷ speed to reach the end, then leaves
   from the front of its lane (items accumulate behind a refused front; lanes leave in order of arrival at their end; no
   item passes straight through). A stop pauses the conveying. Set it on the Conveyor preset for a moving conveyor.
+- **Carriers** (`entryPitch`, `entryPhase`; with a speed): the lane is a chain of carriers passing its entry every
+  `entryPitch ÷ speed`, one of them at the time `entryPhase` — a sorter's trays, a chain conveyor's carriers. An item
+  enters only as a free carrier passes, one item per carrier, and waits upstream in between; the lane holds one item
+  per carrier on it (⌈length ÷ pitch⌉), whatever their lengths. A lane further along the same chain takes the first
+  one's phase plus the travel between their entries, so items keep their carriers from one lane to the next.
+- **Slot lanes** (`slotLane`, no speed only): each lane is a row of fixed slots where pallets or roll cages stay where
+  they are set until they leave. `slotAccess = Tail` (default): a load goes right behind the rearmost one and the head
+  leaves first, as trucks driving in from the tail; `Side`: every slot is reached from a walkway, a load takes the free
+  slot nearest the head and the oldest leaves first. `slotNodes` (a transport node per slot): a carrier sets each load
+  down and collects it at its own slot, one carrier per lane at a time.
+- **A shaped conveyor** (the lane's own bed, *Rollers*, with *Segments*): straights, arcs and inclines in flow order,
+  so one lane turns corners, curves and climbs; its length is the bed's centre line and its items ride along it. The
+  agent commands lay shaped lanes and Transfers and check every joint (`simulean_add_element route=`,
+  `simulean_connect`, `simulean_model section=conveyors`).
+- **Photo-eyes** (`sensors`: name, distance from the entry, lane, jam time; in a scene, *Lane Sensor* children of the
+  lane): each is blocked while an item covers it and raises `EyeBlocked`, `EyeCleared` and `EyeJammed` (a reaction can
+  keep one sensor's signals, `sensor`); `eye('Lane', 'PE1')` reads one in an expression (1 blocked, 0 clear).
+- **Admit While Leaving** (`admitWhileLeaving`, off by default; with a speed): the item at the front, the next to leave,
+  counts as gone for an item on its way, so a one-tote zone between two Transfers takes the next tote while the one
+  on it runs off. The lane never holds more than its room.
+
+## Transfer
+
+A conveyor junction as one module: a pop-up transfer, a corner or an angled merge with several inputs and outputs,
+**one item at a time**. Its time depends on the pair it serves: the input leg and the output leg at `speed`, plus
+`liftTime` when the heading changes by `liftAngle` (default 60°) or more — with the defaults 0.8 s straight through and
+1.5 s sideways. The output is chosen when the item enters (`outputStrategy`) and kept: the item waits in the module
+until that output has room. In a scene the module's ports (lane, heading) give the legs and headings and its body is
+generated from them; `simulean_connect` adds corner and side Transfers where lanes meet. Inputs and outputs must be
+plain flow connections (no carried, walking or list links).
 
 ## Multi-Server
 
@@ -140,6 +184,16 @@ waiting to leave — a tank with so many hangers, an oven of so many places; a f
 to use resources.
 - An Immediate stop pauses every item's delay; an AfterCurrent stop lets them run.
 - Finished items that cannot leave wait in finishing order.
+- **Reserve the exit** (`reserveExit`, off by default): an item's delay starts only once a place is reserved for it
+  where its routing sends it — a swap onto a station place starts when the place is free, not before.
+- **Drawn as a conveyor** (*Item View* = Conveyor, `itemView`; view only, results unchanged): the items travel one
+  behind the other along a path through its own model (its kit pieces' `Path_n` points, then `conveyor.waypoints`),
+  turning on its turntables. *Reverse* (`conveyor.reverse`, default off) runs that path from its end to its start with
+  the items facing the way it was drawn, so they are seen backing in — a truck reversing into its lane. *Back from*
+  (`conveyor.backFrom`, default 0 = none) is a reversing point: the path point, counted from the entry (with only
+  waypoints, waypoint n is point n + 1), where the items stop and back along the rest of the path facing the way they
+  came — a truck driving past its lane, then backing in. Draw the path the way it drives: forward to the reversing
+  point, then the backing leg; when that leg starts back along the way in, the truck does not turn at the point.
 
 ## Combiner
 
@@ -164,6 +218,13 @@ drawn time → the main item leaves (`capacity` = assemblies in parallel).
   `height` (and, by footprint, the main item and the parts a `length` and a `width`) — e.g. a palletizer's pallet, so
   a storage with physical dimensions can check it. A walled container (a tote, a roll cage: label `loadFloor`, set from
   its model) takes the parts **inside**: it keeps its own height unless its contents stand out of it.
+- **Decanting into stock** (`stockFromComponents`, off by default): when an assembly's process ends, each component's
+  units are added to the main item's numeric label `stock_<SKU>` — a case decanted into a tote fills the tote's stock,
+  which a Picking Station with `sourceContainers` picks from. The SKU is the component's label `stockSkuLabel` (default
+  `sku`; absent = its type), the units its label `stockUnitsLabel` (default `units`; absent = 1, 0 or less adds nothing),
+  the prefix `stockLabelPrefix` (default `stock_`, the Picking Station's; an empty name keeps the default); a stock the
+  main item already holds is added to. It works with or without `batchMode` (with it the components also travel on as
+  sub-items: do not count them twice).
 - ⚠ The Combiner's input/output count main items only; components are not counted at the Combiner.
 - Stops pause the assembly time; a stop that refuses items also closes the component inputs (components wait
   upstream until the resume).
@@ -172,7 +233,10 @@ drawn time → the main item leaves (`capacity` = assemblies in parallel).
   `animateAssembly` (default), travel onto it one after another during the process. `componentLayout` *OnLoad*: each
   component goes straight to its place in that load as it arrives, so the load grows at the station (a palletizer, a
   tote packer; the library's Palletizer and Tote Packer use it); before the main item arrives they wait behind it.
-  The AMR warehouse showcase (`Assets/Scenes/Showcases/AMR_Warehouse.unity`) packs its orders with one.
+  The AMR warehouse showcase (`Assets/SimuLean.Packs/Showcases/Scenes/AMR_Warehouse.unity`) packs its orders with one.
+  `drawMainItem` (*Attach*, default on): off, the main item only carries its components (a batch header with a tote
+  on it): its own look is hidden while it carries them and they ride on its base, where it stands, instead of on its
+  top. View only (labels, sizes and results unchanged); it stays hidden after a Separator takes them off.
 
 ## Assembly Station
 
@@ -216,7 +280,18 @@ a static list — the first non-empty one. The SKU is the item's type.
   order with the fewest lines left) chooses which. An order whose last line is picked goes through the station's own
   process and leaves; orders leave in completion order. Its `stay_avg` is the order cycle time at the station, and
   `lines_per_presentation` shows how much each container presented served (eight open orders: about four lines a pod
-  in the AMR warehouse example).
+  in the AMR warehouse example). *Hold Cell Until* (`holdCellUntil`): an element downstream — the queue complete orders
+  wait in for a packer — until whose exit a complete order keeps its cell; it counts as open and stays drawn on its
+  cell, so no new order takes a cell that still shows a complete one. *Cell Lights* (view): the model's per-cell lights
+  (`PutLight_k`, `CompleteLight_k`, names set by *Put Light Nodes* / *Complete Light Nodes*) show the cell being put to
+  and the complete orders waiting. *Cell Label* (`cellLabel`): each open order goes to the cell its label names (`side`
+  = 0 / 1 for two put places); an order whose cell is taken waits although another is free.
+- **Batch totes as sources** (`subItemStock`): a source container's pieces (its sub-items, by type) count as its stock
+  besides its `stock_<SKU>` labels, and a line moves those pieces into the order — a put wall or a packing bench serving
+  from the batch totes a goods-to-person station filled.
+- **Pickers per line** (*Line Resources*, `lineResources`, off by default; source containers): each order line — its
+  turn and pick — takes the station's process resources (`processBy`) for the line, so a goods-to-person picker or a
+  put-wall putter shows the station's processing share as its utilisation. Throughput does not change.
 
 ## Stacker
 
@@ -230,7 +305,9 @@ point, one cycle at a time (`cycleTime`, or a crane team).
 - Position choice (`selectionRule`): FirstNotFull, RoundRobin, ByLabelIndex, ByKey (one open stack per key).
 - A stack is released when full (`capacity`), when the next item would exceed `maxHeight`, when forced, or when the
   waiting item cannot be placed (the blocking or oldest open stack closes, possibly partial).
-- ⚠ No time-out release: open stacks stay at the end of a run.
+- A timed release: a reaction's *Release* action on the Stacker closes every open stack (or the one on a position) even
+  if partial — at the carrier cut-offs with the clock signal *At Times*, or on any signal. Without one, open stacks stay
+  at the end of a run.
 - The new item copies the first item's labels and adds `stackCount`, `stackHeight`, `stackKey`, `stackReason`…, and its
   own height in `heightLabel` when known; downstream counts it as 1 while the stacker counts the items.
 
@@ -342,6 +419,21 @@ presets (conventional, drive-in, push-back, floor) set them. The location policy
   Time* (fetched by the transport team if there is one), one at a time, and waits at the storage's location until the
   receiver takes it. When carriers take them (a milk run, a transport team on the connection), every due load is
   offered at once and keeps its place in the rack until its carrier loads it, so a train can load a full tour.
+- **Initial contents** (*Contents From*, a Data Table; empty = it starts empty): the stock at time 0, one row per load —
+  its `lane`, its `position` in the lane (1 = stored first: the bottom tier of a stack, the far end of a deep lane;
+  without the column, the row order), its `type` and any label columns (a ship's bay plan, a yard's stock). The loads
+  count as input and content from time 0, not as put-aways; each run starts with them again. A table that does not fit
+  (an unknown lane, a position past the lane's places or taken twice, too many loads, two types in a single-SKU lane, a
+  load larger than its position) stops the build naming the rows. *Initial Item Prefab* gives them a look (else a box
+  of *Initial Item Size*). An experiment compares stocks with files as levels (`Storage.contentsFrom=A.csv|B.csv`).
+- **Work sequence** (*Work Sequence*: a data table; none by default): a crane serving the storage by a list — a quay
+  crane's discharge and load list. Each row names the member of the transport team, the kind (`retrieve`, `store`,
+  `relocate`, `pause`), the load's id and, for a store or a relocate, its lane; each member works its own rows in order.
+  Discharges go to a Queue that rides on the crane (its platform, below); a load comes in only when its row is due (feed
+  it from a Queue that offers *Any Accepted*, so boxes that arrive out of order pass one another). The crane waits in
+  `STARVED_VEHICLE` while its platform is full or its next load has not come. *Dual Cycle*: a discharge and a load per
+  crane cycle; *Look Ahead* with *Look Ahead From*: the next loads are fetched ahead from the yard. Results `moves`,
+  `dual_cycles`, `hatch_moves`, `ship_turn`. A sequence may retrieve the loads of the *Contents From* table.
 - **Stock as a list**: connect the storage to a model list (push) and let elements pull from it with a query (e.g.
   `sku == A`). A pull retrieves the matching unit — the units in front are re-homed first — and the storage's transport
   team carries it **to the puller's location**. A pull that cannot start yet (its lane being dug, no room for a unit in
@@ -363,8 +455,18 @@ presets (conventional, drive-in, push-back, floor) set them. The location policy
   position. ⚠ One move at a time per retrieval.
 - **AS/RS**: a rack whose transport team is the *Stacker Cranes* preset, the crane placed in the aisle along the rack
   face (its +Z along the aisle): the mast runs along the aisle, the carriage rises to each slot, the forks reach in.
+- **Shuttle AS/RS (a shuttle per level)**: a lane grid stacks `countY` levels `pitchY` apart and gives its lanes named
+  values (`properties`, e.g. `aisle=1`); lane scores read `lane.level`. A team requirement `level == lane.level`, with
+  members whose property `level` is their level, binds each shuttle to its level's lanes; `placementFilter` keeps
+  put-aways on their level. *Inbound Per I/O Node* (`inboundPerIoNode`) counts the inbound room at each I/O point (a
+  level's in-buffer), and `reserveExit` makes a retrieval start only with a place reserved where its routing sends it (a
+  level's out-buffer): shuttle → level buffer → lift, the lift a dynamic Milk Run.
+- **Calls delivered through the output** (*Publish To*, `publishTo`: a model list): the storage publishes its stock
+  while keeping its output connection, so a load a station calls (or a lane pulls) leaves the modelled way — out-buffer,
+  lift, conveyors — with the caller's name written on it (`callerLabel`, default `dest`) for the routing on the way. The
+  caller's place stays promised until the load arrives.
 
-## Pick Face (Warehousing)
+## Pick Face (Intralogistics)
 
 The picking location of one SKU (`sku`): up to `positions` unit loads — the front one open, the others in reserve — and
 **single pieces** out, front load first. A load's pieces are its sub-items; loads and pieces carry the label `sku`.
@@ -380,13 +482,19 @@ The picking location of one SKU (`sku`): up to `positions` unit loads — the fr
   `pieceRotation`) — labels `width`, `height`, `length`, only where none is set: a label always wins.
 - STARVED while it has no piece; results `pieces`, `stockouts`, `loads_received`, `loads_ordered`, `carriers_emptied`.
 
-## Base-Stock Replenisher (Warehousing)
+## Base-Stock Replenisher (Intralogistics)
 
 A source of unit loads that replaces what has been consumed, by the truckload.
-- SKU table (`sku`, `piecesPerLoad`, `initialLoads`): inline or from a CSV / Excel file anywhere (read when the scene is
+- SKU table (`sku`, `piecesPerLoad`, `initialLoads`; optional `unitsPerPiece`, `reorderPoint`, `initialOnOrder`): inline or from a CSV / Excel file anywhere (read when the scene is
   extracted). `initialLoads` are stored at time 0 in `initialStockTarget` (default its first next element).
-- Consumption = every retrieval from the storages it `observe`s (default: the storages it delivers to). Each time
-  `truckloadSize` loads have been consumed it orders a truck with exactly those loads, arriving after `leadTime`.
+- Consumption = every retrieval from the storages it `observe`s (a load each; default: the storages it delivers to) and
+  every piece picked at the Picking Stations in `observePicks` (a stock unit each; a load holds `piecesPerLoad` ×
+  `unitsPerPiece` units, and `unitsPerPiece` > 0 labels each piece `units`). Per SKU, base stock (each load consumed
+  is reordered) or, with *Use Reorder Point*, a reorder point: a load is requested whenever stock on hand + on order
+  falls to `reorderPoint`. Each time `truckloadSize` loads have been requested it orders a truck with exactly those
+  loads, arriving after `leadTime`; `initialOnOrder` loads are already on order at the start.
+- *Draw Pieces*: each load is drawn with its pieces on it (layers, the next to leave on top), so an unpacker takes them
+  off one by one.
 - Trucks are unloaded only within `unloadingWindows` (e.g. `Mon-Fri 06:00-22:00`, the model calendar; OFF_SHIFT
   outside), one load at a time, or carried by its transport team (the same forklifts as the storage, if wished).
 - **Size from the model**: with `sizeFromModel` (default on) its loads get the size of `loadPrefab` (labels `width`,
@@ -414,7 +522,8 @@ it is the output of the origins it serves and the input of the destinations, so 
 - **Dynamic tours** (a shuttle): pick-ups at any stop; the next stop is the first request in the request order (FIFO,
   nearest `|distance`, longest queue…); policies opportunistic or fill-then-deliver, assignment at the stop or before the
   trip, free access to the carriers behind a queue's head, a fill time-out. Named orders become choices for the
-  optimiser.
+  optimiser. *One Stop Per Trip* (`oneStopPerTrip`): a loaded train takes more only from the same origin for the same
+  destination — a double-load lift serving one level a trip.
 - Leg times per leg, or the team's travel model (network, matrix, axes); load / unload times per flow or the team's.
 - Results: `tours` (and per type), `tour_time_avg` / `max`, the four stages, `departure_wait_*`, `delivered` (and per
   flow), `empties_returned`, `load_avg`, `distance`.

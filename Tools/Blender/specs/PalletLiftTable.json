@@ -1,0 +1,18 @@
+{
+  "name": "PalletLiftTable",
+  "description": "Prop: the decant pallet place (design sheet a.2: door - 0.70, z 29.2-30.4). A scissor lift table set in a pit, its 0.8 x 1.2 top flush with the floor (0.0) when lowered, so a pallet truck drives onto it forks-first along local +Z and sets the pallet down (forks 0.085 -> lowered). Long side along local Z. Pit edge angle (flush), a hazard band across the entry and along both sides, two guide bollards at the entry (local -Z), the control post at the middle of the -X side; nothing at the rear (+Z): the walkway W-decant starts 0.65 behind the table centre, the pit edge ends at 0.645. Static; LoadSocket = the pallet's pivot on the table top. Station frame (front = the truck's entry side, local -Z); origin on the floor at the table centre.",
+  "turn": 180,
+  "size": [1.27, 1.34, 1.42],
+  "size_tolerance": 0.03,
+  "base": -0.25,
+  "sockets": {
+    "LoadSocket": [0.0, 0.0, 0.0]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [2500, 1000, 300], "renderers": [1, 1, 1]},
+  "values": {
+    "table_width": [0.8, 0.002],
+    "table_length": [1.2, 0.002],
+    "table_top": [0.0, 0.001]
+  }
+}

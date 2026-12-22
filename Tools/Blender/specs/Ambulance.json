@@ -1,0 +1,87 @@
+{
+  "name": "Ambulance",
+  "description": "Generic box-body ambulance on a van chassis (healthcare showcase H-A): cab, patient box, rear doors that open 270 degrees against the sides and a column tail-lift whose two-leaf 2.15 m deck folds up behind the doors; no livery text, generic reflective bands only. Vehicle frame: front = travel = Unity +Z, pivot on the floor at the footprint centre. It reverses into its bay; the bay view unfolds PlatformTip and Platform, opens RearDoors, the stretcher rolls wholly onto the deck (UnloadSocket at its centre, under TailLift), and TailLift lowers the level deck from the 0.70 sill to 10 mm above the floor (lift_travel). The ambulance stretcher reads sill_height from here.",
+  "turn": 0,
+  "size": [
+    2.62,
+    2.75,
+    6.5
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "UnloadSocket": [
+      0.0,
+      0.7,
+      -4.225
+    ],
+    "RiderSocket": [
+      0.0,
+      1.59,
+      -1.7
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      25000,
+      7500,
+      2000
+    ],
+    "renderers": [
+      12,
+      12,
+      4
+    ]
+  },
+  "values": {
+    "overall_length": [
+      6.5,
+      0.03
+    ],
+    "body_width": [
+      2.3,
+      0.02
+    ],
+    "highest_point": [
+      2.75,
+      0.02
+    ],
+    "sill_height": [
+      0.7,
+      0.005
+    ],
+    "platform_depth": [
+      2.15,
+      0.01
+    ],
+    "platform_width": [
+      1.6,
+      0.02
+    ],
+    "lift_travel": [
+      0.69,
+      0.005
+    ],
+    "width_doors_open": [
+      2.42,
+      0.03
+    ],
+    "door_opening_width": [
+      2.1,
+      0.03
+    ],
+    "door_opening_height": [
+      1.76,
+      0.03
+    ],
+    "wheelbase": [
+      3.7,
+      0.0
+    ],
+    "wheel_radius": [
+      0.36,
+      0.01
+    ]
+  }
+}

@@ -217,8 +217,8 @@ namespace SimuLean.Results.Live
         /// members' fleet distances and its energy — the study metrics' <c>MetricCatalog.TeamMetricStatistics</c>, which
         /// this namespace cannot reference (<c>livetests</c> keeps the two equal).</summary>
         public static readonly IReadOnlyList<string> TeamStatistics = System.Linq.Enumerable.ToList(System.Linq.Enumerable.Distinct(
-            System.Linq.Enumerable.Concat(System.Linq.Enumerable.Concat(System.Linq.Enumerable.Concat(ResultMetrics.Team,
-                new[] { ResultMetrics.Preemptions, ResultMetrics.Interruptions }), ResultMetrics.Fleet), ResultMetrics.TeamEnergy)));
+            System.Linq.Enumerable.Concat(System.Linq.Enumerable.Concat(System.Linq.Enumerable.Concat(System.Linq.Enumerable.Concat(ResultMetrics.Team,
+                new[] { ResultMetrics.Preemptions, ResultMetrics.Interruptions }), ResultMetrics.Fleet), ResultMetrics.TeamEnergy), System.Linq.Enumerable.Concat(ResultMetrics.Rerouting, ResultMetrics.Following))));
 
         /// <summary>The path of <paramref name="name"/>: a KPI of <paramref name="kpiNames"/> is <c>model.kpi:name</c>.</summary>
         public static bool TryParse(string name, ICollection<string> kpiNames, out MetricPath path)

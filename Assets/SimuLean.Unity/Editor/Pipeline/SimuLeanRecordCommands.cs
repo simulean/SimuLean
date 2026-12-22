@@ -58,6 +58,7 @@ namespace SimuLean.Unity.Editor
             [CliArg("glide", "true = glide from the previous shot, false = cut.")] string glide = "",
             [CliArg("glideSeconds", "Seconds of the glide (0 = the whole shot).")] string glideSeconds = "",
             [CliArg("fov", "Field of view (0 = the recorder's).")] string fov = "",
+            [CliArg("clockSpeed", "The clock's speed while the shot lasts, in model time units per second of video (0 = the take's speed or its Speed Profile's).")] string clockSpeed = "",
             [CliArg("title", "Caption title (placeholders {content:Element}, {input:Element}, {output:Element}, {time}, {shot}).")] string title = "",
             [CliArg("subtitle", "Caption subtitle.")] string subtitle = "",
             [CliArg("hud", "The shot's HUD: a preset (Standard, Minimal, Analyst, Presentation; empty = the Recorder's) or none (a clean picture).")] string hud = "",
@@ -94,7 +95,7 @@ namespace SimuLean.Unity.Editor
                 objects = string.IsNullOrWhiteSpace(auto) ? objects : "",
                 shot = shot, framing = framing, target = @object, distance = distance, elevation = elevation, azimuth = azimuth, orbit = orbit,
                 lookHeight = lookHeight, position = position, rotation = rotation, pose = pose, fromView = fromView, seconds = seconds,
-                glide = glide, glideSeconds = glideSeconds, fov = fov, title = title, subtitle = subtitle, index = index, remove = remove,
+                glide = glide, glideSeconds = glideSeconds, fov = fov, clockSpeed = clockSpeed, title = title, subtitle = subtitle, index = index, remove = remove,
                 hud = hud, kpis = kpis, charts = charts, focus = string.IsNullOrWhiteSpace(auto) ? focus : "", follow = follow, views = views,
             };
             return AgentReply.Of(() => RecordShotOf(one, recorder, shots, replace, auto, focus, objects, check, detail, fit));
@@ -167,7 +168,7 @@ namespace SimuLean.Unity.Editor
         private sealed class ShotFields
         {
             public string shot, framing, target, objects, distance, elevation, azimuth, orbit, lookHeight, position, rotation, pose, seconds,
-                          glide, glideSeconds, fov, title, subtitle, index, hud, kpis, charts, focus, follow, views;
+                          glide, glideSeconds, fov, clockSpeed, title, subtitle, index, hud, kpis, charts, focus, follow, views;
             public bool fromView, remove;
 
             /// <summary>Whether a field other than the name and <paramref name="except"/> is given.</summary>
@@ -177,7 +178,7 @@ namespace SimuLean.Unity.Editor
                 {
                     ["framing"] = framing, ["object"] = target, ["objects"] = objects, ["distance"] = distance, ["elevation"] = elevation, ["azimuth"] = azimuth,
                     ["orbit"] = orbit, ["lookHeight"] = lookHeight, ["position"] = position, ["rotation"] = rotation, ["pose"] = pose,
-                    ["seconds"] = seconds, ["glide"] = glide, ["glideSeconds"] = glideSeconds, ["fov"] = fov, ["title"] = title,
+                    ["seconds"] = seconds, ["glide"] = glide, ["glideSeconds"] = glideSeconds, ["fov"] = fov, ["clockSpeed"] = clockSpeed, ["title"] = title,
                     ["subtitle"] = subtitle, ["index"] = index, ["hud"] = hud, ["kpis"] = kpis, ["charts"] = charts, ["focus"] = focus,
                     ["follow"] = follow, ["views"] = views,
                 };
@@ -189,7 +190,7 @@ namespace SimuLean.Unity.Editor
         private static readonly string[] RecordFields =
         {
             "shot", "framing", "object", "objects", "distance", "elevation", "azimuth", "orbit", "lookHeight", "position", "rotation", "pose",
-            "fromView", "seconds", "glide", "glideSeconds", "fov", "title", "subtitle", "index", "remove",
+            "fromView", "seconds", "glide", "glideSeconds", "fov", "clockSpeed", "title", "subtitle", "index", "remove",
             "hud", "kpis", "charts", "focus", "follow", "views",
         };
 
@@ -271,6 +272,11 @@ namespace SimuLean.Unity.Editor
             }, "seconds");
             Number(f.glideSeconds, v => sh.glideSeconds = Mathf.Max(0f, v), "glideSeconds");
             Number(f.fov, v => sh.fieldOfView = Mathf.Clamp(v, 0f, 90f), "fov");
+            Number(f.clockSpeed, v =>
+            {
+                if (v < 0f) throw new ArgumentException($"clockSpeed: a speed is 0 (the take's) or more, not {v.ToString(CultureInfo.InvariantCulture)}.");
+                sh.speed = v;
+            }, "clockSpeed");
             if (!string.IsNullOrWhiteSpace(f.position)) sh.position = Vector(f.position, "position");
             if (!string.IsNullOrWhiteSpace(f.rotation)) sh.rotation = Vector(f.rotation, "rotation");
             if (!string.IsNullOrWhiteSpace(f.glide))
@@ -435,7 +441,7 @@ namespace SimuLean.Unity.Editor
                 shot = T("shot"), framing = T("framing"), target = T("object"), objects = T("objects"), distance = T("distance"), elevation = T("elevation"),
                 azimuth = T("azimuth"), orbit = T("orbit"), lookHeight = T("lookHeight"), position = T("position"), rotation = T("rotation"),
                 pose = T("pose"), fromView = B("fromView"), seconds = T("seconds"), glide = T("glide"), glideSeconds = T("glideSeconds"),
-                fov = T("fov"), title = T("title"), subtitle = T("subtitle"), index = T("index"), remove = B("remove"),
+                fov = T("fov"), clockSpeed = T("clockSpeed"), title = T("title"), subtitle = T("subtitle"), index = T("index"), remove = B("remove"),
                 hud = T("hud"), kpis = T("kpis"), charts = T("charts"), focus = T("focus"), follow = T("follow"), views = T("views"),
             };
         }
@@ -692,6 +698,7 @@ namespace SimuLean.Unity.Editor
                 row["seconds"] = R1(Mathf.Max(0.1f, s.seconds));
                 float glide = RecorderShotCheck.GlideSeconds(r, i);
                 if (glide > 0f) row["glide"] = R1(glide);
+                if (s.speed > 0f) row["clockSpeed"] = s.speed;
                 if (s.framing == SimRecorder.ShotFraming.Orbit) row["orbit"] = R1(s.orbitDegrees);
                 if (s.framing == SimRecorder.ShotFraming.Track)
                 {

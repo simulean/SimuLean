@@ -1,0 +1,179 @@
+{
+  "name": "StsCrane",
+  "description": "Ship-to-shore container crane (A-frame, raised-boom type), dual trolley: the main trolley on the girders and a portal trolley on two portal beams (rail top 26.5 m) over a lashing platform with 6 container places between the legs. Vehicle frame (turn 0): Unity Z along the quay (gantry travel), Unity +X towards the sea (boom, trolley travel), Y up; pivot on the ground midway between the rail centres. Rest pose: boom down (working), trolley at the gauge centre, spreader fully hoisted (HookSocket at the lift height). Trolley travel (HookSocket plan, Unity x): +77.25 (outreach end) to -31.25 (back-reach end); hoist (HookSocket y): +46 down to -20 (below the rail, into the hold). Boom raise: 0 to 80 degrees (Boom local Euler z). Spreader: telescopic end beams SpreaderEnd_A (Unity +Z) / SpreaderEnd_B (-Z) travel 3.067 m inward each (local Z) from 40 ft (rest) to 20 ft; twin-20 lifts hang at HookSocket_20A / _20B (Unity z +-3.067, matching LoadSocket_20A / _20B of the AGV and chassis). Two folding forestay pairs per side (outer to the boom at 41 m, inner at 21 m from the hinge). Portal knee braces sit above the 16 m tie (nothing below the clear height inside the gauge); the legs of a rail stand 17.3 m clear, joined at the tie's level (no sill: the AGVs cross the rail between them), their 8-wheel bogie sets running outward from the legs. The apex is not raised further: boom-down height is held at 70 m (pack value). Portal trolley: PortalTrolley travels along Unity local X over the platform (x -12.4 to +12.4), PortalHead goes down by `drop` with PortalRopes stretched ((2.0 + drop) / 2.0), PortalHookSocket at 23.0 at rest (a hanging box clears the boxes on the platform).",
+  "turn": 0,
+  "size": [
+    129.6,
+    70.0,
+    34.9
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "RailSea": [
+      15.25,
+      0.0,
+      0.0
+    ],
+    "RailLand": [
+      -15.25,
+      0.0,
+      0.0
+    ],
+    "HookSocket": [
+      0.0,
+      46.0,
+      0.0
+    ],
+    "HookSocket_20A": [
+      0.0,
+      46.0,
+      3.067
+    ],
+    "HookSocket_20B": [
+      0.0,
+      46.0,
+      -3.067
+    ],
+    "OutreachEnd": [
+      77.25,
+      46.0,
+      0.0
+    ],
+    "BackreachEnd": [
+      -31.25,
+      46.0,
+      0.0
+    ],
+    "BackreachSlot_1": [
+      -12.4,
+      17.0,
+      0.0
+    ],
+    "BackreachSlot_2": [
+      -8.8,
+      17.0,
+      0.0
+    ],
+    "BackreachSlot_3": [
+      -5.2,
+      17.0,
+      0.0
+    ],
+    "BackreachSlot_4": [
+      5.2,
+      17.0,
+      0.0
+    ],
+    "BackreachSlot_5": [
+      8.8,
+      17.0,
+      0.0
+    ],
+    "BackreachSlot_6": [
+      12.4,
+      17.0,
+      0.0
+    ],
+    "PortalHookSocket": [
+      0.0,
+      23.0,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      42000,
+      13000,
+      2200
+    ],
+    "renderers": [
+      19,
+      19,
+      19
+    ]
+  },
+  "values": {
+    "rail_gauge": [
+      30.5,
+      0.01
+    ],
+    "outreach": [
+      62.0,
+      0.05
+    ],
+    "backreach": [
+      16.0,
+      0.05
+    ],
+    "lift_height": [
+      46.0,
+      0.05
+    ],
+    "hoist_below_rail": [
+      20.0,
+      0.0
+    ],
+    "portal_clear_height": [
+      16.0,
+      0.3
+    ],
+    "boom_down_height": [
+      70.0,
+      1.0
+    ],
+    "boom_up_height": [
+      110.0,
+      7.0
+    ],
+    "boom_raise_deg": [
+      80.0,
+      0.0
+    ],
+    "gantry_width": [
+      34.9,
+      0.3
+    ],
+    "crane_spacing": [
+      36.0,
+      0.0
+    ],
+    "leg_clear_along_quay": [
+      17.3,
+      0.5
+    ],
+    "platform_deck_height": [
+      17.0,
+      0.01
+    ],
+    "platform_places": [
+      6,
+      0
+    ],
+    "trolley_travel_sea": [
+      77.25,
+      0.01
+    ],
+    "trolley_travel_land": [
+      -31.25,
+      0.01
+    ],
+    "spreader_telescope": [
+      3.067,
+      0.002
+    ],
+    "forestays_per_side": [
+      2,
+      0
+    ],
+    "portal_trolley_rail": [
+      26.5,
+      0.0
+    ],
+    "portal_trolley_lift": [
+      23.0,
+      0.01
+    ]
+  }
+}

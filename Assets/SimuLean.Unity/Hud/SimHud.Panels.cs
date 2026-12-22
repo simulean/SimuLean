@@ -21,7 +21,6 @@ namespace SimuLean.Unity
         private ScrollView menuBody;
         private readonly List<VisualElement> laterTabs = new List<VisualElement>();
         private readonly List<string> ghostNames = new List<string>();
-        private static readonly string[] LaterTabNames = { "Experiment", "Results" };
 
         /// <summary>How much the top bar is collapsed now (<see cref="HudLayout.TopBarLevel"/>: 0 everything shown).</summary>
         public int TopBarLevel { get; private set; }
@@ -70,6 +69,8 @@ namespace SimuLean.Unity
             BuildDrawer();
             BuildStrip();
             BuildDataWorkspace();
+            BuildExperimentWorkspace();
+            BuildResultsWorkspace();
             menu = Box("menu"); menu.AddToClassList("sl-menu"); root.Add(menu); menu.style.display = DisplayStyle.None;
             // a menu taller than the screen scrolls (wheel, thin scrollbar): its last options stay reachable
             menuBody = new ScrollView(ScrollViewMode.Vertical) { name = "menu-body" };
@@ -197,15 +198,7 @@ namespace SimuLean.Unity
             dataTab = ButtonLabel("Data", () => ShowWorkspace(HudWorkspace.Data), "sl-tab", "What the model reads (its data tables) and the exports");
             tabs.Add(runTab);
             tabs.Add(dataTab);
-            laterTabs.Clear();
-            foreach (string later in LaterTabNames)
-            {
-                var t = Text(later, "sl-tab", "sl-tab--later");
-                t.pickingMode = PickingMode.Position;
-                t.tooltip = "Scenario runs and their comparison: coming with the client player.";
-                tabs.Add(t);
-                laterTabs.Add(t);
-            }
+            BuildExperimentTabs(tabs);
             bar.Add(tabs);
 
             // the model (shrinks first, its texts cut with an ellipsis), then the run status, the controls and the menus
@@ -288,7 +281,7 @@ namespace SimuLean.Unity
             return new HudLayout.TopBarTexts
             {
                 ModelTitle = modelName?.text, ModelSub = modelSub?.text, Time = simTime?.text, Progress = simSub?.text,
-                RunState = runPillText?.text, Seed = seedLabel?.text, Tabs = new[] { "Run", "Data" }, LaterTabs = LaterTabNames,
+                RunState = runPillText?.text, Seed = seedLabel?.text, Tabs = new[] { "Run", "Data" }.Concat(LiveExperimentTabs()).ToArray(), LaterTabs = laterTabs.Select(t => ((Label)t).text).ToArray(),
                 RunButtons = run.ToArray(), Speeds = speeds.ToArray(), Ghosts = ghostNames.ToArray(),
             };
         }
@@ -1262,6 +1255,43 @@ namespace SimuLean.Unity
             openMenu = null;
         }
 
+        /// <summary>The menus a caller can open by name (<see cref="OpenMenuNamed"/>): the top bar's buttons.</summary>
+        public static readonly IReadOnlyList<string> MenuNames = new[] { "views", "customize", "kpis", "run", "seed", "help" };
+
+        /// <summary>The open menu by its name (<see cref="MenuNames"/>), "help", or null when none is open.</summary>
+        public string OpenMenuName
+        {
+            get
+            {
+                if (help != null && help.style.display == DisplayStyle.Flex) return "help";
+                if (menu == null || menu.style.display != DisplayStyle.Flex || openMenu == null) return null;
+                if (openMenu == (System.Action<VisualElement>)BuildViewsMenu) return "views";
+                if (openMenu == (System.Action<VisualElement>)BuildCustomizeMenu) return "customize";
+                if (openMenu == (System.Action<VisualElement>)BuildKpiMenu) return "kpis";
+                if (openMenu == (System.Action<VisualElement>)BuildRunMenu) return "run";
+                if (openMenu == (System.Action<VisualElement>)BuildSeedMenu) return "seed";
+                return "menu";
+            }
+        }
+
+        /// <summary>Opens a menu as its top-bar button does (<see cref="MenuNames"/>; an open one stays open). Throws on an
+        /// unknown name.</summary>
+        public void OpenMenuNamed(string name)
+        {
+            string n = (name ?? "").Trim().ToLowerInvariant();
+            if (OpenMenuName == n) return;
+            switch (n)
+            {
+                case "views": OpenMenu(BuildViewsMenu); break;
+                case "customize": OpenMenu(BuildCustomizeMenu); break;
+                case "kpis": OpenMenu(BuildKpiMenu); break;
+                case "run": OpenMenu(BuildRunMenu); break;
+                case "seed": OpenMenu(BuildSeedMenu); break;
+                case "help": ClosePopover(); ToggleOverlay(help); break;
+                default: throw new System.ArgumentException($"menu '{name}': one of {string.Join(", ", MenuNames)}.");
+            }
+        }
+
         private object lastSelected;
 
         // The right side holds one thing at a time: a menu, the help, or the selection drawer. A menu closes on Esc (before
@@ -1407,6 +1437,28 @@ namespace SimuLean.Unity
                 if (heat.Visible)
                     m.Add(ChoiceRow("Coloured by", heat.statistic, HeatStatistics, s => { heat.statistic = s; heat.Visible = true; }, HeatStatisticName));
             }
+            var footfalls = FootfallMaps();
+            if (footfalls.Count > 0)
+            {
+                // one switch for every map of the run (a map per walk grid): they are read together, and share their key
+                var footfall = footfalls[0];
+                string key = footfall.toggleKey != KeyCode.None ? " (" + footfall.toggleKey + ")" : "";
+                m.Add(MenuRow("Footfall map" + key, Switch(footfalls.Exists(f => f.Visible), v => { foreach (var f in footfalls) f.Visible = v; })));
+                if (footfalls.Exists(f => f.Visible))
+                {
+                    m.Add(ChoiceRow("Coloured by", footfall.statistic, FootfallStatistics,
+                                    s => { foreach (var f in footfalls) { f.statistic = s; f.Visible = true; } },
+                                    s => s == UnityFootfallMap.FootfallStatistic.Passes ? "Passes" : "Mean"));
+                    var who = new List<string> { "" };
+                    foreach (var f in footfalls)
+                        foreach (string w in f.Walkers) if (!who.Contains(w)) who.Add(w);
+                    if (!who.Contains(footfall.walker ?? "")) who.Add(footfall.walker);
+                    if (who.Count > 2)
+                        m.Add(ChoiceRow("Walker", footfall.walker ?? "", who.ToArray(),
+                                        w => { foreach (var f in footfalls) { f.walker = w; f.Visible = true; } },
+                                        w => w.Length == 0 ? "All" : w));
+                }
+            }
             if (KeepProfile != null)
             {
                 m.Add(ButtonLabel("Keep in the scene", () => { KeepProfile(this); keptNote = true; RefreshMenus(); }, "sl-ghost",
@@ -1438,17 +1490,35 @@ namespace SimuLean.Unity
             return null;
         }
 
-        private static UnityCongestionHeatMap ShownHeatMap()
+        private static readonly UnityFootfallMap.FootfallStatistic[] FootfallStatistics =
         {
-            foreach (var m in UnityCongestionHeatMap.Active) if (m != null && m.Visible && m.showLegend) return m;
-            return null;
+            UnityFootfallMap.FootfallStatistic.Passes, UnityFootfallMap.FootfallStatistic.Occupancy,
+        };
+
+        /// <summary>The scene's footfall maps whose walk grid is in this run, in a stable order (by name): the Customize
+        /// menu shows their one switch then, from the run's start (the HUD switches them, never creates one).</summary>
+        public static List<UnityFootfallMap> FootfallMaps()
+        {
+            var maps = new List<UnityFootfallMap>();
+            foreach (var m in UnityCompat.FindAll<UnityFootfallMap>())
+                if (m != null && m.enabled && m.gameObject.activeInHierarchy && m.InRun) maps.Add(m);
+            maps.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
+            return maps;
         }
 
-        // what the heat map's legend says now ("" when none is shown)
+        // the heat maps shown with their legend on (congestion, footfall), in the order they were enabled
+        private static IEnumerable<IHeatMapLegend> ShownHeatMaps()
+        {
+            foreach (var m in HeatMapLegend.Maps)
+                if (m != null && !(m is Object o && o == null) && m.LegendWanted) yield return m;
+        }
+
+        // what the heat maps' legends say now ("" when none is shown)
         private static string HeatLegendKey()
         {
-            var m = ShownHeatMap();
-            return m == null ? "" : m.statistic + "|" + UnityCongestionHeatMap.LegendTop(m.statistic, m.ScaleMax);
+            string key = "";
+            foreach (var m in ShownHeatMaps()) key += m.LegendTitle + "|" + m.LegendTop + ";";
+            return key;
         }
 
         private string boundHeatKey = "";
@@ -1465,23 +1535,24 @@ namespace SimuLean.Unity
         // the heat map's legend in the HUD's legend (its own screen legend would sit under the left rail)
         private void HeatLegend(VisualElement into)
         {
-            var shown = ShownHeatMap();
             boundHeatKey = HeatLegendKey();
-            if (shown == null) return;
-            var key = new VisualElement { name = "heat-legend", pickingMode = PickingMode.Ignore };
-            key.AddToClassList("sl-legend__key");
-            key.Add(Text(UnityCongestionHeatMap.LegendTitle(shown.statistic).ToUpperInvariant(), "sl-legend__title"));
-            key.Add(Text("0", "sl-dim"));
-            for (int i = 0; i <= 4; i++)
+            foreach (var shown in ShownHeatMaps())
             {
-                var sw = new VisualElement { pickingMode = PickingMode.Ignore };
-                sw.AddToClassList("sl-swatch");
-                sw.AddToClassList("sl-swatch--heat");
-                sw.style.backgroundColor = UnityCongestionHeatMap.HeatColor(i / 4f);
-                key.Add(sw);
+                var key = new VisualElement { name = "heat-legend", pickingMode = PickingMode.Ignore };
+                key.AddToClassList("sl-legend__key");
+                key.Add(Text(shown.LegendTitle.ToUpperInvariant(), "sl-legend__title"));
+                key.Add(Text("0", "sl-dim"));
+                for (int i = 0; i <= 4; i++)
+                {
+                    var sw = new VisualElement { pickingMode = PickingMode.Ignore };
+                    sw.AddToClassList("sl-swatch");
+                    sw.AddToClassList("sl-swatch--heat");
+                    sw.style.backgroundColor = HeatMapLegend.HeatColor(i / 4f);
+                    key.Add(sw);
+                }
+                key.Add(Text(shown.LegendTop, "sl-dim"));
+                into.Add(key);
             }
-            key.Add(Text(UnityCongestionHeatMap.LegendTop(shown.statistic, shown.ScaleMax), "sl-dim"));
-            into.Add(key);
         }
 
         /// <summary>True while the HUD's legend bar is shown: it hosts a heat map's legend (the heat map then draws no screen

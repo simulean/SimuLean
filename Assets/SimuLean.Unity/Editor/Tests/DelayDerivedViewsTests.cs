@@ -117,8 +117,8 @@ namespace SimuLean.Unity.Editor.Tests
             d.delayStrategy = Constant(stay);
             d.separation = separation;
             d.itemView = DelayItemView.Conveyor;
-            Node(d.transform, StationModel.EntrySocket, new Vector3(-5f, 0.5f, 0f));
-            Node(d.transform, StationModel.ExitSocket, new Vector3(5f, 0.5f, 0f));
+            Node(d.transform, ServicePlaces.WayInName, new Vector3(-5f, 0.5f, 0f));
+            Node(d.transform, ServicePlaces.WayOutName, new Vector3(5f, 0.5f, 0f));
             return d;
         }
 
@@ -176,16 +176,16 @@ namespace SimuLean.Unity.Editor.Tests
         // ── a U-turn through two turning chambers, in piece order ───────────
 
         // two turning chambers as the curing oven's Oven_Turn: a Table part (rails along its local Z at rest) with its
-        // WorkSocket, and the chamber's Path_1 on the corner
+        // Place_Occupant_Stand_0, and the chamber's Path_1 on the corner
         private static Transform Piece(Transform conveyor, string name, Vector3 at, float yaw, bool table = false, params string[] sockets)
         {
             var piece = Node(conveyor, name, at, yaw);
             Node(piece, "Path_1", new Vector3(0f, 0.5f, 0f));
-            foreach (var s in sockets) Node(piece, s, s == StationModel.EntrySocket ? new Vector3(0f, 0.5f, -2f) : new Vector3(0f, 0.5f, 3f));
+            foreach (var s in sockets) Node(piece, s, s == ServicePlaces.WayInName ? new Vector3(0f, 0.5f, -2f) : new Vector3(0f, 0.5f, 3f));
             if (table)
             {
                 var deck = Cube("Table", new Vector3(1f, 0.1f, 3f), piece).transform;
-                Node(deck, "WorkSocket", new Vector3(0f, 5f, 0f));   // 0.5 m up through the deck's 0.1 m scale
+                Node(deck, "Place_Occupant_Stand_0", new Vector3(0f, 5f, 0f));   // 0.5 m up through the deck's 0.1 m scale
             }
             return piece;
         }
@@ -200,12 +200,12 @@ namespace SimuLean.Unity.Editor.Tests
             d.delayStrategy = Constant(29.2);
             d.itemView = DelayItemView.Conveyor;
             d.conveyor.turnLength = 1f;
-            Piece(go.transform, "Oven Entry", new Vector3(2f, 0f, 0f), 90f, false, StationModel.EntrySocket);
+            Piece(go.transform, "Oven Entry", new Vector3(2f, 0f, 0f), 90f, false, ServicePlaces.WayInName);
             Piece(go.transform, "Oven Module N1", new Vector3(6f, 0f, 0f), 90f);
             turnA = Piece(go.transform, "Oven Turn 1", new Vector3(10f, 0f, 0f), 90f, true);
             turnB = Piece(go.transform, "Oven Turn 2", new Vector3(10f, 0f, 6.2f), 0f, true);
             Piece(go.transform, "Oven Module S1", new Vector3(6f, 0f, 6.2f), -90f);
-            Piece(go.transform, "Oven Exit", new Vector3(2f, 0f, 6.2f), -90f, false, StationModel.ExitSocket);
+            Piece(go.transform, "Oven Exit", new Vector3(2f, 0f, 6.2f), -90f, false, ServicePlaces.WayOutName);
             return d;
         }
 
@@ -267,6 +267,146 @@ namespace SimuLean.Unity.Editor.Tests
                 At(29.2);
                 Assert.Less(Vector3.Distance(box.transform.position, new Vector3(-1f, 0.7f, 6.2f)), 1e-3f, "at the exit when its stay ends");
                 Assert.AreEqual(-90f, Yaw(box.transform), 1e-2f, "leaving along −X");
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+                Object.DestroyImmediate(box);
+            }
+        }
+
+        // Reverted (the path not reversed, or the heading not flipped back): the items run from the entry, or face the way they
+        // go — the point list, the ends, the tables' order or the backing check fails.
+        [Test]
+        public void AReversedPathIsTravelledFromItsEndToItsStartKeepingItsForwardHeading()
+        {
+            var root = new GameObject("Model");
+            var box = Cube("Body", Vector3.one * 0.4f);
+            try
+            {
+                var oven = UTurnOven(root, out var turnA, out var turnB);
+                oven.conveyor.reverse = true;
+                var clock = new SimClock(1);
+                var delay = Built<Delay>(oven, clock);
+                delay.Start();
+                box.transform.position = new Vector3(-1f, 0.7f, 6.2f);   // left at the path's last point: where it backs in from
+                delay.Receive(new Item(0) { vItem = box });
+                var view = (ConveyorDelayView)oven.View;
+                oven.StepView(0);
+
+                var drawn = new[] { new Vector3(0f, 0.5f, 0f), new Vector3(2f, 0.5f, 0f), new Vector3(6f, 0.5f, 0f), new Vector3(10f, 0.5f, 0f),
+                                    new Vector3(10f, 0.5f, 6.2f), new Vector3(6f, 0.5f, 6.2f), new Vector3(2f, 0.5f, 6.2f), new Vector3(-1f, 0.5f, 6.2f) };
+                Assert.AreEqual(drawn.Length, view.PathPoints.Count);
+                for (int i = 0; i < drawn.Length; i++)
+                    Assert.Less(Vector3.Distance(drawn[drawn.Length - 1 - i], view.PathPoints[i]), 1e-3f, $"point {i}: travelled from the last to the first");
+                Assert.AreEqual(29.2f, view.Path.TravelLength, 1e-3f, "the same path, the same travel");
+                CollectionAssert.AreEqual(new[] { turnB.Find("Table"), turnA.Find("Table") }, view.Tables, "the tables in the order it meets them");
+
+                float Yaw(Transform tr) => Vector3.SignedAngle(Vector3.forward, Vector3.ProjectOnPlane(tr.forward, Vector3.up), Vector3.up);
+                Vector3 last = box.transform.position;
+                int backing = 0;
+                for (double t = Dt; t <= 29.2 + 1e-9; t += Dt)
+                {
+                    clock.AdvanceClock(t);
+                    oven.StepView(t);
+                    Vector3 step = box.transform.position - last;
+                    if (step.magnitude > 1e-3f)
+                    {
+                        Assert.Less(Vector3.Dot(box.transform.forward, step.normalized), -0.9f, $"t={t:0.00}: it moves backwards, facing the way the path was drawn");
+                        backing++;
+                    }
+                    last = box.transform.position;
+                    if (Math.Abs(t - 1.0) < 1e-6)
+                    {
+                        Assert.Less(Vector3.Distance(box.transform.position, new Vector3(0f, 0.7f, 6.2f)), 1e-3f, "a metre back from the path's end");
+                        Assert.AreEqual(-90f, Yaw(box.transform), 1e-2f, "facing −X, the exit row's way, while backing along +X");
+                    }
+                }
+                Assert.Greater(backing, 400, "it backs along the whole path");
+                Assert.Less(Vector3.Distance(box.transform.position, new Vector3(0f, 0.7f, 0f)), 1e-3f, "at the path's start when its stay ends");
+                Assert.AreEqual(90f, Yaw(box.transform), 1e-2f, "facing +X, the entry row's way: backed in");
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+                Object.DestroyImmediate(box);
+            }
+        }
+
+        // Reverted (no reversing point, the corner there rounded, or the facing snapped round): the item faces the way it goes
+        // into the lane, cuts the reversing corner short, or turns at once — the facing, the corner or the turn-rate check fails.
+        [Test]
+        public void AnItemDrivesForwardToTheReversingPointThenBacksAlongTheRestFacingTheWayItCame()
+        {
+            var root = new GameObject("Model");
+            var box = Cube("Truck", new Vector3(0.4f, 0.4f, 1.2f));
+            try
+            {
+                // a road: forward along +X past the lane, back along −X, then back into the lane along −Z
+                var go = new GameObject("Road");
+                go.transform.SetParent(root.transform, false);
+                var road = go.AddComponent<UnityDelay>();
+                road.delayStrategy = Constant(10);
+                road.capacity = 0;
+                Node(road.transform, ServicePlaces.WayInName, new Vector3(0f, 0.5f, 0f));
+                Node(road.transform, ServicePlaces.WayOutName, new Vector3(6f, 0.5f, -5f));
+                road.itemView = DelayItemView.Conveyor;
+                road.conveyor.waypoints.Add(new Vector3(10f, 0.5f, 0f));
+                road.conveyor.waypoints.Add(new Vector3(6f, 0.5f, 0f));
+                road.conveyor.cornerRadius = 1f;
+                Assert.AreEqual(0, road.conveyor.backFrom, "no reversing point by default");
+                road.conveyor.backFrom = 1;   // the first waypoint
+                var clock = new SimClock(1);
+                var delay = Built<Delay>(road, clock);
+                delay.Start();
+                box.transform.SetPositionAndRotation(new Vector3(0f, 0.7f, 0f), Quaternion.LookRotation(Vector3.right));
+                delay.Receive(new Item(0) { vItem = box });
+                var view = (ConveyorDelayView)road.View;
+                road.StepView(0);
+
+                var p = view.Path;
+                Assert.AreEqual(10f, p.BackFrom, 1e-3f, "it backs from the reversing point, 10 m along");
+                // the lane corner's quarter arc as PolylinePath draws it: 8 chords of 2 r sin(pi / 32)
+                float arc = 8f * 2f * Mathf.Sin(Mathf.PI / 32f);
+                Assert.AreEqual(17f + arc, p.TravelLength, 1e-3f, "the reversing corner sharp, the lane corner rounded, no turn added");
+                Assert.AreEqual(0, p.Turntables, "the reversing point is no turntable");
+
+                float Yaw(Transform tr) => Vector3.SignedAngle(Vector3.forward, Vector3.ProjectOnPlane(tr.forward, Vector3.up), Vector3.up);
+                Vector3 last = box.transform.position;
+                float lastYaw = Yaw(box.transform), farthest = 0f;
+                int forward = 0, backing = 0;
+                for (double t = Dt; t <= 10.0 + 1e-9; t += Dt)
+                {
+                    clock.AdvanceClock(t);
+                    road.StepView(t);
+                    Vector3 step = box.transform.position - last;
+                    float yaw = Yaw(box.transform);
+                    Assert.Less(Mathf.Abs(Mathf.DeltaAngle(lastYaw, yaw)), 15f, $"t={t:0.00}: it turns gradually, never at once");
+                    farthest = Mathf.Max(farthest, box.transform.position.x);
+                    float u = (float)(t / 10.0) * p.TravelLength, du = (float)(Dt / 10.0) * p.TravelLength;
+                    float along = Vector3.Dot(box.transform.forward, step.normalized);
+                    if (u < 10f - 0.1f)
+                    {
+                        Assert.Greater(along, 0.9f, $"t={t:0.00}: driving forward to the reversing point, facing the way it goes");
+                        forward++;
+                    }
+                    else if (u - du > 10f + 0.1f)
+                    {
+                        Assert.Less(along, -0.5f, $"t={t:0.00}: backing, facing the way it came");
+                        backing++;
+                    }
+                    last = box.transform.position;
+                    lastYaw = yaw;
+                }
+                Assert.Greater(forward, 90, "it drove up to the reversing point");
+                Assert.Greater(backing, 80, "it backed along the rest of the path");
+                // at the reversing point itself (a rounded corner of radius 1 would stop 0.29 m short of it)
+                Assert.AreEqual(10f, farthest, 0.1f, "it gets to the reversing point (sampled every step)");
+                Assert.Less(Vector3.Distance(view.PathPoints[1], new Vector3(10f, 0.5f, 0f)), 1e-4f, "the reversing point is a path point");
+                p.Pose(p.BackFrom, 0.6f, out Vector3 cusp, out _, out _, out _);
+                Assert.Less(Vector3.Distance(cusp, new Vector3(10f, 0.5f, 0f)), 1e-3f, "the path passes through the reversing point: its corner not rounded");
+                Assert.Less(Vector3.Distance(box.transform.position, new Vector3(6f, 0.7f, -5f)), 1e-3f, "in the lane when its stay ends");
+                Assert.AreEqual(0f, Yaw(box.transform), 1e-2f, "facing +Z, out of the lane: backed in");
             }
             finally
             {
@@ -405,7 +545,10 @@ namespace SimuLean.Unity.Editor.Tests
                 d.itemView = DelayItemView.Conveyor;
                 d.conveyor.waypoints.Add(new Vector3(1f, 0f, 2f));
                 d.conveyor.turnLength = 3f;
-                Assert.AreEqual(layout, Values(), "the conveyor view: same settings extracted");
+                Assert.IsFalse(d.conveyor.reverse, "a conveyor view runs its path forward by default");
+                d.conveyor.reverse = true;
+                d.conveyor.backFrom = 1;
+                Assert.AreEqual(layout, Values(), "the conveyor view, reversed or backing or not: same settings extracted");
                 Assert.IsInstanceOf<ConveyorDelayView>(d.View);
             }
             finally { Object.DestroyImmediate(go); }
@@ -426,10 +569,10 @@ namespace SimuLean.Unity.Editor.Tests
                 delay.Start();
                 delay.Receive(new Item(0) { vItem = box });
                 clock.AdvanceClock(10.0);
-                for (int i = 0; i < 5; i++) oven.StepView(9.9 + i * 0.01);   // warm up
-                // Unity's allocation recorder (the editor's Mono counts no allocations per thread)
-                Assert.That(() => { for (int i = 0; i < 100; i++) oven.StepView(9.95 + i * 0.0005); },   // up to and on the turning table
-                            UnityEngine.TestTools.Constraints.Is.Not.AllocatingGCMemory(), "a frame of the view allocates nothing");
+                FrameAllocation.AssertNone(
+                    () => { for (int i = 0; i < 5; i++) oven.StepView(9.9 + i * 0.01); },
+                    () => { for (int i = 0; i < 100; i++) oven.StepView(9.95 + i * 0.0005); },   // up to and on the turning table
+                    "a frame of the view allocates nothing");
             }
             finally
             {

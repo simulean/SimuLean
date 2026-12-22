@@ -14,17 +14,20 @@ namespace SimuLean.Serialization
     /// the first 16 hexadecimal digits. The runner's build computes the same (<c>Tools/Runner/Fingerprint.targets</c>);
     /// <c>runnertests</c> checks that both agree. The choice rules (<c>Assets/SimuLean.UserLogic</c>) are
     /// compiled into the runner too, so their sources follow the engine's, as <c>UserLogic/&lt;path&gt;</c> (a project without
-    /// the folder keeps the engine-only value).
+    /// the folder keeps the engine-only value), and so do the engine sources of the Continuous module
+    /// (<c>Assets/SimuLean.Continuous/Engine</c>, as <c>Continuous/&lt;path&gt;</c>).
     /// </summary>
     public static class EngineFingerprint
     {
         /// <summary>The fingerprint of the engine sources under <paramref name="engineRoot"/> (e.g. <c>Assets/SimuLean.Net</c>).</summary>
-        public static string OfSources(string engineRoot, string userLogicRoot = null)
+        public static string OfSources(string engineRoot, string userLogicRoot = null, string continuousRoot = null)
         {
             if (!Directory.Exists(engineRoot)) throw new DirectoryNotFoundException($"No engine folder '{engineRoot}'.");
             var files = Files(engineRoot, "").OrderBy(f => f.rel, StringComparer.Ordinal).ToList();
             if (userLogicRoot != null && Directory.Exists(userLogicRoot))
                 files.AddRange(Files(userLogicRoot, "UserLogic/").OrderBy(f => f.rel, StringComparer.Ordinal));
+            if (continuousRoot != null && Directory.Exists(continuousRoot))
+                files.AddRange(Files(continuousRoot, "Continuous/").OrderBy(f => f.rel, StringComparer.Ordinal));
             using (var sha = SHA256.Create())
             {
                 foreach (var (rel, full) in files)

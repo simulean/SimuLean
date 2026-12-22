@@ -23,7 +23,7 @@ Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD
     HospitalDoor            root, on the floor at the centre of the opening
     |- Body                 frames, side lights, operator box, canopy, mat (static)
     |- Door_L / Door_R      the sliding leaves: slide outwards along X (local X -/+ 0.95 m) to open
-    '- ItemSocket           where patients appear / disappear, inside, 0.9 m in front of the opening
+    '- Place_Occupant_Stand_0           where patients appear / disappear, inside, 0.9 m in front of the opening
 """
 
 import os
@@ -113,7 +113,7 @@ TEXEL_WEIGHTS = {'Body': 1.0, 'Door_L': 1.0, 'Door_R': 1.0}
 NODES = {'Body': ((0, 0, 0), 'HospitalDoor'),
          'Door_L': ((-OPEN_HX / 2, LEAF_Y, 0), 'HospitalDoor'),
          'Door_R': ((OPEN_HX / 2, LEAF_Y, 0), 'HospitalDoor'),
-         'ItemSocket': ((0, -0.90, 0), 'HospitalDoor')}
+         'Place_Occupant_Stand_0': ((0, -0.90, 0), 'HospitalDoor')}
 
 
 def build_preview():

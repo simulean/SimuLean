@@ -79,11 +79,17 @@ namespace SimuLean.Unity
             public ItemModelMode modelMode = ItemModelMode.Replace;
             [Tooltip("Set Item Model, Replace: the new model keeps the scale of the item's former visual (off = the model's own).")]
             public bool keepScale;
+            [Tooltip("Set Item Look: draws a fill level inside the item from this label — or the sum of the labels with a prefix, " +
+                     "written stock_* — against Fill Capacity, following the label as it changes (a stock tote filled by decanting " +
+                     "and emptied by picks). Empty = no fill. View only.")]
+            public string fillLabel = "";
+            [Tooltip("Set Item Look with a Fill Label: the value drawn full (0 = the item's capacity label).")]
+            [Min(0)] public float fillCapacity = 0;
             [Tooltip("A visual action: how Duration is read. Seconds (model time); Fraction (0..1] of the stay known at the signal " +
                      "(a Delay's delay, a process time, a takt); Speed (m/s, or degrees/s for a turn); Rest (until the next action's " +
                      "signal or the exit).")]
             public VisualDuration durationMode = VisualDuration.Seconds;
-            [Tooltip("Move Item / Turn Item / Animate Part: the place, a socket or node of the element's model (WorkSocket), Exit, " +
+            [Tooltip("Move Item / Turn Item / Animate Part: the place, a socket or node of the element's model (Place_Occupant_Stand_0), Exit, " +
                      "MySlot (the item's slot), Next.Take, or an expression (item.bay, item.lane == 1 ? 'Slot_1' : 'Slot_2'). " +
                      "Animate Part also Rest (back to its rest pose).")]
             public string place = "";
@@ -110,6 +116,15 @@ namespace SimuLean.Unity
             public bool withPrevious;
             [Tooltip("Effect: the cue's name, a particle system or light under the part (Sparks, Spray).")]
             public string effect = "";
+            [Tooltip("Send Message: the message's name (the reactions listening to it hear it). Wait For Signal on Message: the " +
+                     "message it waits for.")]
+            public string message = "";
+            [Tooltip("Wait For Signal: the signal waited for, of the element (Item Entered, Item Exited…) or of the team's members " +
+                     "(Loading, Unloading, State Changed…), or a Message.")]
+            public SignalKind waitSignal = SignalKind.ItemExited;
+            [Tooltip("Wait For Signal: the condition the waited signal must meet (empty = any): item / element are this firing's, " +
+                     "waited the waited signal's item, signal what it carries (signal.value of a message). E.g. waited.id == item.id.")]
+            public string until = "";
 
             /// <summary>Set Item Look: "keep the item's colour" (a fully transparent colour, the default).</summary>
             public static readonly Color KeepColor = new Color(0, 0, 0, 0);
@@ -122,12 +137,22 @@ namespace SimuLean.Unity
         public bool reactionEnabled = true;
         [Tooltip("The elements it listens to.")]
         public List<SElement> sources = new List<SElement>();
+        [Tooltip("A resource team whose every member it listens to (empty = none): Loading / Unloading (a member starts to " +
+                 "load / set down an item; signal.stay = its time), State Changed, Stopped, Resumed. Its visual actions " +
+                 "animate the member's own model (Animate Part, Show / Hide Part, Effect).")]
+        public UnityResourceTeam sourceTeam;
         [Tooltip("What it listens for. Process Started (signal.stay = the work's duration), Item Ready (a Delay's item reached " +
                  "its time), Item Blocked (an item ready but refused, once per item) and Indexed (a Paced Line, once per vehicle: " +
                  "signal.pitch, signal.stay = the takt) serve visual actions above all.")]
         public SignalKind signal = SignalKind.ItemEntered;
         [Tooltip("State Changed: only changes to this state; Stopped / Resumed: only stops in this state (empty = any).")]
         public string state = "";
+        [Tooltip("Message: the message it listens to (sent by a Send Message action). With elements or a team it hears only the " +
+                 "messages sent to them or to nobody in particular; without, every message of that name.")]
+        public string message = "";
+        [Tooltip("Eye Blocked / Eye Cleared / Eye Jammed: only the photo-eye so named on the lanes it listens to (empty = any " +
+                 "of their eyes).")]
+        public string sensor = "";
         [Tooltip("Every: the period (model time units).")]
         [Min(0)] public double period = 3600;
         [Tooltip("Every: the first time (negative — the default -1 — = one period after the start; 0 = at the start too).")]
@@ -137,11 +162,14 @@ namespace SimuLean.Unity
         public double firstTime = -1;
         [Tooltip("At Time: the time (model time units).")]
         [Min(0)] public double atTime = 0;
+        [Tooltip("At Times: the times it fires at, in time order (model time units; e.g. the carrier cut-offs; a time given twice fires twice).")]
+        public double[] atTimes = new double[0];
         [Tooltip("Optional expression over the item and the element (empty = always): element.content >= 5, item.type == 'A'.")]
         [SimuLean.Unity.SimuLeanExpression("reaction")]
         public string condition = "";
         [Tooltip("Next Event (default): after the step that signalled. Immediate: inside it, before anything else moves.")]
         public SignalDelivery timing = SignalDelivery.NextEvent;
+        [Tooltip("What the reaction does, in order, each time its signal fires and the condition holds (set a label or property, stop / resume an element, push to a list, change an item's look…).")]
         public List<ActionSpec> actions = new List<ActionSpec>();
 
         /// <summary>The reaction of the current run (null outside Play).</summary>
@@ -179,11 +207,14 @@ namespace SimuLean.Unity
             {
                 var a = actions[i];
                 if (a == null || !ReactionActionKinds.IsVisual(a.kind)) continue;
-                foreach (var source in sources)
+                var roots = new List<Transform>();
+                foreach (var source in sources) if (source != null) roots.Add(source.transform);
+                // a team's members: the parts of its member model
+                if (sourceTeam != null && sourceTeam.memberPrefab != null) roots.Add(sourceTeam.memberPrefab.transform);
+                foreach (var source in roots)
                 {
-                    if (source == null) continue;
                     var nodes = new List<string>();
-                    foreach (var t in source.GetComponentsInChildren<Transform>(true)) if (t != source.transform) nodes.Add(t.name);
+                    foreach (var t in source.GetComponentsInChildren<Transform>(true)) if (t != source) nodes.Add(t.name);
                     void Need(string name, string what)
                     {
                         if (nodes.Contains(name)) return;
@@ -211,16 +242,20 @@ namespace SimuLean.Unity
             return problems;
         }
 
-        /// <summary>True when one of its actions stops or resumes members of <paramref name="t"/>.</summary>
+        /// <summary>True when it listens to the members of <paramref name="t"/> or one of its actions stops or resumes them.</summary>
         public bool Involves(UnityResourceTeam t)
         {
             if (t == null) return false;
+            if (!IsTimeSignal && sourceTeam == t) return true;
             foreach (var a in actions) if (a != null && a.onTeam && a.team == t) return true;
             return false;
         }
 
         /// <summary>A time signal: no elements of its own.</summary>
         public bool IsTimeSignal => SignalKinds.IsTime(signal);
+
+        /// <summary>A photo-eye signal (its <see cref="sensor"/> filter applies).</summary>
+        public bool IsEyeSignal => SignalKinds.IsEye(signal);
 
         /// <summary>True when it listens to <paramref name="element"/> or acts on it.</summary>
         public bool Involves(SElement element)
@@ -245,22 +280,28 @@ namespace SimuLean.Unity
                     if (id != null) cfg.Sources.Add(id);
                 }
             var rs = cfg.Settings;
+            if (!IsTimeSignal && sourceTeam != null) rs.SourceTeam = (teamIdOf != null ? teamIdOf(sourceTeam) : null) ?? sourceTeam.TeamName;
             if (signal == SignalKind.Every)
             {
                 rs.Period = period;
                 if (firstTime >= 0) rs.FirstTime = firstTime;
             }
             if (signal == SignalKind.AtTime) rs.AtTime = atTime;
+            if (signal == SignalKind.AtTimes) rs.AtTimes = atTimes != null ? (double[])atTimes.Clone() : new double[0];
             rs.ReactionEnabled = reactionEnabled;
             rs.Signal = signal;
             rs.Timing = timing;
             if (!string.IsNullOrWhiteSpace(state)) rs.State = state.Trim();
+            if (signal == SignalKind.Message && !string.IsNullOrWhiteSpace(message)) rs.Message = message.Trim();
+            if (IsEyeSignal && !string.IsNullOrWhiteSpace(sensor)) rs.Sensor = sensor.Trim();
             if (!string.IsNullOrWhiteSpace(condition)) rs.Condition = condition.Trim();
             foreach (var a in actions)
             {
                 if (a == null) continue;
                 bool stopResume = a.kind == ReactionActionKind.Stop || a.kind == ReactionActionKind.Resume;
-                bool team = stopResume && a.onTeam;
+                bool send = a.kind == ReactionActionKind.SendMessage, wait = a.kind == ReactionActionKind.WaitForSignal;
+                bool hold = a.kind == ReactionActionKind.Hold;
+                bool team = (stopResume || send || wait) && a.onTeam;
                 string target = !team && a.target != null ? idOf(a.target) ?? a.target.name : null;
                 string teamId = team && a.team != null ? (teamIdOf != null ? teamIdOf(a.team) : null) ?? a.team.TeamName : null;
                 bool look = a.kind == ReactionActionKind.SetItemLook;
@@ -273,10 +314,11 @@ namespace SimuLean.Unity
                 bool turnOrAnimate = a.kind == ReactionActionKind.TurnItem || a.kind == ReactionActionKind.AnimatePart;
                 int k = cfg.AddAction(a.kind.ToString(), target: look || model || visual ? null : target, name: name,
                               value: model || visual || string.IsNullOrWhiteSpace(a.value) ? null : look ? VariantText(a.value) : a.value.Trim(),
-                              state: stop && !string.IsNullOrWhiteSpace(a.state) ? a.state.Trim() : null,
-                              mode: stop ? a.mode.ToString() : null, duration: stop || timed ? a.duration : 0,
+                              state: stop && !string.IsNullOrWhiteSpace(a.state) ? a.state.Trim()
+                                     : hold && !string.IsNullOrWhiteSpace(a.state) && a.state.Trim() != "STOPPED" ? a.state.Trim() : null,
+                              mode: stop ? a.mode.ToString() : null, duration: stop || timed || wait ? a.duration : 0,
                               team: teamId, count: team ? a.count : 0,
-                              group: stopResume ? a.group : null, condition: a.onlyIf,
+                              group: stopResume || hold || a.kind == ReactionActionKind.ReleaseHold ? a.group : null, condition: a.onlyIf,
                               color: look && a.SetsColor ? ColorText(a.color) : null, scale: (look || inside) && a.scale > 0 ? a.scale : 0,
                               model: model && a.model != null ? a.model.name : null, keepScale: model && !inside && a.keepScale,
                               modelMode: inside ? a.modelMode.ToString() : null,
@@ -290,7 +332,11 @@ namespace SimuLean.Unity
                               ease: visual && a.ease != VisualEase.InOut ? a.ease.ToString() : null,
                               returnAfter: a.kind == ReactionActionKind.AnimatePart && a.returnAfter,
                               withPrevious: visual && a.withPrevious,
-                              effect: a.kind == ReactionActionKind.Effect ? a.effect : null);
+                              effect: a.kind == ReactionActionKind.Effect ? a.effect : null,
+                              message: send || wait && a.waitSignal == SignalKind.Message ? a.message : null,
+                              waitSignal: wait ? a.waitSignal.ToString() : null, until: wait ? a.until : null,
+                              fillLabel: look ? a.fillLabel : null,
+                              fillCapacity: look && !string.IsNullOrWhiteSpace(a.fillLabel) && a.fillCapacity > 0 ? a.fillCapacity : 0);
                 // a visual action timed in seconds keeps its 0 (an instant move): absent would read as "no duration given"
                 if (timed && a.durationMode == VisualDuration.Seconds && a.duration == 0) cfg.Set($"actions[{k - 1}].duration", 0.0);
             }

@@ -286,6 +286,22 @@ namespace SimuLean.Results
             return t;
         }
 
+        /// <summary>The walk grids' footfall: <c>run, scenario, replication, grid, kind, walker, x, z, center_x, center_z,
+        /// cell_size, passes, occupancy_avg</c> (the footfall cells some walk crossed, in the runs that kept them).</summary>
+        public ResultTable FootfallTable()
+        {
+            var t = new ResultTable("footfall", "run", "scenario", "replication", "grid", "kind", "walker", "x", "z", "center_x", "center_z",
+                                    "cell_size", ResultMetrics.Passes, ResultMetrics.OccupancyAvg);
+            foreach (var r in Runs)
+            {
+                if (r.Results == null) continue;
+                foreach (var c in r.Results.Footfall)
+                    t.Add(r.Id, r.Scenario, r.Replication, c.Grid, c.Kind, c.Walker, c.X, c.Z, Num(c.CenterX), Num(c.CenterZ), Num(c.CellSize),
+                          c.Passes, Num(c.OccupancyAvg));
+            }
+            return t;
+        }
+
         /// <summary>The optimisation's candidates: <c>candidate, iteration, fitness, error</c>, a column per parameter and per
         /// metric.</summary>
         public ResultTable CandidatesTable()
@@ -316,7 +332,7 @@ namespace SimuLean.Results
         public List<ResultTable> Tables()
         {
             var list = new List<ResultTable> { MetadataTable() };
-            foreach (var t in new[] { ScenariosTable(), RunsTable(), MetricsTable(), MetricSummaryTable(), ResultsTable(), SummaryTable(), SeriesTable(), TimelineTable(), JobsTable(), SegmentsTable(), CandidatesTable() })
+            foreach (var t in new[] { ScenariosTable(), RunsTable(), MetricsTable(), MetricSummaryTable(), ResultsTable(), SummaryTable(), SeriesTable(), TimelineTable(), JobsTable(), SegmentsTable(), FootfallTable(), CandidatesTable() })
                 if (t.RowCount > 0) list.Add(t);
             list.AddRange(Extra);
             return list;

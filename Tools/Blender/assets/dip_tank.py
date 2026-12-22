@@ -20,7 +20,7 @@ Frame (kit rules): authored +X = Unity +X, authored +Y = Unity +Z (the run), aut
 Every piece has its pivot on the floor at the tank centre line.  The coordinates below are Unity's (x, y up, z run).
 
 Node contract (what a view or a visual reaction finds by name; flow along local +Z, the kit frame):
-    EntrySocket / ExitSocket   on the entry / exit cap: where the skid line meets the run (roller top)
+    Way_In / Way_Out   on the entry / exit cap: where the skid line meets the run (roller top)
     Path_1 .. Path_n           per piece, in order along the run; the run's path is the pieces' Path_* joined in
                                piece order (entry, modules, exit): level, dive, bath floor, climb, level (a
                                Delay's pathFromSockets sorts them along its entry -> exit line: the same here)
@@ -42,13 +42,13 @@ DipTank_Entry   CAP over [-6, 0]: the sloped end of the tank (bottom at 30 deg),
                 each walkway, an exhaust fan with a stack at the end of the duct, and the inclined run: a pair of
                 skid rails (top = the skid root's path) level at 0.50 from the outer end, then diving at 30 deg.
                 Nodes (the skid root's path, joint at z = 0):
-                    EntrySocket (0, 0.50, -6.00)   roller top at the outer end (a RollerBed_6m ends here)
+                    Way_In (0, 0.50, -6.00)   roller top at the outer end (a RollerBed_6m ends here)
                     Path_1      (0, 0.50, -4.80)   the dive starts (skid still level)
                     Path_2      (0, -1.70, -0.99)  the dive ends under the bath; level from here on
 DipTank_Exit    CAP over [0, +6] (put it at the end of the run, unturned): the mirror of the entry, climbing out.
                     Path_1      (0, -1.70, 0.99)   the climb starts
                     Path_2      (0, 0.50, 4.80)    the climb ends (skid level again)
-                    ExitSocket  (0, 0.50, 6.00)    roller top at the outer end
+                    Way_Out  (0, 0.50, 6.00)    roller top at the outer end
                 On the incline the skid pitches 30 deg (nose down into the entry, nose up out of the exit).
 
 A run of length L (tank, without the caps): Entry at z = 0, n = L / 6 modules from z = 0, Exit at z = L.
@@ -69,6 +69,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 from mathutils import Matrix                # noqa: E402
@@ -81,7 +82,7 @@ import paint_shop_parts as PS               # noqa: E402
 from paint_shop_parts import bx             # noqa: E402
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', 'DipTank')
+OUT_DIR = library_dir('DipTank')
 BUILD_DIR = os.path.join(KIT, 'build')
 PREVIEW_DIR = os.path.join(KIT, 'previews')
 PREFIX = 'DipTank'
@@ -428,7 +429,7 @@ def build_cap(name, s, prefix):
 
 def build_entry():
     parts = build_cap('DipTank_Entry', -1, 'DE')
-    sk = {'EntrySocket': (0, -CAP_L, TOP), 'Path_1': (0, -DIVE0, TOP), 'Path_2': (0, -DIVE1, DIP)}
+    sk = {'Way_In': (0, -CAP_L, TOP), 'Path_1': (0, -DIVE0, TOP), 'Path_2': (0, -DIVE1, DIP)}
     return KM.Piece('DipTank_Entry', 'cap', parts, levels=3, lod=dict(LODS), sockets=sk,
                     ghosts=[('DipTank_Module', (0, 0, 0))])
 
@@ -437,7 +438,7 @@ def build_exit():
     parts = build_cap('DipTank_Exit', 1, 'DX')
     # Path_1 / Path_2 again: names are per model (a Delay sorts a piece's Path_<n> along its entry -> exit line);
     # the export drops the '.001' Blender gives the second pair in the file
-    sk = {'Path_1': (0, DIVE1, DIP), 'Path_2': (0, DIVE0, TOP), 'ExitSocket': (0, CAP_L, TOP)}
+    sk = {'Path_1': (0, DIVE1, DIP), 'Path_2': (0, DIVE0, TOP), 'Way_Out': (0, CAP_L, TOP)}
     return KM.Piece('DipTank_Exit', 'cap', parts, levels=3, lod=dict(LODS), sockets=sk,
                     ghosts=[('DipTank_Module', (0, -SEG, 0))])
 

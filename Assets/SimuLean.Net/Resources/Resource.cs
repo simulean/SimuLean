@@ -24,6 +24,15 @@ namespace SimuLean.Resources
         public static readonly ElementState WAITING = ElementState.Of("WAITING");
         /// <summary>Travelling, but stopped at a node until the next segment has room (traffic).</summary>
         public static readonly ElementState TRAFFIC_WAIT = ElementState.Of("TRAFFIC_WAIT");
+        /// <summary>On a task, waiting for the stretch of rail its next move sweeps (a neighbour on the same rail holds it:
+        /// <see cref="RailZone"/>). Busy, as a traffic wait.</summary>
+        public static readonly ElementState ZONE_WAIT = ElementState.Of("ZONE_WAIT");
+        /// <summary>Waiting at a level crossing (<see cref="LevelCrossing"/>): a vehicle for the rail's legs to leave the
+        /// crossing; a rail member for the vehicles to clear the crossing its legs will come over. Busy, as a traffic wait.</summary>
+        public static readonly ElementState CROSSING_WAIT = ElementState.Of("CROSSING_WAIT");
+        /// <summary>Travelling, but waiting at the edge of a traffic zone that is full (its vehicle capacity reached). Busy,
+        /// as a traffic wait.</summary>
+        public static readonly ElementState TRAFFIC_ZONE_WAIT = ElementState.Of("TRAFFIC_ZONE_WAIT");
         /// <summary>Reserved by a vehicle with nothing to do yet: a milk-run train waiting, empty, for its departure rule
         /// (or a dynamic train for its next request). The member keeps its task, so it is not available, but it is
         /// <b>not busy</b>: the wait does not count as utilisation.</summary>
@@ -31,12 +40,17 @@ namespace SimuLean.Resources
         /// <summary>Charging its battery at a charger (<see cref="Battery"/>). <b>Not busy</b>: charging is not work for a
         /// task, so it is not utilisation; its share is the member's <c>state:CHARGING</c>.</summary>
         public static readonly ElementState CHARGING = ElementState.Of("CHARGING");
+        /// <summary>Given its next move by a work sequence but waiting for a vehicle (a crane whose platform is full on a
+        /// discharge, or whose next load has not arrived). <b>Not busy</b>: the wait is not utilisation; its share is the
+        /// member's <c>state:STARVED_VEHICLE</c>.</summary>
+        public static readonly ElementState STARVED_VEHICLE = ElementState.Of("STARVED_VEHICLE");
 
         /// <summary>States in which the resource is working for a task (they count as utilisation).
         /// <see cref="WAITING_DEPARTURE"/> is assigned but not busy.</summary>
         public static readonly ElementState[] Busy =
         {
             ElementState.PROCESSING, ElementState.SETUP, TRAVELING_EMPTY, TRAVELING_LOADED, LOADING, UNLOADING, HELD, WAITING, TRAFFIC_WAIT,
+            ZONE_WAIT, CROSSING_WAIT, TRAFFIC_ZONE_WAIT,
         };
     }
 
@@ -51,6 +65,23 @@ namespace SimuLean.Resources
     public abstract class Resource : Element, IListFieldSource
     {
         private readonly Dictionary<string, double> usage = new Dictionary<string, double>();
+        private string location;
+
+        /// <summary>Where it is (a location id); <see cref="Moved"/> is raised when it changes.</summary>
+        public override string Location
+        {
+            get => location;
+            set
+            {
+                if (location == value) return;
+                location = value;
+                Moved?.Invoke(this);
+            }
+        }
+
+        /// <summary>Raised when <see cref="Location"/> changes (it arrived somewhere else; an element riding on it may be at
+        /// another place now: <see cref="ElementRide"/>).</summary>
+        public event Action<Resource> Moved;
 
         protected Resource(string name, SimClock clock, ResourceMode mode = ResourceMode.Abstract, IVElement vElement = null)
             : base(name, clock, vElement)
@@ -175,8 +206,12 @@ namespace SimuLean.Resources
         protected void BecomeAvailable()
         {
             IdleSince = simClock.GetSimulationTime();
+            BeforeAvailable();
             if (IsAvailable) BecameAvailable?.Invoke(this);
         }
+
+        /// <summary>Just before it is offered as free (its team's rail may send it aside first, for an older waiting move).</summary>
+        protected virtual void BeforeAvailable() { }
 
         // ── element lifecycle ────────────────────────────────────────────────
 

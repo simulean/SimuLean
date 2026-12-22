@@ -142,9 +142,10 @@ static class Program
         Check(plain.GetAllElements().Values.All(e => e.StatsCollector == null || e.StatsCollector.StaySamples == null), "raw samples are off unless asked");
         Console.WriteLine("- times recorded in a run (RunData): stay times and inter-arrivals of a reference model");
 
-        Console.WriteLine($"{passed} passed, {failed} failed");
         TestFitMoments();
         Console.WriteLine("- each fit's mean and standard deviation: those of a large sample of its own family");
+        TestDiscreteSampler();
+        Console.WriteLine($"{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
 
@@ -152,6 +153,69 @@ static class Program
 
     // a large sample drawn from a known family (test data only: System.Random): its fit of that family has the sample's
     // mean and standard deviation (the moments the fit row gives beside its parameters)
+    // A Discrete distribution: values with weights, from its text, drawn from the element's own stream
+    static void TestDiscreteSampler()
+    {
+        var s = SamplerSpec.Parse("Discrete~1:0.6~2:0.3~5:0.1");
+        Check(s.DiscreteValues.SequenceEqual(new[] { 1.0, 2, 5 }) && s.DiscreteWeights.SequenceEqual(new[] { 0.6, 0.3, 0.1 }), "Discrete text: values and weights");
+        Check(SamplerSpec.Format(s) == "Discrete~1:0.6~2:0.3~5:0.1", "Discrete text round-trips: " + SamplerSpec.Format(s));
+        var equal = SamplerSpec.Parse("Discrete~1.5~4");
+        Check(equal.DiscreteWeights == null && SamplerSpec.Format(equal) == "Discrete~1.5~4", "values alone: equal weights");
+        foreach (string bad in new[] { "Discrete", "Discrete~a:1", "Discrete~1:-1", "Discrete~1:x" })
+        {
+            bool threw = false;
+            try { SamplerSpec.Parse(bad); } catch (FormatException) { threw = true; }
+            Check(threw, $"'{bad}' refused");
+        }
+
+        double[] Draw(int seed, string owner, int n)
+        {
+            var sampler = SamplerSpec.Decode("Discrete~1:0.6~2:0.3~5:0.1~9:0", new SimClock(seed), owner, "lot");
+            return Enumerable.Range(0, n).Select(_ => sampler.NextValue()).ToArray();
+        }
+        var x = Draw(11, "Press", 100000);
+        double Share(double v) => x.Count(d => d == v) / (double)x.Length;
+        Check(Math.Abs(Share(1) - 0.6) < 0.01 && Math.Abs(Share(2) - 0.3) < 0.01 && Math.Abs(Share(5) - 0.1) < 0.01,
+              $"shares 0.6 / 0.3 / 0.1 ({Share(1):F3} / {Share(2):F3} / {Share(5):F3})");
+        Check(Share(9) == 0, "a value of weight 0 is never drawn");
+        Check(Math.Abs(x.Average() - 1.7) < 0.02, $"mean 1.7 ({x.Average():F3})");
+        Check(Draw(11, "Press", 50).SequenceEqual(x.Take(50)), "same seed and owner: same draws");
+        Check(!Draw(11, "Saw", 50).SequenceEqual(x.Take(50)), "another element: its own stream");
+        Console.WriteLine("- a Discrete distribution: its text, its shares, its own stream");
+
+        // in a model: a source whose gaps are Discrete runs, and its gaps are the values
+        var c = new SimulationConfig { UseFixedSeed = true, Seed = 3, MaxSimulationTime = 1000 };
+        var src = new ElementConfig("src", "Source", "src");
+        src.Set("mode", "InterArrival");
+        src.Set("interArrivalDistribution.strategyType", "Discrete");
+        src.Set("interArrivalDistribution.discreteValues", new[] { 2.0, 4.0 });
+        src.Set("interArrivalDistribution.discreteWeights", new[] { 1.0, 1.0 });
+        var sink = new ElementConfig("sink", "Sink", "sink");
+        c.Elements.Add(src); c.Elements.Add(sink);
+        c.Connections.Add(new ConnectionConfig("src", "sink", "General"));
+        var clock = new SimClock(3);
+        var model = new SimuLean.Headless.HeadlessModelFactory(clock);
+        model.BuildModel(c);
+        model.StartModel();
+        clock.AdvanceClock(1000);
+        double input = model.Find("sink").GetStatsInputCount();
+        Check(input > 1000 / 4.0 - 20 && input < 1000 / 2.0, $"a Discrete source's gaps of 2 or 4 (mean 3): {input} arrivals in 1000");
+        var missing = new SimulationConfig { MaxSimulationTime = 10 };
+        var bare = new ElementConfig("src", "Source", "src");
+        bare.Set("mode", "InterArrival");
+        bare.Set("interArrivalDistribution.strategyType", "Discrete");
+        missing.Elements.Add(bare);
+        bool refused = false;
+        try { new SimuLean.Headless.HeadlessModelFactory(new SimClock(1)).BuildModel(missing); }
+        catch (Exception e) { refused = e.Message.Contains("no values"); }
+        Check(refused, "a Discrete distribution without values fails the build");
+        Console.WriteLine("- a Discrete distribution in a model");
+        var lots = new FitSample(new double[] { 1, 1, 2, 1, 5, 2, 1, 1, 2, 1 });
+        Check(DistributionFitter.EmpiricalDiscrete(lots) == "Discrete~1:0.6~2:0.3~5:0.1", "the data's own frequencies: " + DistributionFitter.EmpiricalDiscrete(lots));
+        Check(DistributionFitter.EmpiricalDiscrete(new FitSample(Enumerable.Range(0, 30).Select(i => i * 0.1))) == null, "more than 20 distinct values: none");
+        Console.WriteLine("- the empirical discrete distribution of a sample");
+    }
+
     static void TestFitMoments()
     {
         var rng = new Random(7);

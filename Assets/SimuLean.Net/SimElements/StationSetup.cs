@@ -44,6 +44,19 @@ namespace SimuLean
         void SetupEnded(ServerProcess slot, bool keptResources);
     }
 
+    /// <summary>A station whose setup can run after the item leaves (<see cref="StationSetup.After"/>): the slot turns
+    /// over while it holds no item, and is told when it may take its next item and when the turn is over.</summary>
+    internal interface ITurnHost : ISetupHost
+    {
+        /// <summary>No more than <see cref="StationSetup.ReadyAhead"/> of the turn is left: the slot counts as a free place
+        /// for an item with a place reserved here (an upstream <see cref="Element.ReserveExit"/>).</summary>
+        void TurnReady(ServerProcess slot);
+
+        /// <summary>The turn of <paramref name="slot"/> is over: it is idle, or starts the job of the item that came in
+        /// during its last <see cref="StationSetup.ReadyAhead"/>.</summary>
+        void TurnEnded(ServerProcess slot);
+    }
+
     /// <summary>
     /// A station's setup (changeover) before its process: when (<see cref="When"/>), how long (any sampler, as
     /// the process time, its own random stream: purpose <c>setup</c>) and who does it — the machine alone (no
@@ -75,6 +88,17 @@ namespace SimuLean
         /// <summary>The process's resources do the setup and stay for the process (one request, the process use's, made
         /// before the setup). Only with a process team that is the setup's (the build checks it).</summary>
         public bool KeepForProcess { get; set; }
+        /// <summary>The setup runs after the item leaves its slot (a turnover: cleaning, resetting) instead of before the
+        /// next item's process; the slot holds no item and takes none until it ends, also after the last item of a day.
+        /// Only with <see cref="SetupWhen.EachItem"/>, no <see cref="Matrix"/> and no <see cref="KeepForProcess"/> (the next
+        /// item is unknown when the turn starts); the time's expressions read the item that left. Multi-Server and
+        /// Combiner (the build checks it).</summary>
+        public bool After { get; set; }
+        /// <summary>With <see cref="After"/>: the slot takes an item with a place reserved here (an upstream
+        /// <see cref="Element.ReserveExit"/>) once no more than this time of its turn is left, so the upstream job (a
+        /// preparation) overlaps the end of the turn; the item that comes in early waits in its slot until the turn ends.
+        /// 0 = only once the turn is over.</summary>
+        public double ReadyAhead { get; set; }
 
         /// <summary>Setups completed (since start or warm-up).</summary>
         public int Count { get; private set; }
@@ -99,7 +123,7 @@ namespace SimuLean
         /// slot's last one, and the one before as the setup's <i>from</i> value (the <see cref="Matrix"/>'s pair).</summary>
         internal bool Needed(ServerProcess slot, Item item)
         {
-            if (When == SetupWhen.None) return false;
+            if (When == SetupWhen.None || After) return false;   // a turn runs when the item leaves (BeginAfter)
             string key = item?.GetLabelText(Label);   // a number as invariant text; null = the item has no such label
             bool had = slot.hasSetupKey;
             bool needed = When == SetupWhen.EachItem || (had ? !string.Equals(key, slot.setupKey, StringComparison.Ordinal) : First);
@@ -140,6 +164,24 @@ namespace SimuLean
             else run.Start();
         }
 
+        /// <summary>Starts the turn of <paramref name="slot"/> after <paramref name="left"/> left it (<see cref="After"/>):
+        /// its time drawn now with the item that left, then the crew (if any), then the time; the host is told when the slot is
+        /// ready ahead and when the turn is over.</summary>
+        internal void BeginAfter(Element station, ServerProcess slot, Item left, ITurnHost host)
+        {
+            var run = new SetupRun(this, station, slot, host, null) { Left = left, Turn = host };
+            run.Draw();   // as the item leaves: labels changed downstream while the crew comes do not count
+            slot.setup = run;
+            slot.Turning = true;
+            slot.TurnReady = false;
+            if (Resources != null)
+            {
+                host.SetupState(slot, ElementState.WAITING_FOR_RESOURCE);
+                run.Job = Resources.Acquire(station, left, run.Start);
+            }
+            else run.Start();
+        }
+
         private void Completed(double duration) { Count++; TotalTime += duration; }
 
         /// <summary>One setup in progress at a slot: its timing event (<see cref="Element.ScheduleWork"/>).</summary>
@@ -153,7 +195,13 @@ namespace SimuLean
             internal readonly StationResources Kept;
             /// <summary>The setup crew's job (its own crew), or null.</summary>
             internal ResourceJob Job;
+            /// <summary>A turn (<see cref="After"/>): the item that left (the setup time reads it) and the station told.</summary>
+            internal Item Left;
+            internal ITurnHost Turn;
             private double duration;
+            private bool drawn;
+            // a turn with a ready-ahead window: its first part is running (the second starts when it ends)
+            private bool firstPart;
 
             internal SetupRun(StationSetup owner, Element station, ServerProcess slot, ISetupHost host, StationResources kept)
             {
@@ -161,23 +209,63 @@ namespace SimuLean
             }
 
             // the crew is there (or none is needed): set up for the sampled time
+            // the setup time, drawn once (a turn's when its item leaves, any other when its crew is there)
+            internal void Draw()
+            {
+                if (drawn) return;
+                drawn = true;
+                var time = owner.TimeFor(slot);
+                duration = time != null ? Math.Max(0, SimuLean.Expressions.Samplers.Sample(time, Turn != null ? Left : slot.GetItem(), station)) : 0;
+            }
+
             internal void Start()
             {
-                var time = owner.TimeFor(slot);
-                duration = time != null ? Math.Max(0, SimuLean.Expressions.Samplers.Sample(time, slot.GetItem(), station)) : 0;
+                Draw();
                 slot.SetupStart = station.GetSimClock().GetSimulationTime();
                 slot.SetupDuration = duration;
                 host.SetupState(slot, ElementState.SETUP);
-                var work = station.ScheduleWork(this, duration);
+                double first = duration;
+                if (Turn != null && owner.ReadyAhead > 0)
+                {
+                    // the turn in two timed parts, so a stop shifts the ready-ahead moment as it shifts the end
+                    double untilReady = duration - owner.ReadyAhead;
+                    if (untilReady > 0) { firstPart = true; first = untilReady; }
+                    else Ready();   // the whole turn is within the window
+                }
+                var work = station.ScheduleWork(this, first);
                 // its crew may be taken while it works (the setup is the work of the crew's own job — never the slot's
                 // process job secured before the part)
                 (Kept ?? owner.Resources)?.SetupStarted(Kept != null ? slot.job : Job, slot, work);
             }
 
+            private void Ready()
+            {
+                slot.TurnReady = true;
+                Turn.TurnReady(slot);
+            }
+
             void IEvent.Execute()
             {
+                if (firstPart)
+                {
+                    firstPart = false;
+                    var rest = station.ScheduleWork(this, Math.Min(duration, owner.ReadyAhead));
+                    owner.Resources?.SetupStarted(Job, slot, rest);   // the crew's work is now the second part
+                    Ready();
+                    return;
+                }
                 slot.setup = null;
                 owner.Completed(duration);
+                if (Turn != null)
+                {
+                    var crew = Job;
+                    Job = null;
+                    owner.Resources?.ProcessEnded(crew);   // the crew is free
+                    slot.Turning = false;
+                    slot.TurnReady = false;
+                    Turn.TurnEnded(slot);
+                    return;
+                }
                 if (Kept != null)
                 {
                     Kept.SetupEnded(slot.job);   // they go on to the process

@@ -1,0 +1,112 @@
+{
+  "name": "Container40",
+  "description": "40 ft (1AA), no forklift pockets. ISO 668 dry-box container (item, vehicle frame: length along Unity Z, blind front end on +Z, door end on -Z, +X its right), pivot = bottom centre (Base). Top corner sockets = centres of the top corner-casting apertures (ISO 1161 pitch 2.259 m across); SpreaderSocket / TopSocket = top centre, where a spreader locks on and the next box stacks. Colour variants are texture sets on the same mesh. Gooseneck tunnel (ISO 1496-1) under the front (+Z) end: tunnel_length from the end, tunnel_width, tunnel_depth above the castings' underside.",
+  "turn": 0,
+  "size": [
+    2.438,
+    2.591,
+    12.192
+  ],
+  "size_tolerance": 0.01,
+  "base": 0.0,
+  "sockets": {
+    "Base": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "SpreaderSocket": [
+      0.0,
+      2.591,
+      0.0
+    ],
+    "TopSocket": [
+      0.0,
+      2.591,
+      0.0
+    ],
+    "TopCorner_FL": [
+      -1.1295,
+      2.591,
+      5.9925
+    ],
+    "TopCorner_FR": [
+      1.1295,
+      2.591,
+      5.9925
+    ],
+    "TopCorner_RL": [
+      -1.1295,
+      2.591,
+      -5.9925
+    ],
+    "TopCorner_RR": [
+      1.1295,
+      2.591,
+      -5.9925
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      1600,
+      300,
+      24
+    ],
+    "renderers": [
+      1,
+      1,
+      1
+    ]
+  },
+  "values": {
+    "length": [
+      12.192,
+      0.003
+    ],
+    "width": [
+      2.438,
+      0.003
+    ],
+    "height": [
+      2.591,
+      0.003
+    ],
+    "corner_casting_length": [
+      0.178,
+      0.002
+    ],
+    "corner_casting_width": [
+      0.162,
+      0.002
+    ],
+    "corner_casting_height": [
+      0.118,
+      0.002
+    ],
+    "corner_pitch_x": [
+      2.259,
+      0.002
+    ],
+    "corner_pitch_z": [
+      11.985,
+      0.002
+    ],
+    "forklift_pockets": [
+      0,
+      0
+    ],
+    "tunnel_length": [
+      3.15,
+      0.005
+    ],
+    "tunnel_width": [
+      1.029,
+      0.003
+    ],
+    "tunnel_depth": [
+      0.12,
+      0.003
+    ]
+  }
+}

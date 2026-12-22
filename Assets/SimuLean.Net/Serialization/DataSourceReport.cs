@@ -142,7 +142,7 @@ namespace SimuLean.Serialization
 
         // The columns a table setting's reader needs, as its build reads them: a setup matrix from / to / time, a downtime
         // timetable its start and end or duration (and the target / code / reason columns it names), a pick table its key,
-        // sku and qty. Other table settings (a source's arrivals, an agenda's templates) have no fixed columns.
+        // sku and qty, a storage's contents its lane. Other table settings (a source's arrivals, an agenda's templates) have no fixed columns.
         private static IReadOnlyList<string> Required(string kind, string path, IConfigValues values)
         {
             string prefix = path.Substring(0, path.LastIndexOf('.') + 1);
@@ -169,6 +169,15 @@ namespace SimuLean.Serialization
             {
                 Need(Get("keyColumn", null)); Need(Get("skuColumn", "sku")); Need(Get("qtyColumn", "qty"));
             }
+            else if (path.EndsWith("contentsFrom", StringComparison.OrdinalIgnoreCase))
+            {
+                // a storage's stock at time 0: its lane column; the position, type and labels columns only when named on purpose
+                Need(Get("contentsLaneColumn", SimuLean.Storage.StorageContents.DefaultLaneColumn));
+                string position = Get("contentsPositionColumn", null), type = Get("contentsTypeColumn", null), records = Get("contentsLabelsColumn", null);
+                if (position != SimuLean.Storage.StorageContents.DefaultPositionColumn) Need(position);
+                if (type != SimuLean.Storage.StorageContents.DefaultTypeColumn) Need(type);
+                if (records != SimuLean.Storage.StorageContents.DefaultLabelsColumn) Need(records);
+            }
             return cols;
         }
 
@@ -177,7 +186,7 @@ namespace SimuLean.Serialization
         {
             string leaf = path.Substring(path.LastIndexOf('.') + 1);
             return leaf.Equals("dataTable", StringComparison.OrdinalIgnoreCase) || leaf.Equals("pickTable", StringComparison.OrdinalIgnoreCase)
-                || leaf.Equals("templateTable", StringComparison.OrdinalIgnoreCase)
+                || leaf.Equals("templateTable", StringComparison.OrdinalIgnoreCase) || leaf.Equals("contentsFrom", StringComparison.OrdinalIgnoreCase)
                 || (kind != "Team" && path.EndsWith("setup.matrix", StringComparison.OrdinalIgnoreCase));
         }
 

@@ -38,6 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 import simulean_kit as K                    # noqa: E402
@@ -51,7 +52,7 @@ _spec.loader.exec_module(OP)
 
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
 FOLDER = 'ShipyardPeople'
-OUT_DIR = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', FOLDER)
+OUT_DIR = library_dir(FOLDER)
 BUILD_DIR = os.path.join(KIT, 'build')
 
 SUITS = {'M': 'male_worksuit01', 'F': 'male_worksuit01'}      # the work coverall fitted to both bodies
@@ -204,6 +205,7 @@ def build_person(role, look):
         parts['belt'] = build_belt(parts['suit'], rig)
         parts['belt'].name = f'{stem}_belt'
     OP.arms_down(rig, list(parts.values()))
+    OP.fit_layers(parts)                          # the coverall under the vest / belt moves with it
     # the hat over the hair (as operator.build_look), then the role's head gear joined to it
     scalp = [parts['hair'].matrix_world @ v.co for v in parts['hair'].data.vertices]
     head = rig.matrix_world @ rig.data.bones['head'].head_local

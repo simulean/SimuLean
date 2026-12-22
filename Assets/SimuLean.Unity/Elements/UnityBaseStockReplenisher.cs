@@ -8,24 +8,38 @@ namespace SimuLean.Unity
     [System.Serializable]
     public class ReplenishmentSkuRow
     {
+        [Tooltip("The reference (labels sku of its loads and pieces).")]
         public string sku = "";
+        [Tooltip("Pieces (cases, cartons) in each unit load.")]
         [Min(0)] public int piecesPerLoad = 1;
         [Tooltip("Unit loads of this reference stored at time 0.")]
         [Min(0)] public int initialLoads = 0;
+        [Tooltip("Stock units per piece, written on each piece as its label units (0 = no label: a piece is one unit).")]
+        [Min(0)] public int unitsPerPiece = 0;
+        [Tooltip("Order at a reorder point (off = base stock: every load's worth consumed is reordered).")]
+        public bool useReorderPoint = false;
+        [Tooltip("With Use Reorder Point: loads are ordered when stock units on hand + on order fall to this.")]
+        [Min(0)] public int reorderPoint = 0;
+        [Tooltip("Loads already on order at the start (ordered at time 0, arriving after the lead time).")]
+        [Min(0)] public int initialOnOrder = 0;
     }
 
     /// <summary>
     /// Unity wrapper of <see cref="BaseStockReplenisher"/>: orders truckloads of the consumed mix (consumption = the
-    /// retrievals of the observed storages), receives them after the lead time and releases their unit loads through its
-    /// output only within the unloading windows — give it a Transport team (e.g. the forklifts) to time the unloading.
+    /// retrievals of the observed storages and the picks of the observed picking stations; per SKU a base stock or a
+    /// reorder point), receives them after the lead time and releases their unit loads through its output only within the
+    /// unloading windows — give it a Transport team (e.g. the forklifts) to time the unloading.
     /// The SKU table comes from <see cref="skuTableFile"/> (CSV / Excel with columns <c>sku</c>, <c>piecesPerLoad</c>,
-    /// <c>initialLoads</c>; any path, so confidential data can stay outside the project) or, when no file is set, from
-    /// <see cref="skus"/>. Built by <c>BaseStockReplenisherHandler</c>.
+    /// <c>initialLoads</c>, <c>unitsPerPiece</c>, <c>reorderPoint</c>, <c>initialOnOrder</c>; any path, so confidential data
+    /// can stay outside the project) or, when no file is set, from <see cref="skus"/>. Built by
+    /// <c>BaseStockReplenisherHandler</c>.
     /// <para><b>View</b> (read-only): loads waiting at the dock stand in a row along <see cref="dockStep"/>; loads get a
-    /// box of <see cref="loadSize"/> (or an instance of <see cref="loadPrefab"/>).</para>
+    /// box of <see cref="loadSize"/> (or an instance of <see cref="loadPrefab"/>). With <see cref="drawPieces"/> each load
+    /// carries its pieces drawn on it (children of the load), the next to leave on top, so they travel with it and an
+    /// unpacker takes them off one by one.</para>
     /// </summary>
     [AddComponentMenu("SimuLean/Base-Stock Replenisher")]
-    [SimuLeanElement(SimuLeanModules.Sources, "Base-Stock Replenisher", Description = "Truckloads of the consumed mix: lead time, unloading windows, initial stock", Pack = SimuLeanPacks.Warehousing, Order = 5, Icon = "Assets/SimuLean.Unity/Art/Models/TruckTrailer/SemiTrailer.fbx")]
+    [SimuLeanElement(SimuLeanModules.Sources, "Base-Stock Replenisher", Description = "Truckloads of the consumed mix: lead time, unloading windows, initial stock", Pack = SimuLeanPacks.Intralogistics, Order = 5, Icon = "TruckTrailer/SemiTrailer.fbx")]
     public class UnityBaseStockReplenisher : SElement, IVElement
     {
         public override bool HasInput => false;
@@ -44,19 +58,29 @@ namespace SimuLean.Unity
         [Min(1)] public int truckloadSize = 26;
         [Tooltip("Model a lead time (order → arrival).")]
         public bool useLeadTime = true;
+        [Tooltip("With Model Lead Time: time from placing an order to the truck's arrival (s).")]
         public RandomProcessConfig leadTime = new RandomProcessConfig();
         [Tooltip("When trucks may be unloaded, e.g. 'Mon-Fri 06:00-22:00' (model calendar). Empty = always.")]
         public string unloadingWindows = "";
 
         [Header("Consumption and initial stock")]
         [Tooltip("Storages whose retrievals count as consumption. Empty = the storages it delivers to.")]
-        [SimuLeanHelp("Storages only (a Storage Rack / Storage System, not a pick face or a queue). Consumption counts when a load " +
-                      "is retrieved from one of them (a pull from its stock list), not when its pieces are used.")]
+        [SimuLeanHelp("Storages only (a Storage Rack / Storage System, not a pick face or a queue): a load retrieved from one of them " +
+                      "(a pull from its stock list) is a load's worth consumed. Pieces picked count only through observePicks. Listing " +
+                      "storages here or stations there replaces the default (the storages it delivers to); do not list a storage whose " +
+                      "loads the listed stations pick from, or the same stock counts twice.")]
         public List<UnityStorageSystem> observe = new List<UnityStorageSystem>();
+        [Tooltip("Picking stations whose picks count as consumption: each piece picked is one stock unit of its SKU.")]
+        [SimuLeanHelp("Picking stations picking from source containers (stock labels stock_<SKU>): every piece picked of a SKU in " +
+                      "this table is one stock unit consumed; SKUs not in the table belong to another supplier and are ignored. " +
+                      "Listing stations here replaces the default (the storages it delivers to): list those storages in observe too " +
+                      "if their retrievals also count.")]
+        public List<UnityPickingStation> observePicks = new List<UnityPickingStation>();
         [Tooltip("Where the initial stock is stored at time 0. Empty = its first next element.")]
         public SElement initialStockTarget;
         [Tooltip("Item type of the loads / pieces (empty = the SKU).")]
         public string loadType = "";
+        [Tooltip("Item type of the pieces inside each load (empty = the SKU).")]
         public string pieceType = "";
 
         [Header("View")]
@@ -65,10 +89,23 @@ namespace SimuLean.Unity
         [Tooltip("The loads get the size of the Load Prefab (labels width / height / length, metres) where their labels set " +
                  "none — what a storage with physical dimensions reads.")]
         public bool sizeFromModel = true;
+        [Tooltip("Size of the box drawn for a unit load when there is no Load Prefab (width, height, length, m; default 1.2 × 1 × 0.8).")]
         public Vector3 loadSize = new Vector3(1.2f, 1.0f, 0.8f);
         [Tooltip("Where the loads of an arrived truck wait (local), and the offset between them.")]
         public Vector3 dockOffset = Vector3.zero;
+        [Tooltip("Offset between consecutive loads waiting at the dock (local, m; default 1.4 m along X).")]
         public Vector3 dockStep = new Vector3(1.4f, 0f, 0f);
+        [Tooltip("Draw each load's pieces on it (Piece Prefab or boxes of Piece Size, in layers, the next to leave on top): " +
+                 "they travel with the load until an unpacker takes them off one by one. Off = the load alone.")]
+        public bool drawPieces = false;
+        [Tooltip("Prefab of a piece (e.g. a carton); empty = a box of Piece Size. Its size is given to the pieces with Size From Model.")]
+        public GameObject piecePrefab;
+        [Tooltip("Size of one piece (its cell on the load) when there is no Piece Prefab (width, height, length, m).")]
+        public Vector3 pieceSize = new Vector3(0.3f, 0.25f, 0.4f);
+        [Tooltip("Rotation of the pieces on the load (Euler angles).")]
+        public Vector3 pieceRotation = Vector3.zero;
+        [Tooltip("Pieces stacked on the load's top (a pallet) instead of from its floor (a tote, a cage).")]
+        public bool piecesOnTop = true;
 
         private BaseStockReplenisher replenisher;
 
@@ -89,7 +126,12 @@ namespace SimuLean.Unity
             var rows = new List<ReplenisherSkuSettings>();
             foreach (var r in skus)
                 if (r != null && !string.IsNullOrWhiteSpace(r.sku))
-                    rows.Add(new ReplenisherSkuSettings { Sku = r.sku.Trim(), PiecesPerLoad = Mathf.Max(0, r.piecesPerLoad), InitialLoads = Mathf.Max(0, r.initialLoads) });
+                    rows.Add(new ReplenisherSkuSettings
+                    {
+                        Sku = r.sku.Trim(), PiecesPerLoad = Mathf.Max(0, r.piecesPerLoad), InitialLoads = Mathf.Max(0, r.initialLoads),
+                        UnitsPerPiece = Mathf.Max(0, r.unitsPerPiece), ReorderPoint = r.useReorderPoint ? Mathf.Max(0, r.reorderPoint) : -1,
+                        InitialOnOrder = Mathf.Max(0, r.initialOnOrder),
+                    });
             return rows;
         }
 
@@ -107,7 +149,11 @@ namespace SimuLean.Unity
             s.PieceType = pieceType ?? "";
             s.Observe = new List<string>();
             foreach (var o in observe) if (o != null) s.Observe.Add(o.name);
-            if (sizeFromModel) ReplenishmentBuilders.EncodeModelSize(config, "", ItemVisuals.ModelSize(loadPrefab));
+            foreach (var p in observePicks) if (p != null) s.Observe.Add(p.name);
+            if (!sizeFromModel) return;
+            ReplenishmentBuilders.EncodeModelSize(config, "", ItemVisuals.ModelSize(loadPrefab));
+            ReplenishmentBuilders.EncodeModelSize(config, ReplenishmentBuilders.PieceSizePrefix,
+                                                  ItemVisuals.ModelSize(piecePrefab, Quaternion.Euler(pieceRotation)));
         }
 
         protected override void OnBound(Element built)
@@ -121,8 +167,18 @@ namespace SimuLean.Unity
                 go.SetActive(true);
                 go.transform.position = transform.TransformPoint(dockOffset);
                 load.vItem = go;
+                if (drawPieces) DrawPieces(load, go);
             };
             replenisher.TruckArrived += (r, t) => LayoutDock(t);
+        }
+
+        // The load's pieces as children of its GameObject, laid in layers on (or in) it.
+        private void DrawPieces(Item load, GameObject go)
+        {
+            if (load.subItems == null || load.subItems.Count == 0) return;
+            UnitLoadVisuals.CreatePieces(load, piecePrefab, pieceSize, UnitLoadVisuals.ColorOf(PickFace.SkuOf(load)));
+            UnitLoadVisuals.LayoutPieces(load, UnitLoadVisuals.LocalBounds(go, load),
+                                         UnitLoadVisuals.PieceCell(piecePrefab, pieceSize, pieceRotation), piecesOnTop, pieceRotation);
         }
 
         private void LayoutDock(BaseStockReplenisher.Truck t)

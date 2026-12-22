@@ -1,0 +1,381 @@
+{
+  "folders": [
+    {
+      "folder": "Ambulance",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "AmbulanceStretcher",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "AnteroomTrolleyWall",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "AssemblyCarriers",
+      "pack": "Automotive"
+    },
+    {
+      "folder": "BlockWorkspace",
+      "pack": "Shipbuilding"
+    },
+    {
+      "folder": "BodyStore",
+      "pack": "Automotive"
+    },
+    {
+      "folder": "Bottle",
+      "pack": "Continuous"
+    },
+    {
+      "folder": "CTGantry",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "CarBody",
+      "pack": "Automotive"
+    },
+    {
+      "folder": "CarCarrier",
+      "pack": "Automotive"
+    },
+    {
+      "folder": "ConsultationBox",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "Container20",
+      "pack": "Ports"
+    },
+    {
+      "folder": "Container40",
+      "pack": "Ports"
+    },
+    {
+      "folder": "Container40HC",
+      "pack": "Ports"
+    },
+    {
+      "folder": "ContainerAgv",
+      "pack": "Ports"
+    },
+    {
+      "folder": "ContainerAgvCharger",
+      "pack": "Ports"
+    },
+    {
+      "folder": "ContainerShip",
+      "pack": "Ports"
+    },
+    {
+      "folder": "CuringOven",
+      "pack": "Automotive"
+    },
+    {
+      "folder": "DipTank",
+      "pack": "Automotive"
+    },
+    {
+      "folder": "EdTreatmentBay",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "FramingStation",
+      "pack": "Automotive"
+    },
+    {
+      "folder": "HospitalBed",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "HospitalDoor",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "HospitalPeople",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "HospitalWall",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "IcuBed",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "JisSeats",
+      "pack": "Automotive"
+    },
+    {
+      "folder": "LevelLuffingCrane",
+      "pack": "Shipbuilding"
+    },
+    {
+      "folder": "MarriageStation",
+      "pack": "Automotive"
+    },
+    {
+      "folder": "PacuBay",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "PaintTunnel",
+      "pack": "Automotive"
+    },
+    {
+      "folder": "Pasteuriser",
+      "pack": "Continuous"
+    },
+    {
+      "folder": "PreOpBay",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "ProcessPipe",
+      "pack": "Continuous"
+    },
+    {
+      "folder": "ProcessSilo",
+      "pack": "Continuous"
+    },
+    {
+      "folder": "ProcessTank",
+      "pack": "Continuous"
+    },
+    {
+      "folder": "QuayKit",
+      "pack": "Ports"
+    },
+    {
+      "folder": "RotaryFiller",
+      "pack": "Continuous"
+    },
+    {
+      "folder": "ShipBlock",
+      "pack": "Shipbuilding"
+    },
+    {
+      "folder": "ShipItems",
+      "pack": "Shipbuilding"
+    },
+    {
+      "folder": "ShipStages",
+      "pack": "Shipbuilding"
+    },
+    {
+      "folder": "ShipyardPeople",
+      "pack": "Shipbuilding"
+    },
+    {
+      "folder": "ShipyardShop",
+      "pack": "Shipbuilding"
+    },
+    {
+      "folder": "SkidConveyor",
+      "pack": "Automotive"
+    },
+    {
+      "folder": "StackingCrane",
+      "pack": "Ports"
+    },
+    {
+      "folder": "SterileContainer",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "Stretcher",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "StsCrane",
+      "pack": "Ports"
+    },
+    {
+      "folder": "Theatre",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "TruckGate",
+      "pack": "Ports"
+    },
+    {
+      "folder": "WaitingChairs",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "WeldingGantry",
+      "pack": "Shipbuilding"
+    },
+    {
+      "folder": "Wheelchair",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "XRayRoom",
+      "pack": "Healthcare"
+    }
+  ],
+  "assets": [
+    {
+      "path": "Assets/SimuLean.Packs/Continuous/Scenes/Dairy_Line.unity",
+      "pack": "Continuous"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Healthcare/Prefabs/Items/Patient.prefab",
+      "pack": "Healthcare"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Healthcare/Prefabs/ResourceMembers/BedPorter.prefab",
+      "pack": "Healthcare"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Healthcare/Prefabs/ResourceMembers/StretcherPorter.prefab",
+      "pack": "Healthcare"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Healthcare/Prefabs/ResourceMembers/WheelchairPorter.prefab",
+      "pack": "Healthcare"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Healthcare/Scenes/Walk_In_Clinic.unity",
+      "pack": "Healthcare"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/Block.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/BlockOrder.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/MaterialKit.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/OrderFootprint.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/PlateKit.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/ProfileBundle.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/StageBlock.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/StagePanel.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/StagePart.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/StagePlate.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/StageSubBlock.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/SteelPlate.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/SubBlock.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/WorkOrder.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/ResourceMembers/Fitter.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/ResourceMembers/LevelLuffingCrane.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/ResourceMembers/Painter.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/ResourceMembers/Welder.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/ResourceMembers/WeldingGantry.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/AMR_Warehouse.unity",
+      "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Automotive_Plant.unity",
+      "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Container_Terminal.unity",
+      "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Container_Terminal/ContainerTruck.prefab",
+      "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Container_Terminal/HatchCover.prefab",
+      "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Emergency_Department.unity",
+      "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Fulfilment_Centre.unity",
+      "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Shipyard_Block_Workshop.unity",
+      "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Shipyard_Block_Workshop/SPMT_Lengthwise.prefab",
+      "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Surgical_Block.unity",
+      "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Tests/PV2_ServiceRule.unity",
+      "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Tests/PV3_Mobility.unity",
+      "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Tests/PV4_WalkGrid.unity",
+      "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Tests/PV5_RoomPresets.unity",
+      "pack": "Showcases"
+    }
+  ],
+  "softReferences": [
+    "Assets/SimuLean.Unity/Prefabs/ResourceMembers/PeopleLooks.asset"
+  ]
+}

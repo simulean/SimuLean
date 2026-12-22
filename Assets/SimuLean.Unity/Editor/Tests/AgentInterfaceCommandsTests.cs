@@ -313,6 +313,8 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual("Network", (string)ok["travel"], "case-insensitive");
         }
 
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
+        [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void AddTeamGivesTheMembersTheirKindsModelNotABox()
         {

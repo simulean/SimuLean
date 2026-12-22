@@ -18,7 +18,8 @@ namespace SimuLean.Unity.Editor
     /// <c>&lt;Name&gt;.unity</c>, its card (<see cref="SimuLeanModelCard"/>, <c>ModelCard.asset</c>), its thumbnail
     /// (<c>Thumbnail.png</c>, captured when the scene is saved) and its own data; its exported results go to
     /// <c>&lt;resultsFolder&gt;/&lt;Name&gt;/</c> (<see cref="ResultsOutput.Folder(string, string)"/>).</para>
-    /// <para>An <b>example</b> is a scene under <c>Assets/Scenes</c> (not the neutral scene). It is never opened itself:
+    /// <para>An <b>example</b> is a scene under <c>Assets/Scenes</c> (not the neutral scene) or under an installed content
+    /// pack's <c>Scenes/</c> folder (<see cref="ExampleFolders"/>). It is never opened itself:
     /// <see cref="CopyExample"/> copies it — with the assets of its own folders (<c>&lt;Example&gt;/</c>,
     /// <c>&lt;Example&gt;_*/</c> beside it), references remapped to the copies — into a new model whose card names it
     /// (<c>copiedFrom</c>).</para>
@@ -29,6 +30,30 @@ namespace SimuLean.Unity.Editor
     public static class SimuLeanModels
     {
         public const string ExamplesFolder = "Assets/Scenes";
+
+        /// <summary>The folders whose scenes are examples: the core's <see cref="ExamplesFolder"/> and the <c>Scenes/</c>
+        /// folder of every content pack in the project (<c>Assets/SimuLean.Packs/&lt;Pack&gt;/Scenes</c>).</summary>
+        public static string[] ExampleFolders()
+        {
+            var folders = new List<string> { ExamplesFolder };
+            if (Directory.Exists(LibraryModels.PacksRoot))
+                folders.AddRange(Directory.GetDirectories(LibraryModels.PacksRoot).Select(d => d.Replace('\\', '/') + "/Scenes")
+                    .Where(AssetDatabase.IsValidFolder).OrderBy(d => d, StringComparer.Ordinal));
+            return folders.ToArray();
+        }
+
+        // an example's category: its folder under Assets/Scenes ("Tutorials"; none = "Basics"); in a pack, the pack's
+        // kind ("Showcases", a sector pack's scenes under "Packs") and then its folder under the pack's Scenes ("Tests")
+        private static string CategoryOf(string dir)
+        {
+            if (dir.StartsWith(LibraryModels.PacksRoot, StringComparison.Ordinal))
+            {
+                string[] parts = dir.Substring(LibraryModels.PacksRoot.Length).Split('/');      // <Pack>/Scenes[/sub…]
+                string sub = string.Join(" ", parts.Skip(2));
+                return sub.Length > 0 ? Humanise(sub) : parts[0] == "Showcases" ? "Showcases" : "Packs";
+            }
+            return dir == ExamplesFolder ? "Basics" : Humanise(dir.Substring(ExamplesFolder.Length + 1).Replace('/', ' '));
+        }
         public const int ThumbnailWidth = 320, ThumbnailHeight = 180;
 
         /// <summary>Tests only: another models folder (under Assets), so test runs never touch the project's models or its settings.</summary>
@@ -148,16 +173,16 @@ namespace SimuLean.Unity.Editor
             => string.IsNullOrEmpty(scenePath) ? null
                : AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(Path.GetDirectoryName(scenePath).Replace('\\', '/') + "/" + SimuLeanModelCard.FileName);
 
-        /// <summary>The example scenes (under <see cref="ExamplesFolder"/>, the neutral scene left out), by category then name.</summary>
+        /// <summary>The example scenes (under <see cref="ExampleFolders"/>, the neutral scene left out), by category then name.</summary>
         public static List<Example> Examples()
         {
             var list = new List<Example>();
-            foreach (string guid in AssetDatabase.FindAssets("t:Scene", new[] { ExamplesFolder }))
+            foreach (string guid in AssetDatabase.FindAssets("t:Scene", ExampleFolders()))
             {
                 string path = AssetDatabase.GUIDToAssetPath(guid);
                 if (path == SimuLeanTestRunner.NeutralScene || !path.EndsWith(".unity", StringComparison.OrdinalIgnoreCase)) continue;
                 string dir = Path.GetDirectoryName(path).Replace('\\', '/');
-                string category = dir == ExamplesFolder ? "Basics" : Humanise(dir.Substring(ExamplesFolder.Length + 1).Replace('/', ' '));
+                string category = CategoryOf(dir);
                 list.Add(new Example { Name = Path.GetFileNameWithoutExtension(path), ScenePath = path, Category = category,
                                        Card = AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(ExampleCardPath(path)) });
             }

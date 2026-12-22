@@ -1,4 +1,5 @@
-// Standalone tests of traffic on the network beyond the track-only case of resourcetests: a track's own capacity, node
+// Standalone tests of traffic on the network beyond the track-only case of resourcetests (traffic zones and their
+// validation floors — AMR crossings, narrow aisles, a one-lane bridge — in Zones.cs): a track's own capacity, node
 // reservation (a vehicle holds its node; idle ones are driven past), deadlock avoidance against resolution (a spur,
 // rings at full demand, rings sharing a node, a station loop with held vehicles, a dead end fed by a convoy, one-way
 // grids with spurs under load and saturated, a two-way floor outside the guarantee), the loaded speed, the turn time at nodes, the tracks'
@@ -17,7 +18,7 @@ using SimuLean.Results;
 using SimuLean.Serialization;
 using SimuLean.Transport;
 
-static class Program
+static partial class Program
 {
     static int passed, failed;
 
@@ -30,8 +31,11 @@ static class Program
     static void Near(double actual, double expected, string what, double tol = 1e-9)
         => Check(Math.Abs(actual - expected) <= tol, $"{what}: expected {expected}, got {actual}");
 
-    static int Main()
+    static string only;
+
+    static int Main(string[] args)
     {
+        only = args.Length > 0 ? args[0] : null;   // (a part of a test's name: only those)
         Run("A track's own capacity goes before the network's", TestTrackCapacity);
         Run("Node reservation: a working vehicle holds its node, an idle one is driven past, a follower takes the node as it is left", TestNodesHeld);
         Run("Members stand on their home nodes from the start, however many share one", TestStartOnHomeNodes);
@@ -53,18 +57,45 @@ static class Program
         Run("A floor of two-way tracks is outside the guarantee: reported, and every deadlock counted", TestTwoWayFloorIsOutside);
         Run("The same seed gives the same run; another seed another", TestDeterminism);
         Run("Speed when loaded: network (with and without traffic), matrix and straight travel; physical units", TestSpeedLoaded);
-        Run("Turn time: 90° and 180° at a node, none straight on; the node is held while turning", TestTurnTime);
+        Run("Turn time: 90° and 180° at a node, none straight on; the node is held while turning; a bidirectional vehicle reverses without turning", TestTurnTime);
         Run("Track statistics: traversals, waits, time waited, mean occupancy; restarted by the warm-up", TestSegmentStatistics);
         Run("Results: the segments table, idle_passes only where nodes are reserved, JSON and store round trip", TestResults);
         Run("Traffic counts are study metrics and KPI display paths (traffic.deadlocks_resolved with a target of 0)", TestTrafficMetricPaths);
         Run("Settings: the team's traffic keys are parameters of a network team; defaults written out change nothing", TestSettings);
-        Run("The network's capacities are study factors (network scope): nodeCapacity, a node's, a track's; coordinates are structural", TestNetworkFactors);
+        Run("The network's capacities and traffic patience are study factors (network scope): nodeCapacity, trafficPatience, a node's, a track's; coordinates are structural", TestNetworkFactors);
+        Run("Vehicle length: a vehicle holds the nodes its body and gap cover, gives each up as its tail clears it; the follower stops nose to tail", TestVehicleBody);
+        Run("Vehicle length with Avoid: two bodies meeting in a one-way block — the second waits outside, every entry certified", TestBodiesInABlock);
+        Run("Vehicle length with Avoid: on rings at full demand and the one-way grid a forced resolution only after an uncertified entry", TestBodiesStayCertified);
+        Run("Level crossings: a crane's legs close them, vehicles wait (CROSSING_WAIT), the crane waits for one to clear, no vehicle stops on one", TestLevelCrossing);
+        Run("A crane waiting for a crossing to clear closes none of its move's free crossings meanwhile", TestWaitingCraneClosesNothingElse);
+        Run("A wait cycle through a crane's closure (vehicle at its closed crossing, crane waiting for a vehicle behind it) is found and resolved", TestKnotThroughACraneIsResolved);
+        Run("Vehicle length, gap, crossings and legs: keys by path, catalog, errors, defaults change nothing, a study factor", TestBodyAndCrossingSettings);
+        Run("A wait cycle through a step across an open crossing is found: head-on, Resolve forces it, Avoid lets the held-back vehicle in; both arrive", TestKnotThroughACrossingIsResolved);
+        Run("Re-routing: a vehicle whose way meets a closed crossing takes the other lane round it, counted", TestRerouteAroundAClosedCrossing);
+        Run("Re-routing: with no way round it waits at the crossing (CROSSING_WAIT) and goes when it opens; the retry time looks again", TestRerouteWaitsWithNoAlternative);
+        Run("Re-routing: a crossing opening and closing again does not swing a vehicle back and forth", TestRerouteDoesNotOscillate);
+        Run("Re-routing: a vehicle queued at a branch behind one waiting at a closed crossing takes the other lane once it opens", TestRerouteFromAQueue);
+        Run("Re-routing under Avoid with crossings toggling: every lap done, a forced resolution only after an uncertified entry", TestRerouteKeepsCertification);
+        Run("Re-routing settings and results: keys, a study factor, reroutes per member and team only where a team re-routes", TestRerouteSettingsAndResults);
+        Run("Following a riding element: a vehicle bound for a crane's platform follows it when the crane moves before it arrives", TestVehicleFollowsTheRidingPlatform);
+        Run("Following a riding element: the crane moving back and forth re-targets the vehicle once per move, and it delivers", TestFollowingDoesNotOscillate);
+        Run("Following a riding element: loads go through the links; settings and results (retargets only where a team follows)", TestFollowingSettingsAndResults);
+        Run("Traffic zones: long vehicles entering and leaving one station loop through a zone of capacity 1 force nothing; the capacity holds; every vehicle gets its turns", TestZoneOnALoop);
+        Run("Traffic zones: settings by path and as study factors, errors, results traffic.zone:<id>:<statistic>, defaults change nothing", TestZoneSettingsAndResults);
+        Run("Traffic zones at an AMR grid's crossings (boxes of four nodes): the capacity holds, every vehicle finishes; boxes of capacity 3 keep every entry certified, boxes of capacity 1 few uncertified", TestZonesAtAmrCrossings);
+        Run("Avoid's careful play lets a vehicle into a zone only when it can drive through it: the entries it cannot certify on an AMR grid and a bridge with bodies stay few", TestCarefulPlayDrivesThroughZones);
+        Run("Traffic zones on a block of narrow aisles (one vehicle working in an aisle at a time): the capacity holds, every vehicle finishes; with a waiting bay off the ring at each mouth Avoid certifies every entry", TestZonesInNarrowAisles);
+        Run("A two-way stretch inside a traffic zone of capacity 1 is no head-on risk for the network check (simulean_validate)", TestZoneOfCapacityOneCoversItsTwoWayTracks);
+        Run("A traffic zone on a one-lane bridge used both ways: the capacity holds, nobody meets head-on, every vehicle finishes", TestZoneOnAOneLaneBridge);
+        Run("Traffic zones: a wait under way at the warm-up counts from it; one ended by a preemption counts up to it", TestZoneWaitStatistics);
+        Run("Traffic zones, edge cases: zones that touch or share nodes, a bridge of capacity 2, a vehicle working or standing idle in a zone", TestZoneEdgeCases);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
 
     static void Run(string name, Action test)
     {
+        if (only != null && name.IndexOf(only, StringComparison.OrdinalIgnoreCase) < 0) return;
         Console.WriteLine("- " + name);
         try { test(); }
         catch (Exception ex) { failed++; Console.WriteLine("  EXCEPTION: " + ex); }
@@ -402,14 +433,14 @@ static class Program
     // (A larger grid has a cell off every inner aisle node, a station loop at every other column and as many parking
     // places as vehicles.)
     static SimulationConfig Grid(int nodeCapacity, TrafficDeadlocks? mode, int seed, double horizon = 3600, double meanGap = 25,
-                                 int cols = 6, int rows = 4, int fleet = 8)
+                                 int cols = 6, int rows = 4, int fleet = 8, double spurLength = -1)
     {
         var c = new SimulationConfig { UseFixedSeed = true, Seed = seed, MaxSimulationTime = horizon };
         c.Network = new NetworkConfig { NodeCapacity = nodeCapacity };
         string A(int r, int k) => "a" + r + "_" + k;
         void Node(string id, double x, double z) => c.Network.Nodes.Add(NetworkNodeConfig.Of(id, x, 0, z));
         void Way(string from, string to) => c.Network.Tracks.Add(NetworkTrackConfig.Of(from, to, -1, false, TrackType.TravelPath));
-        void Spur(string id, string at, double x, double z) { Node(id, x, z); c.Network.Tracks.Add(NetworkTrackConfig.Of(id, at, -1, true, TrackType.TravelPath)); }
+        void Spur(string id, string at, double x, double z) { Node(id, x, z); c.Network.Tracks.Add(NetworkTrackConfig.Of(id, at, spurLength, true, TrackType.TravelPath)); }
         for (int r = 0; r < rows; r++) for (int k = 0; k < cols; k++) Node(A(r, k), 2 * k, 2 * r);
         for (int r = 0; r < rows; r++)
             for (int k = 0; k + 1 < cols; k++) { if (r % 2 == 0) Way(A(r, k), A(r, k + 1)); else Way(A(r, k + 1), A(r, k)); }
@@ -543,7 +574,7 @@ static class Program
 
     // A one-way ring of n nodes with a two-way spur off each; vehicle i goes from its spur half way round to another's
     // — and back, when asked.
-    static (TrafficControl traffic, bool arrived) RingOf(int n, TrafficDeadlocks mode, bool andBack)
+    static (TrafficControl traffic, bool arrived) RingOf(int n, TrafficDeadlocks mode, bool andBack, double body = 0, double spur = 4)
     {
         var clock = new SimClock(1);
         var net = new TransportNetwork();
@@ -552,12 +583,13 @@ static class Program
             double a = 2 * Math.PI * i / n;
             net.AddNode("N" + i, 10 * Math.Cos(a), 0, 10 * Math.Sin(a)); net.AddNode("S" + i, 14 * Math.Cos(a), 0, 14 * Math.Sin(a));
         }
-        for (int i = 0; i < n; i++) { net.AddTrack("N" + i, "N" + (i + 1) % n, 5, false); net.AddTrack("S" + i, "N" + i, 4, true); }
+        for (int i = 0; i < n; i++) { net.AddTrack("N" + i, "N" + (i + 1) % n, 5, false); net.AddTrack("S" + i, "N" + i, spur, true); }
         var traffic = new TrafficControl(net, 1, 1);
         var model = new TrafficNetworkTravel(new NetworkTravel(net, 1), traffic) { Deadlocks = mode };
         var log = new List<(string, double)>();
         var cars = new List<TaskExecutor>();
         for (int i = 0; i < n; i++) cars.Add(Car(clock, model, "V" + i, "S" + i));
+        if (body > 0) foreach (var v in cars) traffic.SetBody(v, body, 0);
         Start(traffic, cars.ToArray());
         int half = Math.Max(2, n / 2);
         // the ring is asked for by every vehicle at once
@@ -941,6 +973,20 @@ static class Program
         Schedule(clock2, 0, () => w.Execute(Go(clock2, "W", log2, "C", "B", "E", "A")));
         clock2.AdvanceClock(200);
         Near(TimeOf(log2, "W@A"), 60, "turns take no time by default");
+
+        // either end first: the about-faces are reversals (no turn), the 90° turns as before
+        var clock3 = new SimClock(1);
+        var t3 = new TrafficControl(net, 1, 1);
+        var m3 = new TrafficNetworkTravel(new NetworkTravel(net, 1), t3) { TurnTime = 2, Bidirectional = true };
+        var log3 = new List<(string, double)>();
+        var u = Car(clock3, m3, "U", "A");
+        Start(t3, u);
+        Schedule(clock3, 0, () => u.Execute(Go(clock3, "U", log3, "C", "B", "E", "A")));
+        clock3.AdvanceClock(200);
+        Near(TimeOf(log3, "U@C"), 22, "bidirectional: 90° at B (2) as before");
+        Near(TimeOf(log3, "U@B"), 32, "bidirectional: backs out of C without turning round (0) + 10");
+        Near(TimeOf(log3, "U@E"), 44, "bidirectional: from B to E, 90° (2) + 10");
+        Near(TimeOf(log3, "U@A"), 64, "bidirectional: back to A without turning round, straight through B: 20");
     }
 
     static void TestSegmentStatistics()
@@ -1147,5 +1193,804 @@ static class Program
         Check(x != null && x.Contains("is structural"), "a node's coordinate is refused naming why: " + x);
         string old = new Study(model).Factor("AMR Network.nodeCapacity", "0", "1").Validate();
         Check(old != null && old.Contains("network:network.nodeCapacity"), "the scene object's name points to the network scope: " + old);
+        // the traffic's patience: a network key, built into the model's traffic control
+        Check(keys.Contains("trafficPatience"), "trafficPatience is a network key");
+        var patient = model.Clone();
+        var pp = (ConfigParameter)new Study(model).ParameterOf("network:network.trafficPatience", "0", "120");
+        pp.Apply(patient, new Candidate(new SearchSpace().Add(pp.Variable)).SetNumber(0, 45), 0);
+        Check(patient.Network.TrafficPatience == 45, "the patience written back: " + patient.Network.TrafficPatience);
+        var built = new HeadlessModelFactory(new SimClock(1));
+        built.BuildModel(patient);
+        Check(built.Space.Traffic.Patience == 45, "the model's traffic control waits that long: " + built.Space.Traffic.Patience);
+        var none = new HeadlessModelFactory(new SimClock(1));
+        none.BuildModel(model.Clone());
+        Check(none.Space.Traffic.Patience == 0, "no patience by default");
+    }
+
+    // ── vehicle bodies and level crossings ───────────────────────────────
+
+    // A line A … F, 10 apart, nodes reserved. V1 (from B) and V2 (from A) both drive to F; each is 14.5 long and keeps a
+    // gap of 2: it holds the nodes within 16.5 behind it, so V2 can follow only 16.5 behind V1 and stops two nodes short
+    // of it (20 apart, not 10). Point vehicles stop on adjacent nodes.
+    static void TestVehicleBody()
+    {
+        (TrafficControl traffic, TaskExecutor v1, TaskExecutor v2, List<(string, double)> log, SimClock clock) Setup(double length, double gap)
+        {
+            var clock = new SimClock(1);
+            var net = Line("A", "B", "C", "D", "E", "F");
+            var traffic = new TrafficControl(net, 1, 1);
+            var model = new TrafficNetworkTravel(new NetworkTravel(net, 1), traffic);
+            var v1 = Car(clock, model, "V1", "B"); var v2 = Car(clock, model, "V2", "A");
+            traffic.SetBody(v1, length, gap); traffic.SetBody(v2, length, gap);
+            var log = new List<(string, double)>();
+            Start(traffic, v1, v2);
+            // (the leader stays at work at F: an idle one would be driven past)
+            Schedule(clock, 0, () => v1.Execute(Go(clock, "V1", log, "F").Delay(1000)));
+            Schedule(clock, 0, () => v2.Execute(Go(clock, "V2", log, "F")));
+            return (traffic, v1, v2, log, clock);
+        }
+        string Held(TrafficControl t, TaskExecutor v) => string.Join(",", t.NodesHeldBy(v));
+
+        var (traffic, v1, v2, log, clock) = Setup(14.5, 2);
+        Near(traffic.ReachOf(v1), 16.5, "its reach is its length and its gap");
+        Schedule(clock, 5, () =>
+        {
+            Check(Held(traffic, v1) == "B,C", "driving off B its body still covers B: " + Held(traffic, v1));
+            Check(v2.CurrentState == ResourceStates.TRAFFIC_WAIT, "the follower waits for B");
+        });
+        Schedule(clock, 17, () =>
+        {
+            Check(Held(traffic, v1) == "C,D", "B given up once the tail and the gap cleared it (16.5 on): " + Held(traffic, v1));
+            Check(v2.CurrentState == ResourceStates.TRAVELING_EMPTY, "the follower set off then");
+        });
+        clock.AdvanceClock(200);
+        Check(TimeOf(log, "V1@F") == 40 && double.IsNaN(TimeOf(log, "V2@F")), "the leader is at F, the follower still on its way");
+        Check(Held(traffic, v1) == "E,F" && Held(traffic, v2) == "C,D", $"they stand nose to tail: V1 on F over E, V2 on D over C ({Held(traffic, v1)} / {Held(traffic, v2)})");
+        Check(v2.CurrentState == ResourceStates.TRAFFIC_WAIT && traffic.DeadlocksResolved == 0, "the follower waits for E, nothing forced");
+        Check(Math.Abs(traffic.TotalWait - 16.5) < 1e-6, $"it waited only for the leader's body to clear B ({traffic.TotalWait})");
+        clock.AdvanceClock(2000);
+        Check(TimeOf(log, "V2@F") > 1000 && Held(traffic, v2) == "E,F", "once the leader has gone the follower reaches F: " + Held(traffic, v2));
+
+        var (points, p1, p2, plog, pclock) = Setup(0, 0);
+        pclock.AdvanceClock(200);
+        Check(Held(points, p1) == "F" && Held(points, p2) == "E", $"points stop on adjacent nodes ({Held(points, p1)} / {Held(points, p2)})");
+
+        // a gap alone keeps the distance too, a stop pauses the release with the drive, an error names the vehicle
+        var (gapOnly, g1, g2, _, gclock) = Setup(0, 12);
+        gclock.AdvanceClock(200);
+        Check(Held(gapOnly, g1) == "E,F" && Held(gapOnly, g2) == "C,D", $"a gap of 12 alone keeps them 20 apart too ({Held(gapOnly, g1)} / {Held(gapOnly, g2)})");
+        bool refused = false;
+        try { gapOnly.SetBody(g1, -1, 0); } catch (ArgumentException e) { refused = e.Message.Contains("V1"); }
+        Check(refused, "a negative length fails naming the vehicle");
+    }
+
+    // Two vehicles with bodies 1.5 tracks long meet in a 2 × 2 one-way block (P → Q → R → S → P, 2 apart): V1 comes in at R
+    // bound out past Q, V2 comes in at P bound out past R. Once both were in the block each would need the node under the
+    // other's body: Avoid keeps V2 out until V1 is through — nothing forced, every entry certified. Resolve lets it in.
+    static void TestBodiesInABlock()
+    {
+        foreach (var mode in new[] { TrafficDeadlocks.Avoid, TrafficDeadlocks.Resolve })
+        {
+            var clock = new SimClock(1);
+            var net = new TransportNetwork();
+            net.AddNode("P", 0, 0, 0); net.AddNode("Q", 2, 0, 0); net.AddNode("R", 2, 0, 2); net.AddNode("S", 0, 0, 2);
+            net.AddTrack("P", "Q", 2, false); net.AddTrack("Q", "R", 2, false); net.AddTrack("R", "S", 2, false); net.AddTrack("S", "P", 2, false);
+            net.AddNode("R0", 4, 0, 2); net.AddNode("R00", 6, 0, 2); net.AddTrack("R00", "R0", 2, false); net.AddTrack("R0", "R", 2, false);
+            net.AddNode("E0", -2, 0, 0); net.AddNode("E00", -4, 0, 0); net.AddTrack("E00", "E0", 2, false); net.AddTrack("E0", "P", 2, false);
+            net.AddNode("O1", 2, 0, -2); net.AddNode("O11", 2, 0, -4); net.AddTrack("Q", "O1", 2, false); net.AddTrack("O1", "O11", 2, false);
+            net.AddNode("O2", 2, 0, 4); net.AddNode("O22", 2, 0, 6); net.AddTrack("R", "O2", 2, false); net.AddTrack("O2", "O22", 2, false);
+            var traffic = new TrafficControl(net, 1, 1);
+            var model = new TrafficNetworkTravel(new NetworkTravel(net, 1), traffic) { Deadlocks = mode };
+            var v1 = Car(clock, model, "V1", "R00"); var v2 = Car(clock, model, "V2", "E00");
+            traffic.SetBody(v1, 3, 0); traffic.SetBody(v2, 3, 0);
+            var log = new List<(string, double)>();
+            Start(traffic, v1, v2);
+            Schedule(clock, 0, () => v1.Execute(Go(clock, "V1", log, "O11")));
+            Schedule(clock, 2.5, () => v2.Execute(Go(clock, "V2", log, "O22")));
+            clock.AdvanceClock(200);
+            Check(log.Count == 2, $"{mode}: both get through ({log.Count})");
+            if (mode == TrafficDeadlocks.Avoid)
+                Check(traffic.DeadlocksResolved == 0 && traffic.UncertifiedEntries == 0 && TimeOf(log, "V2@O22") > TimeOf(log, "V1@O11"),
+                      $"Avoid: V2 waits outside, nothing forced ({traffic.DeadlocksResolved}), every entry certified ({traffic.UncertifiedEntries})");
+            else
+                Check(traffic.DeadlocksResolved > 0, $"Resolve: the two meet in the block and one is let through by force ({traffic.DeadlocksResolved})");
+        }
+    }
+
+    // With bodies the guarantee is the same theorem — a forced resolution only after an uncertified entry — on rings at full
+    // demand (each vehicle holds the ring node behind it: a ring holds half as many moving) and on the one-way grid. Where
+    // the floor is dense, fewer entries can be certified: the look-ahead does not replay what follows once a vehicle
+    // standing at work leaves, and bodies hold more nodes. The rates are printed.
+    static void TestBodiesStayCertified()
+    {
+        int ringForced = 0, ringUncertified = 0;
+        for (int n = 4; n <= 8; n++)
+            foreach (bool andBack in new[] { false, true })
+            {
+                var (avoid, all) = RingOf(n, TrafficDeadlocks.Avoid, andBack, body: 5.5, spur: 6);
+                ringForced += avoid.DeadlocksResolved; ringUncertified += avoid.UncertifiedEntries;
+                Check(all && (avoid.DeadlocksResolved == 0 || avoid.UncertifiedEntries > 0),
+                      $"ring of {n}{(andBack ? ", there and back" : "")} with bodies: all arrive ({all}); a forced resolution ({avoid.DeadlocksResolved}) only after an uncertified entry ({avoid.UncertifiedEntries})");
+            }
+        Console.WriteLine($"  rings of 4 to 8 at full demand with bodies: forced {ringForced}, uncertified {ringUncertified}");
+        // the one-way grid, every vehicle 2.5 long with a gap of 0.5 (the node behind it held: nodes are 2 apart), its cells
+        // and parking places spurs 3.5 long (a vehicle in one is clear of the aisle)
+        double forced = 0, uncertified = 0, delivered = 0, points = 0, resolveForced = 0;
+        for (int seed = 1; seed <= 10; seed++)
+        {
+            var cfg = Grid(1, TrafficDeadlocks.Avoid, seed, 1800, spurLength: 3.5);
+            cfg.ResourceTeams[0].VehicleLength = 2.5; cfg.ResourceTeams[0].VehicleGap = 0.5;
+            var r = RunModel(cfg, out var traffic);
+            forced += traffic.DeadlocksResolved; uncertified += traffic.UncertifiedEntries; delivered += Delivered(r);
+            points += Delivered(RunModel(Grid(1, TrafficDeadlocks.Avoid, seed, 1800, spurLength: 3.5)));
+            var rc = Grid(1, TrafficDeadlocks.Resolve, seed, 1800, spurLength: 3.5);
+            rc.ResourceTeams[0].VehicleLength = 2.5; rc.ResourceTeams[0].VehicleGap = 0.5;
+            RunModel(rc, out var resolved);
+            resolveForced += resolved.DeadlocksResolved;
+            Check(traffic.DeadlocksResolved == 0 || traffic.UncertifiedEntries > 0, $"seed {seed}: a forced resolution only after an uncertified entry");
+            Check(!r.Info.Deadlocked && r.Find(ResultScope.Model, "model")[ResultMetrics.Stalled] == 0, $"seed {seed}: the run neither deadlocks nor stalls");
+        }
+        Console.WriteLine($"  grid 6 x 4 with bodies, 10 seeds: Avoid forced {forced}, uncertified {uncertified}; Resolve forced {resolveForced}; delivered / points {delivered / points:F3}");
+        Check(forced < resolveForced, $"Avoid forces fewer than Resolve ({forced} against {resolveForced})");
+        Check(delivered > 0.5 * points, $"the floor keeps working with bodies ({delivered} against {points} with points)");
+    }
+
+    // A one-way loop of two lanes along z (x = 30 up, x = 40 down, nodes 10 apart) crosses a crane rail along x at z = 0:
+    // nodes X1 and X2 are its level crossings. Three AGVs 14.5 long with a gap of 2 drive laps. A crane with land legs at
+    // −12 … −10 and 10 … 12 from its position starts at x = −20 (its legs clear of both) and, as soon as an AGV holds X1,
+    // is sent to x = 35 (between its legs both lanes pass under it) and then to x = 100.
+    static SimulationConfig CrossingModel(bool avoid = true)
+    {
+        var c = new SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 1000 };
+        c.Network = new NetworkConfig { NodeCapacity = 1 };
+        void Node(string id, double x, double z) => c.Network.Nodes.Add(NetworkNodeConfig.Of(id, x, 0, z));
+        void Way(string a, string b) => c.Network.Tracks.Add(NetworkTrackConfig.Of(a, b, -1, false, TrackType.TravelPath));
+        string U(int i) => i == 4 ? "X1" : "U" + i;
+        string D(int i) => i == 4 ? "X2" : "D" + i;
+        for (int i = 0; i <= 8; i++) { Node(U(i), 30, -40 + 10 * i); Node(D(i), 40, -40 + 10 * i); }
+        for (int i = 0; i < 8; i++) { Way(U(i), U(i + 1)); Way(D(i + 1), D(i)); }
+        Way("U8", "D8"); Way("D0", "U0");
+        Node("Rm20", -20, 0); Node("R35", 35, 0); Node("R100", 100, 0);
+        var agv = new ResourceTeamConfig
+        {
+            Id = "AGVs", Name = "AGVs", Travel = TravelKind.Network, Speed = 2, Traffic = true,
+            TrafficDeadlocks = avoid ? TrafficDeadlocks.Avoid : TrafficDeadlocks.Resolve, VehicleLength = 14.5, VehicleGap = 2,
+        };
+        foreach (var (name, home) in new[] { ("agv1", "U0"), ("agv2", "D6"), ("agv3", "D2") })
+            agv.Members.Add(new ResourceMemberConfig { Name = name, HomeNode = home });
+        var crane = new ResourceTeamConfig { Id = "Cranes", Name = "Cranes", Travel = TravelKind.Axes, AxisSpeed = new double[] { 1, 0, 0 } };
+        crane.Members.Add(new ResourceMemberConfig { Name = "sts1", HomeNode = "Rm20" });
+        crane.Set("rail.gap", 20.0);
+        crane.Set("rail.crossings", new List<string> { "X1", "X2" });
+        crane.Set("rail.legs", new double[] { -12, -10, 10, 12 });
+        c.ResourceTeams.Add(agv);
+        c.ResourceTeams.Add(crane);
+        return c;
+    }
+
+    static void TestLevelCrossing()
+    {
+        var cfg = CrossingModel();
+        var clock = new SimClock(1);
+        var f = new HeadlessModelFactory(clock, enableLogging: false);
+        f.BuildModel(cfg);
+        f.StartModel();
+        var traffic = f.Space.Traffic;
+        var x1 = traffic.CrossingAt("X1"); var x2 = traffic.CrossingAt("X2");
+        Check(x1 != null && x2 != null && traffic.ReservesNodes, "the rail's crossings are declared on the traffic, reserved");
+        var crane = f.Executors.First(e => e.Name == "sts1");
+        var rail = crane.Rail;
+        Check(rail.Crossings.Count == 2 && rail.LegsOf(crane).SequenceEqual(new double[] { -12, -10, 10, 12 }), "the rail has its crossings and legs");
+        Check(!x1.IsClosed && !x2.IsClosed, "the crane's legs start clear of both crossings");
+        var agvs = f.Executors.Where(e => e.Name.StartsWith("agv")).ToList();
+        Check(agvs.All(a => Math.Abs(traffic.ReachOf(a) - 16.5) < 1e-9), "the AGVs' reach is their length and gap");
+        var log = new List<(string, double)>();
+        foreach (var a in agvs)
+        {
+            var v = a;
+            var t = new TaskSequence(TaskType.Transport);
+            for (int lap = 0; lap < 4; lap++) t.Travel("U8").Travel("D0");
+            t.Callback(() => log.Add((v.Name + "@done", clock.GetSimulationTime())));
+            v.Execute(t);
+        }
+        bool sent = false, craneWaited = false, agvWaited = false;
+        int onClosed = 0, stoppedOnCrossing = 0, samples = 0;
+        double craneSentAt = double.NaN;
+        void Watch()
+        {
+            samples++;
+            if (!sent && x1.Vehicles > 0)
+            {
+                sent = true; craneSentAt = clock.GetSimulationTime();
+                var t = new TaskSequence(TaskType.Transport).Travel("R35").Travel("R100");
+                t.Callback(() => log.Add(("crane@done", clock.GetSimulationTime())));
+                crane.Execute(t);
+            }
+            if (crane.CurrentState == ResourceStates.CROSSING_WAIT) craneWaited = true;
+            if (agvs.Any(a => a.CurrentState == ResourceStates.CROSSING_WAIT)) agvWaited = true;
+            // a crane moving with a leg over a crossing: no vehicle on it
+            if (crane.CurrentState == ResourceStates.TRAVELING_EMPTY)
+                foreach (var c in rail.CrossingsOf(crane)) if (c.Vehicles > 0) onClosed++;
+            // keep clear: a vehicle that waits holds no crossing
+            foreach (var a in agvs)
+                if ((a.CurrentState == ResourceStates.TRAFFIC_WAIT || a.CurrentState == ResourceStates.CROSSING_WAIT)
+                    && traffic.NodesHeldBy(a).Any(n => n == "X1" || n == "X2")) stoppedOnCrossing++;
+            if (clock.GetSimulationTime() < 900) Schedule(clock, clock.GetSimulationTime() + 0.25, Watch);
+        }
+        Schedule(clock, 0, Watch);
+        clock.AdvanceClock(cfg.MaxSimulationTime);
+        Check(sent && craneWaited, $"the crane, sent while an AGV held X1 (at {craneSentAt}), waited for the crossing to clear (CROSSING_WAIT)");
+        Check(agvWaited, "AGVs waited at a crossing the crane's legs closed (CROSSING_WAIT)");
+        Check(onClosed == 0, $"no vehicle on a crossing while the crane's moving legs covered it ({onClosed} of {samples} samples)");
+        Check(stoppedOnCrossing == 0, $"no waiting vehicle stood on a crossing ({stoppedOnCrossing})");
+        Check(log.Count(e => e.Item1.EndsWith("@done")) == 4 && crane.Location == "R100", "every AGV made its laps, the crane reached x = 100");
+        Check(traffic.DeadlocksResolved == 0 && traffic.UncertifiedEntries == 0, $"nothing forced ({traffic.DeadlocksResolved}), nothing uncertified ({traffic.UncertifiedEntries})");
+        Check(!x1.IsClosed && !x2.IsClosed, "at x = 100 the legs are clear of both crossings again");
+        Check(traffic.DescribeWaits().Length >= 0 && rail.Describe().Contains("sts1"), "the diagnostics read");
+
+        // the waits feed the state shares: team metrics and KPI display paths
+        var r = RunResults.Capture(f, "crossing");
+        foreach (string team in new[] { "AGVs", "Cranes" })
+        {
+            string path = $"team:{team}.state:CROSSING_WAIT";
+            var m = Study.MetricOf(team, path);
+            Check(MetricCatalog.Problem(m, r) == null && MetricCatalog.Read(m, r) > 0, $"{path} is a metric, above 0 ({MetricCatalog.Read(m, r)})");
+            Check(SimuLean.Results.Live.MetricPath.TryParse(path, null, out var p) && p.Read(r) > 0, $"{path} is a display path");
+        }
+    }
+
+    static void TestBodyAndCrossingSettings()
+    {
+        var model = Grid(1, TrafficDeadlocks.Avoid, 3, 600);
+        var team = model.ResourceTeams[0];
+        var offered = ModelParameterCatalog.ForTeam(team);
+        ParameterInfo Find(IReadOnlyList<ParameterInfo> list, string key) => list.FirstOrDefault(p => (p.ConfigKey ?? p.Key) == key);
+        Check(Find(offered, "vehicleLength") != null && Find(offered, "vehicleGap") != null, "a network team offers its vehicle length and gap");
+        Check(Find(ModelParameterCatalog.ForTeam(new ResourceTeamConfig { Id = "m", Travel = TravelKind.Matrix }), "vehicleLength") == null, "a matrix team does not");
+        team.Set("vehicleLength", 1.5); team.Set("vehicleGap", 0.5); team.Set("members[0].vehicleLength", 3.0);
+        Check(team.VehicleLength == 1.5 && team.VehicleGap == 0.5 && team.Members[0].VehicleLength == 3.0, "written by path");
+        var cranes = CrossingModel().ResourceTeams[1];
+        Check(cranes.Rail.Crossings.SequenceEqual(new[] { "X1", "X2" }) && cranes.Rail.Legs.Length == 4, "rail.crossings and rail.legs by path");
+        cranes.Set("members[0].legs", new double[] { -5, 5 });
+        Check(cranes.Members[0].Legs.SequenceEqual(new double[] { -5, 5 }), "members[i].legs by path");
+        Check(ModelParameterCatalog.Undecided(model).Count == 0 && ModelParameterCatalog.Undecided(CrossingModel()).Count == 0,
+              "every key is decided: " + string.Join("; ", ModelParameterCatalog.Undecided(CrossingModel())));
+
+        // the built team carries them: the member's own length goes first
+        var f = new HeadlessModelFactory(new SimClock(1), enableLogging: false);
+        f.BuildModel(model);
+        var traffic = f.Space.Traffic;
+        Check(Math.Abs(traffic.ReachOf(f.Executors[0]) - 3.5) < 1e-9 && Math.Abs(traffic.ReachOf(f.Executors[1]) - 2.0) < 1e-9,
+              $"reach: the member's own length + gap, else the team's ({traffic.ReachOf(f.Executors[0])}, {traffic.ReachOf(f.Executors[1])})");
+        var mf = new HeadlessModelFactory(new SimClock(1), enableLogging: false);
+        var withOwnLegs = CrossingModel();
+        withOwnLegs.ResourceTeams[1].Set("members[0].legs", new double[] { -3, 3 });
+        mf.BuildModel(withOwnLegs);
+        var sts = mf.Executors.First(e => e.Name == "sts1");
+        Check(sts.Rail.LegsOf(sts).SequenceEqual(new double[] { -3, 3 }), "a member's own legs go before the team's");
+
+        // errors name what is wrong
+        string Error(Action<SimulationConfig> change)
+        {
+            var c = CrossingModel(); change(c);
+            try { new HeadlessModelFactory(new SimClock(1), enableLogging: false).BuildModel(c); return null; }
+            catch (Exception e) { return e.Message; }
+        }
+        string e1 = Error(c => c.ResourceTeams[1].Set("rail.crossings", new List<string> { "nowhere" }));
+        Check(e1 != null && e1.Contains("nowhere") && e1.Contains("rail.crossings"), "a crossing that is no node: " + e1);
+        string e2 = Error(c => c.ResourceTeams[1].Set("rail.legs", new double[] { 1, 2, 3 }));
+        Check(e2 != null && e2.Contains("pairs"), "legs not in pairs: " + e2);
+        string e3 = Error(c => c.ResourceTeams[1].Set("rail.legs", new double[] { 2, 1 }));
+        Check(e3 != null && e3.Contains("leg 1"), "a leg running backwards: " + e3);
+
+        // the defaults written out change nothing
+        var implicitDefaults = Grid(1, TrafficDeadlocks.Avoid, 7, 1500);
+        var written = Grid(1, TrafficDeadlocks.Avoid, 7, 1500);
+        written.ResourceTeams[0].VehicleLength = 0; written.ResourceTeams[0].VehicleGap = 0;
+        foreach (var m in written.ResourceTeams[0].Members) m.VehicleLength = 0;
+        Check(Long(RunModel(implicitDefaults)) == Long(RunModel(written)), "vehicle length and gap 0 change nothing");
+
+        // as study factors
+        var study = new Study(Grid(1, TrafficDeadlocks.Avoid, 3, 600)) { Threads = 1, RunTime = 600 }.Factor("team:fleet.vehicleLength", "0", "2.5");
+        study.Metric("waited", "traffic.wait_total");
+        var check = study.Check();
+        Check(check.Ok && study.ScenarioCount == 2, "vehicleLength is a study factor: " + string.Join(" | ", check.Errors));
+        var set = study.Run();
+        Check(set.Runs.All(x => x.Error == null) && set.Runs[0].Metrics["waited"] != set.Runs[1].Metrics["waited"],
+              "the two levels run and differ: " + string.Join(" | ", set.Runs.Select(x => x.Error ?? x.Metrics["waited"].ToString())));
+    }
+
+    // Two vehicles meet head-on on a two-way line L0 – L1 – X – R1 – R0 whose middle node X is a level crossing, open (no
+    // rail closes it). A step onto X reserves the way past it (keep clear): each vehicle waits for the node beyond X, which
+    // the other holds, while its next track and node are free. The cycle (Resolve) and the "nothing else can move" look
+    // (Avoid: a held-back vehicle goes in) must follow the whole step, or the two wait for good.
+    static void TestKnotThroughACrossingIsResolved()
+    {
+        foreach (var mode in new[] { TrafficDeadlocks.Resolve, TrafficDeadlocks.Avoid })
+            foreach (double body in new[] { 0.0, 12.0 })
+            {
+                var clock = new SimClock(1);
+                var net = Line("L0", "L1", "X", "R1", "R0");
+                var traffic = new TrafficControl(net, 1, 1);
+                traffic.DeclareCrossing("X");
+                var model = new TrafficNetworkTravel(new NetworkTravel(net, 1), traffic) { Deadlocks = mode };
+                var a = Car(clock, model, "A", "L0"); var b = Car(clock, model, "B", "R0");
+                if (body > 0) { traffic.SetBody(a, body, 0); traffic.SetBody(b, body, 0); }
+                var log = new List<(string, double)>();
+                Start(traffic, a, b);
+                Schedule(clock, 0, () => a.Execute(Go(clock, "A", log, "R0")));
+                Schedule(clock, 0, () => b.Execute(Go(clock, "B", log, "L0")));
+                clock.AdvanceClock(1000);
+                string what = $"{mode}, body {body}";
+                Check(!double.IsNaN(TimeOf(log, "A@R0")) && !double.IsNaN(TimeOf(log, "B@L0")),
+                      $"{what}: both arrive (A {TimeOf(log, "A@R0")}, B {TimeOf(log, "B@L0")}); waits: {traffic.DescribeWaits()}");
+                if (mode == TrafficDeadlocks.Resolve)
+                    Check(traffic.DeadlocksResolved > 0, $"{what}: the cycle is found and forced ({traffic.DeadlocksResolved})");
+            }
+    }
+
+    // ── re-routing round closed crossings ────────────────────────────────
+
+    sealed class Gate : ICrossingUser
+    {
+        public void CrossingClear(LevelCrossing crossing) { }
+        public bool AwaitsCrossings(List<LevelCrossing> into) => false;
+    }
+
+    // Two one-way lanes from S to E: A (S → A1 → X1 → A2 → E, 10 a track) and the longer B (S → B1 → X2 → B2 → E, 15 a
+    // track); X1 and X2 level crossings closed and opened by hand. Back from E to S by R (20 a track), for laps.
+    static (TransportNetwork net, TrafficControl traffic, TrafficNetworkTravel model) TwoLanes(TrafficDeadlocks mode = TrafficDeadlocks.Resolve, bool reroute = true)
+    {
+        var net = new TransportNetwork();
+        net.AddNode("S", 0, 0, 0); net.AddNode("E", 40, 0, 0);
+        net.AddNode("A1", 10, 0, 5); net.AddNode("X1", 20, 0, 5); net.AddNode("A2", 30, 0, 5);
+        net.AddNode("B1", 10, 0, -5); net.AddNode("X2", 20, 0, -5); net.AddNode("B2", 30, 0, -5);
+        net.AddNode("R1", 30, 0, 20); net.AddNode("R2", 10, 0, 20);
+        net.AddTrack("S", "A1", 10, false); net.AddTrack("A1", "X1", 10, false); net.AddTrack("X1", "A2", 10, false); net.AddTrack("A2", "E", 10, false);
+        net.AddTrack("S", "B1", 15, false); net.AddTrack("B1", "X2", 15, false); net.AddTrack("X2", "B2", 15, false); net.AddTrack("B2", "E", 15, false);
+        net.AddTrack("E", "R1", 20, false); net.AddTrack("R1", "R2", 20, false); net.AddTrack("R2", "S", 20, false);
+        var traffic = new TrafficControl(net, 1, 1);
+        traffic.DeclareCrossing("X1"); traffic.DeclareCrossing("X2");
+        var model = new TrafficNetworkTravel(new NetworkTravel(net, 1), traffic) { Deadlocks = mode, Reroute = reroute };
+        return (net, traffic, model);
+    }
+
+    static void TestRerouteAroundAClosedCrossing()
+    {
+        foreach (bool reroute in new[] { true, false })
+        {
+            var clock = new SimClock(1);
+            var (net, traffic, model) = TwoLanes(reroute: reroute);
+            var v = Car(clock, model, "V", "S");
+            Start(traffic, v);
+            var gate = new Gate();
+            traffic.Close(traffic.CrossingAt("X1"), gate);
+            var log = new List<(string, double)>();
+            var route = new List<string>();
+            v.TravelStarted += (e, leg) => route.Clear();
+            Schedule(clock, 0, () => v.Execute(Go(clock, "V", log, "E")));
+            Schedule(clock, 30, () => { if (v.CurrentLeg != null) route.AddRange(v.CurrentLeg.Route); });
+            clock.AdvanceClock(500);
+            if (reroute)
+            {
+                Near(TimeOf(log, "V@E"), 60, "it takes lane B (4 × 15) at once");
+                Check(route.Contains("X2") && !route.Contains("X1"), "its leg's route is lane B: " + string.Join(" ", route));
+                Check(v.Reroutes == 1 && traffic.Reroutes == 1, $"one re-route counted ({v.Reroutes}, {traffic.Reroutes})");
+                Near(v.DistanceEmpty, 60, "the distance driven is lane B's");
+            }
+            else
+            {
+                Check(double.IsNaN(TimeOf(log, "V@E")) && v.CurrentState == ResourceStates.CROSSING_WAIT, "off: it waits at the closed crossing");
+                Check(v.Reroutes == 0 && !v.ReroutesAtCrossings, "off: no re-route");
+            }
+        }
+    }
+
+    static void TestRerouteWaitsWithNoAlternative()
+    {
+        foreach (double retry in new[] { 0.0, 25.0 })
+        {
+            var clock = new SimClock(1);
+            var (net, traffic, model) = TwoLanes();
+            model.RerouteRetry = retry;
+            var v = Car(clock, model, "V", "S");
+            Start(traffic, v);
+            var gate1 = new Gate(); var gate2 = new Gate();
+            traffic.Close(traffic.CrossingAt("X1"), gate1);
+            traffic.Close(traffic.CrossingAt("X2"), gate2);
+            var log = new List<(string, double)>();
+            Schedule(clock, 0, () => v.Execute(Go(clock, "V", log, "E")));
+            Schedule(clock, 40, () =>
+            {
+                Check(v.CurrentState == ResourceStates.CROSSING_WAIT && traffic.NodesHeldBy(v).SequenceEqual(new[] { "A1" }),
+                      $"retry {retry}: no way round: it waits at A1 before X1 ({v.CurrentState}, {string.Join(",", traffic.NodesHeldBy(v))})");
+                traffic.Open(traffic.CrossingAt("X1"), gate1);
+            });
+            clock.AdvanceClock(500);
+            Near(TimeOf(log, "V@E"), 70, $"retry {retry}: it goes the moment X1 opens (40 + 3 × 10)");
+            Check(v.Reroutes == 0, $"retry {retry}: no re-route ({v.Reroutes})");
+        }
+    }
+
+    static void TestRerouteDoesNotOscillate()
+    {
+        var clock = new SimClock(1);
+        var (net, traffic, model) = TwoLanes();
+        var v = Car(clock, model, "V", "S");
+        Start(traffic, v);
+        var gate = new Gate();
+        var x1 = traffic.CrossingAt("X1");
+        traffic.Close(x1, gate);
+        var log = new List<(string, double)>();
+        Schedule(clock, 0, () => v.Execute(Go(clock, "V", log, "E")));
+        // X1 opens and closes again every 4 while V drives lane B
+        for (int k = 1; k <= 12; k++) { int i = k; Schedule(clock, 4 * i, () => { if (i % 2 == 1) traffic.Open(x1, gate); else traffic.Close(x1, gate); }); }
+        clock.AdvanceClock(500);
+        Near(TimeOf(log, "V@E"), 60, "it keeps lane B to the end");
+        Check(v.Reroutes == 1, $"one re-route, never back ({v.Reroutes})");
+    }
+
+    static void TestRerouteKeepsCertification()
+    {
+        foreach (int seed in new[] { 1, 2, 3 })
+        {
+            var clock = new SimClock(seed);
+            var (net, traffic, model) = TwoLanes(TrafficDeadlocks.Avoid);
+            var cars = new List<TaskExecutor>();
+            string[] homes = { "S", "R1", "R2", "E" };
+            for (int i = 0; i < homes.Length; i++) cars.Add(Car(clock, model, "V" + i, homes[i]));
+            Start(traffic, cars.ToArray());
+            var log = new List<(string, double)>();
+            foreach (var c in cars)
+            {
+                var t = new TaskSequence(TaskType.Transport);
+                for (int lap = 0; lap < 15; lap++) t.Travel("E").Travel("S");
+                string name = c.Name;
+                t.Callback(() => log.Add((name + "@done", clock.GetSimulationTime())));
+                Schedule(clock, 0, () => c.Execute(t));
+            }
+            // the crossings close and open on their own beats (a rail's legs coming and going)
+            var g1 = new Gate(); var g2 = new Gate();
+            var rnd = new Random(seed);
+            for (double t = 7; t < 4000; t += 10 + rnd.Next(30))
+            {
+                var c = rnd.Next(2) == 0 ? traffic.CrossingAt("X1") : traffic.CrossingAt("X2");
+                var g = c.Node == "X1" ? g1 : g2;
+                Schedule(clock, t, () => traffic.Close(c, g));
+                Schedule(clock, t + 5 + rnd.Next(20), () => traffic.Open(c, g));
+            }
+            clock.AdvanceClock(20000);
+            Check(log.Count == cars.Count, $"seed {seed}: every vehicle makes its 15 laps ({log.Count} of {cars.Count}); {traffic.DescribeWaits()}");
+            Check(traffic.DeadlocksResolved == 0 || traffic.UncertifiedEntries > 0,
+                  $"seed {seed}: a forced resolution ({traffic.DeadlocksResolved}) only after an uncertified entry ({traffic.UncertifiedEntries})");
+            Check(traffic.Reroutes > 0 && cars.Sum(c => c.Reroutes) == traffic.Reroutes, $"seed {seed}: re-routes made and counted per vehicle ({traffic.Reroutes})");
+        }
+    }
+
+    static void TestRerouteSettingsAndResults()
+    {
+        var model = CrossingModel();
+        var team = model.ResourceTeams[0];
+        var offered = ModelParameterCatalog.ForTeam(team);
+        Check(offered.Any(p => (p.ConfigKey ?? p.Key) == "rerouteAtCrossings") && offered.Any(p => (p.ConfigKey ?? p.Key) == "rerouteRetry"),
+              "a network team offers rerouteAtCrossings and rerouteRetry");
+        team.Set("rerouteAtCrossings", true); team.Set("rerouteRetry", 30.0);
+        Check(team.RerouteAtCrossings && team.RerouteRetry == 30, "written by path");
+        var clock = new SimClock(1);
+        var f = new HeadlessModelFactory(clock, enableLogging: false);
+        f.BuildModel(model);
+        var travel = (TrafficNetworkTravel)f.Executors.First(e => e.Name == "agv1").TravelModel;
+        Check(travel.Reroute && travel.RerouteRetry == 30, "the built team re-routes");
+        f.StartModel();
+        clock.AdvanceClock(100);
+        var r = RunResults.Capture(f, "crossing");
+        Check(r.Find(ResultScope.Team, "AGVs").TryGet(ResultMetrics.Reroutes, out _) && !r.Find(ResultScope.Team, "Cranes").TryGet(ResultMetrics.Reroutes, out _),
+              "team reroutes only for the team that re-routes");
+        Check(r.Objects.Any(o => o.Scope == ResultScope.Resource && o.Name == "agv1" && o.TryGet(ResultMetrics.Reroutes, out _)), "and per member");
+        Check(SimuLean.Results.Live.MetricPath.TryParse("team:AGVs.reroutes", null, out var p) && p.Read(r) >= 0, "team:AGVs.reroutes is a display path");
+        var plain = RunModel(Grid(1, TrafficDeadlocks.Avoid, 3, 300));
+        Check(!plain.Objects.Any(o => o.TryGet(ResultMetrics.Reroutes, out _)), "a model that does not re-route has no reroutes");
+        var study = new Study(CrossingModel()) { Threads = 1, RunTime = 300 }.Factor("team:AGVs.rerouteAtCrossings", "false", "true");
+        study.Metric("waited", "traffic.wait_total");
+        Check(study.Check().Ok && study.ScenarioCount == 2, "rerouteAtCrossings is a study factor");
+    }
+
+    // Both crossings closed. V1 drives lane A and waits before X1 at A1; V2 sets off from S after it, bound for E by A, and
+    // queues at S for A1. At 50 X2 opens: V2, at the branch, takes lane B; V1, past the branch, waits until X1 opens at 200.
+    static void TestRerouteFromAQueue()
+    {
+        var clock = new SimClock(1);
+        var (net, traffic, model) = TwoLanes();
+        var v1 = Car(clock, model, "V1", "S"); var v2 = Car(clock, model, "V2", "R2");
+        Start(traffic, v1, v2);
+        var g1 = new Gate(); var g2 = new Gate();
+        traffic.Close(traffic.CrossingAt("X1"), g1); traffic.Close(traffic.CrossingAt("X2"), g2);
+        var log = new List<(string, double)>();
+        Schedule(clock, 0, () => v1.Execute(Go(clock, "V1", log, "E")));
+        Schedule(clock, 15, () => v2.Execute(Go(clock, "V2", log, "E")));
+        Schedule(clock, 45, () => Check(v2.CurrentState == ResourceStates.TRAFFIC_WAIT && traffic.NodesHeldBy(v2).Contains("S"),
+                                        $"V2 queues at S behind V1 ({v2.CurrentState}, {string.Join(",", traffic.NodesHeldBy(v2))})"));
+        Schedule(clock, 50, () => traffic.Open(traffic.CrossingAt("X2"), g2));
+        Schedule(clock, 200, () => traffic.Open(traffic.CrossingAt("X1"), g1));
+        clock.AdvanceClock(1000);
+        Near(TimeOf(log, "V2@E"), 110, "V2 goes by lane B the moment X2 opens (50 + 4 × 15)");
+        Near(TimeOf(log, "V1@E"), 230, "V1 goes when X1 opens (200 + 3 × 10)");
+        Check(v2.Reroutes == 1 && v1.Reroutes == 0, $"V2 re-routed once, V1 not ({v2.Reroutes}, {v1.Reroutes})");
+    }
+
+    // ── following a riding element ───────────────────────────────────────
+
+    // riding_follow with one box at 0 and the crane driven by hand (the platform hands its boxes straight on)
+    static (HeadlessModelFactory f, SimClock clock, TaskExecutor crane, List<(double t, string at)> deliveries) RiderRun(bool follow, params double[] craneMoves)
+        => RiderRun(follow, null, craneMoves);
+
+    // (jumps: the crane put at a point at a time, as a stand-in for a move that ends then)
+    static (HeadlessModelFactory f, SimClock clock, TaskExecutor crane, List<(double t, string at)> deliveries) RiderRun(bool follow, (double t, string at)[] jumps, params double[] craneMoves)
+    {
+        var c = SimuLean.Testing.ReferenceModels.RidingFollow();
+        c.ResourceTeams[0].FollowRiders = follow;
+        c.ResourceTeams[1].ReturnHome = false;   // (the crane stays where it is sent)
+        var boxes = c.Elements.First(e => e.Id == "boxes");
+        boxes.Set("mode", "Schedule");
+        boxes.Set("arrivalsTable", new Dictionary<string, List<string>> { ["Time"] = new List<string> { "0" }, ["Name"] = new List<string> { "box" }, ["Q"] = new List<string> { "1" } });
+        c.Elements.First(e => e.Id == "plat").Set("transportBy.team", "");
+        var clock = new SimClock(1);
+        var f = new HeadlessModelFactory(clock, enableLogging: false);
+        f.BuildModel(c);
+        var deliveries = new List<(double, string)>();
+        var plat = f.GetElement("plat");
+        f.StartModel();
+        var crane = f.Executors.First(e => e.Name == "c1");
+        plat.ItemEntered += (e, it) => deliveries.Add((clock.GetSimulationTime(), plat.Ride.CurrentNode()));
+        foreach (var (t, at) in jumps ?? new (double, string)[0]) { string to = at; Schedule(clock, t, () => crane.Location = to); }
+        for (int i = 0; i < craneMoves.Length; i++)
+        {
+            string to = i % 2 == 0 ? "BA" : "H";
+            Schedule(clock, craneMoves[i], () => crane.Execute(new TaskSequence(TaskType.Transport).Travel(to)));
+        }
+        clock.AdvanceClock(1000);
+        return (f, clock, crane, deliveries);
+    }
+
+    static void TestVehicleFollowsTheRidingPlatform()
+    {
+        // the crane leaves for the block at 20 and is there at 40: the platform's place is P1 from then; the AGV, loaded at
+        // the yard at about 37, is on its way to P0
+        var (on, onClock, _, onDel) = RiderRun(true, 20);
+        var (off, offClock, _, offDel) = RiderRun(false, 20);
+        var agvOn = on.Executors.First(e => e.Name.StartsWith("agv") && e.Retargets > 0);
+        Check(onDel.Count == 1 && offDel.Count == 1, $"the box reaches the platform in both ({onDel.Count}, {offDel.Count})");
+        Check(agvOn.Retargets == 1 && agvOn.Location == "P1", $"on: re-targeted once, it delivered at P1 ({agvOn.Retargets}, {agvOn.Location})");
+        Check(onDel[0].t < 90 && onDel[0].t < offDel[0].t - 30, $"on: it went straight to P1 ({onDel[0].t:F1}); off: to P0 first, then round the loop ({offDel[0].t:F1})");
+        Check(off.Executors.All(e => e.Retargets == 0), "off: no re-target");
+        var t = on.Space.Traffic;
+        Check(t.Retargets == 1 && t.DeadlocksResolved == 0, $"counted on the traffic too ({t.Retargets}); nothing forced");
+    }
+
+    static void TestFollowingDoesNotOscillate()
+    {
+        // the platform's place: P1 at 40, P0 at 61, P1 at 82, P0 at 103, P1 at 124
+        var (f, clock, _, del) = RiderRun(true, 20, 41, 62, 83, 104);
+        var agv = f.Executors.Where(e => e.Name.StartsWith("agv")).OrderByDescending(e => e.Retargets).First();
+        Check(del.Count == 1 && del[0].at == "P1", $"the box is delivered where the platform is ({string.Join(" ", del.Select(d => d.at + "@" + d.t.ToString("0.0")))})");
+        Check(agv.Retargets >= 1 && agv.Retargets <= 5, $"at most one re-target per move of the crane ({agv.Retargets})");
+        Check(f.Space.Traffic.DeadlocksResolved == 0 && f.Space.Traffic.HeldBack == 0, "nothing forced, nobody left held back");
+
+        // there and straight back within one track of the vehicle (on Y → J from about 36.5 to 44): it keeps its way to P0
+        var (g, _, _, back) = RiderRun(true, new[] { (38.0, "BA"), (40.0, "H") });
+        var a = g.Executors.Where(e => e.Name.StartsWith("agv")).OrderByDescending(e => e.Retargets).First();
+        Check(back.Count == 1 && back[0].at == "P0" && back[0].t < 90, $"the platform back at P0 before the vehicle got anywhere: delivered at P0 soon ({string.Join(" ", back.Select(d => d.at + "@" + d.t.ToString("0.0")))}; re-targets {a.Retargets})");
+    }
+
+    static void TestFollowingSettingsAndResults()
+    {
+        var model = SimuLean.Testing.ReferenceModels.RidingFollow();
+        var team = model.ResourceTeams[0];
+        Check(ModelParameterCatalog.ForTeam(team).Any(p => (p.ConfigKey ?? p.Key) == "followRiders"), "a team offers followRiders");
+        team.Set("followRiders", false);
+        Check(!team.FollowRiders, "written by path");
+        team.Set("followRiders", true);
+        var r = RunModel(model, out var traffic);
+        double yardOut = r.Find(ResultScope.Element, "yard")[ResultMetrics.Output], platIn = r.Find(ResultScope.Element, "plat")[ResultMetrics.Input];
+        Check(platIn > 10 && yardOut >= platIn && yardOut <= platIn + 3, $"every box the AGVs took from the yard entered the platform through its link, but those still on board ({yardOut} / {platIn})");
+        var o = r.Find(ResultScope.Team, "AGV");
+        Check(o.TryGet(ResultMetrics.Retargets, out double rt) && rt == traffic.Retargets && rt > 0, $"team retargets = the traffic's ({rt}, {traffic.Retargets})");
+        Check(!r.Find(ResultScope.Team, "Crane").TryGet(ResultMetrics.Retargets, out _), "a team that does not follow has none");
+        Check(r.Objects.Count(x => x.Scope == ResultScope.Resource && x.TryGet(ResultMetrics.Retargets, out _)) == 3, "per member, the three AGVs");
+        Check(SimuLean.Results.Live.MetricPath.TryParse("team:AGV.retargets", null, out var path) && path.Read(r) == rt, "team:AGV.retargets is a display path");
+        var plain = RunModel(Grid(1, TrafficDeadlocks.Avoid, 3, 300));
+        Check(!plain.Objects.Any(x => x.TryGet(ResultMetrics.Retargets, out _)), "a model that does not follow has no retargets");
+        var study = new Study(SimuLean.Testing.ReferenceModels.RidingFollow()) { Threads = 1, RunTime = 600 }.Factor("team:AGV.followRiders", "false", "true");
+        study.Metric("out", "stacked.input");
+        Check(study.Check().Ok && study.ScenarioCount == 2, "followRiders is a study factor");
+    }
+    // The crossing model's crane is sent while an AGV holds X1; while it waits for X1 to clear, X2 (also under its sweep,
+    // no vehicle on it) stays open: a closure taken early could stop the vehicles the crane waits for.
+    static void TestWaitingCraneClosesNothingElse()
+    {
+        var cfg = CrossingModel();
+        var clock = new SimClock(1);
+        var f = new HeadlessModelFactory(clock, enableLogging: false);
+        f.BuildModel(cfg);
+        f.StartModel();
+        var traffic = f.Space.Traffic;
+        var x1 = traffic.CrossingAt("X1"); var x2 = traffic.CrossingAt("X2");
+        var crane = f.Executors.First(e => e.Name == "sts1");
+        foreach (var a in f.Executors.Where(e => e.Name.StartsWith("agv")))
+        {
+            var t = new TaskSequence(TaskType.Transport);
+            for (int lap = 0; lap < 4; lap++) t.Travel("U8").Travel("D0");
+            a.Execute(t);
+        }
+        bool sent = false, waited = false;
+        int early = 0;
+        void Watch()
+        {
+            if (!sent && x1.Vehicles > 0 && x2.Vehicles == 0)
+            {
+                sent = true;
+                crane.Execute(new TaskSequence(TaskType.Transport).Travel("R35").Travel("R100"));
+            }
+            if (crane.CurrentState == ResourceStates.CROSSING_WAIT)
+            {
+                waited = true;
+                foreach (var c in new[] { x1, x2 }) if (c.IsClosed && c.Vehicles == 0 && c.VehiclesWaiting > 0) early++;
+            }
+            if (clock.GetSimulationTime() < 900) Schedule(clock, clock.GetSimulationTime() + 0.25, Watch);
+        }
+        // (sampled between the events' instants: a crossing cleared at an instant is told so by an event of that instant)
+        Schedule(clock, 0.1, Watch);
+        clock.AdvanceClock(cfg.MaxSimulationTime);
+        Check(sent && waited, "the crane waited for X1 to clear");
+        Check(early == 0, $"no vehicle waited at a free crossing the waiting crane had closed ({early} samples)");
+        Check(crane.Location == "R100" && traffic.DeadlocksResolved == 0, "the crane got through; nothing forced");
+    }
+
+    // A rail user standing in for a crane whose move waits for crossing Xa to clear while it already closes Xb.
+    sealed class WaitingCrane : ICrossingUser
+    {
+        public LevelCrossing Waits, Closes;
+        public bool Done;
+        public void CrossingClear(LevelCrossing crossing)
+        {
+            if (crossing != Waits) return;
+            // clear: it moves through and leaves both
+            Done = true;
+            crossing.Traffic.Open(Waits, this); crossing.Traffic.Open(Closes, this);
+        }
+        public bool AwaitsCrossings(List<LevelCrossing> into)
+        {
+            if (Done || !Waits.Traffic.CrossingAt(Waits.Node).IsClosed) return false;
+            into.Add(Waits);
+            return true;
+        }
+    }
+
+    // A one-way ring R0 → R1 → R2 → R3 → R0 whose R0 and R2 are level crossings. V2 stands on R0, V1 on R1. The crane closes
+    // R2 and waits for R0 to clear (V2 is on it). V1 is sent past R2 and waits at the closed crossing; V2 is sent to R2 and
+    // needs R1, which V1 holds: V2 → V1 → the crane → V2. Without following the crane's wait the two wait for good.
+    static void TestKnotThroughACraneIsResolved()
+    {
+        foreach (var mode in new[] { TrafficDeadlocks.Resolve, TrafficDeadlocks.Avoid })
+        {
+            var clock = new SimClock(1);
+            var net = new TransportNetwork();
+            for (int i = 0; i < 4; i++) net.AddNode("R" + i, 10 * i, 0, 0);
+            for (int i = 0; i < 4; i++) net.AddTrack("R" + i, "R" + (i + 1) % 4, 10, false);
+            var traffic = new TrafficControl(net, 1, 1);
+            var xa = traffic.DeclareCrossing("R0"); var xb = traffic.DeclareCrossing("R2");
+            var model = new TrafficNetworkTravel(new NetworkTravel(net, 1), traffic) { Deadlocks = mode };
+            var v1 = Car(clock, model, "V1", "R1"); var v2 = Car(clock, model, "V2", "R0");
+            var log = new List<(string, double)>();
+            Start(traffic, v1, v2);
+            var crane = new WaitingCrane { Waits = xa, Closes = xb };
+            Schedule(clock, 0, () => { traffic.Close(xb, crane); traffic.Close(xa, crane); });
+            Schedule(clock, 1, () => v1.Execute(Go(clock, "V1", log, "R3")));
+            Schedule(clock, 2, () => v2.Execute(Go(clock, "V2", log, "R2")));
+            clock.AdvanceClock(500);
+            Check(crane.Done && !double.IsNaN(TimeOf(log, "V1@R3")) && !double.IsNaN(TimeOf(log, "V2@R2")),
+                  $"{mode}: the crane went through and both vehicles arrived ({crane.Done}, {TimeOf(log, "V1@R3")}, {TimeOf(log, "V2@R2")}); {traffic.DescribeWaits()}");
+            if (mode == TrafficDeadlocks.Resolve)
+                Check(traffic.DeadlocksResolved > 0, $"Resolve: the cycle through the crane is found and forced ({traffic.DeadlocksResolved})");
+        }
+    }
+
+    // ── traffic zones ────────────────────────────────────────────────────
+
+    // A one-way ring R0 … R7 (10 apart) with a station loop off it: R2 → L1 → L2 (the bay) → L3 → R4. Vehicles 14.5 long
+    // with a gap of 2 (each holds the node behind it too) go round the ring to the bay and back, ten times each, under Avoid.
+    // zone: the loop L1, L2, L3 a traffic zone of capacity 1.
+    static (TrafficControl traffic, List<TaskExecutor> cars, int done, int maxIn, Dictionary<string, int> visits) LoopRun(bool zone, int vehicles, int seed, string exit = "R4")
+    {
+        var clock = new SimClock(seed);
+        var net = new TransportNetwork();
+        for (int i = 0; i < 8; i++) net.AddNode("R" + i, 10 * i, 0, 0);
+        for (int i = 0; i < 8; i++) net.AddTrack("R" + i, "R" + (i + 1) % 8, 10, false);
+        net.AddNode("L1", 20, 0, 10); net.AddNode("L2", 30, 0, 10); net.AddNode("L3", 40, 0, 10);
+        net.AddTrack("R2", "L1", 10, false); net.AddTrack("L1", "L2", 10, false); net.AddTrack("L2", "L3", 10, false); net.AddTrack("L3", exit, 10, false);
+        var traffic = new TrafficControl(net, 1, 1);
+        if (zone) traffic.DeclareZone("Loop", new[] { "L1", "L2", "L3" }, 1);
+        var model = new TrafficNetworkTravel(new NetworkTravel(net, 1), traffic) { Deadlocks = TrafficDeadlocks.Avoid };
+        var cars = new List<TaskExecutor>();
+        string[] homes = { "R0", "R6", "R4", "R2" };
+        for (int i = 0; i < vehicles; i++) { var v = Car(clock, model, "V" + i, homes[i]); traffic.SetBody(v, 14.5, 2); cars.Add(v); }
+        Start(traffic, cars.ToArray());
+        int done = 0, maxIn = 0;
+        var visits = new Dictionary<string, int>();
+        var rnd = new Random(seed);
+        foreach (var c in cars)
+        {
+            var v = c; visits[v.Name] = 0;
+            var t = new TaskSequence(TaskType.Transport);
+            for (int k = 0; k < 10; k++)
+            {
+                t.Travel("L2").Process(5 + rnd.Next(10)).Callback(() => visits[v.Name]++).Travel("R" + (2 * rnd.Next(4)));
+            }
+            t.Callback(() => done++);
+            Schedule(clock, rnd.Next(5), () => v.Execute(t));
+        }
+        // (an idle vehicle in the zone is driven past, as on a node: the capacity counts the others)
+        for (double time = 0.5; time < 20000; time += 0.5)
+            Schedule(clock, time, () => maxIn = Math.Max(maxIn, cars.Count(c => !traffic.AgentOf(c).IsIdle && traffic.NodesHeldBy(c).Any(n => n.StartsWith("L")))));
+        clock.AdvanceClock(20000);
+        return (traffic, cars, done, maxIn, visits);
+    }
+
+    static void TestZoneOnALoop()
+    {
+        int forcedWith = 0, uncertifiedWith = 0, forcedWithout = 0;
+        foreach (int seed in new[] { 1, 2, 3, 4, 5 })
+        {
+            var (traffic, cars, done, maxIn, visits) = LoopRun(true, 3, seed);
+            forcedWith += traffic.DeadlocksResolved; uncertifiedWith += traffic.UncertifiedEntries;
+            Check(done == cars.Count && visits.Values.All(n => n == 10), $"seed {seed}: every vehicle makes its ten visits ({string.Join(", ", visits.Select(kv => kv.Key + " " + kv.Value))}) " + traffic.DescribeWaits() + string.Join(" | ", cars.Select(c => c.Name + " " + c.CurrentState + " " + string.Join(",", traffic.NodesHeldBy(c)))));
+            Check(maxIn <= 1, $"seed {seed}: never more than one vehicle at work in the zone ({maxIn})");
+            Check(traffic.DeadlocksResolved == 0, $"seed {seed}: nothing forced ({traffic.DeadlocksResolved}; uncertified {traffic.UncertifiedEntries})");
+            var without = LoopRun(false, 3, seed).traffic;
+            forcedWithout += without.DeadlocksResolved;
+        }
+        Console.WriteLine($"  station loop, 3 long vehicles, 5 seeds: with the zone forced {forcedWith} (uncertified {uncertifiedWith}); without it forced {forcedWithout}");
+        var stats = LoopRun(true, 3, 1).traffic.ZoneStatistics(20000)[0];
+        Check(stats.entries >= 30 && stats.occupancyMax >= 1 && stats.occupancyAvg > 0 && stats.waits > 0 && stats.waitTotal > 0,
+              $"the zone's statistics: {stats.entries} entries, {stats.waits} waits ({stats.waitTotal:F1}), mean {stats.occupancyAvg:F3}, max {stats.occupancyMax}");
+    }
+
+    static void TestZoneSettingsAndResults()
+    {
+        var model = Grid(1, TrafficDeadlocks.Avoid, 3, 900);
+        model.Network.Zones.Add(NetworkZoneConfig.Of("StA", 1, "stA_q1", "stA_q2", "stA", "stA_e1", "stA_e2", "stA_e3"));
+        Check(ModelParameterCatalog.ForNetwork(model, "StA").Select(p => p.Key).SequenceEqual(new[] { "capacity" }), "a zone's capacity is a factor (its nodes structural)");
+        Check(ModelParameterCatalog.Undecided(model).Count == 0, "every key decided: " + string.Join("; ", ModelParameterCatalog.Undecided(model)));
+        var study = new Study(model) { Threads = 1, RunTime = 900 }.Factor("network:StA.capacity", "1", "2");
+        study.Metric("in", "traffic.zone:StA:occupancy_avg");
+        var check = study.Check();
+        Check(check.Ok && study.ScenarioCount == 2, "network:StA.capacity is a study factor, traffic.zone:StA:occupancy_avg a metric: " + string.Join(" | ", check.Errors));
+        var set = study.Run();
+        Check(set.Runs.All(r => r.Error == null) && set.Runs.All(r => r.Metrics["in"] > 0), "both levels run: " + string.Join(" | ", set.Runs.Select(r => r.Error ?? r.Metrics["in"].ToString("F3"))));
+
+        var r = RunModel(model, out var traffic);
+        var o = r.Find(ResultScope.Traffic, "traffic");
+        Check(ResultMetrics.ZoneStatistics.All(s => o.TryGet(ResultMetrics.Zone("StA", s), out _)), "the traffic object carries the zone's statistics");
+        Check(o[ResultMetrics.Zone("StA", "occupancy_max")] <= 1, "the zone held one vehicle at most");
+        Check(SimuLean.Results.Live.MetricPath.TryParse("traffic.zone:StA:waits", null, out var path) && path.Read(r) == o[ResultMetrics.Zone("StA", "waits")],
+              "traffic.zone:StA:waits is a display path");
+        Check(r.Find(ResultScope.Team, "fleet")[ResultMetrics.State("TRAFFIC_ZONE_WAIT")] >= 0, "the zone wait is a state of the vehicles");
+        Check(!RunModel(Grid(1, TrafficDeadlocks.Avoid, 3, 300)).Find(ResultScope.Traffic, "traffic").Metrics.Any(m => ResultMetrics.IsZone(m.Key)), "no zone, no zone statistics");
+
+        string Error(Action<SimulationConfig> change)
+        {
+            var c = Grid(1, TrafficDeadlocks.Avoid, 3, 300); change(c);
+            try { new HeadlessModelFactory(new SimClock(1), enableLogging: false).BuildModel(c); return null; }
+            catch (Exception e) { return e.Message; }
+        }
+        string e1 = Error(c => c.Network.Zones.Add(NetworkZoneConfig.Of("Z", 1, "nowhere")));
+        Check(e1 != null && e1.Contains("nowhere"), "a node that is not in the network: " + e1);
+        string e2 = Error(c => c.Network.Zones.Add(NetworkZoneConfig.Of("Z", 0, "a0_0")));
+        Check(e2 != null && e2.Contains("capacity"), "a capacity under 1: " + e2);
+        string e3 = Error(c => c.Network.Zones.Add(NetworkZoneConfig.Of("a.b", 1, "a0_0")));
+        Check(e3 != null && e3.Contains("'.'"), "an id with a dot: " + e3);
+        string e4 = Error(c => c.Network.Zones.Add(NetworkZoneConfig.Of("a0_0", 1, "a0_0")));
+        Check(e4 != null && e4.Contains("node or a track"), "a node's name: " + e4);
+        Check(Long(RunModel(Grid(1, TrafficDeadlocks.Avoid, 7, 900))) == Long(RunModel(Grid(1, TrafficDeadlocks.Avoid, 7, 900))), "no zone: the run as before");
     }
 }

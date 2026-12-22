@@ -32,7 +32,7 @@ namespace SimuLean.Unity
             if (installed) return;
             Item.VisualAttached += OnVisual;
             Item.LookChanged += ItemLooks.Apply;   // a reaction's Set Item Look / Set Item Model (view only)
-            Item.LabelChanged += OnLabel;          // a look by label follows its label
+            Item.LabelChanged += OnLabel;          // a look by label, and a look's fill, follow their labels
             installed = true;
         }
 
@@ -41,6 +41,7 @@ namespace SimuLean.Unity
             if (!(item.vItem is GameObject go) || go == null) return;
             Remember(item, go);
             Bind(item, go);
+            Mobility.Apply(item, go);   // a person's carrier by its mobility label
         }
 
         // visual → item, so a click on an item's visual finds the item (weak: a destroyed visual or a finished item is not kept)
@@ -76,6 +77,8 @@ namespace SimuLean.Unity
         private static void OnLabel(Item item, string label)
         {
             if (!(item.vItem is GameObject go) || go == null) return;
+            if (label == Mobility.Label) Mobility.Apply(item, go);   // a reaction moved the person onto a bed (or off it)
+            if (item.Look?.Fill != null && item.Look.Fill.Reads(label)) ItemLooks.ShowFill(item);   // a fill follows its labels
             go.GetComponentsInChildren(true, labelViews);
             if (labelViews.Count == 0) return;
             var views = labelViews.ToArray();   // a bound view may build looks with views of their own
@@ -88,11 +91,21 @@ namespace SimuLean.Unity
         /// item's look (<see cref="ItemLooks"/>), so a new visual keeps the colour / scale a reaction gave the item.</summary>
         public static void Bind(Item item, GameObject go)
         {
-            // a view may replace a look and so destroy the views under it (a look by label): skip those
-            foreach (var v in go.GetComponentsInChildren<IItemView>(true))
-                if (v is Object o && o != null) v.Bind(item);
+            // no array per visual when it has no views (thousands of plain boxes at a storage's time 0); a copy when it has
+            // some, since a view may bind visuals of its own (a look by label) while we go through them
+            go.GetComponentsInChildren(true, itemViews);
+            if (itemViews.Count > 0)
+            {
+                var views = itemViews.ToArray();
+                itemViews.Clear();
+                // a view may replace a look and so destroy the views under it (a look by label): skip those
+                foreach (var v in views)
+                    if (v is Object o && o != null) v.Bind(item);
+            }
             ItemLooks.Apply(item, go);
         }
+
+        private static readonly System.Collections.Generic.List<IItemView> itemViews = new System.Collections.Generic.List<IItemView>();
 
         /// <summary>A label of the item as text: the label's value, <c>#id</c> the item's id, <c>#name</c> its name.</summary>
         public static string LabelText(Item item, string label)

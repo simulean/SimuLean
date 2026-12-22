@@ -57,7 +57,7 @@ namespace SimuLean.Unity.Editor.Tests
 
         // Reverted (the undo alone), a Selectivity Bank placed by a refused or validate-only list came back at the scene root:
         // its store look recorded undo steps on it before its creation was registered.
-        [Test]
+        [Test, RequiresPack(SimuLeanPacks.Automotive)]
         public void ARefusedOrValidateOnlyApplyLeavesNoPresetItPlaced()
         {
             int Banks() => UnityCompat.FindAll<UnityResequencingBuffer>(true).Count(b => b != null && b.name.StartsWith("Batch Bank"));

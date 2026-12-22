@@ -12,6 +12,9 @@ namespace SimuLean.Unity
     /// </remarks>
     /// </summary>
     [SimuLean.Unity.SimuLeanTool(SimuLean.Unity.SimuLeanToolCategories.Simulation, "Simulation Clock", Description = "Drives the run: horizon, speed, calendar, seed, warm-up (one per scene). Created with its HUD, inspector panel, visual detail and navigation camera", Singleton = true)]
+    // the clock advances before the views place their items in this frame (they read its time), after the inspector and
+    // the HUD, which consume their keys first
+    [DefaultExecutionOrder(-50)]
     public class UnitySimClock : MonoBehaviour
     {
         private static UnitySimClock instance;
@@ -39,6 +42,7 @@ namespace SimuLean.Unity
         private readonly SimEvents simEvents = new SimEvents();
 
         //Optional
+        [Tooltip("Run length: the simulation stops when the model time reaches this value (s; default 1000).")]
         [SerializeField] private double maxTime = 1000.0;
 
         [Tooltip("Random each run (default): a new model seed is drawn before every run and shown, so the run can be " +
@@ -131,6 +135,27 @@ namespace SimuLean.Unity
 
         /// <summary>The KPI display records (<see cref="SimuLean.Results.Live.KpiDisplay"/>).</summary>
         public System.Collections.Generic.List<string> KpiDisplay => kpiDisplay;
+
+        [Header("Experiment")]
+        [Tooltip("The parameters the runtime interface lets its user change: 'path: label=\"Nurses per shift\" unit=staff min=4 " +
+                 "max=12 step=1 group=Staff' (a number), 'path: options=Fifo|Priority' (a choice), 'data:Table.from: " +
+                 "options=Table|Table_Winter' (a data set), 'data:Table: load=true' (a table the user may replace). path = a study " +
+                 "factor path. Inert in a run; checked by simulean_validate.")]
+        [SerializeField] private System.Collections.Generic.List<string> levers = new System.Collections.Generic.List<string>();
+
+        [Tooltip("Named scenarios the runtime interface offers and compares: a name, a title, a one-line description, the " +
+                 "values it sets ('path=value', study factor paths) and at most one marked base (none = the model as built).")]
+        [SerializeField] private System.Collections.Generic.List<ScenarioRecord> scenarios = new System.Collections.Generic.List<ScenarioRecord>();
+
+        [Tooltip("Replications a comparison of scenarios starts with (common random numbers; 0 = 10, at most 100).")]
+        [SerializeField] private int experimentReplications = 0;
+
+        /// <summary>The lever records (<see cref="SimuLean.Optimization.LeverRecord"/>).</summary>
+        public System.Collections.Generic.List<string> Levers => levers;
+        /// <summary>The scenario records.</summary>
+        public System.Collections.Generic.List<ScenarioRecord> Scenarios => scenarios;
+        /// <summary>Replications a comparison starts with (0 = the default).</summary>
+        public int ExperimentReplications { get => experimentReplications; set => experimentReplications = System.Math.Max(0, value); }
         public int StopAtCount { get => stopAtCount; set => stopAtCount = System.Math.Max(0, value); }
         /// <summary>End condition: stop when nothing is left to do (or deadlocked / stalled).</summary>
         public bool StopWhenEmpty { get => stopWhenEmpty; set => stopWhenEmpty = value; }
@@ -155,6 +180,7 @@ namespace SimuLean.Unity
         /// <summary>Interval of the time series of a run of the scene, headless or in Play (0 = none).</summary>
         public double SeriesInterval { get => seriesInterval; set => seriesInterval = System.Math.Max(0, value); }
         private double paceWall, paceSim;        // paced mode: wall time (s, realtime) and sim time of the anchor
+        private int advancedFrame = -1;          // the frame the legacy loop last advanced the clock in (TimeScale's anchor)
         // Play runs with a series interval: the clock advances through the recorder, which samples at the interval
         // boundaries (the same events run: AdvanceClock is called at the boundaries, then up to the target)
         [System.NonSerialized] private SimuLean.Results.SeriesRecorder recorder;
@@ -271,7 +297,7 @@ namespace SimuLean.Unity
             paceSim = clock.GetSimulationTime();
             // back to the legacy loop: its float timer must continue from the current simulation time
             if (!Paced && timer != null && timeScale > 0)
-                timer.PastTime = (float)((simStopped ? _pauseStartTime : Time.time) - clock.GetSimulationTime() / timeScale);
+                timer.PastTime = (float)((simStopped ? _pauseStartTime : FrameClock.Now) - clock.GetSimulationTime() / timeScale);
         }
 
         // Read-only state exposed for the custom editor
@@ -295,9 +321,21 @@ namespace SimuLean.Unity
                 if (Paced) { Reanchor(); timeScale = value; return; }
                 if (timer != null)
                 {
-                    float refTime = simStopped ? _pauseStartTime : Time.time;
-                    double elapsedSim = (refTime - timer.PastTime) * timeScale;
-                    timer.PastTime = (float)(refTime - elapsedSim / value);
+                    // anchored on the clock's own time: the frame's target is (FrameClock.Now − PastTime + deltaTime) × scale, so
+                    // once the clock has advanced this frame its time already holds this frame's deltaTime (the old anchor
+                    // left it out: lowering the speed froze the run until the target caught up, raising it jumped)
+                    float refTime = simStopped ? _pauseStartTime : FrameClock.Now;
+                    if (simStarted && clock != null)
+                    {
+                        double simNow = clock.GetSimulationTime();
+                        bool advanced = !simStopped && advancedFrame == FrameClock.Frame;
+                        timer.PastTime = (float)(refTime + (advanced ? FrameClock.Delta : 0f) - simNow / value);
+                    }
+                    else
+                    {
+                        double elapsedSim = (refTime - timer.PastTime) * timeScale;
+                        timer.PastTime = (float)(refTime - elapsedSim / value);
+                    }
                 }
                 timeScale = value;
             }
@@ -312,6 +350,25 @@ namespace SimuLean.Unity
         /// <summary>Changes the scene's extracted config before each run's build (an experiment's scenario); null = none.</summary>
         public System.Action<SimuLean.Serialization.SimulationConfig> ConfigureModel { get; set; }
 
+        /// <summary>What the user chose in the runtime interface's Experiment workspace (a scenario, lever values, loaded
+        /// tables), written into the extracted config before each run's build and before <see cref="ConfigureModel"/>; null =
+        /// the model as the scene has it. A layer of its own, so an Experimenter that sets and clears ConfigureModel keeps it.
+        /// Held for the Play session, never saved.</summary>
+        public SimuLean.Optimization.ExperimentSelection Selection { get; set; }
+
+        /// <summary>The scene's config as a run of it would be built now: extracted, with <see cref="Selection"/> applied (what
+        /// the HUD's headless run, Data and comparisons read).</summary>
+        public SimuLean.Serialization.SimulationConfig ExtractWithSelection()
+        {
+            var config = HeadlessSceneRun.Extract();
+            Selection?.Apply(config);
+            return config;
+        }
+
+        /// <summary>Where the last run's start-up went, phase by phase (wall-clock; read-only), or null before the first run.
+        /// The same breakdown as the console line <c>[SimuLean] Start-up of '…'</c>.</summary>
+        public SimuLean.Headless.StartupTiming LastStartup { get; private set; }
+
         /// <summary>The model of the current run (its engine objects, for metrics), or null before the first run.</summary>
         public SimuLean.Headless.HeadlessModelFactory Model { get; private set; }
 
@@ -321,6 +378,10 @@ namespace SimuLean.Unity
 
         // the run's speed for the stage (a speed's on-screen floor, the carry-out cap): measured in paced mode once known
         private double StageSpeed => Paced && EffectiveSpeed > 0 ? EffectiveSpeed : timeScale;
+
+        /// <summary>The speed the views are drawn at: model time units per real second (paced: measured; else the time
+        /// scale). Read by the views that simplify at high speed (a pose drawn at once).</summary>
+        public double ViewSpeed => StageSpeed;
 
         // the run's stage goes with its views (restart, stop): the parts back at rest, the cues no longer drawn
         private void ClearStage()
@@ -351,7 +412,7 @@ namespace SimuLean.Unity
             {
                 if (timer == null) return 0;
                 if (Paced) return clock.GetSimulationTime();
-                float refTime = simStopped ? _pauseStartTime : Time.time;
+                float refTime = simStopped ? _pauseStartTime : FrameClock.Now;
                 return (double)(refTime - timer.PastTime) * timeScale;
             }
         }
@@ -362,7 +423,7 @@ namespace SimuLean.Unity
             {
                 if (timer == null) return 0f;
                 if (Paced) return (float)clock.GetSimulationTime();
-                float refTime = simStopped ? _pauseStartTime : Time.time;
+                float refTime = simStopped ? _pauseStartTime : FrameClock.Now;
                 return (refTime - timer.PastTime) * (float)timeScale;
             }
         }
@@ -415,7 +476,7 @@ namespace SimuLean.Unity
             try
             {
                 recorder?.RunTo(clock.GetSimulationTime(), final: true);   // the last, shorter interval
-                var results = SimuLean.Results.RunResults.Capture(Model, gameObject.scene.name, recordTimeline);
+                var results = SimuLean.Results.RunResults.Capture(Model, gameObject.scene.name, recordTimeline, footfall: true);
                 recorder?.AddTo(results);
                 var set = ResultsOutput.SingleRun(results, gameObject.scene.name, System.DateTime.Now);
                 foreach (string path in ResultsOutput.Export(set, exportOnFinish, ResultsOutput.ProjectRoot))
@@ -440,8 +501,7 @@ namespace SimuLean.Unity
                 }
                 else if (simStarted)
                 {
-                    // Never past the end: a large TimeScale would otherwise run far beyond maxTime in one frame.
-                    AdvanceTo(System.Math.Min((Time.time - timer.PastTime + Time.deltaTime) * timeScale, maxTime));
+                    AdvanceRealTime();
 
                     if (clock.GetSimulationTime() >= maxTime || clock.IsStopped)   // the horizon or an end condition
                     {
@@ -453,6 +513,7 @@ namespace SimuLean.Unity
                 }
                 else
                 {
+                    var firstFrame = System.Diagnostics.Stopwatch.StartNew();   // the start-up's total (LastStartup)
                     // Calendar first: elements may convert dates to sim time while initialising.
                     clock.Context.Calendar = CreateCalendar();
 
@@ -464,7 +525,7 @@ namespace SimuLean.Unity
                     // frame, logging a new seed each time).
                     SimuLean.Headless.HeadlessModelFactory model;
                     var stage = new VisualStage { TimeScale = StageSpeed };
-                    try { model = SceneModelBuilder.Build(clock, elements, null, ConfigureModel, stage); }
+                    try { model = SceneModelBuilder.Build(clock, elements, null, ConfigureRun, stage); }
                     catch (System.Exception e)
                     {
                         simOn = false;
@@ -476,15 +537,22 @@ namespace SimuLean.Unity
                     if (recordTimeline) SimuLean.Results.JobRecorder.Attach(model);   // the job Gantt
                     model.StartModel();
                     recorder = seriesInterval > 0 ? new SimuLean.Results.SeriesRecorder(model, seriesInterval) : null;
+                    var timing = model.Timing;
+                    timing.Restart();
                     foreach (SElement theElem in elements)
                         theElem.OnRunStarted();
                     foreach (var team in UnityCompat.FindAll<UnityResourceTeam>())
                         team.OnRunStarted();
                     foreach (var carrier in UnityCompat.FindAll<ItemCarrier>())
                         carrier.OnRunStarted();   // views: the carriers the items ride on
+                    timing.Lap(SimuLean.Headless.StartupTiming.Views);
                     if (Paced) Reanchor();
-                    else AdvanceTo(System.Math.Min((Time.time - timer.PastTime + Time.deltaTime) * timeScale, maxTime));
+                    else AdvanceRealTime();
+                    timing.Lap(SimuLean.Headless.StartupTiming.FirstAdvance);
+                    timing.Add(SimuLean.Headless.StartupTiming.Other, System.Math.Max(0, firstFrame.Elapsed.TotalMilliseconds - timing.TotalMs));
                     simStarted = true;
+                    LastStartup = timing;
+                    Debug.Log(timing.Format($"Start-up of '{gameObject.scene.name}'"));   // one line a run, as its seed
                     effWall = WallNow; effSim = clock.GetSimulationTime();
                 }
             }
@@ -503,25 +571,85 @@ namespace SimuLean.Unity
         /// </summary>
         private void AdvancePaced()
         {
-            double budget = (frameBudgetMs > 0 ? frameBudgetMs : 40f) / 1000.0;
+            double budget = (frameBudgetMs > 0 ? frameBudgetMs : DefaultFrameBudgetMs) / 1000.0;
             double now = WallNow;
             double target = runAsFastAsPossible ? maxTime : paceSim + (now - paceWall) * timeScale;
             if (target > maxTime) target = maxTime;
-            double t = clock.GetSimulationTime();
-            double slice = runAsFastAsPossible ? 900.0 : System.Math.Max(1.0, timeScale * 0.004);
-            frameWatch.Restart();
-            while (t < target)
-            {
-                double next = System.Math.Min(target, t + slice);
-                AdvanceTo(next);
-                t = clock.GetSimulationTime();
-                if (simStopped || !simOn) break;
-                if (frameWatch.Elapsed.TotalSeconds >= budget) break;
-            }
+            double t = AdvanceWithin(target, budget);
             if (t < target - 1e-6 || runAsFastAsPossible) { paceWall = WallNow; paceSim = t; }
             // effective speed over ~0.5 s windows
             double w = WallNow - effWall;
             if (w >= 0.5) { EffectiveSpeed = (t - effSim) / w; effWall = WallNow; effSim = t; }
+        }
+
+        /// <summary>Wall-clock budget (ms) of a frame's advance in the real-time loop at a high speed (and of the paced
+        /// loop when <see cref="FrameBudgetMs"/> is 0).</summary>
+        public const float DefaultFrameBudgetMs = 40f;
+
+        // the share of the frame budget one slice aims at: a slice dearer than the last ones still ends the frame near it
+        private const double SliceShareOfBudget = 0.25;
+        // the smallest slice (model time): a frame always makes progress, however dear the model
+        private const double MinSlice = 1.0;
+        // a slice is at most this many times the slice the dearest recent stretch allows: after a quiet stretch (no
+        // events, a cost near 0) the next busy one is still cut fine; the peak fades by PeakFadePerFrame each frame, so
+        // a one-off (the items created at the start) does not hold the slices down for the rest of the run
+        private const double MaxSliceOverPeak = 8;
+        private const double PeakFadePerFrame = 0.98;
+        private double wallPerModelTime;   // measured cost of the advance: wall seconds per model time unit (0 = not yet)
+        private double peakWallPerModelTime;   // the dearest recent slice (wall seconds per model time unit, fading)
+        private double lastSlice = MinSlice;
+
+        /// <summary>The speed above which the real-time loop keeps to its frame budget: the visual detail's threshold
+        /// (animations already drawn at their end above it), ×60 without one, at most ×600 (a scene that keeps detailed
+        /// animations to a very high speed still never stalls at the slider's top).</summary>
+        private static double GuardedAboveSpeed
+            => System.Math.Min(SimVisualDetail.Instance != null ? SimVisualDetail.Instance.autoThreshold : 60.0, 600.0);
+
+        // The real-time loop (TimeScale, no frame budget): the clock catches up with the wall clock × TimeScale. Up to the
+        // visual detail's threshold nothing else; above it the advance keeps to the frame budget and a model that cannot
+        // keep up drops the lag (the timer restarts at the reached time) — a frame never runs for seconds at the slider's top.
+        private void AdvanceRealTime()
+        {
+            // Never past the end: a large TimeScale would otherwise run far beyond maxTime in one frame.
+            double target = System.Math.Min((FrameClock.Now - timer.PastTime + FrameClock.Delta) * timeScale, maxTime);
+            if (timeScale > GuardedAboveSpeed + 1e-9)
+            {
+                double t = AdvanceWithin(target, DefaultFrameBudgetMs / 1000.0);
+                if (t < target - 1e-6) timer.PastTime = (float)(FrameClock.Now + FrameClock.Delta - t / timeScale);
+            }
+            else AdvanceTo(target);
+            advancedFrame = FrameClock.Frame;
+        }
+
+        // Advances towards target in slices until the budget (wall seconds) is spent; returns the time reached. The slice
+        // is sized from the measured cost per model time so that one slice takes about a quarter of the budget (growing at
+        // most ×4 a slice, at least MinSlice): a model whose events are dear is cut fine, a cheap one in large steps. The
+        // boundaries do not change what runs (AdvanceClock leaves the clock at each boundary, the same events in order).
+        private double AdvanceWithin(double target, double budget)
+        {
+            double t = clock.GetSimulationTime();
+            peakWallPerModelTime *= PeakFadePerFrame;
+            frameWatch.Restart();
+            while (t < target)
+            {
+                double slice = wallPerModelTime > 0 ? SliceShareOfBudget * budget / wallPerModelTime : double.PositiveInfinity;
+                if (peakWallPerModelTime > 0) slice = System.Math.Min(slice, MaxSliceOverPeak * SliceShareOfBudget * budget / peakWallPerModelTime);
+                slice = System.Math.Max(MinSlice, System.Math.Min(slice, lastSlice * 4));
+                lastSlice = slice;
+                double started = frameWatch.Elapsed.TotalSeconds;
+                AdvanceTo(System.Math.Min(target, t + slice));
+                double reached = clock.GetSimulationTime();
+                if (reached > t)
+                {
+                    double cost = (frameWatch.Elapsed.TotalSeconds - started) / (reached - t);
+                    wallPerModelTime = wallPerModelTime > 0 ? 0.5 * (wallPerModelTime + cost) : cost;
+                    if (cost > peakWallPerModelTime) peakWallPerModelTime = cost;
+                }
+                t = reached;
+                if (simStopped || !simOn || clock.IsStopped) break;
+                if (frameWatch.Elapsed.TotalSeconds >= budget) break;
+            }
+            return t;
         }
 
         /// <summary>
@@ -531,7 +659,7 @@ namespace SimuLean.Unity
         {
             if (!simStopped)
             {
-                _pauseStartTime = Time.time;  // remember when we paused
+                _pauseStartTime = FrameClock.Now;  // remember when we paused
                 simStopped = true;
             }
         }        
@@ -545,12 +673,19 @@ namespace SimuLean.Unity
             {
                 // Shift the timer reference forward by the pause duration so the
                 // AdvanceClock formula doesn't jump by wall-clock pause time.
-                timer.PastTime += Time.time - _pauseStartTime;
+                timer.PastTime += FrameClock.Now - _pauseStartTime;
             }
             simStopped = false;
             if (Paced) Reanchor();   // legacy loop: the PastTime shift above is the original behaviour
         }
 
+
+        // the selection first, then the Experimenter's scenario (it may override a value the user chose)
+        private void ConfigureRun(SimuLean.Serialization.SimulationConfig config)
+        {
+            Selection?.Apply(config);
+            ConfigureModel?.Invoke(config);
+        }
 
         /// <summary>
         /// Resets and restarts Simulation
@@ -566,6 +701,7 @@ namespace SimuLean.Unity
                     theElem.ClearViews();
             }
 
+            wallPerModelTime = 0; peakWallPerModelTime = 0; lastSlice = MinSlice;   // the next model's cost is measured afresh
             simStarted = false;
             simRestarted = false;
             simStopped = false;
@@ -714,6 +850,22 @@ namespace SimuLean.Unity
         Application.Quit();
 #endif
         }
+    }
+
+    /// <summary>A named scenario kept on the clock (<see cref="SimuLean.Serialization.ScenarioConfig"/> in the config).</summary>
+    [System.Serializable]
+    public class ScenarioRecord
+    {
+        [Tooltip("Its name: letters, digits, '_' and '-' (winter_peak).")]
+        public string name = "";
+        [Tooltip("What the runtime interface shows (Winter peak).")]
+        public string title = "";
+        [Tooltip("One line, at most 140 characters (30 % more evening arrivals, same staff).")]
+        public string description = "";
+        [Tooltip("The base the others are compared with (at most one; none = the model as built).")]
+        public bool isBase;
+        [Tooltip("The values it sets: 'path=value' with a study factor path (team:Nurses.members=9, data:Arrivals.from=Arrivals_Winter).")]
+        public List<string> values = new List<string>();
     }
 
     /// <summary>How <see cref="UnitySimClock"/> picks the model seed of a run.</summary>

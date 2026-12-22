@@ -21,11 +21,15 @@ namespace SimuLean.Unity
         public static HeadlessModelFactory Build(SimClock clock, List<SElement> bound, UnityEngine.GameObject root = null,
                                                  System.Action<SimulationConfig> configure = null, VisualStage stage = null)
         {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             SceneExtraction x = SceneExtractor.Extract(root, sceneRun: true);
             configure?.Invoke(x.Config);
+            double extractMs = watch.Elapsed.TotalMilliseconds;
             var factory = new HeadlessModelFactory(clock, false, ElementHandlerRegistry.CreateDefault(),
                                                    ec => x.ElementOf(ec.Id) as IVElement);
-            Dictionary<string, Element> built = factory.BuildModel(x.Config);
+            Dictionary<string, Element> built = factory.BuildModel(x.Config);   // a new breakdown: the extraction after it
+            factory.Timing.Add(StartupTiming.Extract, extractMs);
+            watch.Restart();
 
             bound.Clear();
             foreach (var kv in x.ElementIds)
@@ -45,6 +49,7 @@ namespace SimuLean.Unity
             foreach (var net in root != null ? root.GetComponentsInChildren<UnityTransportNetwork>() : UnityCompat.FindAll<UnityTransportNetwork>())
                 net.Traffic = factory.Space?.Traffic;
             stage?.Bind(clock);
+            factory.Timing.Add(StartupTiming.Bind, watch.Elapsed.TotalMilliseconds);
             return factory;
         }
     }

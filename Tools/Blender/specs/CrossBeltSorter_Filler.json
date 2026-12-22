@@ -1,0 +1,63 @@
+{
+  "name": "CrossBeltSorter_Filler",
+  "description": "Filler module of the cross-belt sorter: 1.40 m (2 carriers at 0.70), the same frame as the Straight module with one fairing panel per side, a stand at mid-module, a stator and the power / data rail. One per straight run (7 Straight + 1 Filler = 16.10 m), so the run is a whole number of pitches. Size x includes the leading carrier's floor plate, which laps 0.03 past the module end over the next carrier (as on the Straight, 2.13). Station frame: travel local +X; origin on the floor at the module start, centre line. Nodes: Carriers (pivot (0, 1.50, 0), moved +phi along local X like the Straight's) > Carrier_1..2.",
+  "turn": 180,
+  "size": [
+    1.43,
+    1.55,
+    1.1
+  ],
+  "size_tolerance": 0.02,
+  "base": 0.0,
+  "sockets": {
+    "Path_1": [
+      0.0,
+      1.5,
+      0.0
+    ],
+    "Path_2": [
+      1.4,
+      1.5,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      3000,
+      1200,
+      250
+    ],
+    "renderers": [
+      2,
+      2,
+      2
+    ]
+  },
+  "values": {
+    "carrier_pitch": [
+      0.7,
+      0.001
+    ],
+    "carrier_across": [
+      0.85,
+      0.002
+    ],
+    "carrier_along": [
+      0.44,
+      0.002
+    ],
+    "deck": [
+      1.5,
+      0.002
+    ],
+    "speed": [
+      1.5,
+      0.0
+    ],
+    "carriers_per_piece": [
+      2,
+      0
+    ]
+  }
+}

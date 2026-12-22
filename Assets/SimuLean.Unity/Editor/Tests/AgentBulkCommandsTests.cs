@@ -394,6 +394,11 @@ namespace SimuLean.Unity.Editor.Tests
             var one = J(SimuLeanCommands.Set("LRack", "lanes[B0_S0_L0].capacity", "1"));
             Assert.AreEqual(1, (int)one["matched"], one.ToString());
             Assert.Throws<ArgumentException>(() => SimuLeanCommands.Set("LRack", "lanes[B9_*].node", "LBay1"), "no lane matches");
+            // lanes follow the layout: taken out, the next rebuild would put them back
+            int lanes = r.lanes.Count;
+            var generated = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Set("LRack", "lanes[B1_*]", remove: true));
+            StringAssert.Contains("layout", generated.Message);
+            Assert.AreEqual(lanes, r.lanes.Count, "no lane taken out");
         }
 
         [Test]
@@ -633,6 +638,26 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void ADiscreteDistributionIsSetByItsTextBuiltAndReadBack()
+        {
+            SimuLeanCommands.Apply(LineOps("K"));
+            SimuLeanCommands.Set("KSrv", "delayStrategy", "Discrete~1:0.6~2:0.3~5:0.1");
+            var srv = Go("KSrv").GetComponent<UnityMultiServer>();
+            Assert.AreEqual(RandomProcessType.Discrete, srv.delayStrategy.strategyType);
+            CollectionAssert.AreEqual(new[] { 1.0, 2.0, 5.0 }, srv.delayStrategy.discreteValues);
+            CollectionAssert.AreEqual(new[] { 0.6, 0.3, 0.1 }, srv.delayStrategy.discreteWeights);
+            var settings = srv.delayStrategy.ToSettings();
+            Assert.AreEqual("Discrete~1:0.6~2:0.3~5:0.1", SimuLean.Serialization.SamplerSpec.Format(settings), "the engine reads what the scene holds");
+            var so = new UnityEditor.SerializedObject(srv);
+            Assert.AreEqual("Discrete~1:0.6~2:0.3~5:0.1", SimuLeanCommands.DistributionText(so.FindProperty("delayStrategy")), "and the commands answer it");
+            Assert.IsNull(SimuLeanCommands.InactiveDistributionWarning(so, "delayStrategy.discreteValues"), "its own field is active");
+            StringAssert.Contains("another distribution", SimuLeanCommands.InactiveDistributionWarning(so, "delayStrategy.discreteUniformMin") ?? "",
+                                  "a DiscreteUniform field is not Discrete's");
+            SimuLeanCommands.Set("KSrv", "delayStrategy", "Discrete~2~4");
+            Assert.AreEqual(0, srv.delayStrategy.discreteWeights.Length, "values alone: equal weights");
+        }
+
+        [Test]
         public void ADistributionIsSetByItsTextAndListedWithEveryType()
         {
             SimuLeanCommands.Apply(LineOps("D"));
@@ -723,7 +748,101 @@ namespace SimuLean.Unity.Editor.Tests
             StringAssert.Contains("did you mean the text 'B'", v["warnings"].ToString(), "and simulean_validate");
         }
 
+        // a spine S0 – S1 with a dead-end chain S1 – T – C.2 – C.1 – C.0 hanging off it: five tracks
+        private static UnityTransportNetwork NetworkWithADeadEndChain()
+        {
+            SimuLeanCommands.AddElement("Transport Network", "XNet", 0, 0, 0, Root);
+            var names = new[] { "S0", "S1", "T", "C.2", "C.1", "C.0" };
+            for (int i = 0; i < names.Length; i++) SimuLeanCommands.AddElement("Transport Node", names[i], 2 * i, 0, 0, "XNet");
+            for (int i = 0; i + 1 < names.Length; i++) SimuLeanCommands.Connect(names[i], names[i + 1]);
+            var net = Go("XNet").GetComponent<UnityTransportNetwork>();
+            Assert.AreEqual(5, net.edges.Count, "the network built");
+            return net;
+        }
+
+        private static string[] Tracks(UnityTransportNetwork net) => net.edges.Select(e => e.nodeA.name + "-" + e.nodeB.name).ToArray();
+
         [Test]
+        public void SetRemovesAListItemByIndexAndOneUndoPutsItBack()
+        {
+            var net = NetworkWithADeadEndChain();
+            var a = J(SimuLeanCommands.Set("XNet", "edges[0]", remove: true));
+            Assert.AreEqual(1, (int)a["removed"], a.ToString());
+            Assert.AreEqual("S0 – S1", (string)a["items"][0], "the answer names the track by its nodes");
+            Assert.AreEqual(4, (int)a["left"]);
+            CollectionAssert.AreEqual(new[] { "S1-T", "T-C.2", "C.2-C.1", "C.1-C.0" }, Tracks(net));
+            UnityEditor.Undo.PerformUndo();
+            Assert.AreEqual(5, net.edges.Count, "undoable");
+            var past = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Set("XNet", "edges[9]", remove: true));
+            StringAssert.Contains("5 items", past.Message, "an index past the end is refused, not grown");
+            Assert.AreEqual(5, net.edges.Count);
+        }
+
+        [Test]
+        public void SetRemovesTheTracksOfADeadEndChainByTheirNodeNames()
+        {
+            // the tracks of a dead-end chain could not be removed without eval
+            var net = NetworkWithADeadEndChain();
+            var a = J(SimuLeanCommands.Set("XNet", "edges[nodeA=T|nodeB=T|nodeA=C.*|nodeB=C.*]", remove: true));
+            Assert.AreEqual(4, (int)a["removed"], a.ToString());
+            CollectionAssert.AreEqual(new[] { "S0-S1" }, Tracks(net), "the spine stays");
+            // terms joined by &: one track between two named nodes
+            UnityEditor.Undo.PerformUndo();
+            J(SimuLeanCommands.Set("XNet", "edges[nodeA=C.1&nodeB=C.0]", remove: true));
+            Assert.AreEqual(4, net.edges.Count);
+            CollectionAssert.DoesNotContain(Tracks(net), "C.1-C.0");
+            // a field match also chooses items to set
+            var set = J(SimuLeanCommands.Set("XNet", "edges[nodeA=S*].capacity", "2"));
+            Assert.AreEqual(2, (int)set["matched"], set.ToString());
+            Assert.AreEqual(2, net.edges.Single(e => e.nodeA.name == "S0").capacity);
+        }
+
+        [Test]
+        public void RemoveOfAnUnknownMatchIsRefusedWithTheItemsThere()
+        {
+            var net = NetworkWithADeadEndChain();
+            var none = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Set("XNet", "edges[nodeA=Z*]", remove: true));
+            StringAssert.Contains("No item of 'edges' matches 'nodeA=Z*'", none.Message);
+            StringAssert.Contains("S0 – S1", none.Message, "the items it has");
+            var field = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Set("XNet", "edges[nodeX=T]", remove: true));
+            StringAssert.Contains("nodeA", field.Message, "the fields it can match");
+            var noId = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Set("XNet", "edges[T*]", remove: true));
+            StringAssert.Contains("field=pattern", noId.Message, "items without an id are chosen by a field");
+            Assert.Throws<ArgumentException>(() => SimuLeanCommands.Set("XNet", "edges[0]", "x", remove: true), "remove takes no value");
+            Assert.Throws<ArgumentException>(() => SimuLeanCommands.Set("XNet", "edges", remove: true), "remove names list items");
+            Assert.AreEqual(5, net.edges.Count, "nothing changed");
+        }
+
+        [Test]
+        public void ApplyRemovesListItemsAllOrNothing()
+        {
+            var net = NetworkWithADeadEndChain();
+            var bad = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Apply(
+                "[{\"op\":\"set\",\"object\":\"XNet\",\"key\":\"edges[nodeB=C.*]\",\"remove\":true}," +
+                "{\"op\":\"set\",\"object\":\"XNet\",\"key\":\"edges[nodeA=Nope]\",\"remove\":true}]"));
+            StringAssert.Contains("1 of 2 operation(s) failed", bad.Message);
+            StringAssert.Contains("nodeA=Nope", bad.Message);
+            Assert.AreEqual(5, net.edges.Count, "a failed list changes nothing");
+            var ok = J(SimuLeanCommands.Apply("[{\"op\":\"set\",\"object\":\"XNet\",\"key\":\"edges[nodeB=C.*]\",\"remove\":true}]", detail: "full"));
+            Assert.AreEqual(0, ((JArray)ok["errors"]).Count, ok.ToString());
+            CollectionAssert.AreEqual(new[] { "S0-S1", "S1-T" }, Tracks(net));
+        }
+
+        [Test]
+        public void RemovingATransportNodeRemovesItsTracks()
+        {
+            // its tracks were left with an end set to none
+            var net = NetworkWithADeadEndChain();
+            var a = J(SimuLeanEditCommands.Remove("C.1"));
+            Assert.AreEqual(3, net.edges.Count, a.ToString());
+            Assert.IsTrue(net.edges.All(e => e.nodeA != null && e.nodeB != null), "no track to nowhere");
+            StringAssert.Contains("C.2 – C.1", a["referencesCleared"].ToString(), "the tracks removed are listed");
+            UnityEditor.Undo.PerformUndo();
+            Assert.AreEqual(5, net.edges.Count, "undo puts the node and its tracks back");
+            Assert.IsTrue(net.edges.All(e => e.nodeA != null && e.nodeB != null));
+        }
+
+        [Test, RequiresPack(SimuLeanPacks.Healthcare)]
         public void InvokeListsAndRunsTheActionsOfAnObject()
         {
             SimuLeanCommands.AddElement("Floor Zone", "Zone", 0, 0, 0, Root);

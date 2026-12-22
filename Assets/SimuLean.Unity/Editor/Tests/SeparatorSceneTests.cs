@@ -411,8 +411,8 @@ namespace SimuLean.Unity.Editor.Tests
             {
                 var sep = go.AddComponent<UnitySeparator>();
                 LibraryPresets.AddModel(go, ("UnpackingStation", "UnpackingStation/UnpackingStation.fbx"));
-                Assert.IsNotNull(sep.itemPosition, "the work point is bound to the model's WorkSocket");
-                Assert.AreEqual("WorkSocket", sep.itemPosition.name);
+                Assert.IsNotNull(sep.itemPosition, "the work point is bound to the model's Place_Occupant_Stand_0");
+                Assert.AreEqual("Place_Occupant_Stand_0", sep.itemPosition.name);
                 Assert.Less(sep.SlotWorld(0).x, 0f, "the container stands on the roller section, on the in side (-X)");
                 Assert.Greater(sep.SlotWorld(0).y, 0.5f, "at working height");
                 var pieces = sep.PiecesAt();

@@ -9,7 +9,8 @@ namespace SimuLean.Unity
     /// <summary>
     /// The project's SimuLean settings (<c>ProjectSettings/SimuLeanSettings.json</c>, shared through version control):
     /// scene set-up, the models folder, the project database and results (folder, confidence level, default export formats). Edited in the SimuLean window ▸
-    /// Settings; read wherever needed (also at run time in the editor; a player without the file gets the defaults).
+    /// Settings; read wherever needed (also at run time in the editor; a player reads it under
+    /// <see cref="ResultsOutput.PlayerRoot"/> and, without the file, gets the defaults).
     /// </summary>
     [Serializable]
     public sealed class SimuLeanProjectSettings
@@ -60,7 +61,8 @@ namespace SimuLean.Unity
                  "Default 100,000; raise it on purpose.")]
         public long maxStudyRuns = SimuLean.Optimization.StudyLimits.DefaultMaxRuns;
 
-        /// <summary>The library packs shown in the SimuLean window (<see cref="SimuLeanPacks.Optional"/>; core is always shown).</summary>
+        /// <summary>The sector packs shown in the SimuLean window (<see cref="SimuLeanPacks.CanHide"/>; core and the module
+        /// packs are always shown).</summary>
         public List<string> shownPacks = new List<string>(SimuLeanPacks.DefaultShown);
 
         /// <summary>The Library also lists the visual-only presets (buildings, furniture, fences): off by default.</summary>
@@ -75,7 +77,7 @@ namespace SimuLean.Unity
                 if (File.Exists(path)) return Sanitised(JsonUtility.FromJson<SimuLeanProjectSettings>(File.ReadAllText(path)));
             }
             catch { /* unreadable settings: defaults */ }
-            return new SimuLeanProjectSettings();
+            return Sanitised(new SimuLeanProjectSettings());
         }
 
         /// <summary>The settings of this project (main thread: reads <see cref="Application.dataPath"/>).</summary>
@@ -94,6 +96,7 @@ namespace SimuLean.Unity
             if (string.IsNullOrWhiteSpace(s.databasePath)) s.databasePath = DefaultDatabase;   // also an older file
             if (!(s.confidence > 0 && s.confidence < 1)) s.confidence = 0.95;   // also an older file without the field (0)
             if (s.shownPacks == null) s.shownPacks = new List<string>(SimuLeanPacks.DefaultShown);   // an older file
+            s.shownPacks.RemoveAll(p => !SimuLeanPacks.CanHide(p));   // only a sector pack is a choice
             if (s.maxStudyScenarios <= 0) s.maxStudyScenarios = SimuLean.Optimization.StudyLimits.DefaultMaxScenarios;   // an older file
             if (s.maxStudyRuns <= 0) s.maxStudyRuns = SimuLean.Optimization.StudyLimits.DefaultMaxRuns;
             return s;

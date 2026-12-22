@@ -29,6 +29,16 @@ namespace SimuLean.Unity
         [SimuLean.Unity.SimuLeanExpression("admission")]
         public string condition = "";
 
+        // ── Merge priority (any rule) ──────────────────────────────────────
+        [Tooltip("Merge priority: the elements feeding this one that are offered a freed place first, highest first (e.g. the " +
+                 "main line before a side spur). The others come after them, in turn. Empty = no priority. The admission " +
+                 "rule above still decides on every item.")]
+        public List<SElement> priority = new List<SElement>();
+
+        [Tooltip("Merge priority: after this many items in a row from the inputs ahead while one behind them waits, the " +
+                 "waiting one takes the next place (1 = alternate when both wait). 0 = strict priority (it may starve).")]
+        [Min(0)] public int priorityLimit = 0;
+
         /// <summary>
         /// Validates the configuration and returns an error message if invalid.
         /// </summary>

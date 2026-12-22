@@ -44,6 +44,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 sys.path.insert(0, HERE)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 import simulean_kit as K                    # noqa: E402
@@ -435,7 +436,7 @@ def main():
     if args.quick:
         args.bake, args.save = 1024, 1024
     C.update(VARIANTS[args.variant])
-    out_dir = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', C['name'])
+    out_dir = library_dir(C['name'])
     t0 = time.time()
 
     scene = K.reset_scene()

@@ -49,7 +49,7 @@ namespace SimuLean.Unity.Editor
             if (list.Count == 0) return;
             using (new EditorGUILayout.HorizontalScope())
             {
-                EditorGUILayout.PrefixLabel(new GUIContent("Reactions", "Reactions that send members off or call them back"));
+                EditorGUILayout.PrefixLabel(new GUIContent("Reactions", "Reactions that listen to the members (Team members) or send them off / call them back"));
                 foreach (var r in list)
                     if (GUILayout.Button(r.name, EditorStyles.linkLabel, GUILayout.ExpandWidth(false)))
                     {
@@ -60,9 +60,16 @@ namespace SimuLean.Unity.Editor
         }
 
         /// <summary>The section header's note: how many.</summary>
-        public static string Summary(SElement element)
+        public static string Summary(SElement element) => Summary(element, All());
+
+        /// <summary>The scene's reactions, looked up once for several <see cref="Summary(SElement, List{UnityReaction})"/> calls.</summary>
+        public static List<UnityReaction> Scene() => All();
+
+        /// <summary>The note for <paramref name="element"/> from the scene's reactions <paramref name="reactions"/>.</summary>
+        public static string Summary(SElement element, List<UnityReaction> reactions)
         {
-            int n = Of(element).Count;
+            int n = 0;
+            foreach (var r in reactions) if (r != null && r.Involves(element)) n++;
             return n == 0 ? "none" : n == 1 ? "1 reaction" : n + " reactions";
         }
 

@@ -8,27 +8,21 @@ namespace SimuLean.Unity
     public enum QueueLayoutMode
     {
         /// <summary>One column of items stacked upwards from the queue's top surface.</summary>
-        Stack,
+        Stack = 0,
 
         /// <summary>
         /// Items fill a grid centred on the queue's footprint (its mesh, in its own axes), front row first; when the
         /// footprint is full the next items form a layer on top.
         /// </summary>
-        Grid,
-
-        /// <summary>
-        /// Items take the queue's <c>Seat</c> nodes in hierarchy order (e.g. the library's waiting chairs): each stands
-        /// on the floor just in front of its seat, facing the queue's front, −Z (lay the seats out facing it; the model
-        /// frame); items beyond the last seat fall back to the grid.
-        /// </summary>
-        Seats,
+        Grid = 1,
 
         /// <summary>
         /// A single file (a waiting line): the head at the item position, the others behind it along the queue's −X,
         /// all facing the head (the flow, +X: the model frame). With a <c>lineLength</c> the line folds back
         /// beside itself when it reaches that length (a serpentine, as at an airport desk) instead of growing further.
         /// </summary>
-        Line
+        // 2 was the seats layout: chairs are occupant places now, taken by the service rule whatever the layout
+        Line = 3
     }
 
     /// <summary>
@@ -36,12 +30,13 @@ namespace SimuLean.Unity
     /// Supports input validation through configurable InputStrategy.
     /// </summary>
     [SimuLean.Unity.SimuLeanElement(SimuLean.Unity.SimuLeanModules.Buffers, "Queue", Description = "FIFO buffer with capacity", Prefab = "Queue.prefab", Order = 0)]
-    public class UnityQueue : SElement, IVElement, IViewState
+    public class UnityQueue : SElement, IVElement, IViewState, IItemRestPlace
     {
 
         ItemsQueue theQueue;
 
         // ── Queue Configuration ────────────────────────────────────────────
+        [Tooltip("Most items the queue holds at once (default 100).")]
         public int capacity = 100;   // a buffer that holds one item surprises users
 
         [Tooltip("How the held items are offered downstream. FIFO: only the first (a refused first item holds the rest back). " +
@@ -83,6 +78,34 @@ namespace SimuLean.Unity
         [Tooltip("Items leave only when released: a reaction's Release action (orders every period, a kanban: one per item " +
                  "leaving the station) or the Release button in Play. A release not used yet is kept for the next items.")]
         public bool gated = false;
+        [Tooltip("Optional: the item label that names the item's own place among this element's Work Nodes (e.g. bay): an " +
+                 "item whose label holds a work node's id is set down, worked on and collected at that node by its carriers " +
+                 "and operators. Empty = none (the element's location). Needs Work Nodes.")]
+        public string slotLabel = "";
+
+        [Header("Riding on a crane")]
+        [Tooltip("The team member this buffer rides on (a crane's platform): carriers drop and take its items at the Ride Node " +
+                 "nearest to that member, and drive on when it moved meanwhile. Empty = it stays at its location.")]
+        public string ridesOn = "";
+        [Tooltip("The places it can be at while it rides (e.g. one Transport Node per bay along the crane's rail).")]
+        public System.Collections.Generic.List<UnityTransportNode> rideNodes = new System.Collections.Generic.List<UnityTransportNode>();
+        [Tooltip("Riding: the items are drawn on these sockets of the member's model, in order — item 1 on the first, those beyond " +
+                 "the last stacked on it — and follow the member as it moves (a quay crane's platform: BackreachSlot_1..3 for one " +
+                 "buffer, _4..6 for the other). Empty = the layout below, at this queue. View only.")]
+        public System.Collections.Generic.List<string> rideSockets = new System.Collections.Generic.List<string>();
+        [Tooltip("Riding on sockets: how the carriers' hand-overs here are drawn. Set Down: a carrier's load rises from its deck " +
+                 "to its socket over the unload time (a quay crane's portal trolley lifting the box off the AGV), so the carrier " +
+                 "is seen to wait under the crane until the load is up. Pick Up: it comes down from its socket to the deck over the " +
+                 "load time. Off: it appears on the socket at the hand-over. View only: the times are the model's.")]
+        public RideHandOver rideHandOver = RideHandOver.Off;
+        [Tooltip("Riding on sockets, hand-overs drawn: the part of the member's model that lifts the loads (a quay crane's " +
+                 "PortalTrolley: its head block and spreader go down on ropes). It travels over the carrier's deck, the load " +
+                 "hangs from it on its way to the socket, and it is hoisted clear; the reverse for a pick-up. Its children " +
+                 "ending in Head, Ropes and HookSocket go down, stretch and carry the load. Empty = the load moves alone. View only.")]
+        public string rideLifter = "";
+        private readonly RideSocketLayout rideLayout = new RideSocketLayout();
+        /// <summary>Where it draws its items when riding on sockets (<see cref="rideSockets"/>).</summary>
+        public RideSocketLayout RideLayout => rideLayout;
 
         /// <summary>Released on command: lets <paramref name="quantity"/> more items go (Play mode).</summary>
         public void ReleaseItems(int quantity)
@@ -113,8 +136,12 @@ namespace SimuLean.Unity
         [Min(0f)] public float lineLength = 0f;
 
         [Tooltip("Show the queue's own model (its pad). Off for a waiting line or a waiting list drawn by other means; the " +
-                 "footprint still sizes the grid.")]
+                 "footprint still sizes the grid, and the items stand on its base (the floor), not on the hidden pad.")]
         public bool showFootprint = true;
+
+        /// <summary>True when the queue's own pad is hidden by <see cref="showFootprint"/> (no station model owns it): its
+        /// footprint sizes the layout, but the items stand on the pad's base, not on its top.</summary>
+        public bool PadHidden => !showFootprint && GetComponent<StationModel>() == null;
 
         private void OnValidate()
         {
@@ -159,7 +186,49 @@ namespace SimuLean.Unity
         protected override void OnBound(Element built)
         {
             theQueue = (ItemsQueue)built;
+            rideLayout.Reset();
+            ServiceRule.Reset(this);
+            // riding on sockets: a crane setting a load down here is told where on its platform the load will rest; with an item
+            // position of its own (a rack's place), where its layout will draw the load
+            if ((rideSockets.Count > 0 && theQueue.Ride != null) || HasOwnItemPosition) ItemRestPlaces.Register(this);
+            else ItemRestPlaces.Unregister(this);
         }
+
+        private void OnDisable() => ItemRestPlaces.Unregister(this);
+
+        /// <summary>Where a load set down at <paramref name="node"/> will rest: on its socket of the member's model, when
+        /// this buffer rides on sockets and the load is meant for it (<see cref="RideSocketLayout.RestOf"/>).</summary>
+        public bool RestOf(Item item, string node, SimuLean.Resources.TaskExecutor carrier, out Vector3 pivot)
+        {
+            pivot = default;
+            if (theQueue == null) return false;
+            if (rideSockets.Count > 0) return rideLayout.RestOf(theQueue, item, node, carrier, out pivot);
+            // a queue with its own item position (a rack's arms): where its layout draws the load set down at its point, so a
+            // carrier lowers it onto that place (a lifting AGV's deck goes on down, the load staying on the arms)
+            // only its own load: one it holds (lifted off it), or one the carrier's task brings into it (a rack's In and Out
+            // places share the rack's point)
+            if (!HasOwnItemPosition || node == null || node != theQueue.ArrivalNodeFor(item)) return false;
+            bool held = false;
+            foreach (var it in theQueue.GetItems()) if (ReferenceEquals(it, item)) { held = true; break; }
+            if (!held && !ItemRestPlaces.DeliversInto(carrier, theQueue)) return false;
+            return ItemLayout.PivotOf(this, theQueue.GetItems(), item, layoutMode, separation, gridArea, itemPosition, out pivot);
+        }
+
+        // an item position other than the queue itself: the scene put its items somewhere (a rack's Place socket)
+        private bool HasOwnItemPosition => itemPosition != null && itemPosition != transform;
+
+        // riding on sockets: the items follow the member's view as it moves (only then written again)
+        private void LateUpdate()
+        {
+            if (!Application.isPlaying || rideSockets.Count == 0) return;
+            StepRide();
+            if (rideHandOver != RideHandOver.Off && theQueue != null && UnitySimClock.Instance?.clock != null)
+                rideLayout.StepHandOver(theQueue, rideHandOver, UnitySimClock.Instance.clock.GetSimulationTime(), rideLifter);
+        }
+
+        /// <summary>Draws the items on the member's sockets (<see cref="rideSockets"/>) as the member's view stands now; false
+        /// when they are not drawn there (no ride, no view, no socket found).</summary>
+        public bool StepRide() => theQueue != null && rideLayout.Place(this, theQueue, rideSockets, search: false);
 
         void IVElement.ReportState(string msg)    => RepositionAllItems();
         object IVElement.GenerateItem(int type)     => null;
@@ -169,10 +238,18 @@ namespace SimuLean.Unity
         // ── Layout (shared with the other holding elements: ItemLayout) ─────
 
         private void RepositionAllItems()
-            => ItemLayout.Arrange(this, theQueue.GetItems(), layoutMode, separation, gridArea, itemPosition, lineLength);
+        {
+            if (rideSockets.Count > 0 && rideLayout.Place(this, theQueue, rideSockets, search: true)) return;
+            ItemLayout.Arrange(this, theQueue.GetItems(), layoutMode, separation, gridArea, itemPosition, lineLength);
+        }
 
-        /// <summary>The queue's <c>Seat</c> nodes in hierarchy order (<see cref="QueueLayoutMode.Seats"/>).</summary>
-        public List<Transform> Seats() => ItemLayout.Seats(transform);
+        /// <summary>The queue's seats: the sitting occupant places of its models, in the order the service rule takes them.</summary>
+        public List<Transform> Seats()
+        {
+            var seats = new List<Transform>();
+            foreach (var u in ServiceRule.Of(this).Units) if (u.Pose == PlacePose.Sit && u.Point.gameObject.activeInHierarchy) seats.Add(u.Point);
+            return seats;
+        }
 
         /// <summary>The cells of one grid layer (columns × rows) for an item of the given size (zero = unknown).</summary>
         public Vector2Int GridCells(Vector3 itemSize) => ItemLayout.GridCells(this, separation, gridArea, itemSize);
@@ -185,15 +262,23 @@ namespace SimuLean.Unity
             if (UnityElementLabel.HidesItemsOf(this)) view.Set("hiddenByLabel", true);
             view.Place(itemPosition != null && itemPosition != transform ? itemPosition : null);
             ItemLayout.DescribeArea(view, transform, layoutMode, gridArea, itemPosition, lineLength);   // its grid / line area
+            ServiceRule.Describe(view, this);   // its places, when its models have them
+            if (ServiceRule.Applies(this)) view.Set("places", ServiceRule.Of(this).Units.Count);
+            if (rideSockets.Count > 0 && rideLayout.MemberView != null && rideLayout.Sockets.Count > 0)
+            {
+                // drawn on the member's sockets: those are its places
+                view.Set("rideSockets", rideLayout.Sockets.Count);
+                if (rideHandOver != RideHandOver.Off) view.Set("rideHandOver", rideHandOver.ToString());
+                if (rideLayout.Lifter != null) view.Set("rideLifter", rideLayout.Lifter.Part.name);
+                foreach (var socket in rideLayout.Sockets) view.Place(socket);
+                return;
+            }
             if (theQueue == null) return;
             int n = theQueue.GetQueueLength();
             switch (layoutMode)
             {
                 case QueueLayoutMode.Line:
                     if (lineLength > 0f) view.Set("lineLength", lineLength);
-                    break;
-                case QueueLayoutMode.Seats:
-                    view.Set("seats", Seats().Count);
                     break;
                 default:
                     Vector3 size = Vector3.zero;
@@ -210,6 +295,7 @@ namespace SimuLean.Unity
 
         public override void ClearViews()
         {
+            ItemRestPlaces.Unregister(this);   // the run is over (bound again by the next run)
             var items = new List<Item>(theQueue.GetItems());
             int i = 0;
 

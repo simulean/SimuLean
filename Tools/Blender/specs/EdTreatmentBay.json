@@ -1,0 +1,101 @@
+{
+  "name": "EdTreatmentBay",
+  "description": "Emergency-department majors / resus treatment bay 3.6 W x 3.3 D, curtained front 3.0 (0.30 returns); bed-head panel 3.4 x 1.6 (bottom 0.80); side screens 1.60 capped; curtain track 2.60 on two slim posts; curtain 2.0 + 0.5 mesh band, closed = the +X half drawn (node Curtain), open = bunched (node CurtainOpen); IV pole, medication cart, visitor chair; CrashCart node (resus); the bay's own stretcher (deck 0.89) parked on Place_Carrier_0. The resus variant hides Enclosure and shows CrashCart. Station frame: front (curtain, corridor) local -Z, head-wall local +Z; origin on the floor at the bay centre; exported turned 180 like every station script. Place_Carrier_0 is the parked carrier's origin on the floor; a carrier on it takes the bay's yaw + 180 (head to the head-wall). Script: Tools/Blender/assets/ed_treatment_bay.py --variant majors.",
+  "turn": 180,
+  "size": [
+    3.6,
+    2.66,
+    3.3
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "Place_Carrier_0": [
+      0,
+      0,
+      0
+    ],
+    "Place_Staff_Work_0": [
+      0.85,
+      0,
+      0.05
+    ],
+    "Place_Companion_Sit_0": [
+      -1.15,
+      0,
+      -0.25
+    ],
+    "Way_In": [
+      0,
+      0,
+      -1.95
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      26000,
+      10500,
+      3500
+    ],
+    "renderers": [
+      11,
+      11,
+      5
+    ]
+  },
+  "values": {
+    "bay_width": [
+      3.6,
+      0.02
+    ],
+    "bay_depth": [
+      3.3,
+      0.02
+    ],
+    "curtain_opening": [
+      3.0,
+      0.01
+    ],
+    "track_height": [
+      2.6,
+      0.005
+    ],
+    "curtain_drop": [
+      2.5,
+      0.02
+    ],
+    "curtain_mesh_band": [
+      0.5,
+      0.005
+    ],
+    "curtain_floor_gap": [
+      0.085,
+      0.02
+    ],
+    "curtain_closed_width": [
+      1.49,
+      0.02
+    ],
+    "curtain_open_width": [
+      0.32,
+      0.03
+    ],
+    "screen_height": [
+      1.6,
+      0.015
+    ],
+    "headwall_width": [
+      3.4,
+      0.01
+    ],
+    "headwall_height": [
+      1.6,
+      0.01
+    ],
+    "carrier_deck": [
+      0.89,
+      0.005
+    ]
+  }
+}

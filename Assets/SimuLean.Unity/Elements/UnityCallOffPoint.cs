@@ -48,7 +48,7 @@ namespace SimuLean.Unity
     /// Built by <c>CallOffPointHandler</c> (one build path); the view only places the passing vehicle.
     /// </summary>
     [AddComponentMenu("SimuLean/Call-Off Point")]
-    [SimuLeanElement(SimuLeanModules.Assembly, "Call-Off Point", Model = "AssemblyLineKit/WorkstationPost.fbx", Description = "Reporting point: calls off parts for each passing vehicle", Order = 20, Pack = SimuLeanPacks.Manufacturing, Icon = "Assets/SimuLean.Unity/Art/Models/AssemblyLineKit/AndonBoard.fbx")]
+    [SimuLeanElement(SimuLeanModules.Assembly, "Call-Off Point", Model = "AssemblyLineKit/WorkstationPost.fbx", Description = "Reporting point: calls off parts for each passing vehicle", Order = 20, Pack = SimuLeanPacks.Intralogistics, Icon = "AssemblyLineKit/AndonBoard.fbx")]
     public class UnityCallOffPoint : SElement, IVElement, IStagePlaces
     {
         [Header("Call-off")]

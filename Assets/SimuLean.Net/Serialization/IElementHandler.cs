@@ -48,6 +48,11 @@ namespace SimuLean.Serialization
         public virtual void Wire(Element element, ElementConfig config,
                                  IReadOnlyDictionary<string, Element> created) { }
 
+        /// <summary>Pass 3, with <see cref="Wire"/>: the elements whose plain connections lead into this one, in the order of
+        /// those connections in the configuration (each once, at its first) — for a type whose inputs have an order of their
+        /// own (a Transfer's legs). The links into it are made per source, so their order is not this one.</summary>
+        public virtual void WireInputs(Element element, ElementConfig config, IReadOnlyList<Element> sources) { }
+
         // ── Build hooks: what the model factory (HeadlessModelFactory) asks of a type at its passes, so the factory
         //    branches on no element type. The defaults are those of most types.
 

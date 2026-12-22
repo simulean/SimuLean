@@ -77,7 +77,9 @@ namespace SimuLean.Results
 
         /// <summary>The statistics, in the order of the runs' results.</summary>
         public IReadOnlyList<string> Metrics => order;
-        /// <summary>The value of each replication the object appeared in, in run order.</summary>
+        /// <summary>The value of each replication the object appeared in, in run order: one per such replication for a
+        /// statistic counted 0 where missing (a state, a list field, a tally's <c>count</c>), only the replications that
+        /// have it for the others — so two statistics' values line up by index only when both have one per replication.</summary>
         public IReadOnlyList<double> Values(string metric) => values.TryGetValue(metric, out var v) ? v : (IReadOnlyList<double>)Array.Empty<double>();
         public bool TryGet(string metric, out StatSummary summary) => summaries.TryGetValue(metric, out summary);
         public StatSummary this[string metric]
@@ -90,18 +92,23 @@ namespace SimuLean.Results
                 values[metric] = list = new List<double>();
                 order.Add(metric);
             }
-            // a state / field missing from earlier runs of this object was 0 there (other statistics: only the runs that have it)
-            if (ResultMetrics.IsState(metric) || ResultMetrics.IsField(metric)) while (list.Count < run) list.Add(0);
+            // a state / field / tally count missing from earlier runs of this object was 0 there (other statistics: only the
+            // runs that have it)
+            if (ZeroWhenMissing(metric)) while (list.Count < run) list.Add(0);
             list.Add(value);
         }
+
+        // a state never entered, a field never recorded, a tally (or split value) that got no value: 0 in that run, as the
+        // study metric reads it (SimulationObjective); a tally's other statistics have no value there
+        private static bool ZeroWhenMissing(string metric)
+            => ResultMetrics.IsState(metric) || ResultMetrics.IsField(metric) || ResultMetrics.IsTallyCount(metric);
 
         internal void Close(int runs, double confidence)
         {
             foreach (string m in order)
             {
                 var list = values[m];
-                bool zeroWhenMissing = ResultMetrics.IsState(m) || ResultMetrics.IsField(m);
-                if (zeroWhenMissing) while (list.Count < runs) list.Add(0);
+                if (ZeroWhenMissing(m)) while (list.Count < runs) list.Add(0);
                 summaries[m] = StatSummary.Of(list, confidence);
             }
         }
@@ -110,8 +117,9 @@ namespace SimuLean.Results
     /// <summary>
     /// The statistics of several replications of a model: every statistic of every object of the runs'
     /// <see cref="RunResults"/> with its <see cref="StatSummary"/> (mean, standard deviation, min / max, t-based
-    /// confidence interval) and the value of each replication. A state never entered or a list field never recorded in
-    /// a replication counts as 0 there; an object missing from a replication is summarised over the ones it appears in.
+    /// confidence interval) and the value of each replication. A state never entered, a list field never recorded or a
+    /// tally's <c>count</c> with no value in a replication counts as 0 there; an object missing from a replication is
+    /// summarised over the ones it appears in.
     /// </summary>
     public sealed class ResultSummary
     {

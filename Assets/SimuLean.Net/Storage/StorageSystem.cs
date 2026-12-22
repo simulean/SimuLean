@@ -47,6 +47,10 @@ namespace SimuLean.Storage
     ///   <see cref="Transport"/> team) and delivers it at the puller's location, then hands it over through the list link.
     ///   A pull whose item cannot be fetched yet (its lane being dug, no room for a blocker) waits and is retried when a
     ///   retrieval ends. Any storage is then usable in a flow model (it was an end store: retrieval was programmatic).
+    ///   With <see cref="PublishTo"/> the stock is advertised in that list while the output stays a connection: a pulled or
+    ///   called load is retrieved and delivered through the output (to its reserved exit with <see cref="Element.ReserveExit"/>),
+    ///   its caller's name written on it (<see cref="CallerLabel"/>) for the routing on its way; the list counts it as a pull
+    ///   under way until it enters the caller.
     /// - **Pass-through** (<see cref="ReleaseAfterDwell"/>; off by default, a minimum dwell time): with an
     ///   output connection (not a list) each load is released once it has stayed <see cref="MinimumDwellTime"/> — retrieved as above
     ///   (blockers re-homed, moved by the team) and handed over when the receiver takes it. One release at a time; into a
@@ -64,11 +68,15 @@ namespace SimuLean.Storage
     ///   of capacity 1 on its own node is a single-load cell (a shelf pod's place on an AMR floor).
     /// - **Scores** (<see cref="ScorePolicy"/>, <see cref="RetrievalScore"/>): an expression over the load and each candidate
     ///   lane chooses where a load goes and which of the matching loads a programmatic retrieval takes.
-    /// Not modelled: rail zones (two cranes on one rail) and dual-cycle counting.
+    /// - **Work sequence** (<see cref="SetWorkSequence"/>; none by default): each member of its team works its own list of
+    ///   retrieve / store / relocate / pause steps in order (a quay crane's discharge and load list), optionally dual
+    ///   cycling, with its next store loads asked for ahead from other storages; see <c>WorkSequence.cs</c>.
+    /// Not modelled: rail zones (two cranes on one rail).
     /// </summary>
-    public class StorageSystem : Element, IElementMetrics
+    public partial class StorageSystem : Element, IElementMetrics
     {
         private readonly List<StorageLane> lanes = new List<StorageLane>();
+        private readonly Dictionary<string, StorageLane> laneById = new Dictionary<string, StorageLane>();
         // The stock: one list entry per stored item (private — not a model list; pulls go through RequestRetrieval,
         // which re-homes blockers) and where each item sits.
         private readonly SimList stock;
@@ -183,13 +191,32 @@ namespace SimuLean.Storage
         public Func<Item, double> MoveLoadTime { get; set; }
         public Func<Item, double> MoveUnloadTime { get; set; }
 
+        /// <summary>Raised when a load joins the stock (the work sequences that look ahead from this storage).</summary>
+        internal event Action Stocked;
+
         /// <summary>Raised when an item leaves the stock (any retrieval, programmatic or a pull of the published stock),
         /// at the end of its move: the consumption hook of replenishment logic.</summary>
         public event Action<StorageSystem, Item> Retrieved;
 
-        /// <summary>The model list its stock is published to: its output, when that is a <see cref="ListLink"/> (it
-        /// "pushes" to the list). Null = not published.</summary>
-        public ListLink PublishedList => GetOutput() as ListLink;
+        /// <summary>The model list its stock is published to: <see cref="PublishTo"/>, else its output when that is a
+        /// <see cref="ListLink"/> (it "pushes" to the list). Null = not published.</summary>
+        public ListLink PublishedList => PublishTo ?? GetOutput() as ListLink;
+
+        /// <summary>A list its stock is advertised in while its output stays a connection (registered there as a publisher,
+        /// <see cref="ListLink.AddPublisher"/>): a load a pull or a call reserves is retrieved and delivered through the
+        /// output — to the element its routing reserved with <see cref="Element.ReserveExit"/> — with its caller's name in
+        /// <see cref="CallerLabel"/>. Null (default): published only through a list output, if any.</summary>
+        public ListLink PublishTo { get; set; }
+
+        /// <summary>The load label that receives the name of the element that pulled or called it (<see cref="PublishTo"/>),
+        /// read by the routing on its way; empty = none. Default <c>dest</c>.</summary>
+        public string CallerLabel { get; set; } = DefaultCallerLabel;
+
+        /// <summary>The default <see cref="CallerLabel"/>.</summary>
+        public const string DefaultCallerLabel = "dest";
+
+        // the loads whose CallerLabel this storage wrote: the name is removed when one is stored again (and only then)
+        private HashSet<Item> callerStamped;
 
         /// <summary>Pulls of the published stock waiting for their item's lane (or for room to re-home blockers).</summary>
         public int WaitingPullCount => waitingPulls.Count;
@@ -217,6 +244,10 @@ namespace SimuLean.Storage
         /// <summary>Loads that may wait at the inbound point for the team (put-away by transport); ≥ 1.</summary>
         public int InboundCapacity { get; set; } = 1;
 
+        /// <summary><see cref="InboundCapacity"/> counts at each I/O node (<see cref="IoNodeFor"/>) instead of at the storage as
+        /// a whole: a level's in-buffer waits for its own shuttle, not for the others' (default false).</summary>
+        public bool InboundPerIoNode { get; set; }
+
         /// <summary>While set, loads taken in are placed at once (no put-away move, no inbound limit): the initial stock,
         /// already in the racks when the run starts (<see cref="SimuLean.BaseStockReplenisher"/> sets it around its delivery).</summary>
         public bool StoreAtOnce { get; set; }
@@ -227,6 +258,87 @@ namespace SimuLean.Storage
 
         /// <summary>Time a load stays at least before it is released (<see cref="ReleaseAfterDwell"/>); ≥ 0.</summary>
         public double MinimumDwellTime { get; set; }
+
+        // The stock at time 0 (contentsFrom): stored at Start through a link from an internal generator, so they count as
+        // input and content like any load (the statistics stay link-driven).
+        private readonly List<InitialLoad> initialContents = new List<InitialLoad>();
+        private OutboundPort initialSource;
+        private DirectLink initialLink;
+        private bool placingInitial;
+        private int initialSeq;
+
+        /// <summary>Its stock at time 0, stored in its lanes when the run starts (empty = it starts empty).</summary>
+        public IReadOnlyList<InitialLoad> InitialContents => initialContents;
+
+        /// <summary>Raised for each load of <see cref="InitialContents"/> when it is created, before it is stored: a view
+        /// gives it its look.</summary>
+        public event Action<StorageSystem, Item> InitialItemCreated;
+
+        /// <summary>
+        /// Sets its stock at time 0 (<c>StorageContentsTable.FromTable</c>): each run starts with these loads in their
+        /// lanes, entering through a link (input and content count them from time 0; they are not put-aways) and published
+        /// like any stored load. Fails, listing every problem, when the loads do not fit the lanes
+        /// (<see cref="StorageContents.Check"/>); call it after the lanes and the physical dimensions are set.
+        /// </summary>
+        public void SetInitialContents(IEnumerable<InitialLoad> loads)
+        {
+            var list = new List<InitialLoad>();
+            if (loads != null) foreach (InitialLoad l in loads) if (l != null) list.Add(l);
+            var problems = StorageContents.Check(this, list);
+            if (problems.Count > 0)
+            {
+                int shown = Math.Min(problems.Count, 10);
+                throw new ArgumentException($"the initial contents do not fit the storage ({problems.Count} problem(s)):\n- " +
+                                            string.Join("\n- ", problems.GetRange(0, shown)) +
+                                            (problems.Count > shown ? $"\n- … {problems.Count - shown} more" : ""));
+            }
+            initialContents.Clear();
+            initialContents.AddRange(list);
+            if (initialContents.Count > 0 && initialSource == null)
+            {
+                initialSource = new OutboundPort(Name + "/initial", simClock, generates: true);   // a generator: no content
+                initialLink = new DirectLink(this);
+            }
+        }
+
+        /// <summary>The item labels its initial contents write (label, value, where): the build checks the names expressions
+        /// read against them.</summary>
+        internal IEnumerable<(string label, string value, string origin)> TableLabelWrites()
+        {
+            foreach (InitialLoad l in initialContents)
+                foreach (var kv in l.Labels) yield return (kv.Key, kv.Value, $"'{Name}' (initial contents)");
+        }
+
+        // Each load of the initial contents into its lane, in order, through the link (an item placed at a reserved place,
+        // as one a carrier brings to its lane).
+        private void StoreInitialContents()
+        {
+            if (initialContents.Count == 0) return;
+            initialSource.Start();
+            initialSeq = 0;
+            double now = simClock.GetSimulationTime();
+            int refused = 0;
+            placingInitial = true;
+            try
+            {
+                foreach (InitialLoad load in initialContents)
+                {
+                    StorageLane lane = GetLane(load.LaneId);
+                    Item item = StorageContents.ToItem(load, now, ++initialSeq);
+                    if (lane == null || !Accepts(lane, item)) { refused++; continue; }
+                    InitialItemCreated?.Invoke(this, item);   // only a load that goes in gets a look
+                    lane.Reserve(item);
+                    arriving[item] = lane;
+                    if (initialLink.SendItem(item, initialSource)) continue;
+                    arriving.Remove(item);
+                    lane.Unreserve();
+                    refused++;
+                }
+            }
+            finally { placingInitial = false; }
+            if (refused > 0)
+                SimLog.Warning($"[SimuLean] Storage '{Name}': {refused} load(s) of its initial contents could not be stored at the start.");
+        }
 
         private readonly List<Item> due = new List<Item>();   // dwell over, waiting for their release (oldest first)
         private int releasing;          // releases on their way to the outbound point
@@ -260,12 +372,22 @@ namespace SimuLean.Storage
         // Put-away by the team, at its limit: the upstream holds the next load.
         private bool InboundFull => PutAwayByTransport && !StoreAtOnce && Transport != null && waitingInbound >= Math.Max(1, InboundCapacity);
 
+        private readonly Dictionary<string, int> waitingAt = new Dictionary<string, int>();   // taken in per I/O node (InboundPerIoNode)
+
+        // the inbound point the load comes in at is full (the storage's, or its I/O node's with InboundPerIoNode)
+        private bool InboundFullFor(Item item)
+        {
+            if (!InboundPerIoNode) return InboundFull;
+            if (!PutAwayByTransport || StoreAtOnce || Transport == null) return false;
+            return waitingAt.TryGetValue(IoNodeFor(item) ?? "", out int n) && n >= Math.Max(1, InboundCapacity);
+        }
+
         /// <summary>Blockers physically re-homed since the warm-up (or the last <see cref="Start"/>): the rehandles.
         /// Reported as <c>relocations</c>; rehandles per move are <c>relocations</c> over the element's <c>output</c>.</summary>
         public int TotalRelocations { get; private set; }
 
         /// <summary>Loads placed in a lane (stored at once, put away by the team or brought to their lane) since the warm-up
-        /// (or the last <see cref="Start"/>).</summary>
+        /// (or the last <see cref="Start"/>); the initial contents are not put-aways.</summary>
         public int TotalPutaways { get; private set; }
 
         /// <summary>Items retrieved (delivered out of storage) since the warm-up (or the last <see cref="Start"/>). Not
@@ -300,16 +422,82 @@ namespace SimuLean.Storage
             if (GetLane(lane.LaneId) != null)
                 throw new ArgumentException($"Duplicate lane id '{lane.LaneId}'.", nameof(lane));
             lanes.Add(lane);
+            laneById[lane.LaneId] = lane;
+            lane.Placed = StampLane;
+            lane.ContentsChanged = LaneChanged;
+            lane.Owner = this;
         }
+
+        /// <summary>Raised whenever a lane's contents change (a load placed, removed or relocated, the lanes emptied at the
+        /// start): a view lays out only the lanes that changed instead of every lane at every event (thousands of lanes,
+        /// thousands of loads at time 0). View only: the model does not read it.</summary>
+        public event Action<StorageLane> LaneContentsChanged;
+
+        private void LaneChanged(StorageLane lane) => LaneContentsChanged?.Invoke(lane);
+
+        // ── level-bound storage: a load carries its lane's fields, placements obey a filter ──
+
+        private readonly List<string> laneLabels = new List<string>();
+
+        /// <summary>Lane fields written on a load as labels of the same name whenever it is placed in a lane (stored, put away,
+        /// relocated, its stock at time 0): <c>level</c>, a lane property (<c>aisle</c>); a field the new lane has no value
+        /// for removes the label. Its later routing reads them (<c>item.level</c>: the out-buffer of its level) and so does
+        /// <see cref="PlacementFilter"/> (a relocation kept on its level). The build refuses a name that would overwrite the
+        /// load's own value (an item built-in such as <c>id</c>, a size or the sequence label). Empty (default): no label.</summary>
+        public IReadOnlyList<string> LaneLabels => laneLabels;
+
+        /// <summary>Sets <see cref="LaneLabels"/> (blank names skipped).</summary>
+        public void SetLaneLabels(IEnumerable<string> fields)
+        {
+            laneLabels.Clear();
+            if (fields == null) return;
+            foreach (string f in fields) if (!string.IsNullOrWhiteSpace(f) && !laneLabels.Contains(f.Trim())) laneLabels.Add(f.Trim());
+        }
+
+        private void StampLane(Item item, StorageLane lane)
+        {
+            if (item == null || laneLabels.Count == 0) return;
+            foreach (string f in laneLabels)
+            {
+                double n = lane.GetListNumber(f);
+                if (!double.IsNaN(n)) { item.SetLabelValue(f, n); continue; }
+                string t = lane.GetListText(f);
+                if (t != null) item.SetLabelText(f, t);
+                else if (item.HasLabel(f)) item.Properties.Remove(f);   // not the value of the lane it left
+            }
+        }
+
+        /// <summary>A lane is a candidate for a load — its put-away, its delivery to the lane, the re-homing of a blocker — only
+        /// when this condition holds (a lane score read as true when not 0): <c>lane.level == item.level</c> keeps each load,
+        /// relocated blockers included, on its level. Null (default): every lane that can take it.</summary>
+        public ILaneScore PlacementFilter { get; set; }
+
+        private bool PassesFilter(StorageLane lane, Item item, string point)
+        {
+            if (PlacementFilter == null) return true;
+            double v = PlacementFilter.Score(this, lane, item, point);
+            if (double.IsNaN(v) && !warnedFilter)
+            {
+                // a value it cannot compute (most often a label the load does not carry) refuses the lane: say so once
+                warnedFilter = true;
+                SimLog.Warning($"[SimuLean] Storage '{Name}': its placementFilter has no value for lane '{lane.LaneId}' and load " +
+                               $"'{item?.Name}' (does the load carry the labels it reads?); the lane is refused.");
+            }
+            return !double.IsNaN(v) && v != 0;
+        }
+
+        private bool warnedFilter;   // the warning above, once per run
 
         /// <summary>Returns the lane with the given id, or null.</summary>
         public StorageLane GetLane(string laneId)
-        {
-            foreach (StorageLane lane in lanes)
-                if (lane.LaneId == laneId)
-                    return lane;
-            return null;
-        }
+            => laneId != null && laneById.TryGetValue(laneId, out var lane) ? lane : null;
+
+        /// <summary>Every lane without a node gets a point of the model at its own position when the model is built
+        /// (<see cref="LanePointId"/>): its moves by a team travelling by axes or in straight lines go to the lane.</summary>
+        public bool LanePoints { get; set; }
+
+        /// <summary>The id of a lane's own point (<see cref="LanePoints"/>): <c>lane:&lt;storage&gt;:&lt;lane&gt;</c>.</summary>
+        public string LanePointId(StorageLane lane) => "lane:" + Name + ":" + lane.LaneId;
 
         /// <summary>Sets the put-away slotting policy (default <see cref="FirstAvailablePolicy"/>).</summary>
         public void SetLocationPolicy(ILocationPolicy policy)
@@ -343,6 +531,13 @@ namespace SimuLean.Storage
         /// </summary>
         public override bool Receive(Item theItem)
         {
+            if (HasWorkSequence && theItem != null && !placingInitial)
+            {
+                // a load of the work sequence comes in only when its store step is due (the stock at time 0 is no step's)
+                Gate gate = SequenceGate(theItem, out MemberWork taker);
+                if (gate == Gate.Refuse) return false;
+                if (gate == Gate.Take) return ReceiveStep(theItem, taker);
+            }
             if (theItem != null && arriving.TryGetValue(theItem, out StorageLane promised))
             {
                 // brought straight to its lane by its carrier: the place reserved when it set off
@@ -356,7 +551,7 @@ namespace SimuLean.Storage
                 Published(theItem);
                 return true;
             }
-            if (InboundFull) return false;
+            if (InboundFullFor(theItem)) return false;
             StorageLane chosen = ChooseLane(theItem);
             if (chosen == null)
                 return false;
@@ -380,11 +575,12 @@ namespace SimuLean.Storage
         private StorageLane ChooseLane(Item item)
         {
             var candidates = new List<StorageLane>();
+            string from = IoNodeFor(item);
             foreach (StorageLane lane in lanes)
-                if (Accepts(lane, item))
+                if (Accepts(lane, item) && PassesFilter(lane, item, from))
                     candidates.Add(lane);
             if (candidates.Count == 0) return null;
-            return locationPolicy.SelectLane(candidates, item, BuildContext(IoNodeFor(item)));
+            return locationPolicy.SelectLane(candidates, item, BuildContext(from));
         }
 
         // A load placed in its lane joins the stock (listed, shown, counted) ...
@@ -392,12 +588,19 @@ namespace SimuLean.Storage
         {
             entries[item] = stock.PushItem(item, this);
             vElement.LoadItem(item);
-            TotalPutaways++;
+            if (!placingInitial) TotalPutaways++;   // the stock at time 0 was not put away
+            if (stockIndexed) IndexAdd(item);   // a stock indexed by id (a work sequence's, a look-ahead's source)
+            WakeLater();                        // a step waiting for this load may start
+            Stocked?.Invoke();                  // a work sequence looking ahead from here
         }
 
         // ... then is published (pullable from the model list) and its dwell starts.
         private void Published(Item item)
         {
+            // stored again (a tote back from its caller): the caller's name it carried is spent, so a later release that is
+            // not a call (a dwell, a programmatic retrieval) is not routed to the last caller
+            // (only a name this storage wrote: a label of that name the model set upstream is left as it is)
+            if (callerStamped != null && callerStamped.Remove(item) && !string.IsNullOrEmpty(CallerLabel)) item.Properties.Remove(CallerLabel);
             PublishedList?.Advertise(item, this);
             StartDwell(item);
         }
@@ -430,6 +633,8 @@ namespace SimuLean.Storage
         {
             lane.Reserve(item);
             waitingInbound++;
+            string at = IoNodeFor(item) ?? "";
+            waitingAt[at] = (waitingAt.TryGetValue(at, out int n) ? n : 0) + 1;
             putAwaysInProgress++;
             var record = new StoredItem { Item = item, StoredTime = simClock.GetSimulationTime() };
             records[item] = record;   // in no lane while it travels (as a relocated blocker)
@@ -445,8 +650,9 @@ namespace SimuLean.Storage
             }, loaded =>
             {
                 waitingInbound--;
+                if (waitingAt.TryGetValue(at, out int w)) waitingAt[at] = w - 1;
                 GetInput()?.NotifyAvailable(this);   // room at the inbound point
-            });
+            }, lane: lane);
         }
 
         // A lane that is not Direct and has a place promised to a load on its way (a put-away or a relocated blocker): the
@@ -480,8 +686,9 @@ namespace SimuLean.Storage
         /// link if one is connected (so exit/entry statistics fire normally),
         /// and <paramref name="onRetrieved"/> is invoked.
         ///
-        /// Returns false when no item matches or a blocker cannot be re-homed
-        /// (no state is changed in that case).
+        /// Returns false when no item matches, a blocker cannot be re-homed or, with
+        /// <see cref="Element.ReserveExit"/>, no place can be reserved where the routing sends the load (no state is changed
+        /// in that case; the caller asks again, e.g. when the downstream frees a place).
         /// </summary>
         public bool RequestRetrieval(ListQuery query, Action<Item> onRetrieved) => RequestRetrieval(query, onRetrieved, null);
 
@@ -528,7 +735,7 @@ namespace SimuLean.Storage
         }
 
         // Starts the retrieval of one stored load when it can be fetched now (false, nothing changed, otherwise).
-        private bool TryRetrieve(StoredItem target, Action<Item> onRetrieved, string deliverTo)
+        private bool TryRetrieve(StoredItem target, Action<Item> onRetrieved, string deliverTo, MoveOptions options = null)
         {
             ListLink published = PublishedList;
             StorageLane sourceLane = GetLane(target.LaneId);
@@ -548,8 +755,19 @@ namespace SimuLean.Storage
             if (plan == null)
                 return false;
 
+            // ReserveExit: a retrieval for the storage's output starts only with a place reserved at the element its routing
+            // sends it to, and its carrier takes it there (that element's location: a level's out-buffer, not the storage's
+            // I/O point). One whose caller names the drop (a puller's node, a work-sequence step) goes there, unreserved.
+            string exitAt = null;
+            if (deliverTo == null && options == null)
+            {
+                if (!TryReserveExit(target.Item))
+                    return false;
+                exitAt = ReservedExitOf(target.Item)?.Location;
+            }
+
             published?.Withdraw(target.Item);   // no longer pullable from the model list
-            StartChain(plan, target, sourceLane, deliverTo ?? IoNodeFor(target.Item), item => Deliver(item, onRetrieved));
+            StartChain(plan, target, sourceLane, exitAt ?? deliverTo ?? IoNodeFor(target.Item), item => Deliver(item, onRetrieved), null, options);
             return true;
         }
 
@@ -575,12 +793,12 @@ namespace SimuLean.Storage
 
         // A retrieval: marks the target, its lane and the reserved destinations, then runs the moves.
         private void StartChain(List<PlannedMove> plan, StoredItem target, StorageLane sourceLane, string deliverTo, Action<Item> onDone,
-                                Element keepAt = null)
+                                Element keepAt = null, MoveOptions options = null)
         {
             retrieving.Add(target.Item);
             sourceLane.RetrievalsInProgress++;
             foreach (PlannedMove move in plan) move.Destination.Reserve(move.Blocker.Item);
-            ExecuteChain(plan, 0, target, sourceLane, deliverTo, onDone, keepAt);
+            ExecuteChain(plan, 0, target, sourceLane, deliverTo, onDone, keepAt, options);
         }
 
         /// <summary>
@@ -588,7 +806,7 @@ namespace SimuLean.Storage
         /// for the capacity and SKU consequences of earlier planned moves.
         /// Returns null when any blocker has no valid home.
         /// </summary>
-        private List<PlannedMove> PlanRelocations(List<StoredItem> blockers, StorageLane sourceLane)
+        private List<PlannedMove> PlanRelocations(List<StoredItem> blockers, StorageLane sourceLane, StorageLane keepOut = null)
         {
             var plan = new List<PlannedMove>();
             var plannedCount = new Dictionary<StorageLane, int>();
@@ -601,8 +819,8 @@ namespace SimuLean.Storage
             {
                 var candidates = new List<StorageLane>();
                 foreach (StorageLane lane in lanes)
-                    if (!ReferenceEquals(lane, sourceLane) && lane.RetrievalsInProgress == 0 && Fits(lane, blocker.Item) &&
-                        CanAcceptPlanned(lane, blocker.Item, plannedCount, plannedSku))
+                    if (!ReferenceEquals(lane, sourceLane) && !ReferenceEquals(lane, keepOut) && lane.RetrievalsInProgress == 0 && Fits(lane, blocker.Item) &&
+                        CanAcceptPlanned(lane, blocker.Item, plannedCount, plannedSku) && PassesFilter(lane, blocker.Item, ctx.From))
                         candidates.Add(lane);
 
                 StorageLane destination = policy.SelectLane(candidates, blocker.Item, ctx);
@@ -653,21 +871,13 @@ namespace SimuLean.Storage
         /// callback runs synchronously — the whole chain is instantaneous.
         /// </summary>
         private void ExecuteChain(List<PlannedMove> plan, int index, StoredItem target,
-                                  StorageLane sourceLane, string deliverTo, Action<Item> onDone, Element keepAt = null)
+                                  StorageLane sourceLane, string deliverTo, Action<Item> onDone, Element keepAt = null,
+                                  MoveOptions options = null)
         {
             if (index < plan.Count)
             {
-                PlannedMove move = plan[index];
-                sourceLane.Remove(move.Blocker);            // leaves the face when its move starts
-                Action<Item> onArrival = delegate
-                {
-                    move.Destination.PlaceReserved(move.Blocker);   // its reserved place; StoredTime preserved
-                    TotalRelocations++;
-                    ExecuteChain(plan, index + 1, target, sourceLane, deliverTo, onDone, keepAt);
-                };
-
-                if (!Move(move.Blocker.Item, NodeOf(sourceLane), NodeOf(move.Destination), onArrival))
-                    onArrival(move.Blocker.Item);           // instantaneous fallback
+                RelocateBlocker(plan[index], sourceLane, options,
+                                () => ExecuteChain(plan, index + 1, target, sourceLane, deliverTo, onDone, keepAt, options));
             }
             else
             {
@@ -676,6 +886,7 @@ namespace SimuLean.Storage
                 {
                     stock.Take(entries[target.Item]);   // leaves the stock (its storage time is the list's wait)
                     entries.Remove(target.Item);
+                    if (stockIndexed) IndexRemove(target.Item);
                     records.Remove(target.Item);
                     retrieving.Remove(target.Item);
                     sourceLane.RetrievalsInProgress--;
@@ -686,18 +897,95 @@ namespace SimuLean.Storage
                     onDone(target.Item);
                     ScheduleWaitingPulls();   // its lane is free again: waiting pulls may start
                     ScheduleRelease();
+                    WakeLater();
                 };
 
                 // delivered to the lane and carried out by the output's carriers (a transport team on the connection, a milk
                 // run): the carrier collects it in its lane — the team moves only what it puts away
                 bool collected = DeliverToLane && (GetOutput() is ResourceTransportLink || GetOutput() is SimuLean.Resources.MilkRun);
-                if (collected || !Move(target.Item, NodeOf(sourceLane), deliverTo, onArrival, null, keepAt))
+                if (collected || !Move(target.Item, NodeOf(sourceLane), deliverTo, onArrival, null, keepAt, options, sourceLane))
                 {
                     // no team move: it waits in its lane, its place kept until it leaves
                     if (DeliverToLane) { sourceLane.Reserve(target.Item); departing[target.Item] = sourceLane; }
                     onArrival(target.Item);
                 }
             }
+        }
+
+        // One blocker of a dig re-homed (its move by the team, or at once), then `then`. A move of a named member (a work
+        // sequence) has its blockers moved by that member too, without the sequence's waits.
+        private void RelocateBlocker(PlannedMove move, StorageLane sourceLane, MoveOptions options, Action then)
+        {
+            sourceLane.Remove(move.Blocker);            // leaves the face when its move starts
+            Action<Item> onArrival = delegate
+            {
+                move.Destination.PlaceReserved(move.Blocker);   // its reserved place; StoredTime preserved
+                TotalRelocations++;
+                then();
+            };
+            if (!Move(move.Blocker.Item, NodeOf(sourceLane), NodeOf(move.Destination), onArrival, null, null, options?.ForBlockers(), sourceLane))
+                onArrival(move.Blocker.Item);           // instantaneous fallback
+        }
+
+        // ── relocation (a programmatic move between lanes) ──────────────────
+
+        /// <summary>
+        /// Moves a stored load to another lane of this storage (a hatch cover to its park, a box re-stowed): the loads in
+        /// front of it are re-homed first (planned up-front as for a retrieval, never into <paramref name="laneId"/>), then
+        /// its own move by the <see cref="Transport"/> team — travel to its lane, load, travel to the new lane, unload — or
+        /// at once without a team or nodes. It stays in the stock (its stored time kept), not pullable while it moves, and
+        /// counts as a relocation (<c>relocations</c>) when it is placed; <paramref name="onRelocated"/> runs then.
+        /// False, nothing changed, when it is not stored in a lane now (or is being fetched or reserved by a puller), the
+        /// lane is unknown, its own, being emptied, cannot take it or is refused by the placement filter, its lane awaits a
+        /// load, or a blocker has no home.
+        /// </summary>
+        public bool Relocate(Item item, string laneId, Action<Item> onRelocated = null) => Relocate(item, laneId, onRelocated, null);
+
+        internal bool Relocate(Item item, string laneId, Action<Item> onRelocated, MoveOptions options)
+        {
+            if (item == null || !records.TryGetValue(item, out StoredItem record)) return false;
+            if (retrieving.Contains(item) || waitingPulls.Contains(item) || !IsUnreserved(item)) return false;
+            StorageLane source = GetLane(record.LaneId), destination = GetLane(laneId);
+            if (source == null || destination == null || ReferenceEquals(source, destination)) return false;
+            if (AwaitingArrival(source) || !Accepts(destination, item) || !PassesFilter(destination, item, NodeOf(source))) return false;
+            List<StoredItem> blockers = source.GetBlockers(record);
+            foreach (StoredItem b in blockers) if (retrieving.Contains(b.Item)) return false;
+            List<PlannedMove> plan = PlanRelocations(blockers, source, destination);
+            if (plan == null) return false;
+
+            PublishedList?.Withdraw(item);   // not pullable while it moves
+            retrieving.Add(item);
+            source.RetrievalsInProgress++;
+            foreach (PlannedMove move in plan) move.Destination.Reserve(move.Blocker.Item);
+            destination.Reserve(item);
+            RelocateChain(plan, 0, record, source, destination, onRelocated, options);
+            return true;
+        }
+
+        private void RelocateChain(List<PlannedMove> plan, int index, StoredItem record, StorageLane source, StorageLane destination,
+                                   Action<Item> onRelocated, MoveOptions options)
+        {
+            if (index < plan.Count)
+            {
+                RelocateBlocker(plan[index], source, options,
+                                () => RelocateChain(plan, index + 1, record, source, destination, onRelocated, options));
+                return;
+            }
+            source.Remove(record);
+            Action<Item> onArrival = delegate
+            {
+                destination.PlaceReserved(record);   // its stored time kept: it never left the storage
+                TotalRelocations++;
+                retrieving.Remove(record.Item);
+                source.RetrievalsInProgress--;
+                PublishedList?.Advertise(record.Item, this);
+                onRelocated?.Invoke(record.Item);
+                ScheduleWaitingPulls();   // both lanes take retrievals again
+                ScheduleRelease();
+                WakeLater();
+            };
+            if (!Move(record.Item, NodeOf(source), NodeOf(destination), onArrival, null, null, options, source))
+                onArrival(record.Item);   // instantaneous fallback
         }
 
         /// <summary>The node a lane's loads are moved from / to: its own, else the storage's <see cref="Element.Location"/>
@@ -707,8 +995,10 @@ namespace SimuLean.Storage
 
         /// <summary>A timed move by its transport team: travel to <paramref name="from"/>, load, travel to
         /// <paramref name="to"/>, unload, then <paramref name="onArrival"/>. False (nothing requested) without a
-        /// team or a node — the caller moves it at once.</summary>
-        private bool Move(Item item, string from, string to, Action<Item> onArrival, Action<Item> onLoaded = null, Element keepAt = null)
+        /// team or a node — the caller moves it at once. Its request carries <paramref name="lane"/>, the lane the move works
+        /// at (<c>lane.x</c> of the team's requirements and orders: a shuttle bound to its level).</summary>
+        private bool Move(Item item, string from, string to, Action<Item> onArrival, Action<Item> onLoaded = null, Element keepAt = null,
+                          MoveOptions options = null, StorageLane lane = null)
         {
             if (Transport == null || from == null || to == null) return false;
             var request = new ResourceRequest(this, TaskType.Transport, (r, got) =>
@@ -721,6 +1011,7 @@ namespace SimuLean.Storage
                     new CarrierGroup(this, r, Transport.Dispatcher, Transport.Preemptable, from, "Move " + item.GetId(), "Help " + item.GetId(),
                         (lead, carrier) => lead.Load(item, load, onLoaded).Travel(to).Unload(item, unload).Callback(() => onArrival(item)))
                         .Start(got);
+                    options?.Assigned?.Invoke(got[0], null);
                     return;
                 }
                 var task = new TaskSequence(TaskType.Transport, this, "Move " + item.GetId())
@@ -728,11 +1019,15 @@ namespace SimuLean.Storage
                     Priority = r.Priority, Preemptable = Transport.Preemptable,
                 };
                 // its carrier can be taken on its way, empty, to `from` (preemption): the move asks for a carrier again
-                task.Interruption = new EmptyLegMove(() => Move(item, from, to, onArrival, onLoaded, keepAt));
+                task.Interruption = new EmptyLegMove(() => Move(item, from, to, onArrival, onLoaded, keepAt, options, lane));
+                // a work sequence's move may first wait where the member is (its vehicle not there yet)
+                // (approaching before the start: it waits at `from`, where the move starts)
+                if (options?.StartWhen != null) task.HoldUntil(options.StartWhen, options.WaitState, options.Approach ? from : null);
                 task.Travel(from).Load(item, load, onLoaded).Travel(to);
                 if (keepAt == null)
                 {
                     task.Unload(item, unload).Callback(() => onArrival(item));
+                    if (options?.EndWhen != null) task.HoldUntil(options.EndWhen, options.WaitState);
                 }
                 else
                 {
@@ -741,13 +1036,33 @@ namespace SimuLean.Storage
                     task.Callback(() => { keptNow = kept; try { onArrival(item); } finally { keptNow = null; } })
                         .HoldUntil(kept.Ready, ResourceStates.HELD).Expand(kept.Next);
                 }
+                options?.Assigned?.Invoke(got[0], task);
                 got[0].Execute(task);
-            }, new List<ResourceRequirement>(Transport.Requirements).ToArray());
+            }, options?.Member != null ? new[] { new ResourceRequirement(1, ListQuery.All.Where("name", ListOp.Equal, options.Member), options.Member) }
+                                       : new List<ResourceRequirement>(Transport.Requirements).ToArray());
             request.Priority = Transport.Priority?.Invoke(item) ?? 1;
             request.Preempt = Transport.Preempt;
             request.Location = from;
+            request.Item = item;   // item.x of the team's request order
+            request.Lane = lane;   // lane.x: the lane it works at
+            request.DropLocation = to;
             Transport.Dispatcher.Request(request);
             return true;
+        }
+
+        /// <summary>How a move of a work sequence is made: by a named member, waiting before it starts and after it delivers
+        /// until a condition holds (in <see cref="WaitState"/>; the sequence wakes it with <see cref="TaskExecutor.Continue"/>).</summary>
+        internal sealed class MoveOptions
+        {
+            public string Member;
+            public Func<bool> StartWhen, EndWhen;
+            public ElementState WaitState = ResourceStates.STARVED_VEHICLE;
+            public Action<TaskExecutor, TaskSequence> Assigned;
+            // it waits for StartWhen where the move starts, not where it is
+            public bool Approach;
+
+            // the blockers of its dig: the same member, no waits
+            public MoveOptions ForBlockers() => Member == null ? null : new MoveOptions { Member = Member, Assigned = Assigned };
         }
 
         /// <summary>
@@ -774,6 +1089,8 @@ namespace SimuLean.Storage
         private void Left(Item item, Action<Item> onRetrieved)
         {
             departFrom.Remove(item);
+            retrievedBy.Remove(item);
+            WakeLater();   // a member holding until its load left goes on
             if (departing.TryGetValue(item, out StorageLane lane) || keptPlace.TryGetValue(item, out lane))
             {
                 departing.Remove(item);
@@ -814,15 +1131,19 @@ namespace SimuLean.Storage
         // blockers re-homed), one at a time: none while another is on its way. Into a plain push connection none either
         // while another waits at the outbound point (they leave in order); a carrier output (a milk run, a transport link)
         // is offered every released load at once — each keeps its lane place until its carrier takes it — so a train
-        // waiting for a full load, or loading several, sees them all (one at a time, it only ever saw one).
+        // waiting for a full load, or loading several, sees them all (one at a time, it only ever saw one). With ReserveExit
+        // into named destinations each release has its own place downstream: every one that can start does (the levels'
+        // shuttles work in parallel); behind a milk run or a list nothing is reserved, so they keep the one-at-a-time rule.
         private void ReleaseDue()
         {
-            bool inOrder = GetOutput() is GeneralLink;
-            if (releasing > 0 || (inOrder && outbound.Count > 0)) return;
+            bool plainLink = GetOutput() is GeneralLink;
+            bool perPlace = ReservesExitPlaces;
+            if (!perPlace && (releasing > 0 || (plainLink && outbound.Count > 0))) return;
             for (int i = 0; i < due.Count; i++)
             {
                 Item item = due[i];
                 if (!records.TryGetValue(item, out StoredItem target) || retrieving.Contains(item)) { due.RemoveAt(i--); continue; }
+                if (PublishTo?.ReservedFor(item) != null) { due.RemoveAt(i--); continue; }   // pulled or called: it leaves that way
                 StorageLane lane = GetLane(target.LaneId);
                 if (lane == null || AwaitingArrival(lane)) continue;
                 List<StoredItem> blockers = lane.GetBlockers(target);
@@ -831,13 +1152,16 @@ namespace SimuLean.Storage
                 if (behindAnother) continue;
                 List<PlannedMove> plan = PlanRelocations(blockers, lane);
                 if (plan == null) continue;   // no room to re-home its blockers yet
+                if (!TryReserveExit(item)) continue;   // ReserveExit: no place where its routing sends it yet
+                PublishTo?.Withdraw(item);             // released: no longer to be pulled or called
                 due.RemoveAt(i);
                 releasing++;
                 // into carriers its place is kept from now (nothing put away takes it while the load is on its way out)
                 // until its carrier takes it (Left); one waiting in its lane (DeliverToLane) keeps it by `departing`
-                if (!inOrder && !DeliverToLane) Keep(item, lane);
-                StartChain(plan, target, lane, IoNodeFor(item), released => { releasing--; Deliver(released, null); });
-                return;
+                if (!plainLink && !DeliverToLane) Keep(item, lane);
+                StartChain(plan, target, lane, ReservedExitOf(item)?.Location ?? IoNodeFor(item), released => { releasing--; Deliver(released, null); });
+                if (!perPlace) return;
+                i--;
             }
         }
 
@@ -853,7 +1177,8 @@ namespace SimuLean.Storage
             bool any = false;
             try
             {
-                bool inOrder = GetOutput() is GeneralLink;
+                // with ReserveExit each load has its own place downstream: one cannot hold up the next
+                bool inOrder = GetOutput() is GeneralLink && !ReserveExit;
                 for (int i = 0; i < outbound.Count;)
                 {
                     var next = outbound[i];
@@ -870,6 +1195,8 @@ namespace SimuLean.Storage
             }
             finally { draining = false; }
             ProcessWaitingPulls();
+            if (ReservesExitPlaces) ScheduleRelease();   // room downstream: a release waiting for a place there may start
+            WakeLater();   // room downstream: a member starved for a vehicle may start
             return any;
         }
 
@@ -924,6 +1251,22 @@ namespace SimuLean.Storage
             List<PlannedMove> plan = PlanRelocations(blockers, lane);
             if (plan == null) return false;                          // no room to re-home the blockers yet
             Element puller = PublishedList?.ReservedFor(item);
+            if (PublishTo != null)
+            {
+                // published, delivered through the output: the caller's name on the load (its routing reads it), a place
+                // reserved downstream first with ReserveExit, then the list counts it as on its way to its caller
+                if (puller != null && !string.IsNullOrEmpty(CallerLabel))
+                {
+                    item.SetLabelText(CallerLabel, puller.Name);
+                    (callerStamped ??= new HashSet<Item>()).Add(item);
+                }
+                if (!TryReserveExit(item)) return false;   // no place where its routing sends it: retried when one frees
+                PublishTo.Dispatch(item);
+                // into carriers its lane place is kept until its carrier takes it, as for a release (ReleaseDue)
+                if (!(GetOutput() is GeneralLink) && !DeliverToLane) Keep(item, lane);
+                StartChain(plan, target, lane, ReservedExitOf(item)?.Location ?? IoNodeFor(item), released => Deliver(released, null));
+                return true;
+            }
             StartChain(plan, target, lane, puller?.Location ?? IoNodeFor(item), HandOverRetrieved, KeepsCarrierAt(puller));
             return true;
         }
@@ -989,10 +1332,16 @@ namespace SimuLean.Storage
         /// <summary>True when any lane can accept the item.</summary>
         public override bool CheckAvailability(Item theItem)
         {
+            if (HasWorkSequence && theItem != null && !placingInitial)
+            {
+                Gate gate = SequenceGate(theItem, out _);
+                if (gate != Gate.NotInSequence) return gate == Gate.Take;
+            }
             if (theItem != null && arriving.ContainsKey(theItem)) return true;   // its place reserved when its carrier set off
-            if (InboundFull) return false;
+            if (InboundFullFor(theItem)) return false;
+            string from = PlacementFilter != null ? IoNodeFor(theItem) : null;
             foreach (StorageLane lane in lanes)
-                if (Accepts(lane, theItem))
+                if (Accepts(lane, theItem) && PassesFilter(lane, theItem, from))
                     return true;
             return false;
         }
@@ -1024,6 +1373,10 @@ namespace SimuLean.Storage
             waitingPulls.Clear();
             waitingScheduled = false;
             waitingInbound = 0;
+            waitingAt.Clear();
+            ForgetExitReservations();
+            warnedFilter = false;
+            callerStamped?.Clear();
             putAwaysInProgress = 0;
             due.Clear();
             releasing = 0;
@@ -1038,6 +1391,8 @@ namespace SimuLean.Storage
             TotalRetrievals = 0;
             TotalPutaways = 0;
             base.Start();
+            StoreInitialContents();   // after the statistics are reset: the stock at time 0 counts in them
+            StartSequence();          // after the contents: a step may retrieve a load stored at time 0
         }
 
         /// <summary>Warm-up: the put-away, relocation and retrieval counters restart with the other statistics.</summary>
@@ -1047,6 +1402,9 @@ namespace SimuLean.Storage
             TotalRelocations = 0;
             TotalRetrievals = 0;
             TotalPutaways = 0;
+            SequenceMoves = 0;
+            DualCycles = 0;
+            HatchMoves = 0;
         }
 
         /// <summary>Its own counters: <c>relocations</c> (blockers re-homed to reach a load), <c>putaways</c>,
@@ -1060,6 +1418,12 @@ namespace SimuLean.Storage
             int capacity = 0;
             foreach (StorageLane lane in lanes) capacity += lane.Capacity;
             set(Results.ResultMetrics.Occupancy, capacity > 0 ? GetStatsContentAvgTW() / capacity : 0);
+            if (!HasWorkSequence) return;
+            // its work sequence's counters (only with one, so other storages keep their shape)
+            set(Results.ResultMetrics.Moves, SequenceMoves);
+            set(Results.ResultMetrics.DualCycles, DualCycles);
+            set(Results.ResultMetrics.HatchMoves, HatchMoves);
+            set(Results.ResultMetrics.ShipTurn, SequenceTurnTime);
         }
 
         // ── internals ────────────────────────────────────────────────────────

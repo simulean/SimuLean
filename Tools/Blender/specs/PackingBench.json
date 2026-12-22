@@ -1,0 +1,29 @@
+{
+  "name": "PackingBench",
+  "description": "Packing bench derived from assembly_bench.py: 1.8 x 0.9, worktop 0.90, upper shelf 1.70, screen, scanner, scale, label printer; variant Multi (carton stock under the top, void fill) and Single (bag roll). A gravity roller push-off plate 0.65 long on the back edge (local +Z), falling from 0.90 to the carton line's roller top 0.85, carries the packed carton onto the line behind the bench: Path_Push_1..3 = Place_Occupant_Stand_0 -> back edge of the worktop -> line centre 1.10 behind the bench centre (the packer pushes it; he never walks round). Station frame: flow local +X, front (packer) local -Z; origin on the floor at the bench centre; Place_Occupant_Stand_0 on the worktop. The plate runs from the worktop's back edge (0.45) to the carton line's near frame (1.10 - 0.76 / 2 = 0.72), so the model is 1.17 deep with it (size z); push_off is the push from the back edge to the line centre (Path_Push_3 - Path_Push_2), plate_length the plate itself. plate_gap = (Path_Push_3 z - the carton line's width / 2, 0.76 m) - (depth / 2 + the measured plate length): 0 when the plate ends at the line's near frame. The single-line variant has its own spec (PackingBenchSingle). Exported turned 180 (front on Unity -Z).",
+  "turn": 180,
+  "size": [1.8, 1.95, 1.17],
+  "size_tolerance": 0.02,
+  "base": 0.0,
+  "sockets": {
+    "Place_Occupant_Stand_0": [0.0, 0.9, 0.0],
+    "Place_Staff_Work_0": [0.0, 0.0, -0.75],
+    "Path_Push_1": [0.0, 0.9, 0.0],
+    "Path_Push_2": [0.0, 0.9, 0.45],
+    "Path_Push_3": [0.0, 0.85, 1.1]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [6000, 2400, 400],
+    "renderers": [4, 4, 4]
+  },
+  "values": {
+    "length": [1.8, 0.005],
+    "depth": [0.9, 0.005],
+    "worktop": [0.9, 0.005],
+    "shelf": [1.7, 0.01],
+    "push_off": [0.65, 0.005],
+    "plate_length": [0.27, 0.005],
+    "plate_gap": [0.0, 0.005]
+  }
+}

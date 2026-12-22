@@ -37,6 +37,7 @@ static class Program
         Run("Exit reservation: the reserved place is honoured by another origin's general link; several slots reserve one place each", TestReserveExitHonoured);
         Run("Exit reservation: a routing rule is evaluated at the start and kept: the item waits for its named destination", TestReserveExitRule);
         Run("Exit reservation: through a carrier link: the same promise is handed over (counted once); the Combiner; a queue refuses the key", TestReserveExitTransportAndStations);
+        Run("Exit reservation on a Delay: an item's delay starts only when a place downstream can be reserved; it waits at the start", TestReserveExitDelay);
         Run("Securing resources before the part: the part stays upstream until the operator is at the station (walking); never WAITING_FOR_RESOURCE with it", TestAcquireBeforeEntryWalk);
         Run("Securing resources before the part: the grant waits for the next item when the offered one went elsewhere; setups (own crew, kept); config", TestAcquireBeforeEntryRules);
         Run("The max wait ends when the part enters — a job waiting for room downstream never gives up its operator", TestEntryEndsWait);
@@ -797,6 +798,39 @@ static class Program
         c = Cfg(10);
         try { Q(c, "q").Set("reserveExit", true); } catch (ArgumentException e) { failed = e.Message.Contains("reserveExit"); }
         Check(failed, "a queue cannot reserve its exit: writing the key fails naming it");
+    }
+
+    // src (every 1) → q → D (Delay 2, no limit) → B (10) → sink. Without the option D's items finish at 4, 5… and wait;
+    // B takes at 3, 13, 23. With it the second item's delay starts only when B's place is reserved (13): 13–15, B at 15;
+    // the third 25–27, B at 27 — the same line as a station reserving its exit.
+    static void TestReserveExitDelay()
+    {
+        (List<double> b, SimuLean.Headless.HeadlessModelFactory m, SimClock clock) Line(bool reserve, double until)
+        {
+            var c = Cfg(until);
+            Src(c, "src", 1); Q(c, "q");
+            var d = new ElementConfig("D", "Delay", "D");
+            d.Set("delayStrategy.strategyType", "Constant"); d.Set("delayStrategy.constantValue", 2.0);
+            if (reserve) d.Set("reserveExit", true);
+            c.Elements.Add(d);
+            Srv(c, "B", 10); Snk(c, "sink");
+            Con(c, "src", "q"); Con(c, "q", "D"); Con(c, "D", "B"); Con(c, "B", "sink");
+            var r = RunCfg(c, model => model.Find("B").StatsCollector.RecordSamples());
+            return (r.model.Find("B").StatsCollector.EntryTimes, r.model, r.clock);
+        }
+        var off = Line(false, 40).b;
+        var (on, m, clock) = Line(true, 40);
+        Check(off.Take(3).SequenceEqual(new double[] { 3, 13, 23 }), $"without: B takes at 3, 13, 23 ({Join(off)})");
+        Check(on.Take(3).SequenceEqual(new double[] { 3, 15, 27 }), $"with: each delay starts once B's place is reserved ({Join(on)})");
+        var delay = (Delay)m.Find("D");
+        Check(delay.ReserveExit, "built from the key");
+        Check(m.Find("B").RoomReserved <= 1, "at most one place reserved at B");
+        Check(delay.AwaitingExitCount > 0 && delay.GetQueueLength() == delay.AwaitingExitCount + delay.RunningCount,
+              $"the items wait at the start of their delay, counted in its content ({delay.AwaitingExitCount}, {delay.GetQueueLength()})");
+        var waiting = delay.Items.First();
+        Near(delay.Progress(waiting, clock.GetSimulationTime()), 0, "a waiting item is at the start of its delay");
+        Check(double.IsNaN(delay.KnownStay(waiting)), "its stay is not known yet");
+        Near(delay.GetTimeInState(ElementState.PROCESSING), 2 * on.Count, "the delays run only when their item can go on");
     }
 
     // ── securing resources first ──────────────────────────────────────────────────────────────

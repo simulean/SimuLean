@@ -70,6 +70,7 @@ namespace SimuLean.Unity.Editor.Tests
             }
         }
 
+        [RequiresPack(SimuLeanPacks.Automotive)]
         [Test]
         public void TheColourBankPresetDrawsItsLanesAsConveyorsOnRollerBeds()
         {

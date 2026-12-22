@@ -1,0 +1,111 @@
+{
+  "name": "PutWall",
+  "description": "Consolidation put wall: 14 columns x 5 rows of open cells 0.40 W x 0.30 H x 0.60 D at 0.45 x 0.35, both faces open; a put light per cell at the front (local -Z, putter side) and an order-complete light per cell at the back. Cell k = row * 14 + column, columns along local +X, bottom row first; StockSocket_k on the cell floor at its centre; an order stays drawn in its cell until a packer takes it (G8). Exported turned 180 deg like every station (front = putter side on Unity -Z). Named lights per cell: PutLight_k (front) and CompleteLight_k (back), each its own renderer so a reaction can light one; they have no LOD2. SourceSocket (PICK, the batch tote being put from) and PreSource (its pre-place) sit on the in-leg at the presentation row 1.85 m in front of the putter face (design a.2: wall +/- 0.4, presentation row; R26 swap +0.8 m world X = local -X with the yaw 180), tote base 0.85; the G13 view draws the batch tote there. Every lens sits over a dark seat on its module, so a hidden lens leaves the module dark.",
+  "turn": 180,
+  "size": [
+    6.3,
+    2.25,
+    0.7
+  ],
+  "size_tolerance": 0.02,
+  "base": 0.0,
+  "sockets": {
+    "StockSocket_0": [
+      -2.925,
+      0.5,
+      0.0
+    ],
+    "StockSocket_13": [
+      2.925,
+      0.5,
+      0.0
+    ],
+    "StockSocket_56": [
+      -2.925,
+      1.9,
+      0.0
+    ],
+    "StockSocket_69": [
+      2.925,
+      1.9,
+      0.0
+    ],
+    "SourceSocket": [
+      -0.4,
+      0.85,
+      -2.2
+    ],
+    "PreSource": [
+      0.4,
+      0.85,
+      -2.2
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      14000,
+      5000,
+      800
+    ],
+    "renderers": [
+      141,
+      141,
+      1
+    ]
+  },
+  "values": {
+    "columns": [
+      14,
+      0
+    ],
+    "rows": [
+      5,
+      0
+    ],
+    "column_pitch": [
+      0.45,
+      0.001
+    ],
+    "row_pitch": [
+      0.35,
+      0.001
+    ],
+    "bottom_cell": [
+      0.5,
+      0.002
+    ],
+    "top": [
+      2.25,
+      0.01
+    ],
+    "length": [
+      6.3,
+      0.01
+    ],
+    "depth": [
+      0.7,
+      0.005
+    ],
+    "leg_pitch": [
+      0.8,
+      0.001
+    ],
+    "presentation_from_face": [
+      1.85,
+      0.01
+    ],
+    "cell_width": [
+      0.4,
+      0.002
+    ],
+    "cell_height": [
+      0.3,
+      0.002
+    ],
+    "cell_depth": [
+      0.6,
+      0.002
+    ]
+  }
+}

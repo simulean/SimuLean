@@ -82,18 +82,35 @@ Lay the model out by parameters, never object by object with coordinates you wor
 9. **A Delay drawn as a conveyor** (view only: the same element, settings and results; never a study
    factor). `simulean_add_element type=Delay itemView=Conveyor` (or `simulean_set object=<delay> key=itemView
    value=Conveyor` on a placed one): its items travel one behind the other, in the order they came, along a path through
-   its own model — the entry (`EntrySocket`), the `Path_n` points of its kit pieces **in the order the pieces are placed
-   under it** (a kit's chain from entry to exit), then `conveyor.waypoints[i]` (local `x,y,z`), the exit (`ExitSocket`) —
+   its own model — the entry (`Way_In`), the `Path_n` points of its kit pieces **in the order the pieces are placed
+   under it** (a kit's chain from entry to exit), then `conveyor.waypoints[i]` (local `x,y,z`), the exit (`Way_Out`) —
    each as far as its stay, `separation` apart (0 = its length), queuing at a blocked exit and catching up when it
    frees. A piece with a `Table` part (`conveyor.tablePart`) is a turntable: the table meets the item aligned with the
    incoming leg, item and table turn, the item rolls off, the table returns (`conveyor.turnLength` m of travel per
-   turn, 0 = the item's length); the next item waits off the table.
+   turn, 0 = the item's length); the next item waits off the table. `conveyor.reverse = true` runs the path from its
+   last point to its first with the items facing the way it was drawn: they back in (a truck reversing into its lane —
+   draw the path the way it drives out). `conveyor.backFrom = n` makes path point n (0 = the entry; waypoint i is point
+   i + 1 when there are no kit pieces) a reversing point: forward up to it, then backing along the rest facing the way
+   they came (a truck driving past its lane and backing in).
+   - *Riding platforms*: a Queue riding on a crane (`ridesOn`) draws its items on the crane model's sockets with
+     `rideSockets` (one name per entry, `key=rideSockets[0] value=BackreachSlot_1` …: `_1.._3` for one platform,
+     `_4.._6` for the other); they follow the crane's view. `rideHandOver` = `SetDown` (the AGVs' drop buffer: the box
+     rises from the AGV's deck to its socket over the unload time) / `PickUp` (the buffer AGVs take from: it comes down
+     to the deck) / `Both` draws the hand-over as the crane's lift; `rideLifter` = a part of the crane's model that lifts
+     the box (`PortalTrolley` on the library `StsCrane`: it travels over the deck, lowers its spreader, carries the box
+     over the platform's other boxes and is hoisted clear); view only. A crane setting a box down on its own platform
+     lowers it onto the free socket.
    - *Dip tank*: the Automotive *Dip Tank* (entry, modules, exit pieces with their `Path_n`: the dive and climb) —
      `simulean_set object="Dip Tank" key=itemView value=Conveyor`; `separation` stays the skid gap.
    - *Curing oven with a U-turn*: kit pieces in chain order under the Delay — entry row, two `CuringOven/Oven_Turn`
      chambers (the second 6.2 m along the first one's +X, turned 90°), exit row — then `itemView=Conveyor`: the bodies
      turn on the two tables.
    Reactions still add per-item cues on top (a roof, a colour).
+   - *Containers that count their content in labels* (a stock tote's `stock_<sku>` units, no sub-items): a Set Item Look
+     with `actions[i].fillLabel=stock_*` (a label, or a prefix ending in `*`, added up) and `actions[i].fillCapacity`
+     (absent = the item's `capacity` label) draws a fill level inside the item that follows the labels — a decant fills
+     it, picks empty it. Off unless set; view only. Fire it on a signal every such container passes (leaving the
+     storage, entering the loop).
 10. **A Resequencing Bank drawn as conveyor lanes** (the same kind of derived view: drawing only, never extracted, never
    a study factor): `simulean_set object=<bank> key=laneView value=Conveyor` (and `laneSpeed`, metres per time unit) —
    an item rolls to its lane place, never nearer than a pitch to the one ahead, and comes in square to the lanes (along
@@ -155,6 +172,39 @@ The dressing is decoration: a run is the same with or without it. Refused in Pla
 - what the items ride on: `simulean_set object=<element> key=itemCarrier value=<library model>` (a skid, a skillet, a
   hanger) — every item that enters gets it under its visual and keeps it until an element mounts another or takes it
   off (`itemCarrierAction=TakeOff`); a hanger's `HangSocket` holds the item from above;
+- **pushed carriers** (a bed, a stretcher, a wheelchair: a model with a `DriverSocket`): a person carrying an item on one
+  pushes it from the `DriverSocket`, foot end first; `simulean_set object=<element> key=carrierLead value=Head` makes the
+  moves **into** that element go head first with the person at the foot end (a bay whose head-wall is ahead). A team
+  held with its item (`processBy.release=AtElement`: an ambulance crew) is drawn pushing the item's carrier wherever it
+  waits, and walks it back empty when the item is put on another carrier (`itemCarrier=` of the bay's own trolley);
+- **parked carriers**: `itemCarrierAction=Park` on a room (a CT, a theatre) leaves the entering item's carrier at the
+  room model's `Place_Carrier_0` (or `Place_Carrier_1`; `parkAt=<socket>` to choose), `exitPark=<scene object>` rolls it
+  away while the case runs, and `transferAt=Place_Carrier_2` + `remountAt=Place_Carrier_3` bring it back when the item
+  is done: the patient slides across at the transfer place, then waits on it at the remount socket (without them it is
+  mounted again as the item leaves); a bay model's own parked `Trolley` is hidden on its own while a patient that
+  brought a carrier stands on its slot. `simulean_validate` names a socket that is not there and park settings without `Park` as errors;
+- **how a patient moves — one label, `mobility`** = `Walk` | `Wheelchair` | `Bed` | `Stretcher`: set it where the
+  patients are created (`simulean_set object=<source> key=createLabels value="mobility = pick(6, 'Walk', 2,
+  'Wheelchair', 2, 'Bed')"`) or change it on the way with a reaction's Set Label (triage puts a patient on a bed); the
+  view mounts the pack's wheelchair, bed or stretcher, lays or seats the patient on it and the member moving it pushes
+  it. Don't give elements an Item Carrier to put people on beds: the label decides (keep Park / Take Off for rooms
+  with a table). View only: no result changes.
+- **people at their places, by connection alone** (the service rule): a Multi-Server, Queue, Delay or Agenda whose
+  model — or a model placed under it, or listed in `placeModels` (`simulean_set object=<element> key=placeModels
+  value=<bay 1>,<bay 2>`) — has occupant places draws each item at the first free one, kept until it leaves: seated on
+  a chair row, lying on a couch or table, a part on a bench — drawn there at once: the views move people only over model
+  time (a travel, a walk link), and a move in no time is a snap unless `animatePlaceMoves` is set on the person's view;
+  those beyond the places stand spaced in front of the element. Staff members take its staff places, one each (seated
+  at a desk). Nothing to set — no layout, no item position; an element with no place keeps its layout;
+- **items in their own bay**: an element with `slotLabel` and `workNodes` (a bay per work node; its library model —
+  `EdTreatmentBay`, `PreOpBay`, `PacuBay` — within 2 m of the node) draws each item whose label names
+  a node in that bay: its carrier on the bay's `Place_Carrier_0` (or `Place_Carrier_1`), head to the head-wall, an item without
+  a carrier on a `Place_Occupant_Lie_0`, else on the node; the label may also name a bay model or place by name, or a
+  place by its number; nothing else to set (resources topic: `slotLabel`);
+- **lying patients**: a person on a bed or stretcher (`itemCarrier=HospitalBed` / `Stretcher` / …) lies on it, head to
+  its head end; a person on a room's `Place_Occupant_Lie_0` lies along the place's Z, head to +Z, and a person at any
+  place looks along its −Z (the places convention: nothing to set; a model of your own turns a place node to make it
+  look elsewhere); a theatre's drape shows only while a patient is on the table;
 - a paced line's view **sections** (`sections[i].fromPosition`, `.itemCarrier`, `.setHeight`, `.vehicleHeight`): trim
   on skillets, the chassis section on raised hangers, the final section back on skillets — one line element;
 - part of a station's model hidden: `simulean_set object=<element> key=hiddenParts value=["Roof","Glazing"]` (names of
@@ -176,6 +226,14 @@ The dressing is decoration: a run is the same with or without it. Refused in Pla
   `simulean_set key=visibleAtStart value=true` for a take (off by default; key T in Play) and `key=statistic`
   (`Occupancy`, `Waits`, `WaitTime`, `CurrentOccupancy`); tracks green → red, red at the busiest tracks of the moment
   (the legend's red end gives that value; `key=scaleMax` fixes it), a legend bottom left;
+- where people walk as a heat map in a run (a model with a walk grid: a team whose travel is `Grid`, or items that walk
+  on it): `simulean_add_element type="Footfall Map"`, then for a picture `simulean_capture at=<time> views='Footfall Map'`
+  (shown for that picture only; a shot's `views=` for a take), or `simulean_set key=visibleAtStart value=true` to have
+  it on from the start (off by default; key G or the HUD's *Customize* menu in Play); `key=statistic` (`Passes`,
+  `Occupancy`) and `key=walker` (a team's name, or an element whose items walk; `team:Name` / `items:Name` when both
+  share a name; empty = everybody); the floor green → red, red at the busiest cells (the
+  legend's red end gives that value; `key=scaleMax` fixes it). The cells are about 1 m (`footfallCellSize` on the Walk
+  Grid);
 - robots under shelf pods: `simulean_set object=<team> key=loadKeepsHeading value=true` — a pod keeps the heading it
   stood with when lifted, while the robot turns under it and where it is set down (not its cell's), and turns only at
   a Picking Station's face-turn step: in place on its robot, over that step's time, ending with the asked face (1-based,
@@ -183,11 +241,30 @@ The dressing is decoration: a run is the same with or without it. Refused in Pla
   team's `turnTime` the robots rotate on the spot over that time. Starting headings: turn the storage's cell anchors
   and set `laneHeading = true` on the storage (the `Pod Storage Field` preset does); a pod stands with its cell's
   heading until lifted. A load model with a `CarrySocket` child rests that point on the robot's `LoadSocket`.
+- a milk run's train: a spatial team's members draw it; an abstract team's needs `key=tractorPrefab` (a tugger) — with
+  neither, nothing is drawn and the run warns. A lift (a milk run whose stops are levels) is drawn by its own model's
+  carriage: `simulean_set object=<lift> key=vehicleView value=ModelPart` (`vehiclePart` = `Carriage` by default,
+  `vehicleVerticalOnly` on): the carriage rises and falls to each stop's height over the leg time, the depot being its
+  rest pose, and the totes ride its `Place_1` / `Place_2` (with `carrierView=OnBoard`).
+- a vehicle walked by a person (a pallet truck whose child has an Operator Appearance): its vehicle animator's *Walker*
+  `Pulls` puts the person ahead of the leading end (`Pushes`: behind the trailing end), facing the motion, whenever it
+  drives its other end first on a two-way track; `None` (default) leaves it as built. The library's
+  `PalletTruckOperator` member prefab pulls already: use it as the team's member model;
+- a person who pushes his load (the library's cage pusher): a member model with a `PushSocket` child stands the load
+  on the floor in front of him, its open side leading, instead of carrying it lifted; nothing to set;
+- an element that is not on the floor (a data-only queue, a list's holder) with an Element Label `showText=false`:
+  its items are hidden and no text is drawn.
 
 **The congested tracks as text** (no picture needed): the run's `segments` table. Keep the set,
 `simulean_results action=save` (answers its id), then `simulean_query sql="SELECT node_from, node_to, waits,
 wait_total, occupancy_avg FROM rs_segments WHERE set_id = <id> ORDER BY wait_total DESC LIMIT 10"` (or `ORDER BY
 occupancy_avg DESC`); delete the stored set afterwards (`simulean_results action=delete resultSet=<id>`).
+
+**The most walked areas as text**: the run's `footfall` table (a row per walk grid, walker and footfall cell walked:
+`passes`, `occupancy_avg` = the mean number of walkers in the cell). A study keeps it with its runs' detail — give the
+run `timeline=` —; then as above, `simulean_query sql="SELECT walker, center_x, center_z, passes, occupancy_avg FROM
+rs_footfall WHERE set_id = <id> ORDER BY passes DESC LIMIT 10"`. Only walks with model time count (a team's travel legs,
+items on foot), each when it ends.
 
 ## Camera views (`simulean_view`)
 
@@ -240,6 +317,32 @@ Every scene has a runtime HUD (set up with the clock). Set it up for the model i
 - `preset=Presentation` is a video's HUD (tiles, legend, the shot's title band, the clock, the icon); a take shows it
   by itself, and each shot can change it (below).
 - `panels="charts=off;teams=on"`, `theme=Light`, `badges=All`, `bottleneck=Off` adjust the rest.
+- **See and drive it in Play** — pause the run at a moment (`simulean_capture at=… check=true exitPlay=false`), then
+  `simulean_capture screen=true` is the Game view as the user sees it (HUD, badges, overlays; a camera picture has none),
+  and `simulean_hud_interact` drives it as a user does: `action=select object=Pick_1` (a click: the drawer opens; a team
+  member by its object name, `item@Element` for an item inside — a stored load opens its storage first, as a click),
+  `action=menu name=views|customize|kpis|run|seed|help`, `action=workspace name=data`, `action=close`; every answer gives
+  the workspace, the open menu, the selection and the drawer. `simulean_capture cancel=true` leaves Play.
+
+## Levers and scenarios for the model's user (`simulean_hud levers= scenarios= replications=`)
+
+What the runtime interface lets its user try is kept on the clock; a run never reads it. One call sets it all:
+1. **Choose the levers from `simulean_params`**: only keys the user would change (staff, capacities, a rule, the data
+   set). One record per lever, separated by `;`: a number `team:Nurses.members: label="Nurses per shift" unit=staff
+   min=4 max=12 group=Staff` (a whole number moves by 1 unless `step=` says otherwise), a choice `Triage.routing.rule:
+   options=Fifo|FastTrack` (a catalog choice or yes / no needs no options), a data set `data:Arrivals.from:
+   options="Arrivals|Arrivals Winter"` (other tables of the model with the columns the readers need), a table the user may
+   replace `data:Arrivals: load=true`. Quote a value with spaces.
+2. **Write the scenarios as the study's scenario JSON** plus `title`, a one-line `description` (≤ 140 characters) and at
+   most one `"base": true` (none = the model as built): `scenarios='[{"name": "today", "title": "Today", "base": true},
+   {"name": "winter", "title": "Winter peak", "description": "30 % more evening arrivals", "data:Arrivals.from":
+   "Arrivals Winter"}]'`. A scenario sets only what differs; the rest is the model's value. Every value inside its
+   lever's range or options.
+3. `replications=10` (the default; 2 to 100) — what a comparison starts with.
+4. **Read the answer's `experiment`**: each lever's kind, base value, range or options and `errors` / `warnings`, each
+   scenario's values and problems, `comparison` (scenarios, runs, the metrics: the KPI display records shown, else the
+   model's KPIs — give display records first). Fix every error; then `simulean_validate` builds the model with each
+   scenario. `append=true` adds records (a lever of the same path, a scenario of the same name is replaced); `-` clears.
 
 ## A video (`simulean_record_shot`, `simulean_record_start`)
 
@@ -270,6 +373,8 @@ Every scene has a runtime HUD (set up with the clock). Set it up for the model i
    a steady chase, no swinging), `lookHeight` above it; `object=` is its stand-in, framed before the member or item
    exists and by the shot check (the member's home node, the element). The check cannot see the run: watch the
    tracking shot's speed in the video (a robot at 1.5 m/s is calm at 6 m; a glide into it from a far shot is not).
+   A shot's own **clock speed**: `clockSpeed=0.5` (model time units per second of video; 0 = the take's speed) — slow
+   down for a close-up, speed up an overview; the next shot without one goes back to the take's speed.
    An optional view for **one shot only**: `views='Congestion Heat Map'` (shown) or `views='-Element Label'` (hidden),
    by its Library name or component type, `;` between several — put back as it was when the shot ends; a name no
    component of the scene answers to is refused.
@@ -323,7 +428,7 @@ element: its logic and statistics stay the base element's. Build it with `simule
    Line), `ProcessStarted` / `ProcessEnded` (the work), `ItemReady` / `ItemBlocked`, `Indexed`, `ItemExited` (a
    carry-out: the item drawn on for a moment after it left).
 2. **The actions, in order** (`withPrevious` runs one alongside the one before): move the item to a place of the
-   element's model (`WorkSocket`, `Table`, `Exit`, `MySlot`, `Next.Take`, `via=Path_*`, or `motion=Square`: across the
+   element's model (`Place_Occupant_Stand_0`, `Table`, `Exit`, `MySlot`, `Next.Take`, `via=Path_*`, or `motion=Square`: across the
    element's flow onto the place's line, then along it), turn it, animate a part, attach
    it to the part and detach it, show / hide a part, an effect. Time them by **fractions of the stay** (they scale with
    it), **seconds** or a **speed**, and give one `Rest` the remainder; a chain longer than the stay is compressed.
@@ -374,7 +479,22 @@ fields by reflection.
   first time). A problem seen in one sample is a passing moment (an item mid-move); one seen in most is the view's.
   `frames` is the frame rate of Play over the span, as text: frames, average and worst frame time (and fps), the most
   members and items drawn, the Game view's size — the read-out a showcase needs (the run goes at `every` per 0.25 s
-  then, so pick a span that moves at the speed of the video).
+  then, so pick a span that moves at the speed of the video). A slow Play start is traced by the console line each
+  run logs, `[SimuLean] Start-up of '<scene>' … ms:` (one time per phase and the slowest element types' start; a
+  storage's initial stock shows there).
+- **People figures:** when the run draws people (patients, staff, operators), the moment and the span also answer
+  `people` — `totals` and `byObject` (per element for items, per team for members; `detail=full` every one), each figure
+  summed over the samples: `inObstacle` (in a blocked walk-grid cell, else in a wall), `piles` (at rest closer than
+  0.4 m), `stacked` (an item on another item, not its container, with no carrier), `offPlace` / `overflow` (at rest in
+  an element with seats or sockets but away from them, and the people beyond them), `poseMismatch` (should lie and
+  drawn otherwise, or seated with no seat), `jumps` (over a span: a drawn move past 40 m, or over 1 m faster than
+  2.5 m per model second — `seen` gives the model seconds a frame, so a smaller `every` measures walks) and `standIn`
+  (items at an element drawn as a generic workstation), `lyingUnsupported` (lying with nothing under it),
+  `headReversed` (lying against its place's head end), `inFurniture` (standing well inside furniture, away from every
+  place), `floating` (not lying, more than 0.25 m above the floor with no place under it) and `carriersOverlap` (two
+  carriers on one spot); `verdict` is `pass` or `fail:` with each figure over its limit per sample (a showcase meets
+  them; `stacked` and `overflow` have none). Fix people views by these numbers and keep captures for the
+  final review; compare figures only for the same window and step.
 - **Now, in Play** (also paused, e.g. after `exitPlay=false`): `simulean_model section=view` answers a summary line (the
   time, items held and drawn, teams) and the problems; `objects='A;B'` or `detail=full` add rows: per element its
   `content`, `drawn` (and `inContainers`: parts drawn by their carrier), `top` (how high its items pile above it, m),
@@ -418,7 +538,9 @@ read them as where to look, then fix the layout (a larger pad, a lower capacity,
 - Many shots: `shot=all` makes **one** contact sheet (a thumbnail per Recorder shot, labelled; a red label marks a shot
   with a problem) instead of one capture per shot. A shot (one, or `shot=all`) is pictured as the take shows it: no
   connection bands or marker discs unless `connections=` asks for them, and with its `views=` switched (put back after
-  the picture); every answer's `overlay` says what was drawn. A view that draws only in a run (the heat map) needs the
-  capture in Play (`at=`); there it is drawn at once, with its legend in the picture (and in a take).
+  the picture); every answer's `overlay` says what was drawn. A view that draws only in a run (the heat maps) needs the
+  capture in Play (`at=`); there it is drawn at once, with its legend in the picture (and in a take). Without a shot,
+  `views=` on the capture itself does the same for one picture: `simulean_capture at=600 views='Footfall Map'`
+  (`'-Element Label'` hides one; not with `check=true`, `shot=all` or `screen=true`).
 - Pictures are written under `Recordings/Captures/`; delete the ones nobody needs (`simulean_results action=delete
   path=…`) and name in your report what you keep.

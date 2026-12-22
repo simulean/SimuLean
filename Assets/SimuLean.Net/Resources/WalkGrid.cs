@@ -29,7 +29,17 @@ namespace SimuLean.Resources
             OriginX = originX; OriginZ = originZ; CellSize = cellSize; Width = width; Depth = depth; Y = y;
             walkable = new bool[width * depth];
             for (int i = 0; i < walkable.Length; i++) walkable[i] = true;
+            Footfall = new WalkGridFootfall(this, WalkGridFootfall.DefaultCellSize);
         }
+
+        /// <summary>The walks over this grid in the run, per walker and footfall cell: one per grid, so everybody walking
+        /// on it counts here.</summary>
+        public WalkGridFootfall Footfall { get; private set; }
+
+        /// <summary>Counts the footfall in cells of about <paramref name="cellSize"/> (a whole number of the grid's cells;
+        /// ≤ 0 = <see cref="WalkGridFootfall.DefaultCellSize"/>). Before the run: what was counted is forgotten.</summary>
+        public void UseFootfallCell(double cellSize)
+            => Footfall = new WalkGridFootfall(this, cellSize > 0 ? cellSize : WalkGridFootfall.DefaultCellSize);
 
         public double OriginX { get; }
         public double OriginZ { get; }
@@ -281,6 +291,170 @@ namespace SimuLean.Resources
     }
 
     /// <summary>
+    /// The footfall of a <see cref="WalkGrid"/>: per walker (a resource team, or the items that walk by themselves out of
+    /// an element) and per footfall cell — a square of whole grid cells, about a metre by default: where people walk
+    /// needs no finer —, the walks that crossed it and the time they spent in it since the run's start or the warm-up. A
+    /// walk counts when it ends (as its distance does), all of it: each cell it crossed once, and its duration shared
+    /// among them by the length of its path inside each. Only walks with model time reach it (a member's travel leg, an
+    /// item's walk); it draws no random number and schedules nothing. The one source of the grid's footfall: the results
+    /// read it (<c>RunResults.FootfallOf</c>), never a view.
+    /// </summary>
+    public sealed class WalkGridFootfall : IWarmupStatistics
+    {
+        /// <summary>The side of a footfall cell when the grid says nothing (m).</summary>
+        public const double DefaultCellSize = 1.0;
+        /// <summary>The kinds of walker: a resource team, the items walking out of an element.</summary>
+        public const string Team = "team", Items = "items";
+
+        /// <summary>What one walker walked on the grid.</summary>
+        public sealed class Walker
+        {
+            /// <summary><see cref="Team"/> or <see cref="Items"/>, and the team's or the element's name.</summary>
+            public string Kind, Name;
+            /// <summary>Per footfall cell (index z · <see cref="WalkGridFootfall.Width"/> + x): the walks that crossed it
+            /// and the time they spent in it.</summary>
+            public int[] Passes;
+            public double[] Time;
+            /// <summary>Walks counted.</summary>
+            public int Walks;
+        }
+
+        private readonly WalkGrid grid;
+        private readonly List<Walker> walkers = new List<Walker>();
+        private readonly Dictionary<(string, string), Walker> byKey = new Dictionary<(string, string), Walker>();
+        private readonly Dictionary<int, double> lengthIn = new Dictionary<int, double>();   // one walk's cells, reused
+        private double from;
+
+        public WalkGridFootfall(WalkGrid grid, double cellSize)
+        {
+            this.grid = grid ?? throw new ArgumentNullException(nameof(grid));
+            if (!(cellSize > 0)) throw new ArgumentException("cellSize must be > 0.", nameof(cellSize));
+            Factor = Math.Max(1, (int)Math.Round(cellSize / grid.CellSize));
+            Width = (grid.Width + Factor - 1) / Factor;
+            Depth = (grid.Depth + Factor - 1) / Factor;
+        }
+
+        /// <summary>Grid cells along a footfall cell's side.</summary>
+        public int Factor { get; }
+        /// <summary>The side of a footfall cell (m).</summary>
+        public double CellSize => grid.CellSize * Factor;
+        /// <summary>Footfall cells along x / along z.</summary>
+        public int Width { get; }
+        public int Depth { get; }
+        public double CenterX(int fx) => grid.OriginX + (fx + 0.5) * CellSize;
+        public double CenterZ(int fz) => grid.OriginZ + (fz + 0.5) * CellSize;
+
+        /// <summary>The model's time (set by the model when it starts; without one the counts start at 0).</summary>
+        public Func<double> Clock { get; set; }
+        /// <summary>The time the counts start at (the run's start or the warm-up).</summary>
+        public double From => from;
+
+        /// <summary>Who walked on the grid, in the order they first did.</summary>
+        public IReadOnlyList<Walker> Walkers => walkers;
+
+        /// <summary>The walker of that kind and name, or null when it never walked here.</summary>
+        public Walker Of(string kind, string name) => byKey.TryGetValue((kind ?? "", name ?? ""), out var w) ? w : null;
+
+        /// <summary>Counts one ended walk of a walker along <paramref name="path"/> (world points) that took
+        /// <paramref name="duration"/>: a pass in each footfall cell it crossed, its time shared by the length inside
+        /// each. The parts outside the grid are left out.</summary>
+        public void Record(string kind, string name, IReadOnlyList<WayPoint> path, double duration)
+        {
+            if (path == null || path.Count == 0) return;
+            kind = kind ?? ""; name = name ?? "";
+            lengthIn.Clear();
+            double total = CellsAlong(path, lengthIn);
+            if (lengthIn.Count == 0) return;
+            if (!byKey.TryGetValue((kind, name), out var w))
+            {
+                w = new Walker { Kind = kind, Name = name, Passes = new int[Width * Depth], Time = new double[Width * Depth] };
+                byKey[(kind, name)] = w; walkers.Add(w);
+            }
+            bool timed = duration > 0 && !double.IsInfinity(duration) && !double.IsNaN(duration);
+            foreach (var kv in lengthIn)
+            {
+                w.Passes[kv.Key]++;
+                if (timed) w.Time[kv.Key] += total > 0 ? duration * kv.Value / total : duration / lengthIn.Count;
+            }
+            w.Walks++;
+        }
+
+        /// <summary>The footfall cells (z · <see cref="Width"/> + x) a path crosses with the length of the path inside
+        /// each — every segment cut where it crosses a cell's side, exactly —; returns the path's length (inside the grid or
+        /// not). A path of one point is in its cell with no length.</summary>
+        public double CellsAlong(IReadOnlyList<WayPoint> path, IDictionary<int, double> into)
+        {
+            double size = CellSize;
+            void Add(double x, double z, double length)
+            {
+                int ix = grid.Cell(x, grid.OriginX), iz = grid.Cell(z, grid.OriginZ);
+                if (!grid.Inside(ix, iz)) return;
+                int c = iz / Factor * Width + ix / Factor;
+                into.TryGetValue(c, out double l);
+                into[c] = l + length;
+            }
+            // where a segment from a (by d) crosses the cells' sides along one axis, as fractions of the segment
+            void Cuts(double a, double d, double origin)
+            {
+                if (d == 0) return;
+                double u0 = (a - origin) / size, u1 = (a + d - origin) / size;
+                int first = (int)Math.Floor(Math.Min(u0, u1)) + 1, last = (int)Math.Ceiling(Math.Max(u0, u1)) - 1;
+                for (int n = first; n <= last; n++)
+                {
+                    double t = (origin + n * size - a) / d;
+                    if (t > 0 && t < 1) cuts.Add(t);
+                }
+            }
+            if (path.Count == 1) Add(path[0].X, path[0].Z, 0);
+            double total = 0;
+            for (int i = 1; i < path.Count; i++)
+            {
+                double x0 = path[i - 1].X, z0 = path[i - 1].Z, dx = path[i].X - x0, dz = path[i].Z - z0;
+                double length = Math.Sqrt(dx * dx + dz * dz);
+                total += length;
+                if (length == 0) { Add(x0, z0, 0); continue; }
+                cuts.Clear();
+                Cuts(x0, dx, grid.OriginX); Cuts(z0, dz, grid.OriginZ);
+                cuts.Sort();
+                double from = 0;
+                for (int k = 0; k <= cuts.Count; k++)
+                {
+                    double to = k < cuts.Count ? cuts[k] : 1;
+                    if (to > from) { double mid = (from + to) / 2; Add(x0 + dx * mid, z0 + dz * mid, length * (to - from)); }
+                    from = to;
+                }
+            }
+            return total;
+        }
+        private readonly List<double> cuts = new List<double>();
+
+        /// <summary>Forgets the walks counted so far (the warm-up; a new run); the count starts now.</summary>
+        public void ResetStatistics()
+        {
+            foreach (var w in walkers) { Array.Clear(w.Passes, 0, w.Passes.Length); Array.Clear(w.Time, 0, w.Time.Length); w.Walks = 0; }
+            from = Clock?.Invoke() ?? 0;
+        }
+    }
+
+    /// <summary>One footfall cell of a walk grid for one walker (<c>RunResults.Footfall</c>, the <c>footfall</c> table).</summary>
+    public sealed class WalkGridCellStatistics
+    {
+        /// <summary>The walk grid's id; the walker's kind (<see cref="WalkGridFootfall.Team"/> /
+        /// <see cref="WalkGridFootfall.Items"/>) and name (the team; the element its items walk out of).</summary>
+        public string Grid, Kind, Walker;
+        /// <summary>The footfall cell (x and z index) and its centre (world).</summary>
+        public int X, Z;
+        public double CenterX, CenterZ;
+        /// <summary>The cell's side (m).</summary>
+        public double CellSize;
+        /// <summary>Walks that crossed the cell.</summary>
+        public int Passes;
+        /// <summary>The mean number of walkers in the cell over the observed period (the time walked in it over that
+        /// period).</summary>
+        public double OccupancyAvg;
+    }
+
+    /// <summary>
     /// One solid object seen from above, laid on a <see cref="WalkGrid"/>: the parts of its triangles between two heights
     /// (above the floor, below the walkers' heads) mark every cell they overlap, each cell grown by a clearance on all
     /// sides; <see cref="Apply"/> then blocks those cells and the pockets they close in — a machine drawn by its skin
@@ -504,6 +678,14 @@ namespace SimuLean.Resources
         public double Speed { get; }
         /// <summary>The speed while it carries something (0 = <see cref="Speed"/>).</summary>
         public double SpeedLoaded { get; set; }
+        /// <summary>Who walks with it, for the grid's footfall: the kind (<see cref="WalkGridFootfall.Team"/> /
+        /// <see cref="WalkGridFootfall.Items"/>) and the team's or the element's name.</summary>
+        public string WalkerKind { get; set; } = WalkGridFootfall.Team;
+        public string Walker { get; set; } = "";
+
+        /// <summary>A walk of its walker ended along <paramref name="path"/> after <paramref name="duration"/>: the
+        /// grid's footfall counts it.</summary>
+        public void Walked(IReadOnlyList<WayPoint> path, double duration) => Grid.Footfall.Record(WalkerKind, Walker, path, duration);
 
         public double Distance(string from, string to) => from == to ? 0 : Path(from, to).length;
 

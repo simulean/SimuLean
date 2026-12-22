@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <StartupObject>ModuleProgram</StartupObject>
+  </PropertyGroup>
+  <Import Project="..\Tests.props" />
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="PulseModule.cs" />
+    <!-- the conformance suite itself, run with the example module loaded -->
+    <Compile Include="..\conformancetests\Program.cs" Link="conformancetests\Program.cs" />
+  </ItemGroup>
+</Project>

@@ -26,7 +26,7 @@ Animation hierarchy (Unity names; every name is a bare Transform with <name>_LOD
     |- Door_L / Door_R      sliding doors, pivot at their closed centre: translate along local X
     |                       (authored Door_L 0 .. -0.38, Door_R 0 .. +0.38 to open; exported: +0.38 / -0.38)
     |- Table                X axis, pivot (-0.10, 0.92, 0.05): translate along local X (-0.18 .. +0.18)
-    |   '- WorkSocket       the vise jaws (-0.10, 0.99, 0.05): the part is clamped here
+    |   '- Place_Occupant_Stand_0       the vise jaws (-0.10, 0.99, 0.05): the part is clamped here
     |- Head                 Z axis (spindle head), pivot (-0.10, 1.30, 0.05): translate along local Y
     |   |                   (-0.20 .. +0.10)
     |   '- Spindle          spindle + tool, pivot on the spindle axis: rotate about local Y (endless)
@@ -53,7 +53,7 @@ OZ0, OZ1 = 0.78, 1.62
 CX = (OX0 + OX1) / 2             # machining axis (x)
 CY = -0.05                       # machining axis (y)
 TABLE_Z = 0.92                   # table top
-VISE_Z = 0.99                    # vise jaws top (WorkSocket)
+VISE_Z = 0.99                    # vise jaws top (Place_Occupant_Stand_0)
 HEAD_Z = 1.30                    # spindle nose at rest
 DOOR_W = (OX1 - OX0) / 2 + 0.03  # each door overlaps the opening by 3 cm
 DOOR_Y = Y0 - 0.035              # door plane
@@ -230,7 +230,7 @@ NODES = {'Body': ((0, 0, 0), 'CncMachine'),
          'Door_L': ((CX - DOOR_W / 2, DOOR_Y, (OZ0 + OZ1) / 2), 'CncMachine'),
          'Door_R': ((CX + DOOR_W / 2, DOOR_Y, (OZ0 + OZ1) / 2), 'CncMachine'),
          'Table': ((CX, CY, TABLE_Z), 'CncMachine'),
-         'WorkSocket': ((CX, CY, VISE_Z), 'Table'),
+         'Place_Occupant_Stand_0': ((CX, CY, VISE_Z), 'Table'),
          'Head': ((CX, CY, HEAD_Z), 'CncMachine'),
          'Spindle': ((CX, CY, HEAD_Z), 'Head'),
          **SP.beacon_nodes(BEACON_BASE, 'CncMachine')}

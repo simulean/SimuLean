@@ -37,14 +37,27 @@ Further reading: expressions [`Assets/Docs/Expressions.md`](../../Assets/Docs/Ex
 - **A new scene comes ready**: the clock with its views, the navigation camera and a 100 × 100 m floor with a 1 m grid
   (*Tools ▸ SimuLean ▸ Fit Floor to Model* resizes it). *Tools ▸ SimuLean ▸ Modelling Layout* arranges the windows with
   the SimuLean library next to the Project browser.
+- The Library is ordered by what a thing is for, the same in the core and in every pack: *Arrivals & exits*, *Queues
+  & conveyors*, *Stations*, *Storage*, *Resources & paths*, *Templates* (several elements placed together: a room, a
+  whole pathway) and *Visuals* (decoration, shown with the *Visuals* switch) under **Elements**; lists, downtimes,
+  logic, data and analysis — what has no place in the layout — under **Tools**. The *GameObject ▸ SimuLean* menu has
+  the same folders. The sector packs (*Manufacturing*, *Intralogistics*, *Automotive*, *Healthcare*, *Shipbuilding*, *Ports*)
+  are switched on and off at the top; the *Continuous* module's pack is always shown. Each shows everything it holds under its own name.
 - The Library shows each element once; its variants — the same element with another look and typical values (the
-  CNC Machine and the Paint Booth under the Multi-Server, the racks under the Storage Rack…) — open with its ▾.
+  racks under the Storage Rack, the Accumulation Lane under the Conveyor…) — open with its ▾.
 - **Drag** an element from the SimuLean window onto the floor. A click on its model selects the element, not a part
   of it (*Edit Element Parts* to reach the parts).
 - **Place** (*Shift+P*, on by itself when an element is selected): drag the element over the floor and turn it with
-  its ring — 0.5 m and 15° steps, *Ctrl* to place freely; right-click it for turn 90°, connect, duplicate, delete.
-- **Connect** (*Shift+C*): drag from one element to the next. The **SimuLean** bar of the Scene view has both tools,
-  *Validate* (the model checked without running), the floor and the switches (snap, links, parts).
+  the ring around it (the cursor shows which) — 0.5 m and 15° steps, *Ctrl* to place freely; drag on empty floor to
+  move the view, *Shift*-drag to select with a frame; right-click it for turn 90°, select all of its type, align in a
+  row, distribute evenly, connect, duplicate, delete.
+- **Connect** (*Shift+C*): drag from one element to the next, or click one and then the other; *Connect in order*
+  chains a selection along the line's main axis (X or Z). *Esc* or *Done* goes back to Place. The **SimuLean** bar of
+  the Scene view has both tools, *Validate* (the model checked without running), the floor and the switches (snap,
+  links, parts).
+- **Without a mouse** (a laptop pad): drag on empty floor to move the view (Place), or Unity's own *Ctrl* + *Alt* +
+  drag or the hand tool (*Q*); right-drag orbits, two fingers zoom.
+- **Several elements of one type** can be edited together in the inspector: a value set there applies to all of them.
 - Next to **Play**: *Game / Scene* switches between the two views, *Maximize* plays with the Game view full size. In
   Play, the Hierarchy shows each element's state with a coloured dot.
 

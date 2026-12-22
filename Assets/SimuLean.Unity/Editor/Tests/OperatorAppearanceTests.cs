@@ -48,7 +48,6 @@ namespace SimuLean.Unity.Editor.Tests
                 var go = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene);
                 var look = go.GetComponent<OperatorAppearance>();
                 Assert.IsNotNull(look, "the prefab carries its appearance");
-                Assert.IsNotNull(look.femaleModel, "and the female look");
                 Assert.IsNotNull(go.GetComponent<UnityVehicleAnimator>(), "and its animator");
                 body(go, look);
             }
@@ -63,7 +62,7 @@ namespace SimuLean.Unity.Editor.Tests
                 look.gender = g;
                 look.helmet = true;
                 look.Apply();
-                Assert.AreEqual(g == OperatorAppearance.Gender.Female, look.femaleModel.activeSelf, "the chosen look is shown");
+                Assert.AreEqual(g == OperatorAppearance.Gender.Female, look.femaleModel != null && look.femaleModel.activeSelf, "the chosen look is shown");
                 foreach (var j in Joints) Assert.IsNotNull(FindActive(go.transform, j), $"{g}: joint {j}");
                 var lod0 = go.GetComponentsInChildren<Renderer>(false).Where(r => r.name.EndsWith("_LOD0")).ToArray();
                 Assert.IsNotEmpty(lod0, $"{g}: LOD0 renderers");
@@ -83,12 +82,38 @@ namespace SimuLean.Unity.Editor.Tests
             {
                 look.gender = OperatorAppearance.Gender.Mixed;
                 look.ForMember(0);
-                Assert.IsFalse(look.femaleModel.activeSelf, "member 0: male");
+                Assert.IsFalse(look.femaleModel != null && look.femaleModel.activeSelf, "member 0: male");
                 look.ForMember(1);
                 Assert.IsTrue(look.femaleModel.activeSelf, "member 1: female");
                 look.helmet = false;
                 look.Apply();
                 Assert.IsNull(FindActive(go.transform, "Helmet"), "no hat");
+            });
+        }
+
+        [Test]
+        public void OnlyTheShownLookIsBuiltAndTheOtherWhenFirstShown()
+        {
+            WithOperator((go, look) =>
+            {
+                look.gender = OperatorAppearance.Gender.Male;
+                look.Apply();
+                int Built(bool activeOnly) => go.transform.Cast<Transform>()
+                    .Count(t => (t.name.EndsWith("_Male") || t.name.EndsWith("_Female")) && (!activeOnly || t.gameObject.activeSelf));
+                Assert.AreEqual(1, Built(false), "one person built while one shows");
+                Assert.IsNull(look.femaleModel, "the female look not built yet");
+                look.gender = OperatorAppearance.Gender.Female;
+                look.Apply();
+                Assert.IsNotNull(look.femaleModel, "built when first shown");
+                Assert.IsTrue(look.femaleModel.activeSelf, "and shown");
+                Assert.AreEqual(1, Built(true), "one person shows");
+                var female = look.femaleModel;
+                look.gender = OperatorAppearance.Gender.Male;
+                look.Apply();
+                look.gender = OperatorAppearance.Gender.Female;
+                look.Apply();
+                Assert.AreSame(female, look.femaleModel, "kept, not built again");
+                Assert.AreEqual(2, Built(false), "two people at most");
             });
         }
     }

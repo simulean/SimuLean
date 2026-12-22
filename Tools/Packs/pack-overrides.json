@@ -1,0 +1,19 @@
+{
+  "folders": {
+    "Ambulance": "Healthcare",
+    "AmbulanceStretcher": "Healthcare",
+    "AnteroomTrolleyWall": "Healthcare",
+    "CTGantry": "Healthcare",
+    "EdTreatmentBay": "Healthcare",
+    "IcuBed": "Healthcare",
+    "PacuBay": "Healthcare",
+    "PreOpBay": "Healthcare",
+    "ShipyardPeople": "Shipbuilding",
+    "SterileContainer": "Healthcare",
+    "Theatre": "Healthcare",
+    "XRayRoom": "Healthcare"
+  },
+  "softReferences": [
+    "Assets/SimuLean.Unity/Prefabs/ResourceMembers/PeopleLooks.asset"
+  ]
+}

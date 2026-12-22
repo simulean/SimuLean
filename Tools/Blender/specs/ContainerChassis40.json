@@ -1,0 +1,111 @@
+{
+  "name": "ContainerChassis40",
+  "description": "40 ft GOOSENECK container chassis, tri-axle (dedicated 40 ft; library variant of the ContainerChassis, container_chassis.py --variant 40). The front of the beams rises into the 40 ft box's gooseneck tunnel (tunnel sizes from specs/Container40.json): gooseneck top 10 mm under the tunnel roof, flanges 15 mm inside its walls, the rise behind the tunnel end. Vehicle frame like the TractorUnit (front = Unity +Z, turn 180), pivot on the floor at the footprint centre. KingPin on a TractorUnit's FifthWheel; a 40 ft container's Base on LoadSocket.",
+  "turn": 180,
+  "size": [
+    2.56,
+    1.31,
+    12.54
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "KingPin": [
+      0.0,
+      1.15,
+      5.25
+    ],
+    "LoadSocket": [
+      0.0,
+      1.2,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      4000,
+      1400,
+      500
+    ],
+    "renderers": [
+      4,
+      4,
+      1
+    ]
+  },
+  "values": {
+    "frame_length": [
+      12.4,
+      0.0
+    ],
+    "overall_length": [
+      12.54,
+      0.02
+    ],
+    "load_height": [
+      1.2,
+      0.0
+    ],
+    "frame_top": [
+      1.17,
+      0.0
+    ],
+    "highest_point": [
+      1.31,
+      0.005
+    ],
+    "kingpin_height": [
+      1.15,
+      0.0
+    ],
+    "kingpin_setback": [
+      0.95,
+      0.01
+    ],
+    "axles": [
+      3,
+      0
+    ],
+    "axle_spacing": [
+      1.31,
+      0.0
+    ],
+    "rear_axle_to_rear": [
+      1.28,
+      0.02
+    ],
+    "wheel_radius": [
+      0.53,
+      0.0
+    ],
+    "twistlock_pitch_x": [
+      2.259,
+      0.002
+    ],
+    "twistlock_pitch_40": [
+      11.985,
+      0.002
+    ],
+    "underride_ground_clearance": [
+      0.4,
+      0.05
+    ],
+    "gooseneck_top": [
+      1.31,
+      0.002
+    ],
+    "tunnel_roof_clearance": [
+      0.01,
+      0.002
+    ],
+    "tunnel_side_clearance": [
+      0.015,
+      0.003
+    ],
+    "tunnel_end_clearance": [
+      0.17,
+      0.06
+    ]
+  }
+}

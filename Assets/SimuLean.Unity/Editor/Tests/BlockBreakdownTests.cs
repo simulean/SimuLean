@@ -7,7 +7,9 @@ using SimuLean.Naval;
 using SimuLean.Serialization;
 using SimuLean.Unity.Naval;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 
 namespace SimuLean.Unity.Editor.Tests
@@ -22,10 +24,19 @@ namespace SimuLean.Unity.Editor.Tests
     {
         private string dbPath;
         private readonly List<Object> created = new List<Object>();
+        // a scene of the test's own: placing from the library may also create the model's groups (SimuLean Model >
+        // Flow, a per-user setting), which go with the scene
+        private Scene scene;
+        private bool temporary;
 
         [SetUp]
         public void SetUp()
         {
+            var active = SceneManager.GetActiveScene();
+            temporary = !string.IsNullOrEmpty(active.path);
+            scene = temporary ? EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive) : active;
+            if (temporary) SceneManager.SetActiveScene(scene);
+
             dbPath = Path.Combine(Path.GetTempPath(), "simulean_naval_editmode_" + System.Guid.NewGuid().ToString("N") + ".db");
             var table = new Dictionary<string, List<string>>
             {
@@ -41,6 +52,8 @@ namespace SimuLean.Unity.Editor.Tests
         public void TearDown()
         {
             foreach (var o in created) if (o != null) Object.DestroyImmediate(o);
+            if (temporary) EditorSceneManager.CloseScene(scene, true);
+            else foreach (var go in scene.GetRootGameObjects()) Object.DestroyImmediate(go);
             ProjectDatabaseRegistry.CloseAll();
             if (File.Exists(dbPath)) File.Delete(dbPath);
         }
@@ -134,6 +147,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(15, dock.LastErectionTime, 1e-9, "blocks at 0, 2, 4, erected 0-5, 5-10, 10-15");
         }
 
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
         [Test]
         public void TheShipbuildingPresetsAreVisibleWhenPlaced()
         {
@@ -153,7 +167,7 @@ namespace SimuLean.Unity.Editor.Tests
                 created.Add(go);
                 Assert.IsNotNull(go.GetComponent(type), name);
                 Assert.IsNotNull(go.GetComponent<StationModel>()?.Instance, $"{name}: no model in the scene");
-                Assert.IsNotNull(AssetDatabase.LoadMainAssetAtPath(entry.IconPath), $"{name}: icon");
+                Assert.IsNotNull(AssetDatabase.LoadMainAssetAtPath(LibraryModels.Path(entry.IconPath) ?? entry.IconPath), $"{name}: icon");
             }
             var stock = SimuLeanWindow.Place(SimuLeanWindow.CollectEntries().First(e => e.Name == "Steel Stockyard"), Vector3.zero);
             created.Add(stock);
@@ -167,7 +181,7 @@ namespace SimuLean.Unity.Editor.Tests
 
             var dockEntry = SimuLeanWindow.CollectEntries().First(e => e.Type == typeof(UnityErectionDock));
             Assert.AreEqual(SimuLeanModules.Shipbuilding, dockEntry.Subgroup);
-            Assert.IsNotNull(AssetDatabase.LoadMainAssetAtPath(dockEntry.IconPath), "the element's icon");
+            Assert.IsNotNull(AssetDatabase.LoadMainAssetAtPath(LibraryModels.Path(dockEntry.IconPath) ?? dockEntry.IconPath), "the element's icon");
         }
 
         [Test]

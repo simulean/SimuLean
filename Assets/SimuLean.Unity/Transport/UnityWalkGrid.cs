@@ -46,9 +46,23 @@ namespace SimuLean.Unity
         [Tooltip("Extra margin around obstacles (e.g. half the width of whoever walks).")]
         [Min(0f)] public float clearance = 0.2f;
 
+        [Tooltip("Objects or elements that block nothing although their kind does (a low table, a counter people walk " +
+                 "round): their models and colliders, children included. Bake again after a change (a run bakes first).")]
+        public List<GameObject> exclude = new List<GameObject>();
+        [Tooltip("Objects that block although their kind does not (a floor zone used as a barrier): their footprint, the " +
+                 "full obstacle height, children included. Bake again after a change (a run bakes first).")]
+        public List<GameObject> include = new List<GameObject>();
+
+        [Tooltip("Side of the cells the footfall of a run is counted in (m): the grid's cells grouped to about this size — " +
+                 "where people walk needs no finer. Never finer than the grid's cells.")]
+        [Min(0.05f)] public float footfallCellSize = 1f;
+
         [Tooltip("Baked cells: one string per row along z, one char per cell along x ('#' blocked, '.' free).")]
         public List<string> rows = new List<string>();
+        [Tooltip("The Exclude / Include lists the rows were baked with (a run bakes again when they changed).")]
+        [HideInInspector] public string bakedWith = "";
 
+        [Tooltip("Draw the grid area and its blocked cells in the Scene view when the object is selected (default on).")]
         public bool showGrid = true;
 
         public int Width => Mathf.Max(1, Mathf.CeilToInt(size.x / cellSize));
@@ -58,6 +72,35 @@ namespace SimuLean.Unity
         /// <summary>Marks every cell free or blocked (editor helper; also usable at run time before the model starts).</summary>
         [SimuLeanAction("Bake the walkable cells from the scene")]
         public void Bake()
+        {
+            // an excluded object's colliders are off while the colliders are read
+            var off = new List<Collider>();
+            if (source != BakeSource.NavMesh && exclude != null)
+                foreach (var x in exclude)
+                    if (InScene(x))
+                        foreach (var c in x.GetComponentsInChildren<Collider>())
+                            if (c.enabled) { c.enabled = false; off.Add(c); }
+            try { BakeRows(); }
+            finally { foreach (var c in off) c.enabled = true; }
+            bakedWith = ListsKey();
+        }
+
+        /// <summary>The Exclude / Include lists as text (empty when both are): rows baked with other lists are stale.</summary>
+        public string ListsKey()
+        {
+            var sb = new System.Text.StringBuilder();
+            if (exclude != null) foreach (var x in exclude) if (InScene(x)) sb.Append('-').Append(x.name).Append('|');
+            if (include != null) foreach (var x in include) if (InScene(x)) sb.Append('+').Append(x.name).Append('|');
+            return sb.ToString();
+        }
+
+        /// <summary>A list entry that counts: an object of a scene (a prefab asset dragged in is ignored).</summary>
+        public static bool InScene(GameObject x) => x != null && x.scene.IsValid();
+
+        /// <summary>True when the rows are missing, or were baked with other Exclude / Include lists.</summary>
+        public bool NeedsBake => rows == null || rows.Count == 0 || (bakedWith ?? "") != ListsKey();
+
+        private void BakeRows()
         {
             if (source != BakeSource.NavMesh) Physics.SyncTransforms();   // colliders just created / moved in the editor
             rows = new List<string>(Depth);
@@ -88,18 +131,19 @@ namespace SimuLean.Unity
         /// <summary>The baked grid as engine data (bakes first if it never was).</summary>
         public WalkGrid Build()
         {
-            if (rows == null || rows.Count == 0) Bake();
+            if (NeedsBake) Bake();
             Vector3 o = Origin;
             return WalkGrid.FromRows(o.x, o.z, cellSize, rows, o.y);
         }
 
         public SimuLean.Serialization.WalkGridConfig ToConfig(string id)
         {
-            if (rows == null || rows.Count == 0) Bake();
+            if (NeedsBake) Bake();
             Vector3 o = Origin;
             return new SimuLean.Serialization.WalkGridConfig
             {
                 Id = id, OriginX = o.x, OriginZ = o.z, Y = o.y, CellSize = cellSize, Rows = new List<string>(rows),
+                FootfallCellSize = footfallCellSize,
             };
         }
 
@@ -126,7 +170,9 @@ namespace SimuLean.Unity
     /// obstacle height, a closed body's inside too), grouped by what it belongs to — an element, a building-kit piece, a
     /// placed model; a renderer under a collider is left to the collider pass. Walkable things block nothing: floors, floor zones, pathway arrows, floor plans, transport nodes and
     /// tracks, doors, labels, the walk grid, a team's members (a crane's building-kit runway and columns do block) and
-    /// editor previews. The places people go stay reachable: a closed pocket with a work place inside is a room (not
+    /// editor previews; nor what the library marks passable (<see cref="LibraryPassages"/>: a wall's door piece — opened in
+    /// a combined strip too —, a bay's curtain). The grid's <see cref="UnityWalkGrid.exclude"/> objects block nothing and
+    /// its <see cref="UnityWalkGrid.include"/> objects block their footprint whatever their kind. The places people go stay reachable: a closed pocket with a work place inside is a room (not
     /// filled), and each work place (an element's staff position), team start without a home node and transport node in a
     /// blocked cell gets a lane to the nearest free one.
     /// </summary>
@@ -164,9 +210,15 @@ namespace SimuLean.Unity
 
             // the solids: the renderers that may stand in the way, grouped by what they belong to
             var groups = new Dictionary<GameObject, List<Renderer>>();
+            var excluded = new HashSet<GameObject>();
+            var included = new HashSet<GameObject>();
+            if (g.exclude != null) foreach (var x in g.exclude) if (UnityWalkGrid.InScene(x)) excluded.Add(x);
+            if (g.include != null) foreach (var x in g.include) if (UnityWalkGrid.InScene(x)) included.Add(x);
             foreach (var r in UnityCompat.FindAll<Renderer>())
             {
+                if (Listed(r.transform, excluded) || Listed(r.transform, included)) continue;
                 if (!MayBlock(r, scene, g.obstacleMask) || UnderCollider(r.transform, g.obstacleMask)) continue;
+                if (LibraryPassages.Passable(r)) continue;
                 Bounds b = r.bounds;
                 if (b.max.y < lo || b.min.y > hi || b.max.x < area.xMin || b.min.x > area.xMax
                     || b.max.z < area.yMin || b.min.z > area.yMax)
@@ -182,10 +234,61 @@ namespace SimuLean.Unity
                 foreach (var r in kv.Value) Add(solid, r, meshes);
                 solid.Apply(keepOpen);
             }
+            // what the grid includes: its footprint, from the floor to the obstacle height
+            foreach (var x in included)
+            {
+                var solid = new WalkGridSolid(grid, lo, hi, g.clearance);
+                bool any = false;
+                foreach (var r in x.GetComponentsInChildren<Renderer>())
+                    if (r.enabled && !(r is ParticleSystemRenderer)) { AddFootprint(solid, r.bounds, lo, hi); any = true; }
+                foreach (var c in x.GetComponentsInChildren<Collider>())
+                    if (c.enabled) { AddFootprint(solid, c.bounds, lo, hi); any = true; }
+                if (any) solid.Apply(keepOpen);
+            }
+            // a wall's door piece drawn in one mesh with the wall (a combined strip): its stretch is opened
+            foreach (var strip in UnityCompat.FindAll<UnityModularStrip>())
+                if (strip.gameObject.scene == scene && !Listed(strip.transform, included) && strip.PassableSpan(out float from, out float to))
+                    OpenSpan(grid, strip.transform, from, to, g.clearance + g.cellSize);
 
             foreach (var p in stand) grid.OpenTo(p.x, p.z);
             foreach (var p in go) grid.OpenTo(p.x, p.z);
             return grid.ToRows();
+        }
+
+        // t or one of its parents is in the list
+        private static bool Listed(Transform t, HashSet<GameObject> list)
+        {
+            if (list.Count == 0) return false;
+            for (; t != null; t = t.parent) if (list.Contains(t.gameObject)) return true;
+            return false;
+        }
+
+        private static void AddFootprint(WalkGridSolid solid, Bounds b, float lo, float hi)
+        {
+            float h = (hi - lo) * 0.5f;
+            solid.AddBox(b.center.x, lo + h, b.center.z, new double[] { b.extents.x, 0, 0 }, new double[] { 0, h, 0 },
+                         new double[] { 0, 0, b.extents.z });
+        }
+
+        // the cells whose centre lies in the strip's stretch [from, to] along its Z, within reach of its line across it
+        private static void OpenSpan(WalkGrid grid, Transform strip, float from, float to, float reach)
+        {
+            float margin = 0.05f * (to - from);
+            Vector3 a = strip.TransformPoint(new Vector3(0f, 0f, from)), b = strip.TransformPoint(new Vector3(0f, 0f, to));
+            float pad = reach + (to - from);
+            int x0 = grid.Cell(Mathf.Min(a.x, b.x) - pad, grid.OriginX), x1 = grid.Cell(Mathf.Max(a.x, b.x) + pad, grid.OriginX);
+            int z0 = grid.Cell(Mathf.Min(a.z, b.z) - pad, grid.OriginZ), z1 = grid.Cell(Mathf.Max(a.z, b.z) + pad, grid.OriginZ);
+            for (int iz = z0; iz <= z1; iz++)
+                for (int ix = x0; ix <= x1; ix++)
+                {
+                    if (!grid.Inside(ix, iz)) continue;
+                    var c = new Vector3((float)(grid.OriginX + (ix + 0.5) * grid.CellSize), strip.position.y,
+                                        (float)(grid.OriginZ + (iz + 0.5) * grid.CellSize));
+                    Vector3 l = strip.InverseTransformPoint(c);
+                    float sx = strip.lossyScale.x == 0f ? 1f : Mathf.Abs(strip.lossyScale.x);
+                    if (l.z >= from + margin && l.z <= to - margin && Mathf.Abs(l.x) * sx <= reach)
+                        grid.SetWalkable(ix, iz, true);
+                }
         }
 
         // A drawn shape of this scene that may stand in the way: a mesh, on, not text, not an editor-only object (a team's

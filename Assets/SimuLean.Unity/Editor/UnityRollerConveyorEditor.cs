@@ -6,7 +6,7 @@ namespace SimuLean.Unity
     /// <summary>
     /// Inspector for <see cref="UnityRollerConveyor"/>: shows the computed
     /// length/roller summary and a "Rebuild Conveyor" button, and provides the
-    /// GameObject → SimuLean → Transport → Roller Conveyor menu entry.
+    /// GameObject → SimuLean → Queues → Conveyor menu entry.
     /// Mirrors <see cref="UnityStorageRackEditor"/> (parametric, never scale).
     /// </summary>
     [CustomEditor(typeof(UnityRollerConveyor))]
@@ -43,7 +43,7 @@ namespace SimuLean.Unity
 
         [SimuLeanPresetIcon("Assets/SimuLean.Unity/Editor/Icons/RollerConveyor.png")]
         [SimuLeanVariantOf(typeof(UnityLengthLimitedQueue))]
-        [MenuItem("GameObject/SimuLean/Queues/Conveyor", false, 20)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Queues + "/Conveyor", false, 20)]
         private static void CreateConveyor(MenuCommand cmd)
         {
             var go = new GameObject("Conveyor");
@@ -67,7 +67,7 @@ namespace SimuLean.Unity
         /// the floor (<see cref="UnityLaneMarking"/>, which follows the lane's length).</summary>
         [SimuLeanPresetIcon("Assets/SimuLean.Unity/Editor/Icons/AccumulationLane.png")]
         [SimuLeanVariantOf(typeof(UnityLengthLimitedQueue))]
-        [MenuItem("GameObject/SimuLean/Queues/Accumulation Lane", false, 21)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Queues + "/Accumulation Lane", false, 21)]
         private static void CreateAccumulationLane(MenuCommand cmd)
         {
             var go = new GameObject("Accumulation Lane");

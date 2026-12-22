@@ -24,6 +24,20 @@ namespace SimuLean.Serialization
             s.AcceptOversizeOnEmptyLane = lane.acceptOversizeOnEmptyLane;
             s.Speed = lane.speed;
             s.MoveUpAtSpeed = lane.moveUpAtSpeed;
+            s.AdmitWhileLeaving = lane.admitWhileLeaving;
+            s.SlotLane = lane.slotLane;
+            s.SlotAccess = lane.slotAccess;
+            s.SlotNodes = null;
+            if (lane.slotLane && lane.slotNodes != null && lane.slotNodes.Count > 0)
+            {
+                s.SlotNodes = new List<string>(lane.slotNodes.Count);
+                foreach (var n in lane.slotNodes) s.SlotNodes.Add(n != null ? n.NodeId : null);
+            }
+            s.EntryPitch = lane.entryPitch;
+            s.EntryPhase = lane.entryPhase;
+            var eyes = UnityLaneSensor.Of(lane);   // its photo-eyes (child markers), in hierarchy order
+            s.Sensors = eyes.Count > 0 ? eyes : null;
+            RideExtraction.Extract(config.SettingsAs<LengthLimitedQueueSettings>(), lane.ridesOn, lane.rideNodes);
         }
     }
 }

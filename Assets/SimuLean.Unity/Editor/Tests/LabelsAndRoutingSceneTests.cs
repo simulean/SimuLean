@@ -65,6 +65,30 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void ACombinersEntryLabelsAndItemStatisticsAreExtractedAndBuilt()
+        {
+            // A Combiner has no admission (HasInput false), yet its items enter it: what is set on entry must reach the run.
+            var go = new GameObject("Theatre");
+            try
+            {
+                var cb = go.AddComponent<UnityCombiner>();
+                cb.entryLabels = new List<string> { "t_in = now()" };
+                cb.tallies = new List<string> { "ontime = 1" };
+                cb.tallySplit = "seq";
+
+                var config = SceneExtractor.ExtractElement(cb);
+                CollectionAssert.AreEqual(new[] { "t_in = now()" }, config.Get<List<string>>("entryLabels"));
+                CollectionAssert.AreEqual(new[] { "ontime = 1" }, config.Get<List<string>>("tallies"));
+                Assert.AreEqual("seq", config.Get<string>("tallySplit"));
+
+                var model = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1));
+                model.BuildModel(new SimulationConfig { Elements = { config } });
+                Assert.AreEqual(new[] { "t_in" }, model.Find("Theatre").EntryLabels.Names);
+            }
+            finally { Object.DestroyImmediate(go); }
+        }
+
+        [Test]
         public void WithoutLabelsNothingIsExtracted()
         {
             var go = new GameObject("Plain");

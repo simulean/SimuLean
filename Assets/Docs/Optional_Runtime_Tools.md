@@ -15,22 +15,33 @@ scenes do not use these components, and the `UnitySimClock` defaults keep the le
 | Runtime HUD | `Hud/SimHud` | added with the clock (*Set Up Scene*); *Customize* in Play |
 | Element inspector | `Inspector/ElementInspector` (drawn by the HUD's drawer) | *Add Component → SimuLean → Runtime → Element Inspector Panel* |
 | Floor-plan underlay | `Visuals/FloorPlanUnderlay` | *Add Component → SimuLean → Visuals → Floor Plan Underlay* + a texture from `Tools/FloorPlan` |
-| Walls, columns, crane | `Visuals/Building/*` | *GameObject → SimuLean → Building* menu |
+| Walls, columns, crane | `Visuals/Building/*` | *GameObject → SimuLean → Visuals → Building* menu |
 | 3D models | `Art/Models/{Forklift, RailShuttle, OverheadCrane, IndustrialBuilding}` | drag the FBX / use them from your `IVElement` |
 
 ## Clock pacing (large speed-ups)
 
-The legacy loop advances the simulation to `(Time.time − start) × TimeScale` once per frame. With a
-large `TimeScale` a slow model then freezes the view while it catches up. **Paced mode**
-(*Frame Budget (ms)* > 0) advances in slices until the frame's wall-clock budget is used and drops
-the lag instead; **maximum speed** (`RunAsFastAsPossible`) ignores `TimeScale` and runs as far as
+The real-time loop advances the simulation to `(Time.time − start) × TimeScale` once per frame. Up to
+the visual detail's threshold (×60 by default) it catches up in full; above it a frame keeps to a 40 ms
+budget and a model that cannot keep up drops the lag, so the view never freezes at the speed slider's
+top. **Paced mode** (*Frame Budget (ms)* > 0) advances in slices until the frame's wall-clock budget is
+used and drops the lag at every speed; both size their slices from the model's measured cost; **maximum speed** (`RunAsFastAsPossible`) ignores `TimeScale` and runs as far as
 the budget allows every frame (default 40 ms). `EffectiveSpeed` reports the achieved sim-units per
 real second. Change the speed while running with the `TimeScale` property (continuous, does not
 throttle the frame rate).
 
+**Play at high speed in Release.** The editor compiles scripts in *Debug* by default (the bug icon at the
+bottom right of the editor): the engine then runs about three times slower in Play than in a headless
+run. Switch the editor to *Release* for long runs at high speed (it is a setting of your editor, not of
+the project); switch back to *Debug* to step through code.
+
 To get only the results, faster still, use **Run Headless** instead: the scene is extracted
 (max time, warm-up, seed, calendar from the clock), rebuilt without views and run on a worker
 thread, in Edit or Play mode; the scene itself does not move. It uses the clock's seed (see *Seed* below).
+
+**Where a slow start goes.** Every run in Play logs one console line, `[SimuLean] Start-up of '<scene>' … ms:`,
+with the time of each phase: the scene's extraction, the model's tables, elements, resources and wiring, the
+checks, binding, each element's start by type (a storage's initial stock shows there), the views and the first
+frame's advance. The same breakdown is kept in the clock's `LastStartup`. Measuring only: results do not change.
 
 ## Seed (reproducible runs)
 
@@ -90,6 +101,10 @@ headless run of the same model with the same seed draws the same numbers per ele
   (mean occupancy, occupancy now, waits, time waited); its legend joins the HUD's legend bar (by key as by the menu).
   Without the component
   (*Visualization ▸ Congestion Heat Map*, add it in the scene) or without traffic the switch is not shown.
+- **Footfall map**: in a model with a walk grid and a *Footfall Map* in the scene, *Customize ▸ Over the model ▸
+  Footfall map* switches it from the start of the run (also key G) and chooses what colours the floor (passes, mean
+  occupancy) and whose walks (everybody, or one walker); with several walk grids, the one switch drives every map. Its
+  legend joins the HUD's legend bar too.
 - Over the model the HUD shows a **dot in each station's state colour** (*Customize ▸ State dots*: none, stations, all);
   the element of the row under the mouse, the selection and the likely bottleneck are ringed. An **Element Label** can
   show live values: `{util}`, `{state}`, `{content}`, `{output}`, `{kpi:oee}`, `{metric:Exit.output}`, `{wip}`.
@@ -178,7 +193,8 @@ element or on its own GameObject:
 
 - **On an element** (the component on the element or on a child): `text` with `{n}` — what the element holds now — and
   `{name}`, e.g. `{n} patients waiting (at home)`. Tick **Hide items** to draw the element as a number instead of a crowd
-  (the items still flow; only their drawing is off).
+  (the items still flow; only their drawing is off). Untick **Show text** to hide the items without drawing any text (an
+  element that is not on the floor: an order list, a batch header).
 - **Without an element**: a zone label ("Waiting room", "Diagnostic unit").
 - **Facing**: *Camera* (upright, always readable) or *Floor* (lying on the floor, read from above). A recording camera can
   be set with `UnityElementLabel.ViewCamera`.
@@ -224,7 +240,7 @@ Both are views: the results are the same with or without them.
 
 ## Floor Zone and decoration
 
-*SimuLean window ▸ Settings ▸ Visualization ▸ Floor Zone* (or *Presets ▸ Healthcare ▸ Decor ▸ Floor Zone*): a coloured
+*SimuLean window ▸ Settings ▸ Visualization ▸ Floor Zone* (or *Healthcare ▸ Visuals ▸ Floor Zone*): a coloured
 area on the floor with its name — a waiting area, a unit, a corridor — read from above. Set *Size* (m), *Color* and
 *Label*. The other *Decor* presets place library models with no element (Hospital Bed, Stretcher, Wheelchair, Side
 Table); through the Unity MCP, `simulean_place_model` places any library model (`HospitalBed`,
@@ -244,6 +260,11 @@ View-only pieces for a scene that is shown rather than studied; none of them cha
 - **Item carriers**: an element's *Item Carrier* (a skid, a skillet, a hanger, a pallet) rides under — or holds from
   above — every item that enters it, and stays with the item until another element mounts another or takes it off.
 - **Station model parts**: a station model's *Hidden Parts* switches named parts of it off (a tunnel's glazing).
+- **Many stored loads**: a Storage System's *Instance Stored Loads* draws the loads resting in its lanes GPU-instanced —
+  a few draws per mesh, material and colour instead of one renderer per load — for storages of thousands of totes. Same
+  model, colour, place and LOD; a load draws itself again while it moves (a shuttle or crane lifting it) and rests
+  instanced once its lane is laid out again; a click on a stored load still selects it. Off by default. Only mesh
+  renderers are instanced (a label's text keeps drawing itself), and a load's LOD follows the main camera.
 
 ## Transport network on the floor (markings, congestion heat map, loads on robots)
 
@@ -263,6 +284,15 @@ View-only pieces for vehicles on a transport network; none of them changes the r
   red (0 = the busiest tracks of the moment: for the occupancies the 95th percentile of the occupied tracks, at least
   5 %, so a robot grid whose tracks are each busy a few % of the time still shows its hot spots; the largest value
   otherwise); the legend's red end shows the value (e.g. 18 %). The same numbers are the run's `segments` table.
+- **Footfall Map** (*Visualization ▸ Footfall Map*): in a run whose people walk on a walk grid — a team whose travel
+  is *Grid*, or items that walk by themselves on it —, the grid's floor coloured from green to red by how much it is
+  walked: the *Statistic* is the passes (walks that crossed each cell) or the mean occupancy (walkers in it on
+  average), for everybody or one *Walker* (a team's name, or an element whose items walk; `team:Name` / `items:Name`
+  when a team and an element share a name). Off at the start unless
+  *Visible At Start*; key **G** shows / hides it; repainted every *Interval* s. *Scale Max* fixes the value painted red
+  (0 = the 95th percentile of the walked cells). Cells are about 1 m (*Footfall Cell Size* on the Walk Grid). Only walks
+  that take model time count, each when it ends. The same numbers are the run's `footfall` table (the *Footfall* sheet
+  of an export).
 - **A load that keeps its heading**: on a resource team (*Visualization*), *Load Keeps Heading* makes a carried load
   keep its heading while the vehicle turns under it — a robot under a shelf pod on a round turntable — and turn only
   when the item's *Load Face Label* (default `face`, 0–3 quarter turns) asks, in *Load Turn Seconds* per 90°. Off by

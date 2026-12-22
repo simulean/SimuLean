@@ -53,10 +53,11 @@ namespace SimuLean.Unity
     /// Sizing rule: never scale this object — set the pitch parameters and rebuild.
     /// </summary>
     [SelectionBase]
-    [SimuLean.Unity.SimuLeanElement(SimuLean.Unity.SimuLeanModules.Storage, "Storage Rack", Description = "Parametric pallet / carton flow rack or floor storage built from bays and levels", Order = 0, Icon = "Assets/SimuLean.Unity/Art/Models/ASRS/Rack_Bay.fbx")]
+    [SimuLean.Unity.SimuLeanElement(SimuLean.Unity.SimuLeanModules.Storage, "Storage Rack", Description = "Parametric pallet / carton flow rack or floor storage built from bays and levels", Order = 0, Icon = "ASRS/Rack_Bay.fbx")]
     public class UnityStorageRack : UnityStorageSystem
     {
         [Header("Rack layout")]
+        [Tooltip("Kind of storage built: Conventional Rack (selective, every position accessible), Floor Storage (LIFO stacks), Drive-In / Push-Back Rack (LIFO lanes, one SKU per lane) or Carton Flow Rack (inclined FIFO lanes).")]
         public StorageRackStyle style = StorageRackStyle.ConventionalRack;
 
         [Tooltip("Number of bays along X.")]
@@ -687,19 +688,36 @@ namespace SimuLean.Unity
             else PlaceView(view, anchor.position, anchor.rotation, depthIndex, 0);
         }
 
+        /// <summary>Where <see cref="PlaceStoredItem"/> will rest the view (its support plus its lift), so a crane sets it
+        /// down there.</summary>
+        protected override Vector3 RestPositionOf(GameObject view, StorageLane lane, Transform anchor, int depthIndex, int count)
+        {
+            if (view == null) return GetStoredItemPosition(lane, anchor, depthIndex, count);
+            if (IsFloor) return RestingAt(view, anchor.position, anchor.rotation, 0, count - 1 - depthIndex);
+            if (UnitBlock) return RestingAt(view, anchor.position, anchor.rotation, 0, 0, BlockOffset(count - 1 - depthIndex));
+            return RestingAt(view, anchor.position, anchor.rotation, depthIndex, 0);
+        }
+
         private void PlaceView(GameObject view, Vector3 anchorPos, Quaternion rackRot, int depthIndex, int heightIndex, Vector3? block = null)
         {
             Transform t = view.transform;
             // every unit is aligned with the rack (not keeping the rotation it arrived with), turned by Item Yaw
             Quaternion yaw = Quaternion.Euler(0f, itemYaw, 0f);
             t.rotation = rackRot * yaw;                              // measured upright, then tilted with a flow shelf
-            float lift = restItemsOnSurface ? PivotHeight(view) : itemVerticalOffset;
+            if (restItemsOnSurface) PivotHeight(view);              // its pivot height measured (and kept) while upright
             if (IsCarton) t.rotation = rackRot * LocalItemRotation * yaw;
             t.rotation = ItemHeading.InPlace(view, t.rotation);       // a container with a heading of its own keeps it
+            t.position = RestingAt(view, anchorPos, rackRot, depthIndex, heightIndex, block);
+        }
+
+        // the pivot of a unit at rest: its support (a level's surface, a stack's tier, a block's cell) plus its lift
+        private Vector3 RestingAt(GameObject view, Vector3 anchorPos, Quaternion rackRot, int depthIndex, int heightIndex, Vector3? block = null)
+        {
+            float lift = restItemsOnSurface ? PivotHeight(view) : itemVerticalOffset;
             Vector3 support = block.HasValue
                 ? anchorPos + rackRot * block.Value
                 : anchorPos + rackRot * LocalSurfaceOffset(depthIndex) + rackRot * Vector3.up * (stackPitch * heightIndex);
-            t.position = support + rackRot * LocalSurfaceNormal * lift;
+            return support + rackRot * LocalSurfaceNormal * lift;
         }
 
         /// <summary>Height of the view's pivot above its lowest rendered point (cached per view); no renderer = the offset.</summary>

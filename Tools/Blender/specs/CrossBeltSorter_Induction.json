@@ -1,0 +1,73 @@
+{
+  "name": "CrossBeltSorter_Induction",
+  "description": "Automatic induction of the cross-belt sorter at deck height 1.50, for a feed that runs parallel to the sorter straight: a scan arch (0.36 long, top 2.40), a 30 deg belt curve (centre-line radius 1.0) turning LEFT (toward local +Z) and a synchronising run of 1.82 m at 30 deg to the sorter flow (a main belt and four nose belts whose square ends step along the carrier edge, local z = Path_4 z); carton-line width 0.65 between frames (0.76 outside). Station frame: enters along local +X at the origin; the machine side (drive, control box) on -Z. The frames stop short of the sorter's side cover; the nose belts run on over it on a nose beam resting on the cover flange (it reaches x 3.03 along the carrier edge): the size is that built envelope.",
+  "turn": 180,
+  "size": [
+    3.034,
+    2.4,
+    1.426
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "Path_1": [
+      0.0,
+      1.5,
+      0.0
+    ],
+    "Path_2": [
+      0.36,
+      1.5,
+      0.0
+    ],
+    "Path_3": [
+      0.86,
+      1.5,
+      0.134
+    ],
+    "Path_4": [
+      2.436,
+      1.5,
+      1.044
+    ]
+  },
+  "socket_tolerance": 0.003,
+  "budget": {
+    "tris": [
+      4000,
+      1500,
+      300
+    ],
+    "renderers": [
+      3,
+      3,
+      3
+    ]
+  },
+  "values": {
+    "scan_arch": [
+      0.36,
+      0.005
+    ],
+    "curve_radius": [
+      1.0,
+      0.002
+    ],
+    "curve_deg": [
+      30.0,
+      0.1
+    ],
+    "belt": [
+      1.82,
+      0.01
+    ],
+    "belt_angle_deg": [
+      30.0,
+      0.1
+    ],
+    "arch_top": [
+      2.4,
+      0.005
+    ]
+  }
+}

@@ -22,7 +22,7 @@ namespace SimuLean.Unity.Editor.Tests
         public const string FixtureFolder = "Assets/SimuLean.Unity/Editor/Tests/Scenes";
 
         /// <summary>The folders whose scenes the whole-scene scans see: the examples and the test fixtures.</summary>
-        public static readonly string[] SceneFolders = { SimuLeanModels.ExamplesFolder, FixtureFolder };
+        public static string[] SceneFolders => SimuLeanModels.ExampleFolders().Append(FixtureFolder).ToArray();
 
         public Scene Scene { get; }
         public GameObject Root { get; }

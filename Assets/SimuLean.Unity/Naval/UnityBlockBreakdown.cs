@@ -16,7 +16,7 @@ namespace SimuLean.Unity.Naval
     /// (inspector). Data only: nothing here runs during a simulation.
     /// </summary>
     [AddComponentMenu("SimuLean/Data/Block Breakdown")]
-    [SimuLeanTool(SimuLeanToolCategories.Data, "Block Breakdown", Pack = SimuLeanPacks.Shipbuilding, Icon = "Assets/SimuLean.Unity/Art/Models/ShipBlock/ShipBlockCurved.fbx",
+    [SimuLeanTool(SimuLeanToolCategories.Data, "Block Breakdown", Pack = SimuLeanPacks.Shipbuilding, Icon = "ShipBlock/ShipBlockCurved.fbx",
         Description = "The ship's block breakdown (one row per sub-block) in the project database; generates the sub-block kits, block orders and erection plan of the sources.")]
     public class UnityBlockBreakdown : MonoBehaviour
     {

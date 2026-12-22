@@ -21,6 +21,7 @@ namespace SimuLean.Unity.Editor
             Field("kind");
             Field("targets", true);
             Field("teamTargets", true);
+            if (d.teamTargets != null && d.teamTargets.Count > 0) Field("teamMembers");
             var kind = (UnityDowntime.DowntimeKind)serializedObject.FindProperty("kind").enumValueIndex;
             // a state left at a kind's default follows the kind: switching kind clears it (empty = the new kind's default)
             var stateProp = serializedObject.FindProperty("stateName");

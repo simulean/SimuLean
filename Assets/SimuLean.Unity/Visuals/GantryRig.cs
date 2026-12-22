@@ -3,7 +3,7 @@
 namespace SimuLean.Unity
 {
     /// <summary>
-    /// The mechanics of the library's gantry model (<c>Art/Models/GantryStacker</c>), shared by every view that drives
+    /// The mechanics of the library's gantry model (<c>GantryStacker</c>), shared by every view that drives
     /// it: the stacker's own cycle animation (<see cref="GantryStackerView"/>) and a crane resource
     /// (<see cref="CraneResourceView"/>). <c>Bridge</c> travels along the frame's local Z (the runway), <c>Trolley</c>
     /// along the bridge = local X, <c>Head</c> up / down; the frame is the bridge's parent. Views pose the head with

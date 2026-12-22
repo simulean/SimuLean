@@ -9,7 +9,7 @@ namespace SimuLean.Unity
     /// Exposes Combiner strategies and configuration in Inspector.
     /// </summary>
     [SimuLean.Unity.SimuLeanElement(SimuLean.Unity.SimuLeanModules.Assembly, "Combiner", Description = "Joins a main item with components from its other input connections; Capacity = assemblies in parallel, each matching its own main item (kitting by key: Assets/Docs/Kitting_By_Key.md)", Prefab = "Combiner.prefab", Order = 1)]
-    public class UnityCombiner : SElement, IVElement, IProcessResourceUser, ISetupUser, IViewState, IStagePlaces
+    public class UnityCombiner : SElement, IVElement, IProcessResourceUser, ISetupUser, IViewState, IStagePlaces, IItemRestPlace
     {
         [Tooltip("Setup (changeover) before an assembly's process: when (by the main item), how long, by whom (Setup section).")]
         public StationSetupConfig setup = new StationSetupConfig();
@@ -18,6 +18,10 @@ namespace SimuLean.Unity
                  "a place at its next element can be promised, so the item never waits blocked after its process. A routing rule " +
                  "is evaluated at the start and kept. Behind a general, carrier or walk link (not a list).")]
         public bool reserveExit;
+        [Tooltip("Optional: the item label that names the main item's own place among this element's Work Nodes (e.g. bay): a " +
+                 "main item whose label holds a work node's id waits, is worked on and is collected at that node (a patient " +
+                 "matched with a ward bed while it lies in its bay). Empty = none (side by side at the element). Needs Work Nodes.")]
+        public string slotLabel = "";
 
         /// <summary>Each input is filtered by the pull mode; the main input admits every item.</summary>
         public override bool HasInput => false;
@@ -96,6 +100,22 @@ namespace SimuLean.Unity
                  "item and the components, laid out as the view does.")]
         [Min(0)] public int partsPerLayer = 0;
 
+        [Tooltip("When an assembly's set is complete, each label of a component that the main item does not hold is copied onto " +
+                 "it; the first component carrying a label wins. Off by default.")]
+        public bool copyComponentLabels = false;
+
+        [Header("Stock (decanting)")]
+        [Tooltip("Decanting: when an assembly's process ends, each component's units are added to the main item's stock label " +
+                 "<prefix><SKU> (a case decanted into a tote fills the tote's stock_<SKU>, which a Picking Station with source " +
+                 "containers picks from). Off by default.")]
+        public bool stockFromComponents = false;
+        [Tooltip("The component's label naming its SKU (absent = the component's type; empty = sku).")]
+        public string stockSkuLabel = "sku";
+        [Tooltip("The component's label holding its units (absent = 1 unit; 0 or less adds nothing; empty = units).")]
+        public string stockUnitsLabel = "units";
+        [Tooltip("The prefix of the main item's stock labels: SKU X adds to <prefix>X (the Picking Station's Stock Label Prefix; empty = stock_).")]
+        public string stockLabelPrefix = "stock_";
+
         // ── Delay Strategy ────────────────────────────────────────────
         [Tooltip("Delay strategy configuration - supports multiple distributions and label-based expressions")]
         public RandomProcessConfig delayStrategy = new RandomProcessConfig();
@@ -115,7 +135,9 @@ namespace SimuLean.Unity
                  "grows while it is completed, as on a palletizer (before the main item arrives they wait Behind).")]
         public ComponentLayout componentLayout = ComponentLayout.Behind;
         [Tooltip("Where each component input's parts wait, one per component input in input order (e.g. a pallet place " +
-                 "beside the table for the boxes, a bin for the screws); they pile up on it. Empty / missing = the Component Layout.")]
+                 "beside the table for the boxes, a bin for the screws); they pile up on it. Empty / missing = the Component Layout. " +
+                 "On Load, the parts of an input with an entry wait there only when the process uses them up (Main Only / New Item: a kit " +
+                 "beside the bay); parts that ride on go to the load.")]
         public List<Transform> componentEntries = new List<Transform>();
         [Tooltip("Attach: the components travel one after another from where they waited onto the main item during the " +
                  "process time (off = they jump onto it when the process starts).")]
@@ -124,9 +146,15 @@ namespace SimuLean.Unity
         // Parameters
 
         // Animation
+        [Tooltip("Optional Animator of the station model: its WorkInProgress bool is on while the combiner processes or is blocked, and it pauses with the run.")]
         public Animator serverAnimator;
         [Tooltip("Attach: the components ride on top of the main item. MainOnly: they disappear. NewItem: a new visual (Combined Item Prefab) replaces them all.")]
         public VisualMode visualMode = VisualMode.Attach;
+        [Tooltip("Attach: draw the main item itself under its components (default). Off: the main item only carries them " +
+                 "(a batch header, an order): its own look is hidden once it carries components, and they ride where it is, " +
+                 "on its base (on the conveyor), not on its top. View only: its labels, size and the results are unchanged; " +
+                 "it stays hidden after a Separator takes the components off.")]
+        public bool drawMainItem = true;
 
         private Combiner theCombiner;
 
@@ -181,6 +209,7 @@ namespace SimuLean.Unity
             }
             float spacing = AssemblySpacing();
             int inputCount = theCombiner.GetInputsCount();
+            bool inSlots = ArrangeInSlots(assemblies);
             for (int k = 0; k < assemblies.Count; k++)
             {
                 var a = assemblies[k];
@@ -191,8 +220,15 @@ namespace SimuLean.Unity
                 Vector3 mainSize = mainGo != null ? ItemVisuals.SizeOf(mainGo) : Vector3.zero;
                 // a main item a visual reaction draws (the visual stage) is left to it
                 bool mainDriven = mainGo != null && VisualStage.Drives(a.Process.theItem, this);
-                if (state == ElementState.RECEIVING && mainGo != null && !mainDriven)
-                    PlaceMain(mainGo, work);   // the main item on the work point
+                // the main item on the work point while it is here (gathering, waiting for its resources, set up for); while
+                // processing too when no output point moves it, since a main item whose parts were all waiting starts at
+                // once and is never drawn receiving
+                if (MainOnWorkPoint(a.Gathering, state, outItemPosition != null) && mainGo != null && !mainDriven && !inSlots)
+                    PlaceMain(mainGo, work);
+                // the set is complete and waits for its resources or a setup: its parts stay where they waited (the last one
+                // in was drawn only where its carrier set it down)
+                if (arm == null && state != ElementState.RECEIVING && a.Gathering && mainGo != null)
+                    LayComplete(a, mainGo, work, mainSize, inputCount);
                 // the components gathered so far wait at their entry (else behind the main item / on the work point), or
                 // On Load: in their place in the main item's load
                 if (arm != null && state == ElementState.RECEIVING)
@@ -209,7 +245,21 @@ namespace SimuLean.Unity
                             }
                 }
                 else if (componentLayout == ComponentLayout.OnLoad && state == ElementState.RECEIVING && mainGo != null)
+                {
                     LayGathered(a, mainGo, inputCount);
+                    float none = 0f;
+                    for (int i = 0; i < inputCount; i++)
+                    {
+                        if (!WaitsAtEntry(i)) continue;
+                        float pile = 0f;
+                        foreach (Item item in a.PartsOf(i))
+                            if (item.vItem is GameObject go && go != null)
+                            {
+                                if (VisualStage.Drives(item, this)) ReserveWaiting(go, i, ref none, ref pile);
+                                else PlaceWaiting(go, i, inputCount, 0, work, mainSize, ref none, ref pile);
+                            }
+                    }
+                }
                 else
                 {
                     float stack = mainSize.y;
@@ -244,6 +294,16 @@ namespace SimuLean.Unity
             if (!layoutOnly) AdvanceMoves();
         }
 
+        // the main items in the places their slot label names (the service rule); false = no slot label, or no place there
+        private bool ArrangeInSlots(IReadOnlyList<Combiner.Assembly> assemblies)
+        {
+            if (string.IsNullOrWhiteSpace(slotLabel)) return false;
+            slotted.Clear();
+            foreach (var a in assemblies) if (a.Process.theItem != null) slotted.Add(a.Process.theItem);
+            return ServiceRule.Arrange(this, slotted);
+        }
+        private readonly List<Item> slotted = new List<Item>();
+
         /// <summary>How the combiner draws its assemblies now: the component layout and the visual mode, a column arm, and
         /// per assembly its state, main item, the parts gathered against those required per input and the parts still
         /// travelling onto the main item; the work points, the component entries and the output point as places.
@@ -252,6 +312,7 @@ namespace SimuLean.Unity
         {
             view.Set("layout", componentLayout.ToString());
             view.Set("visualMode", visualMode.ToString());
+            if (!drawMainItem) view.Set("drawMainItem", false);
             if (arm != null) view.Set("arm", true);
             if (theCombiner == null || theCombiner.Assemblies == null) return;
             var assemblies = theCombiner.Assemblies;
@@ -277,17 +338,53 @@ namespace SimuLean.Unity
                 view.Places.Add((AssemblyPoint(k, assemblies.Count, spacing), 1f + mainSize.magnitude));
             }
             view.Set("assemblies", rows);
+            if (!string.IsNullOrWhiteSpace(slotLabel)) ServiceRule.Describe(view, this);
             for (int i = 0; i < inputCount; i++) view.Place(EntryOf(i), 1f);
             view.Place(outItemPosition, 1f);
             view.Place(itemPosition, 1f);
         }
 
+        /// <summary>True when an assembly's main item is drawn on its work point: while it is here before its process
+        /// (<paramref name="gathering"/>: receiving, waiting for its resources, set up for — never left where the element
+        /// before drew it), and while processing when no output point moves it.</summary>
+        public static bool MainOnWorkPoint(bool gathering, ElementState state, bool hasOutPoint)
+            => gathering || (state == ElementState.PROCESSING && !hasOutPoint);
+
         // assemblies side by side along the combiner's right axis (one assembly: on the work point)
         private Vector3 AssemblyPoint(int k, int count, float spacing) =>
             WorkPoint() + transform.right * ((k - (count - 1) * 0.5f) * spacing);
 
-        private void PlaceMain(GameObject main, Vector3 work) =>
+        private void PlaceMain(GameObject main, Vector3 work)
+        {
+            // a person on a lying work point (an operating table) lies on it, head as the place sets, as the service rule
+            // lays one; off its carrier only (riding a bed it lies on the bed)
+            var lie = main.GetComponent<PersonAnimator>() != null && ItemCarrier.Of(main) == null ? LyingPlaceAt(work) : null;
+            if (lie != null)
+            {
+                PersonAnimator.SetPose(main, PersonAnimator.Pose.Lie, this);
+                main.transform.SetPositionAndRotation(work + Vector3.up * ItemVisuals.PivotHeight(main), ServiceRule.LyingRotation(lie));
+                // the table stands on the combiner's floor: the walk to it comes along the floor, not through the air
+                main.GetComponent<PersonAnimator>().NoteFloor(Mathf.Min(transform.position.y, lie.position.y) + ItemVisuals.PivotHeight(main));
+                return;
+            }
             main.transform.SetPositionAndRotation(work + transform.up * ItemVisuals.PivotHeight(main), transform.rotation);
+        }
+
+        // the lying place at the work point: the work point itself, else an occupant lying place within LieReach of it
+        private const float LieReach = 0.5f;
+        private Transform LyingPlaceAt(Vector3 work)
+        {
+            if (ServicePlaces.Is(itemPosition, PlaceRole.Occupant, PlacePose.Lie)) return itemPosition;
+            Transform best = null;
+            float bestD = LieReach;
+            foreach (var p in ServicePlaces.Of(this).Of(PlaceRole.Occupant))
+            {
+                if (p == null || !ServicePlaces.Is(p, PlaceRole.Occupant, PlacePose.Lie)) continue;
+                Vector3 d = p.position - work; d.y = 0f;
+                if (d.magnitude <= bestD) { bestD = d.magnitude; best = p; }
+            }
+            return best;
+        }
 
         // the room a waiting component takes (its place kept while a visual reaction draws it)
         private void ReserveWaiting(GameObject go, int input, ref float stack, ref float pile)
@@ -323,20 +420,37 @@ namespace SimuLean.Unity
         {
             var parts = new List<GameObject>();
             var sizes = new List<Vector3>();
+            Gathered(a, main, inputCount, parts, sizes, lay: true);
+            bool carrier = !drawMainItem && visualMode == VisualMode.Attach;
+            if (carrier && parts.Exists(p => p != null)) HideOwnLook(a.Process.theItem, main);
+            LayOnLoad(main, parts, sizes, false, onBase: carrier);
+        }
+
+        // the parts of an assembly's load in their order (see LayGathered); `lay`: turned as they will lie (else only
+        // measured as they will lie: a query, nothing moved)
+        private void Gathered(Combiner.Assembly a, GameObject main, int inputCount, List<GameObject> parts, List<Vector3> sizes, bool lay)
+        {
             Transform m = main.transform;
             void Add(GameObject go)
             {
-                go.transform.rotation = m.rotation;
+                if (lay) go.transform.rotation = ItemHeading.InPlace(go, m.rotation);   // a load with a heading of its own keeps it
                 parts.Add(go);
-                sizes.Add(SizeIn(go, m));
+                sizes.Add(lay ? SizeIn(go, m) : SizeOnLoad(go, m));
             }
             Item mainItem = a.Process.theItem;
             var carried = mainItem.GetSubItems();
             if (carried != null)
                 foreach (Item sub in carried)
-                    if (sub.vItem is GameObject go && go != null) Add(go);
+                    if (sub.vItem is GameObject go && go != null)
+                    {
+                        bool part = inputOf.TryGetValue(sub, out int from);   // of a complete set (else what the main item carried in)
+                        if (part && WaitsAtEntry(from)) continue;
+                        if (part && VisualStage.Drives(sub, this)) { parts.Add(null); sizes.Add(SizeIn(go, m)); }
+                        else Add(go);
+                    }
             for (int i = 0; i < inputCount; i++)
             {
+                if (WaitsAtEntry(i)) continue;   // never part of the load
                 var gathered = a.PartsOf(i);
                 foreach (Item item in gathered)
                     if (item.vItem is GameObject go && go != null)
@@ -346,10 +460,53 @@ namespace SimuLean.Unity
                         else Add(go);
                     }
                 if (gathered.Count == 0 || !(gathered[gathered.Count - 1].vItem is GameObject last) || last == null) continue;
-                Vector3 size = SizeIn(last, m);
+                Vector3 size = lay ? SizeIn(last, m) : SizeOnLoad(last, m);
                 for (int r = gathered.Count; r < Required(mainItem, i); r++) { parts.Add(null); sizes.Add(size); }
             }
-            LayOnLoad(main, parts, sizes, false);
+        }
+
+        // the size of a part in the main item's axes once it lies on its load (turned as the main item, or keeping a heading
+        // of its own), measured without turning it
+        private static Vector3 SizeOnLoad(GameObject go, Transform m)
+        {
+            Vector3 world = ItemVisuals.SizeOf(go);
+            Vector3 own = Quaternion.Inverse(go.transform.rotation) * world;
+            own = new Vector3(Mathf.Abs(own.x), Mathf.Abs(own.y), Mathf.Abs(own.z));
+            Vector3 s = Quaternion.Inverse(m.rotation) * (ItemHeading.InPlace(go, m.rotation) * own);
+            return new Vector3(Mathf.Abs(s.x), Mathf.Abs(s.y), Mathf.Abs(s.z));
+        }
+
+        /// <summary>
+        /// Where a part set down at this combiner's point will rest (<see cref="IItemRestPlace"/>): with the
+        /// <see cref="ComponentLayout.OnLoad"/> layout, its place on the load of the first assembly gathering with its main
+        /// item there (a truck's chassis at a pickup lane: its <c>LoadSocket</c>) — its own place when it is gathered already,
+        /// else the first place still to come, else the next — so a crane lowers it onto the load, not onto the ground. False
+        /// for another point, another layout, a column arm, or no main item there yet.
+        /// </summary>
+        public bool RestOf(Item item, string node, SimuLean.Resources.TaskExecutor carrier, out Vector3 pivot)
+        {
+            pivot = default;
+            if (componentLayout != ComponentLayout.OnLoad || arm != null || theCombiner?.Assemblies == null || node == null) return false;
+            if (node != theCombiner.Location && node != theCombiner.ArrivalNodeFor(item)) return false;
+            if (!(item?.vItem is GameObject go) || go == null) return false;
+            int inputCount = theCombiner.GetInputsCount();
+            foreach (var a in theCombiner.Assemblies)
+            {
+                if (a.State != ElementState.RECEIVING || !(a.Process.theItem?.vItem is GameObject main) || main == null) continue;
+                var parts = new List<GameObject>();
+                var sizes = new List<Vector3>();
+                Gathered(a, main, inputCount, parts, sizes, lay: false);
+                int k = parts.IndexOf(go);
+                if (k < 0)
+                {
+                    k = parts.IndexOf(null);
+                    if (k < 0) { k = parts.Count; parts.Add(go); sizes.Add(SizeOnLoad(go, main.transform)); }
+                    else { parts[k] = go; sizes[k] = SizeOnLoad(go, main.transform); }
+                }
+                pivot = PlacesOnLoad(main, parts, sizes, onBase: !drawMainItem && visualMode == VisualMode.Attach)[k].pivot;
+                return true;
+            }
+            return false;
         }
 
         // the components input i needs for main item: its requirement, or the main item's label (Update Requirements)
@@ -376,6 +533,13 @@ namespace SimuLean.Unity
         }
         private Transform partsSocket;
         private bool partsLooked;
+
+        // On Load: an input with a Component Entry of its own whose parts are used up in the process (a kit of brackets:
+        // Main Only / New Item) waits at that entry, beside the parts laid out; parts that ride on (Attach) join the load
+        private bool WaitsAtEntry(int input) =>
+            componentLayout == ComponentLayout.OnLoad
+            && (visualMode == VisualMode.MainOnly || (visualMode == VisualMode.NewItem && combinedItemPrefab != null))
+            && componentEntries != null && input < componentEntries.Count && componentEntries[input] != null;
 
         /// <summary>The station model's node where the parts wait (the library's assembly bench).</summary>
         public const string PartsSocket = "PartsSocket";
@@ -646,7 +810,11 @@ namespace SimuLean.Unity
         protected override void OnBound(Element built)
         {
             theCombiner = (Combiner)built;
+            ServiceRule.Reset(this);
             arm = ColumnArm.Find(this);
+            // On Load: a crane setting a part down here is told where on the main item's load it will rest
+            if (componentLayout == ComponentLayout.OnLoad && arm == null) ItemRestPlaces.Register(this);
+            else ItemRestPlaces.Unregister(this);
             // the assembled item may leave in the same frame its process ends (a fast run): its parts are in place first,
             // or the next station measures it with a part still on the way (a palletizer then packed it as wider)
             theCombiner.ProcessEnded += (_, item) => FinishMoves(item.vItem as GameObject);
@@ -686,15 +854,31 @@ namespace SimuLean.Unity
             Vector3 work = AssemblyPoint(k, assemblies.Count, AssemblySpacing());
             if (!VisualStage.Drives(assembled, this)) PlaceMain(main, work);
             if (subs == null) return;
-            Vector3 mainSize = ItemVisuals.SizeOf(main);
+            PlaceParts(subs, work, ItemVisuals.SizeOf(main), entriesOnly: false);
+            foreach (Item sub in subs) inputOf.Remove(sub);
+        }
+
+        // a complete set not started yet: On Load its parts in the load, those of an input with its own entry there; else
+        // every part where it waits
+        private void LayComplete(Combiner.Assembly a, GameObject main, Vector3 work, Vector3 mainSize, int inputCount)
+        {
+            var subs = a.Process.theItem.GetSubItems();
+            if (subs == null || subs.Count == 0) return;
+            bool onLoad = componentLayout == ComponentLayout.OnLoad;
+            if (onLoad) LayGathered(a, main, inputCount);
+            PlaceParts(subs, work, mainSize, entriesOnly: onLoad);
+        }
+
+        // the parts of a complete set where their inputs' parts wait (entriesOnly: those of On Load inputs with an entry)
+        private void PlaceParts(List<Item> subs, Vector3 work, Vector3 mainSize, bool entriesOnly)
+        {
             int inputCount = theCombiner.GetInputsCount();
             var piles = new float[inputCount];
             var counts = new int[inputCount];
             float stack = mainSize.y, behind = 0f;
             foreach (Item sub in subs)
             {
-                if (!inputOf.TryGetValue(sub, out int i) || i >= inputCount) continue;
-                inputOf.Remove(sub);
+                if (!inputOf.TryGetValue(sub, out int i) || i >= inputCount || (entriesOnly && !WaitsAtEntry(i))) continue;
                 if (!(sub.vItem is GameObject go) || go == null) continue;
                 if (VisualStage.Drives(sub, this))
                 {
@@ -738,7 +922,10 @@ namespace SimuLean.Unity
                 if (travel && subs != null)
                     foreach (Item sub in subs)
                         if (sub.vItem is GameObject sg && sg != null) from.Add((sg.transform, sg.transform.position, sg.transform.rotation));
-                AttachOnTop(main, subs);
+                // a main item that only carries (drawMainItem off): its own look goes, the parts ride on its base
+                bool carrier = !drawMainItem && subs != null && subs.Exists(s => s.vItem is GameObject g && g != null);
+                if (carrier) HideOwnLook(vItem, main);
+                AttachOnTop(main, subs, carrier);
                 StartMoves(vItem, main, from, drawn);
                 if (subs != null) foreach (Item sub in subs) inputOf.Remove(sub);
                 return;
@@ -773,7 +960,7 @@ namespace SimuLean.Unity
 
         // container model (pallet, tote, roll cage) marks where its load rests with a LoadSocket node; the parts are turned
         // a quarter when that packs them lower (cartons lengthwise in a tote)
-        private static void AttachOnTop(GameObject main, List<Item> subs)
+        private static void AttachOnTop(GameObject main, List<Item> subs, bool onBase = false)
         {
             if (subs == null || subs.Count == 0) return;
             Transform m = main.transform;
@@ -782,23 +969,65 @@ namespace SimuLean.Unity
             foreach (Item sub in subs)
             {
                 if (!(sub.vItem is GameObject go) || go == null) continue;
-                go.transform.rotation = m.rotation;
+                go.transform.rotation = ItemHeading.InPlace(go, m.rotation);   // a load with a heading of its own keeps it
                 parts.Add(go);
                 sizes.Add(SizeIn(go, m));
             }
-            LayOnLoad(main, parts, sizes, true);
+            LayOnLoad(main, parts, sizes, true, onBase);
+        }
+
+        /// <summary>
+        /// Hides the main item's own look (<see cref="drawMainItem"/> off): its renderers stop drawing
+        /// (<see cref="Renderer.forceRenderingOff"/>), those of the items it carries excepted. Their bounds still count, so
+        /// the next elements size and place the assembled item by the hidden look too. Nothing turns it back on: the main item was only a
+        /// carrier (a header), so it stays unseen after a Separator takes its components off.
+        /// </summary>
+        public static void HideOwnLook(Item mainItem, GameObject main)
+        {
+            if (main == null) return;
+            var carried = new List<Transform>();
+            var subs = mainItem?.GetSubItems();
+            if (subs != null)
+                foreach (Item sub in subs)
+                    if (sub?.vItem is GameObject g && g != null) carried.Add(g.transform);
+            foreach (var r in main.GetComponentsInChildren<Renderer>(true))
+            {
+                bool ofCarried = false;
+                foreach (var c in carried) if (r.transform.IsChildOf(c)) { ofCarried = true; break; }
+                if (!ofCarried) r.forceRenderingOff = true;
+            }
         }
 
         /// <summary>Lays <paramref name="parts"/> (turned as the main item, of <paramref name="sizes"/> in its axes) in
         /// their places in <paramref name="main"/>'s load: packed on its top (<see cref="PackOnTop"/>), inside a walled
         /// container, turned a quarter when that packs them lower (or as low and further inside). A null part is a place kept for a part still to come.
-        /// <paramref name="attach"/>: the parts become children of the main item.</summary>
-        public static void LayOnLoad(GameObject main, IList<GameObject> parts, List<Vector3> sizes, bool attach)
+        /// A part with a heading of its own (<see cref="ItemHeading"/>: a box a stacking crane set down) keeps it.
+        /// <paramref name="attach"/>: the parts become children of the main item. <paramref name="onBase"/>: packed from
+        /// the main item's base instead of its top (a main item not drawn, <see cref="drawMainItem"/> off).</summary>
+        public static void LayOnLoad(GameObject main, IList<GameObject> parts, List<Vector3> sizes, bool attach, bool onBase = false)
+        {
+            var places = PlacesOnLoad(main, parts, sizes, onBase);
+            Transform m = main.transform;
+            for (int k = 0; k < parts.Count; k++)
+            {
+                GameObject go = parts[k];
+                if (go == null) continue;
+                go.transform.SetPositionAndRotation(places[k].pivot, places[k].rotation);
+                if (attach) go.transform.SetParent(m, true);
+            }
+        }
+
+        /// <summary>Where <see cref="LayOnLoad"/> puts each of <paramref name="parts"/> (its pivot and rotation), without
+        /// moving them. <paramref name="onBase"/>: from the main item's base, where its bottom is (its own top and load
+        /// socket ignored: a main item that is not drawn), so the parts stand where it stands.</summary>
+        public static List<(Vector3 pivot, Quaternion rotation)> PlacesOnLoad(GameObject main, IList<GameObject> parts, List<Vector3> sizes,
+                                                                             bool onBase = false)
         {
             Transform m = main.transform;
             Vector3 mainSize = SizeIn(main, m);
-            Transform socket = ItemVisuals.LoadSocket(main);
-            Vector3 top = socket != null ? socket.position : m.position + m.up * ItemVisuals.TopAbovePivot(main);
+            Transform socket = onBase ? null : ItemVisuals.LoadSocket(main);
+            Vector3 top = onBase ? m.position - m.up * ItemVisuals.PivotHeight(main)
+                        : socket != null ? socket.position : m.position + m.up * ItemVisuals.TopAbovePivot(main);
             // a socket well below the model's top is the floor of a container with walls (tote, roll cage): pack inside
             // them, not on the outer footprint (a pallet's socket is its deck, the top)
             if (socket != null && ItemVisuals.TopAbovePivot(main) - Vector3.Dot(socket.position - m.position, m.up) > 0.05f)
@@ -808,17 +1037,21 @@ namespace SimuLean.Unity
             var turnedAt = PackOnTop(mainSize, turnedSizes);
             // turned when that packs them lower, or as low and further inside the footprint (a carton lengthwise in a tote)
             float loadTop = LoadTop(at, sizes), turnedTop = LoadTop(turnedAt, turnedSizes);
-            bool turn = turnedTop < loadTop - 1e-4f
-                        || (turnedTop < loadTop + 1e-4f && Overhang(turnedAt, turnedSizes, mainSize) < Overhang(at, sizes, mainSize) - 1e-4f);
+            // never a quarter turn for a load with a heading of its own: it lies as it came (its sizes are already its own)
+            bool keeps = false;
+            foreach (var go in parts) if (go != null && ItemHeading.TryGet(go, out _)) { keeps = true; break; }
+            bool turn = !keeps && (turnedTop < loadTop - 1e-4f
+                        || (turnedTop < loadTop + 1e-4f && Overhang(turnedAt, turnedSizes, mainSize) < Overhang(at, sizes, mainSize) - 1e-4f));
             if (turn) at = turnedAt;
+            var places = new List<(Vector3, Quaternion)>(parts.Count);
             for (int k = 0; k < parts.Count; k++)
             {
                 GameObject go = parts[k];
-                if (go == null) continue;
-                go.transform.rotation = turn ? m.rotation * Quaternion.Euler(0f, 90f, 0f) : m.rotation;
-                go.transform.position = top + m.right * at[k].x + m.forward * at[k].z + m.up * (at[k].y + ItemVisuals.PivotHeight(go));
-                if (attach) go.transform.SetParent(m, true);
+                if (go == null) { places.Add((default, default)); continue; }
+                Quaternion rotation = ItemHeading.InPlace(go, turn ? m.rotation * Quaternion.Euler(0f, 90f, 0f) : m.rotation);
+                places.Add((top + m.right * at[k].x + m.forward * at[k].z + m.up * (at[k].y + ItemVisuals.PivotHeight(go)), rotation));
             }
+            return places;
         }
 
         // the height of a packed load above the main item's top
@@ -859,8 +1092,11 @@ namespace SimuLean.Unity
             return at;
         }
 
+        private void OnDisable() => ItemRestPlaces.Unregister(this);
+
         public override void ClearViews()
         {
+            ItemRestPlaces.Unregister(this);   // the run is over (bound again by the next run)
             workLocal = null;
             moves.Clear();
             inputOf.Clear();

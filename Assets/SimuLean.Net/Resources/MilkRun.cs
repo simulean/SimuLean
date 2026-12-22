@@ -715,6 +715,10 @@ namespace SimuLean.Resources
             return left;
         }
 
+        // Room for this load at a destination: a place already promised to it (a list pull that matched it, its caller this
+        // flow's destination) is its own.
+        private bool RoomFor(Element destination, Item item) => destination.IsRoomPromised(item) || Room(destination) > 0;
+
         private static bool Accepts(MilkRunFlow f, Item item) => f.Filter == null || f.Filter(item, f.Origin);
 
         private Item FirstReady(Element origin, Func<Item, bool> ok)
@@ -921,6 +925,7 @@ namespace SimuLean.Resources
         {
             reserved.Add(item);
             changes++;
+            (origin?.GetOutputStrategy() as IRoutingMemory)?.Forget(item);   // a per-item choice is spent: a later visit draws anew
             inTransit[destination] = InTransitTo(destination) + 1;
             destination.PromiseRoom(item);
             var c = new MilkRunCargo { Item = item, Origin = origin, Destination = destination, Flow = flow, CollectedAt = at, Train = train };
@@ -1279,8 +1284,25 @@ namespace SimuLean.Resources
         {
             if (item == null || reserved.Contains(item) || !Fits(train, item)) return null;
             routeFlows.Clear(); routeCandidates.Clear();
+            var strategy = origin.GetOutputStrategy();
+            if ((OneStopPerTrip || strategy is TowardDestinationStrategy) && strategy is IRuleRouting rule)
+            {
+                // a rule (an index expression, a probability) names the destination over all the origin's destinations,
+                // in order: the load waits for room there and for a trip going its way — never sent to a flow that is left.
+                // A destination routing always names it so: the only flow with room may lead off the load's route
+                foreach (var f in Flows)
+                    if (f.Origin == origin && !routeCandidates.Contains(f.Destination)) routeCandidates.Add(f.Destination);
+                if (routeCandidates.Count == 0) return null;
+                int r = rule.Route(routeCandidates, item, origin);
+                if (r < 0 || r >= routeCandidates.Count) return null;
+                foreach (var f in Flows)
+                    if (f.Origin == origin && f.Destination == routeCandidates[r] && Accepts(f, item))
+                        return RoomFor(f.Destination, item) && SameTrip(train, origin, f) ? f : null;
+                return null;
+            }
             foreach (var f in Flows)
-                if (f.Origin == origin && Accepts(f, item) && Room(f.Destination) > 0 && !routeCandidates.Contains(f.Destination))
+                if (f.Origin == origin && Accepts(f, item) && RoomFor(f.Destination, item) && !routeCandidates.Contains(f.Destination)
+                    && SameTrip(train, origin, f))
                 {
                     routeFlows.Add(f);
                     routeCandidates.Add(f.Destination);
@@ -1289,6 +1311,21 @@ namespace SimuLean.Resources
             if (routeFlows.Count == 1) return routeFlows[0];
             int i = origin.GetOutputStrategy().SelectOutput(routeCandidates, item, origin, routeContext.Set(origin, routeCandidates));
             return i >= 0 && i < routeFlows.Count ? routeFlows[i] : routeFlows[0];
+        }
+
+        /// <summary>Dynamic tours: a train carries the loads of one origin to one destination per trip — once it has a load on
+        /// board, it takes another only from the same origin for the same destination (a lift serving one level per trip).
+        /// Default false: any load that fits.</summary>
+        public bool OneStopPerTrip { get; set; }
+
+        // OneStopPerTrip: the flow goes the way of what the train already carries (always true when off or empty); flows
+        // that do not are left out before the origin's routing chooses, so it chooses among those the train can take
+        private bool SameTrip(MilkRunTrain train, Element origin, MilkRunFlow flow)
+        {
+            if (!OneStopPerTrip || train == null) return true;
+            foreach (var c in train.cargo)
+                if (c.Flow != null) return c.Origin == origin && c.Destination == flow.Destination;
+            return true;
         }
 
         private void ServeStop(MilkRunTrain train, MilkRunStop stop, TaskSequence t, double arrival)

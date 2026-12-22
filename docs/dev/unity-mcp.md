@@ -52,7 +52,10 @@ the MCP's synchronous `run_tests` waiting forever.
   it is missing (after an engine change, ~40 s): the status is `running` with `"phase": "building runner"`, and
   `simulean_test_status wait=50` keeps waiting through it. A runner that cannot be built is a failure of the run.
 - Poll `Status()` until `"status":"completed"` — or `"aborted"`: Unity's Test Runner stopped mid-run (the editor
-  entered Play mode or recompiled; the gate does not count it), so check why and start again. The results are also in `Temp/simulean_test_results.json` (the last full
+  entered Play mode; the gate does not count it), so check why and start again. A recompile mid-run does not end it:
+  Unity's runner goes on after the domain reload, and the status stays `running` (`"phase": "resumed after a domain
+  reload"`) until the run ends, its counts then taken from Unity's final result (the user's scenes are not compared
+  after such a run, and the gate does not count it: run the full run again for a commit). An asset import worker (an editor process of its own) never judges the main editor's run. The results are also in `Temp/simulean_test_results.json` (the last full
   run also in `…_full.json`, which the gate reads). A `blocked: compiling …` answer means `Start` found edited scripts:
   call it again once the editor is idle.
 - If it says `blocked`: save the scenes you created; never save or discard a user's scene without asking.
@@ -69,6 +72,15 @@ the MCP's synchronous `run_tests` waiting forever.
 - **A blocked editor / the MCP stops answering:** read the port and token from `Library/Pipeline/.unity-pipeline-port`,
   check `GET http://127.0.0.1:<port>/api/dialog` (Bearer token) for a modal dialog, and request a domain reload /
   recompile (`recompile`). A stuck queue clears with a domain reload.
+- **A slow start in Play:** enter Play and read the console line `[SimuLean] Start-up of '<scene>' … ms:` (the
+  `console` tool, filtered on `Start-up`): each phase of the start in run order — `extract`, the factory's build passes,
+  `bind`, `start.elements` (with the slowest element types), `views`, `first.advance`, `other` — architecture §4.3.
+  A headless build has the factory's phases only (`HeadlessModelFactory.Timing`).
 - **Known upstream issue:** the `batch` tool's `params` (client schema: string; server: object) — use parallel single
   calls instead.
+- **Tool schemas are read once, when the client connects.** The server builds each `simulean_*` schema from the
+  command's `[CliCommand]` / `[CliArg]` code (a fresh `unity mcp` lists every argument), but a client keeps the list it
+  got at connection: an argument added since is dropped without an error (`route` / `laneWidth` / `piece` once placed a
+  plain lane at the origin), while `unity cmd` reads the commands live. After a command's arguments change, reconnect
+  the Unity MCP server (`/mcp`) in every running session.
 - Leave no modified scene open; save only the scenes you create.

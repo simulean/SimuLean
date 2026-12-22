@@ -29,6 +29,7 @@ import sys
 
 KIT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, KIT)
+from simulean_library import library_dir, library_roots  # noqa: E402,F401
 
 import bpy                                  # noqa: E402
 import simulean_kit as K                    # noqa: E402
@@ -51,7 +52,7 @@ def main():
                                                                  'meshes and children staying where they are')
     args = ap.parse_args(argv)
     bpy.ops.wm.open_mainfile(filepath=args.blend)
-    out = os.path.join(REPO, 'Assets', 'SimuLean.Unity', 'Art', 'Models', args.folder)
+    out = library_dir(args.folder)
     pieces = args.pieces.split(',')
     for spec in args.socket + args.rename + args.pivot:
         if spec.split(':')[0] not in pieces:

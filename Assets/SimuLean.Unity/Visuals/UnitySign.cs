@@ -30,10 +30,12 @@ namespace SimuLean.Unity
     [SimuLeanTool(SimuLeanToolCategories.Visualization, "Sign", Description = "Readable label board: hanging, on a post or on a wall; layout pass avoids geometry and other signs", Order = 40)]
     public class UnitySign : MonoBehaviour
     {
+        [Tooltip("The text shown on the board (default Sign).")]
         [TextArea] public string text = "Sign";
         [Tooltip("Widest board (m): longer text is wrapped at its spaces into lines (0 = one line).")]
         [Min(0f)] public float maxWidth = 0f;
         public SignMount mount = SignMount.Hanging;
+        [Tooltip("Primary: a main label (areas, stations). Secondary: a smaller one (sub-areas, points), at 60 % of the text height.")]
         public SignImportance importance = SignImportance.Primary;
         [Tooltip("Height of a text line (m); Secondary signs use 60 % of it.")]
         [Min(0.02f)] public float textHeight = 0.35f;
@@ -43,7 +45,9 @@ namespace SimuLean.Unity
         [Range(0f, 45f)] public float tilt = 20f;
         [Tooltip("Text on the back face too (free-standing signs).")]
         public bool doubleSided = true;
+        [Tooltip("Colour of the board (default yellow).")]
         public Color boardColor = new Color(1f, 0.85f, 0.2f);
+        [Tooltip("Colour of the text (default near black).")]
         public Color textColor = new Color(0.1f, 0.12f, 0.16f);
         [Tooltip("Optional shared materials (empty = made in code).")]
         public Material boardMaterial, mountMaterial;

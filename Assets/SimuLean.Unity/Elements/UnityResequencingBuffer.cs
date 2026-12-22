@@ -8,8 +8,8 @@ namespace SimuLean.Unity
     /// selectivity bank between paint and final assembly. Each lane is drawn along the element's local −X from its exit
     /// (the element's position), lanes side by side along −Z; items stand end to end at <see cref="pitch"/>.
     /// </summary>
-    [SimuLeanElement(SimuLeanModules.Assembly, "Resequencing Bank", Model = "BufferBox/BufferBox.fbx", Icon = "Assets/SimuLean.Unity/Art/Models/BufferBox/BufferBox.fbx",
-        Description = "Parallel lanes that restore the planned sequence and keep colour blocks together (a selectivity bank)", Order = 21, Pack = SimuLeanPacks.Manufacturing)]
+    [SimuLeanElement(SimuLeanModules.Assembly, "Resequencing Bank", Model = "BufferBox/BufferBox.fbx", Icon = "BufferBox/BufferBox.fbx",
+        Description = "Parallel lanes that restore the planned sequence and keep colour blocks together (a selectivity bank)", Order = 21, Pack = SimuLeanPacks.Manufacturing, Role = SimuLeanRoles.Queues)]
     public class UnityResequencingBuffer : SElement, IVElement, IViewState
     {
         private ResequencingBuffer theBank;

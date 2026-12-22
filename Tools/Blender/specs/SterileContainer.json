@@ -1,0 +1,46 @@
+{
+  "name": "SterileContainer",
+  "description": "Rigid sterilisation container 600 x 300 x 150 mm: aluminium tray with end grips, lid with two filter plates, side latches and a tamper tag. Item frame (turn 0): length along Unity +Z, pivot bottom centre; BodySocket on the lid. Shelving is the existing library's.",
+  "turn": 0,
+  "size": [
+    0.301,
+    0.15,
+    0.6
+  ],
+  "size_tolerance": 0.005,
+  "base": 0.0,
+  "sockets": {
+    "BodySocket": [
+      0.0,
+      0.15,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      3500,
+      1700,
+      800
+    ],
+    "renderers": [
+      2,
+      2,
+      2
+    ]
+  },
+  "values": {
+    "length": [
+      0.6,
+      0.001
+    ],
+    "width": [
+      0.3,
+      0.002
+    ],
+    "height": [
+      0.15,
+      0.001
+    ]
+  }
+}

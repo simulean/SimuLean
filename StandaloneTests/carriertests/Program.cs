@@ -38,6 +38,9 @@ static class Program
         Run("U-loop stations on a one-way grid: no forced deadlock resolution with Avoid", TestGridNoForcedResolution);
         Run("Containers a station works on: a combiner's container keeps its carrier, its parts' carriers are released at the delivery", TestCombinerContainer);
         Run("A separator: the contents leave with new carriers, the empty container on its own carrier, or left at the empties port", TestSeparatorContainer);
+        Run("A separator's slot nodes: each container keeps the place it arrived at, its pieces collected at that place's node", TestSeparatorSlotNodes);
+        Run("A slot label: the item's own work node is where it is worked on and where its carrier collects it", TestSlotLabelPlacesItemAtItsNode);
+        Run("A slot label: refused without work nodes or on a riding queue; structural in the catalog", TestSlotLabelBuildChecks);
         Run("Never kept where it could wait for itself, where the next move needs other carriers, or where items gather", TestNotKept);
         Run("A pull of a storage's published stock keeps the storage's carrier under the pod: one request per visit storage → queue cells → station → storage", TestStorageRetrievalKeepsCarrier);
         Run("A picking station's stock and returns ports are carried ends: the pod's carrier stays under it at the bay and takes it back", TestPickingStationPortsCarriedByTheKeptCarrier);
@@ -533,6 +536,191 @@ static class Program
         Check(unloadZero == 5, $"the load is taken off on the spot (no unload time) ({unloadZero})");
         Check(gteam.Holds.Count == 0 && g.Executors.All(m => m.IsAvailable && m.Carried.Count == 0), "every member free at the end");
     }
+
+    // Two-place transfer lane, side by side: containers (one part each, made by a combiner) reach a separator of capacity 2
+    // through a delay at 0, 10 and 60 s; the separator unpacks each in 50 s and a crane (straight travel on points) collects
+    // each part. A keeps place 0 and B place 1; when A has left, C takes place 0 while B still holds 1. Each part is
+    // collected at its container's place node; without slot nodes, at the separator's location.
+    static void TestSeparatorSlotNodes()
+    {
+        foreach (bool slots in new[] { true, false })
+        {
+            var c = new SimulationConfig { UseFixedSeed = true, Seed = 5, MaxSimulationTime = 2000, Network = new NetworkConfig() };
+            foreach (var (id, x) in new[] { ("lane", 0.0), ("s0", 0.0), ("s1", 4.5), ("yard", 50.0) })
+                c.Network.Nodes.Add(NetworkNodeConfig.Of(id, x, 0, 0));
+            var times = new List<string> { "0", "10", "60" };
+            foreach (var (id, name) in new[] { ("srcT", "Truck"), ("srcB", "Box") })
+            {
+                var src = El(id, "Source");
+                src.Set("mode", "Schedule");
+                src.Set("arrivalsTable", new Dictionary<string, List<string>> { ["Time"] = times, ["Name"] = new List<string> { name, name, name }, ["Q"] = new List<string> { "1", "1", "1" } });
+                c.Elements.Add(src);
+            }
+            var load = El("load", "Combiner");
+            load.Set("requirements", new[] { 1 });
+            load.Set("batchMode", true);
+            load.Set("inputOrder", new List<string> { "srcT", "srcB" });
+            var sep = El("sep", "Separator");
+            sep.Set("capacity", 2);
+            sep.Set("processTime.strategyType", "Constant");
+            sep.Set("processTime.constantValue", 50.0);
+            sep.Set("location", "lane");
+            if (slots) sep.Set("slotNodes", new List<string> { "s0", "s1" });
+            sep.Set("transportBy.team", "crane");
+            var yard = Queue("yardQ", 100, "yard");
+            foreach (var e in new[] { load, sep, yard }) c.Elements.Add(e);
+            c.Elements.Add(El("empties", "Sink"));
+            Connect(c, "srcT", "load"); Connect(c, "srcB", "load"); Connect(c, "load", "sep"); Connect(c, "sep", "yardQ");
+            c.Connections.Add(new ConnectionConfig("sep", "empties", "PortOutput") { Port = Separator.PortEmpties });
+            var team = new ResourceTeamConfig { Id = "crane", Name = "crane", Travel = TravelKind.Straight, Speed = 1, HomeNode = "yard" };
+            team.Members.Add(new ResourceMemberConfig { Name = "Crane", LoadTime = 2, UnloadTime = 2 });
+            c.ResourceTeams.Add(team);
+            Check(SimuLean.Optimization.ModelParameterCatalog.Undecided(c).Count == 0, "every key decided (slotNodes)");
+
+            var f = Build(c, out var clock);
+            var separator = (Separator)f.GetElement("sep");
+            var slotOf = new Dictionary<string, int>();
+            int k = 0;
+            separator.ItemArrived += (s2, it) => slotOf["T" + (++k)] = separator.SlotOf(it);
+            var picks = new List<string>();
+            foreach (var m in f.Executors)
+                m.TaskFinished += (ex, task) =>
+                {
+                    string from = null;
+                    foreach (var st in task.Steps) { if (st.Kind == StepKind.Load) break; if (st.Kind == StepKind.Travel) from = st.Node; }
+                    picks.Add(from);
+                };
+            clock.AdvanceClock(2000);
+            string label = slots ? "slot nodes" : "no slot nodes";
+            Check(slotOf.Count == 3 && slotOf["T1"] == 0 && slotOf["T2"] == 1 && slotOf["T3"] == 0,
+                  $"{label}: A place 0, B place 1, C place 0 once A has left ({string.Join(", ", slotOf.Select(p => p.Key + "=" + p.Value))})");
+            var expected = slots ? new[] { "s0", "s1", "s0" } : new[] { "lane", "lane", "lane" };
+            Check(picks.SequenceEqual(expected), $"{label}: each part collected at {string.Join(", ", expected)} ({string.Join(", ", picks)})");
+        }
+    }
+
+    // A treatment area at node 'area' with two bays b1 and b2 (work nodes). Three patients arrive labelled bay = b2, b1 and
+    // zz (no such bay); a nurse (walking) treats each where it lies and a porter collects it. With slotLabel = bay the
+    // nurses work and the porters pick up at b2 and b1, the third at the area's node; without it, at the work points / area.
+    static SimulationConfig BayModel(bool slotLabel)
+    {
+        var c = new SimulationConfig { UseFixedSeed = true, Seed = 3, MaxSimulationTime = 1000, Network = new NetworkConfig() };
+        foreach (var (id, x) in new[] { ("area", 0.0), ("b1", 10.0), ("b2", 20.0), ("yard", 50.0) })
+            c.Network.Nodes.Add(NetworkNodeConfig.Of(id, x, 0, 0));
+        var src = El("src", "Source");
+        src.Set("mode", "Schedule");
+        src.Set("arrivalsTable", new Dictionary<string, List<string>>
+        {
+            ["Time"] = new List<string> { "0", "1", "2" }, ["Name"] = new List<string> { "P", "P", "P" },
+            ["Q"] = new List<string> { "1", "1", "1" }, ["bay"] = new List<string> { "b2", "b1", "zz" },
+        });
+        var care = Server("care", 30, "area");
+        care.Set("capacity", 3);
+        care.Set("workNodes", new List<string> { "b1", "b2" });
+        if (slotLabel) care.Set("slotLabel", "bay");
+        care.Set("processBy.team", "nurses");
+        care.Set("transportBy.team", "porters");
+        c.Elements.Add(src); c.Elements.Add(care); c.Elements.Add(Queue("out", 10, "yard"));
+        Connect(c, "src", "care"); Connect(c, "care", "out");
+        foreach (var (id, home, prefix) in new[] { ("nurses", "area", "N"), ("porters", "yard", "P") })
+        {
+            var team = new ResourceTeamConfig { Id = id, Name = id, Travel = TravelKind.Straight, Speed = 1, HomeNode = home };
+            for (int i = 1; i <= 3; i++) team.Members.Add(new ResourceMemberConfig { Name = prefix + i });
+            c.ResourceTeams.Add(team);
+        }
+        return c;
+    }
+
+    static void TestSlotLabelPlacesItemAtItsNode()
+    {
+        foreach (bool slotLabel in new[] { true, false })
+        {
+            var c = BayModel(slotLabel);
+            Check(SimuLean.Optimization.ModelParameterCatalog.Undecided(c).Count == 0, "every key decided (slotLabel)");
+            var f = Build(c, out var clock);
+            var care = f.GetElement("care");
+            // when a patient's treatment starts, is a nurse standing at its bay?
+            var nurseAtBay = new Dictionary<string, bool>();
+            care.ItemProcessStarted += (e, it, d) =>
+            {
+                string bay = it.GetLabelText("bay");
+                nurseAtBay[bay] = f.Executors.Any(m => m.Name.StartsWith("N") && m.Location == bay);
+            };
+            var picked = new Dictionary<string, string>();
+            foreach (var m in f.Executors)
+                m.TaskFinished += (ex, task) =>
+                {
+                    string at = null;
+                    foreach (var st in task.Steps)
+                    {
+                        if (st.Kind == StepKind.Travel) at = st.Node;
+                        else if (st.Kind == StepKind.Load) { picked[st.Item?.GetLabelText("bay") ?? "?"] = at; break; }
+                    }
+                };
+            clock.AdvanceClock(1000);
+            string label = slotLabel ? "slot label" : "no slot label";
+            Check(f.GetElement("out").GetStatsInputCount() == 3, $"{label}: all three treated and carried ({f.GetElement("out").GetStatsInputCount()})");
+            if (slotLabel)
+            {
+                Check(picked.TryGetValue("b2", out var p2) && p2 == "b2" && picked.TryGetValue("b1", out var p1) && p1 == "b1",
+                      $"{label}: each patient collected at its bay ({string.Join(", ", picked.Select(p => p.Key + "@" + p.Value))})");
+                Check(picked.TryGetValue("zz", out var pz) && pz == "area", $"{label}: a bay that is no work node falls back to the location ({pz})");
+                Check(nurseAtBay.TryGetValue("b2", out var n2) && n2 && nurseAtBay.TryGetValue("b1", out var n1) && n1,
+                      $"{label}: a nurse stands at each patient's bay when its treatment starts ({string.Join(", ", nurseAtBay.Select(p => p.Key + "=" + p.Value))})");
+                Check(care.SlotNodeOf(new Item(0)) == null, "an item without the label has no slot node");
+            }
+            else
+            {
+                Check(nurseAtBay.TryGetValue("b2", out var n2) && !n2, "no slot label: the first patient's nurse takes the first free work point b1, not its bay b2");
+                Check(picked.Values.All(n => n == "area"), $"{label}: every patient collected at the area's node ({string.Join(", ", picked.Values)})");
+            }
+        }
+    }
+
+    static void TestSlotLabelBuildChecks()
+    {
+        string Error(SimulationConfig c) { try { Build(c, out _); return null; } catch (Exception e) { return e.Message; } }
+        var noNodes = BayModel(true);
+        noNodes.Elements.Find(e => e.Id == "care").Set("workNodes", new List<string>());
+        string err = Error(noNodes);
+        Check(err != null && err.Contains("slotLabel") && err.Contains("workNodes"), $"slotLabel without work nodes refused ({err})");
+
+        var match = BayModel(false);
+        var m = El("match", "Combiner");
+        m.Set("requirements", new[] { 1 });
+        m.Set("slotLabel", "bay");
+        match.Elements.Add(m);
+        err = Error(match);
+        Check(err != null && err.Contains("'match'") && err.Contains("workNodes"), $"slotLabel of a combiner without work nodes refused ({err})");
+        m.Set("workNodes", new List<string> { "b1", "b2" });
+        var built = Build(match, out _).Find("match");
+        var patient = new Item(0);
+        patient.SetLabelValue("bay", "b2");
+        Check(built.SlotNodeOf(patient) == "b2", "a combiner's main item has its place at the work node its label names");
+
+        var riding = BayModel(false);
+        var q = Queue("wait", 5, "area");
+        q.Set("workNodes", new List<string> { "b1" });
+        q.Set("slotLabel", "bay");
+        q.Set("ridesOn", "N1");
+        riding.Elements.Add(q);
+        err = Error(riding);
+        Check(err != null && err.Contains("slotLabel") && err.Contains("ridesOn"), $"slotLabel on a riding queue refused ({err})");
+
+        var delay = BayModel(false);
+        var d = El("dl", "Delay");
+        d.Set("slotLabel", "bay");
+        delay.Elements.Add(d);
+        err = Error(delay);
+        Check(err != null && err.Contains("slotLabel"), $"a Delay with slotLabel and no work nodes refused ({err})");
+
+        string problem = new SimuLean.Optimization.Study(BayModel(true)).Factor("care.slotLabel", "x").Validate();
+        Check(problem != null && problem.Contains("is structural"), $"slotLabel is structural in a study ({problem})");
+        Check(Fails(() => BayModel(true).Elements.Find(e => e.Id == "out").Set("slotLabel", "bay")) == false, "a Queue has the key");
+        Check(Fails(() => new ElementConfig("s", "Sink", "s").Set("slotLabel", "bay")), "a Sink has no slotLabel");
+    }
+
+    static bool Fails(Action a) { try { a(); return false; } catch (Exception) { return true; } }
 
     // ── where a carrier is not kept ─────────────────────────────────────
 

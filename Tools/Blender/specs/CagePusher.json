@@ -1,0 +1,47 @@
+{
+  "name": "CagePusher",
+  "description": "Operator variant (cage_pusher.py, a derive of operator.py) for pushing roll cages: the operator's baked looks, meshes, atlas and rig unchanged (the pushing pose is the PushWalk clip), plus the PushSocket bone on the floor 1.065 in front, turned 180 deg about the vertical, so a RollCage placed on it with identity rotation shows its closed side to the pusher and leads with its open side. 1.065 = the PushWalk fingertips' furthest reach over the cycle (0.646, posed mesh) + 5 mm grip clearance + half the cage's outer depth (0.411). Vehicle frame: walks local +Z. Size, base and budget are the operator's as shipped (rest pose, hard hat on; the boot soles reach 25 mm below the origin); CarrySocket is the operator's (0, 1.05, 0.40).",
+  "turn": 0,
+  "size": [
+    0.6,
+    1.8,
+    0.52
+  ],
+  "size_tolerance": 0.03,
+  "base": -0.025,
+  "sockets": {
+    "PushSocket": [
+      0.0,
+      0.0,
+      1.065
+    ],
+    "CarrySocket": [
+      0.0,
+      1.05,
+      0.4
+    ]
+  },
+  "socket_tolerance": 0.003,
+  "budget": {
+    "tris": [
+      11000,
+      4000,
+      1300
+    ],
+    "renderers": [
+      2,
+      2,
+      2
+    ]
+  },
+  "values": {
+    "push_offset": [
+      1.065,
+      0.005
+    ],
+    "push_socket_yaw": [
+      180.0,
+      0.5
+    ]
+  }
+}

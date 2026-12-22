@@ -83,9 +83,9 @@ namespace SimuLean.Optimization
             string filter = factorial && count <= Multiply(limit, FilterWalkFactor) ? ", a where= filter on the combinations" : "";
             return $"The study is too large: {what}, over the limit of {Count(limit)} scenarios. Nothing was enumerated. " +
                    "To reduce it: fewer levels per factor, fewer factors (screen them first: one study per factor, or explicit " +
-                   $"scenarios= that change one factor at a time from a base case){filter}, or a sampled search " +
-                   "(simulean_optimize_start algorithm=random over the same factors as ranges). There is no fractional-factorial " +
-                   "or Latin-hypercube design yet. " + HowToRaise;
+                   $"scenarios= that change one factor at a time from a base case){filter}, a design that picks a few of the " +
+                   "combinations (design=fractional with two levels per factor, design=lhs:n over ranges), or a sampled search " +
+                   "(simulean_optimize_start algorithm=random over the same factors as ranges). " + HowToRaise;
         }
 
         /// <summary>The refusal of a study with more runs (scenarios × replications) than <paramref name="limit"/>.</summary>

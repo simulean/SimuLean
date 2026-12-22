@@ -6,25 +6,33 @@ namespace SimuLean.Unity
 {
     /// <summary>
     /// Inspector for <see cref="UnityStacker"/> (live stacks in Play mode, a force-release button) and the
-    /// GameObject → SimuLean → Stacking menu: a plain stacker, or a complete gantry stacker (element + the
+    /// GameObject → SimuLean → Stations menu: a plain stacker, or a complete gantry stacker (element + the
     /// library's <c>GantryStacker</c> model + <see cref="GantryStackerView"/>).
     /// </summary>
     [CustomEditor(typeof(UnityStacker))]
+    [CanEditMultipleObjects]
     public class UnityStackerEditor : SimuLean.Unity.Editor.SElementInspector
     {
-        private const string GantryModelPath = "Assets/SimuLean.Unity/Art/Models/GantryStacker/GantryStacker.fbx";
+        private const string GantryModel = "GantryStacker/GantryStacker.fbx";
 
         protected override void DrawParameters() => DrawRemaining(false);
 
         protected override void DrawVisual()
         {
             DrawRemaining(true);
-            if (!Application.isPlaying && GUILayout.Button("Create crane nodes (pick point + positions)"))
+            if (!Application.isPlaying && GUILayout.Button(Multi ? $"Create crane nodes on each of the {targets.Length} stackers"
+                                                                 : "Create crane nodes (pick point + positions)"))
             {
-                var stacker = (UnityStacker)target;
-                Undo.RecordObject(stacker, "Create crane nodes");
-                stacker.CreateCraneNodes();
-                EditorUtility.SetDirty(stacker);
+                int group = Undo.GetCurrentGroup();
+                foreach (var t in targets)
+                {
+                    var stacker = (UnityStacker)t;
+                    Undo.RecordObject(stacker, "Create crane nodes");
+                    stacker.CreateCraneNodes();
+                    EditorUtility.SetDirty(stacker);
+                }
+                Undo.CollapseUndoOperations(group);
+                SimuLean.Unity.Editor.SimuLeanGUI.NotifyApplied("Crane nodes", targets.Length, TypeDisplayName);
             }
         }
 
@@ -45,11 +53,11 @@ namespace SimuLean.Unity
             if (GUILayout.Button("Release all stacks now")) s.ReleaseAll();
         }
 
-        [SimuLeanPresetIcon("Assets/SimuLean.Unity/Art/Models/GantryStacker/GantryStacker.fbx")]
+        [SimuLeanPresetIcon("GantryStacker/GantryStacker.fbx")]
         // an automatic stacker with its own gantry (the stacker of a cutting line): the same Stacker, its cycle shown by the
         // gantry; a hall crane that stacks and also serves other stations is the Stacker's Crane mode with a crane team
         [SimuLeanVariantOf(typeof(UnityStacker))]
-        [MenuItem("GameObject/SimuLean/Stacking/Stacker with Gantry", false, 41)]
+        [MenuItem(SimuLeanRoles.MenuRoot + SimuLeanRoles.Stations + "/Stacker with Gantry", false, 41)]
         private static void CreateGantryStacker(MenuCommand cmd) => Create(cmd, withGantry: true);
 
         private static void Create(MenuCommand cmd, bool withGantry)
@@ -60,7 +68,7 @@ namespace SimuLean.Unity
 
             if (withGantry)
             {
-                var model = AssetDatabase.LoadAssetAtPath<GameObject>(GantryModelPath);
+                var model = LibraryModels.Load(GantryModel);
                 var view = go.AddComponent<GantryStackerView>();
                 if (model != null)
                 {
@@ -71,7 +79,7 @@ namespace SimuLean.Unity
                     view.gantryRoot = inst.transform;
                 }
                 else
-                    Debug.LogWarning($"[SimuLean] {GantryModelPath} not found: the stacker animates the items without a gantry.");
+                    Debug.LogWarning(LibraryModels.MissingMessage(GantryModel) + " The stacker animates the items without a gantry.");
             }
             Undo.RegisterCreatedObjectUndo(go, "Create Stacker");   // complete: one undo step, nothing dangling
             Selection.activeObject = go;

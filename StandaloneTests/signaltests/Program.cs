@@ -35,6 +35,7 @@ static class Program
         Run("Process ended: once per item a station finished, with the item", TestProcessEnded);
         Run("Process ended, immediate: the item is still inside the station (a look set then shows on it there)", TestProcessEndedImmediateSeesItemInside);
         Run("Time signals: run started, every period (from its first time), at a time", TestTimeSignals);
+        Run("A Stacker's open stacks released at the cut-offs (a list of times), one position by its number, or on a signal; errors; the logic report", TestStackerTimedRelease);
         Run("Team members: stopped at the start, one called back later; errors", TestTeamMembers);
         Run("Results: a reaction's firings in RunResults, studies' metrics, the warm-up", TestResults);
         Run("Stop groups: a resume ends only the stops of its group (orders vs an incident)", TestStopGroups);
@@ -42,11 +43,21 @@ static class Program
         Run("Release: a reaction releases a queue released on command (orders every period; one per item that leaves, kanban); errors", TestReleaseGate);
         Run("Admission reading a property a reaction sets: the write offers the refused parts again at once; a Retry action; the old recipes still work", TestAdmissionWakeUp);
         Run("Set Item Look: the item gets its colour / scale outside its labels; results identical to the model without the action; errors", TestSetItemLook);
+        Run("Set Item Look fill: the fill reads a label or a prefix's sum against a capacity (key or capacity label); results unchanged; errors", TestSetItemLookFill);
         Run("Set Item Model: the item records the model it becomes and the models shown inside it, outside its labels; results identical to the model without the action; errors", TestSetItemModel);
         Run("New signals: process started (with its duration), item ready, item blocked once per item, indexed per vehicle; signal.stay and signal.pitch", TestNewSignals);
         Run("Visual actions: identical results and event counts with or without them (headless and with a view); the cues the view gets", TestVisualActionsIdentical);
         Run("Visual actions: build errors (mixed reactions refused, what each kind needs, durations against the signal)", TestVisualBuildErrors);
         Run("Visual actions: their fields are structural, their duration never a factor; the config round-trips; the logic report marks them view only", TestVisualCatalogAndConfig);
+        Run("A team's members: Loading / Unloading per item they carry (signal.stay = the load / unload time); a view-only part animation on them gets its cues with identical results; errors", TestMemberLoadSignals);
+        Run("A hand-over by waiting reactions: the carrier is held in its own state, the waits are answered by message or time out, counted; reproducible", TestHandoverByWaits);
+        Run("Messages: to an element only its listeners hear it, to nobody every listener; a message that answers itself stops the run naming the loop", TestMessages);
+        Run("Waits, holds and messages: build errors name what is missing; a message nobody hears or nobody sends is warned", TestWaitBuildErrors);
+        Run("Photo-eyes: blocked / cleared / jammed at the crossings of the lane's own travel and accumulation", TestEyeCrossingsFromTheLanesTravel);
+        Run("Photo-eyes: a stop of the lane shifts its crossings", TestEyeStopShiftsTheCrossings);
+        Run("Photo-eyes: a sensor clears when the item covering it leaves the lane", TestEyeClearsWhenTheItemLeaves);
+        Run("Photo-eyes: reactions filter by sensor, read signal.sensor, and eye() reads a sensor", TestEyeSignalsAndEyeFunction);
+        Run("Photo-eyes: a sensor off its lane, a repeated name, an unknown sensor or a lane without sensors fail the build", TestEyeBuildErrors);
 
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
@@ -535,6 +546,9 @@ static class Program
         Check(atEnd == 10 && te == 100, $"every 10 until 100: 10 times, the last at the horizon ({atEnd}, {te})");
         Check(Fired("Every", r => { r.Set("period", 10.0); r.Set("firstTime", 0.0); }, 100, out _) == 11, "from time 0 until 100: 11 times");
         Check(Fired("AtTime", r => r.Set("atTime", 42.0), 95, out double ta) == 1 && ta == 42, $"at 42: once ({ta})");
+        // a list of times, given in any order: each fires once, in time order; one past the horizon never does
+        int list = Fired("AtTimes", r => r.Set("atTimes", new[] { 42.0, 7.0, 120.0 }), 95, out double tl2);
+        Check(list == 2 && tl2 == 42, $"at 42, 7 and 120 until 95: twice, the last at 42 ({list}, {tl2})");
 
         string Error(Action<ReactionConfig> edit)
         {
@@ -550,6 +564,110 @@ static class Program
         Check(e2 != null && e2.Contains("time signal"), $"a time signal with elements: {e2}");
         string e3 = Error(r => { r.Set("signal", "RunStarted"); r.AddAction("Stop"); });
         Check(e3 != null && e3.Contains("element or team"), $"a stop of nothing on a time signal: {e3}");
+        string e4 = Error(r => { r.Set("signal", "AtTimes"); });
+        Check(e4 != null && e4.Contains("give the times"), $"at times without a time: {e4}");
+        string e5;   // refused when written or when built
+        try { e5 = Error(r => { r.Set("signal", "AtTimes"); r.Set("atTimes", new[] { 5.0, -1.0 }); }); }
+        catch (Exception ex) { e5 = ex.Message; }
+        Check(e5 != null && e5.Contains("-1"), $"a negative time is refused: {e5}");
+    }
+
+    /// <summary>src (every 1, from 0) → a Stacker of <paramref name="positions"/> positions, 48 per stack → sink.</summary>
+    static SimulationConfig StackerModel(int positions, string rule = "FirstNotFull")
+    {
+        var c = Model();
+        c.Elements.Add(Source("src", 1));
+        var st = El("st", "Stacker");
+        st.Set("positionCount", positions); st.Set("capacity", 48); st.Set("selectionRule", rule);
+        c.Elements.Add(st);
+        c.Elements.Add(El("sink", "Sink"));
+        Connect(c, "src", "st"); Connect(c, "st", "sink");
+        return c;
+    }
+
+    static void TestStackerTimedRelease()
+    {
+        // without a release the stacks only leave full: nothing by 40
+        var (off, _) = RunModel(StackerModel(1), 40);
+        Check(off.GetElement("sink").GetStatsInputCount() == 0, "no release: the partial stack stays");
+
+        // the cut-offs: at 10.5 and 30.5 every open stack leaves, partial (items arrive at 1, 2, …: 10 + 20 out, 10 open at 40)
+        var c = StackerModel(1);
+        var cut = new ReactionConfig("cutoffs");
+        cut.Set("signal", "AtTimes"); cut.Set("atTimes", new[] { 30.5, 10.5 });
+        cut.AddAction("Release", target: "st");
+        c.Reactions.Add(cut);
+        var (model, _) = RunModel(c, 40);
+        var st = (Stacker)model.GetElement("st");
+        var sink = (Sink)model.GetElement("sink");
+        Check(sink.GetStatsInputCount() == 2 && st.PartialStacksReleased == 2, $"two partial stacks out at the cut-offs ({sink.GetStatsInputCount()}, {st.PartialStacksReleased})");
+        Check(model.ReactionsById["cutoffs"].Fired == 2 && model.ReactionsById["cutoffs"].LastFired == 30.5, "fired at 10.5 and 30.5");
+        int open = st.Positions[0].Count;
+        double outItems = st.StatsCollector.VarOutput.Value;
+        Check(outItems + open == st.ItemsStacked && outItems == 30 && open == 10,
+              $"the released stacks take their items out (Link statistics): {outItems} out + {open} open = {st.ItemsStacked} stacked");
+
+        // one position on its own: a value names it (0-based); the other stack stays open
+        var p = StackerModel(2, "RoundRobin");
+        var one = new ReactionConfig("one"); one.Set("signal", "AtTime"); one.Set("atTime", 9.5);
+        one.AddAction("Release", target: "st", value: 1);
+        p.Reactions.Add(one);
+        var (pm, _) = RunModel(p, 9.9);
+        var ps = (Stacker)pm.GetElement("st");
+        Check(pm.GetElement("sink").GetStatsInputCount() == 1 && ps.Positions[1].Count == 0 && ps.Positions[0].Count == 5,
+              $"position 1 released, position 0 still open ({ps.Positions[0].Count} / {ps.Positions[1].Count})");
+
+        // on a signal: the stacker's own entries, an expression naming the position; an empty position is nothing to release
+        var s = StackerModel(2, "RoundRobin");
+        var every = new ReactionConfig("tenth", "st"); every.Set("signal", "ItemEntered"); every.Set("condition", "item.id % 10 == 0");
+        every.AddAction("Release", value: "item.id % 20 == 0 ? 1 : 0");
+        s.Reactions.Add(every);
+        var (sm, _) = RunModel(s, 41);
+        Check(((Stacker)sm.GetElement("st")).PartialStacksReleased >= 3, $"released on a signal ({((Stacker)sm.GetElement("st")).PartialStacksReleased})");
+
+        // errors: a position the stacker does not have, a fraction; the message names a Stacker as a release target
+        string Build(SimulationConfig m) => Fails(() => new HeadlessModelFactory(new SimClock(1), enableLogging: false).BuildModel(m));
+        var bad = StackerModel(2);
+        var r2 = new ReactionConfig("r2"); r2.Set("signal", "AtTime"); r2.Set("atTime", 5.0); r2.AddAction("Release", target: "st", value: 2);
+        bad.Reactions.Add(r2);
+        string e1 = Build(bad);
+        Check(e1 != null && e1.Contains("positions 0 to 1") && e1.Contains("r2"), "position 2 of two fails the build: " + e1);
+        bad.Reactions[0].Settings.Actions[0].Value = "0.5";
+        string e2 = Build(bad);
+        Check(e2 != null && e2.Contains("stack position") && e2.Contains("whole number"), "position 0.5 fails the build: " + e2);
+        var q = StackerModel(1);
+        q.Elements.Add(Queue("plain"));
+        var r3 = new ReactionConfig("r3"); r3.Set("signal", "AtTime"); r3.Set("atTime", 5.0); r3.AddAction("Release", target: "plain");
+        q.Reactions.Add(r3);
+        string e3 = Build(q);
+        Check(e3 != null && e3.Contains("Queue released on command or a Stacker"), "a plain queue still refused: " + e3);
+        // the signalling Stacker (no target) is checked as a target is
+        var own = StackerModel(2);
+        var r4 = new ReactionConfig("r4", "st"); r4.Set("signal", "ItemEntered"); r4.AddAction("Release", value: 5);
+        own.Reactions.Add(r4);
+        string e4 = Build(own);
+        Check(e4 != null && e4.Contains("positions 0 to 1"), "position 5 of the signalling stacker fails the build: " + e4);
+        // inside another step the stacker could be sending a stack already: a release of a Stacker is never immediate
+        r4.Settings.Actions[0].Value = null;
+        r4.Set("timing", "Immediate");
+        string e5 = Build(own);
+        Check(e5 != null && e5.Contains("next event"), "an immediate release of a Stacker fails the build: " + e5);
+        // without a target, a Stacker and a queue among the sources: the value would mean a position or a count
+        r4.Set("timing", "NextEvent");
+        var gate = Queue("gate"); gate.Set("gated", true); own.Elements.Add(gate);
+        Connect(own, "gate", "sink");
+        r4.Sources.Add("gate");
+        string e6 = Build(own);
+        Check(e6 != null && e6.Contains("Stackers only or to Queues only"), "a release of mixed sources fails the build: " + e6);
+
+        // the logic report says what it does: the times in time order
+        var report = SimuLean.Logic.ModelLogic.Of(c);
+        var sites = report.Owners.Find(o => o.Kind == "reaction" && o.Name == "cutoffs").Sites;
+        Check(sites.Any(x => x.Key == "signal" && x.Value == "at 10.5, 30.5"), "the times in words: " + string.Join(" | ", sites.Select(x => x.Value)));
+        Check(sites.Any(x => x.Key == "actions[0]" && x.Value == "release every open stack of st"), "the release in words: " + string.Join(" | ", sites.Select(x => x.Value)));
+        var onSignal = SimuLean.Logic.ModelLogic.Of(s).Owners.Find(o => o.Kind == "reaction" && o.Name == "tenth").Sites;
+        Check(onSignal.Any(x => x.Key == "actions[0]" && x.Value == "release the stack on position item.id % 20 == 0 ? 1 : 0 of st"),
+              "the signalling stacker's release in words: " + string.Join(" | ", onSignal.Select(x => x.Value)));
     }
 
     static void TestTeamMembers()
@@ -597,6 +715,206 @@ static class Program
         var (wm, _) = RunModel(w, 30.2);
         double warm = SimuLean.Results.RunResults.Capture(wm).Find(SimuLean.Results.ResultScope.Reaction, "switch")["fired"];
         Check(warm >= 9 && warm <= 11, $"after a warm-up at 20 only the last ten count ({warm})");
+    }
+
+    static void TestHandoverByWaits()
+    {
+        var c = SimuLean.Testing.ReferenceModels.ReactionHandover();
+        var (model, clock) = RunModel(c, 2000);
+        var hold = model.ReactionsById["handover_hold"];
+        var clear = model.ReactionsById["handover_clearance"];
+        Check(hold.Fired > 50, $"a carrier is held at every set-down ({hold.Fired})");
+        Check(hold.TimedOut < hold.Fired / 2, $"most waits are answered by the clearance ({hold.TimedOut} timed out of {hold.Fired})");
+        Check(hold.Waiting <= 2 && hold.Waiting >= 0, $"at most one wait per carrier at the end ({hold.Waiting})");
+        Check(clear.Fired == hold.Fired, $"every announcement is heard once ({clear.Fired} for {hold.Fired})");
+        var results = SimuLean.Results.RunResults.Capture(model);
+        var r = results.Find(SimuLean.Results.ResultScope.Reaction, "handover_hold");
+        Check(r != null && r.TryGet(SimuLean.Results.ResultMetrics.TimedOut, out double to) && to == hold.TimedOut
+              && r.TryGet(SimuLean.Results.ResultMetrics.Waiting, out _), "the waits are results (waiting, timed_out)");
+        var other = results.Find(SimuLean.Results.ResultScope.Reaction, "handover_clearance");
+        Check(other != null && other.TryGet(SimuLean.Results.ResultMetrics.Waiting, out _), "the clearance waits too: its results have them");
+        bool held = false;
+        foreach (var scope in new[] { SimuLean.Results.ResultScope.Element, SimuLean.Results.ResultScope.Team })
+            foreach (var o in results.Of(scope))
+                foreach (var kv in o.Metrics)
+                    if (kv.Key.Contains("WAITING_HANDOVER") && kv.Value > 0) held = true;
+        Check(held, "the held carriers' time is in their own state (WAITING_HANDOVER)");
+        // slower than the same model without the hand-over, never faster
+        var (plain, _) = RunModel(SimuLean.Testing.ReferenceModels.ResourceTransport(), 2000);
+        double outHeld = model.GetElement("sink").GetStatsInputCount(), outPlain = plain.GetElement("sink").GetStatsInputCount();
+        Check(outHeld > 0 && outHeld <= outPlain, $"the hand-over costs throughput ({outHeld} vs {outPlain})");
+        var (again, _) = RunModel(SimuLean.Testing.ReferenceModels.ReactionHandover(), 2000);
+        Check(again.ReactionsById["handover_hold"].TimedOut == hold.TimedOut && again.GetElement("sink").GetStatsInputCount() == outHeld,
+              "same seed, same waits and results");
+        // nobody answers: every wait runs out and the carriers set their items down anyway
+        var unanswered = SimuLean.Testing.ReferenceModels.ReactionHandover();
+        unanswered.Reactions.RemoveAll(x => x.Id == "handover_clearance");
+        var (alone, _) = RunModel(unanswered, 2000);
+        var lone = alone.ReactionsById["handover_hold"];
+        Check(lone.Fired > 50 && lone.TimedOut >= lone.Fired - 2 && alone.GetElement("sink").GetStatsInputCount() > 0,
+              $"unanswered, every wait times out and the flow goes on ({lone.TimedOut} of {lone.Fired})");
+    }
+
+    static void TestMessages()
+    {
+        SimulationConfig Model()
+        {
+            var c = new SimulationConfig { Seed = 3 };
+            c.Elements.Add(Source("src", 10.0));
+            c.Elements.Add(El("a", "Sink"));
+            c.Elements.Add(El("b", "Sink"));
+            Connect(c, "src", "a");
+            return c;
+        }
+        ReactionConfig Listener(string id, string message, params string[] sources)
+        {
+            var r = new ReactionConfig(id, sources);
+            r.Set("signal", "Message"); r.Set("message", message);
+            r.AddAction("SetElementProperty", target: "b", name: id, value: "get('b', '" + id + "') + signal.value");
+            return r;
+        }
+        var c1 = Model();
+        var send = new ReactionConfig("send", "a"); send.Set("signal", "ItemEntered");
+        send.AddAction("SendMessage", target: "a", message: "hello", value: "2");
+        send.AddAction("SendMessage", message: "hello", value: "1");
+        c1.Reactions.Add(send);
+        c1.Reactions.Add(Listener("forA", "hello", "a"));
+        c1.Reactions.Add(Listener("forB", "hello", "b"));
+        c1.Reactions.Add(Listener("anyone", "hello"));
+        var (m1, _) = RunModel(c1, 55);
+        double n = m1.GetElement("a").GetStatsInputCount();
+        double P(string k) => Convert.ToDouble(m1.GetElement("b").Properties.Get(k));
+        Check(n == 5 && P("forA") == 3 * n, $"sent to 'a': its listener hears both ({P("forA")} for {n} items)");
+        Check(P("forB") == 1 * n, $"a listener for 'b' hears only the one to nobody ({P("forB")})");
+        Check(P("anyone") == 3 * n, $"a listener for nobody in particular hears both ({P("anyone")})");
+        // a message that answers itself at one time stops the run, naming the loop
+        var c2 = Model();
+        var start = new ReactionConfig("start"); start.Set("signal", "RunStarted"); start.AddAction("SendMessage", message: "ping");
+        var echo = new ReactionConfig("echo"); echo.Set("signal", "Message"); echo.Set("message", "ping"); echo.AddAction("SendMessage", message: "ping");
+        c2.Reactions.Add(start); c2.Reactions.Add(echo);
+        // the actions after a wait read the signal that released it
+        var c3 = Model();
+        var ask = new ReactionConfig("ask", "a"); ask.Set("signal", "ItemEntered");
+        ask.AddAction("SendMessage", message: "question", value: "item.id");
+        ask.AddAction("WaitForSignal", waitSignal: "Message", message: "answer", until: "signal.value == item.id");
+        ask.AddAction("SetElementProperty", target: "b", name: "answered", value: "get('b', 'answered') + signal.waitedValue - item.id");
+        var answer = new ReactionConfig("answer"); answer.Set("signal", "Message"); answer.Set("message", "question");
+        answer.AddAction("SendMessage", message: "answer", value: "signal.value");
+        c3.Reactions.Add(ask); c3.Reactions.Add(answer);
+        var (m3, _) = RunModel(c3, 55);
+        Check(m3.ReactionsById["ask"].Waiting == 0 && Convert.ToDouble(m3.GetElement("b").Properties.Get("answered")) == 0
+              && m3.ReactionsById["ask"].Fired == 5, "every question answered; after the wait signal.waitedValue is the answer's value");
+        string loop = Fails(() => RunModel(c2, 10));
+        Check(loop != null && loop.Contains("ping") && loop.Contains("loop"), "a message loop stops the run: " + loop);
+    }
+
+    static void TestWaitBuildErrors()
+    {
+        SimulationConfig Model(ReactionConfig r)
+        {
+            var c = SimuLean.Testing.ReferenceModels.ResourceTransport();
+            c.Reactions.Add(r);
+            return c;
+        }
+        string Build(ReactionConfig r)
+        {
+            try { new HeadlessModelFactory(new SimClock(1), enableLogging: false).BuildModel(Model(r)); return null; }
+            catch (Exception e) { return e.Message; }
+        }
+        var noSignal = new ReactionConfig("w", "m1"); noSignal.AddAction("WaitForSignal");
+        Check(Build(noSignal)?.Contains("signal to wait for") == true, "a wait needs its signal: " + Build(noSignal));
+        var noSource = new ReactionConfig("w", "m1"); noSource.AddAction("WaitForSignal", waitSignal: "ItemExited");
+        Check(Build(noSource)?.Contains("element (target) or the team") == true, "a wait needs whose signal: " + Build(noSource));
+        var memberOnElement = new ReactionConfig("w", "m1"); memberOnElement.AddAction("WaitForSignal", target: "m2", waitSignal: "Loading");
+        Check(Build(memberOnElement)?.Contains("team's members") == true, "Loading is a member's signal: " + Build(memberOnElement));
+        var noMessage = new ReactionConfig("w", "m1"); noMessage.AddAction("SendMessage");
+        Check(Build(noMessage)?.Contains("message's name") == true, "a message needs a name: " + Build(noMessage));
+        var badUntil = new ReactionConfig("w", "m1"); badUntil.AddAction("WaitForSignal", target: "m2", waitSignal: "ItemExited", until: "waited.id ==");
+        Check(Build(badUntil)?.Contains("until") == true, "a wait's condition that does not parse is named: " + Build(badUntil));
+        var listen = new ReactionConfig("l"); listen.Set("signal", "Message");
+        Check(Build(listen)?.Contains("message it listens to") == true, "a message listener needs the message: " + Build(listen));
+        var orphan = new ReactionConfig("o", "m1"); orphan.AddAction("SendMessage", message: "nobody");
+        Check(Build(orphan) == null, "a message nobody hears still builds");
+        var warnings = ReactionBuilder.MessageWarnings(new[] { orphan }).ToList();
+        Check(warnings.Count == 1 && warnings[0].Contains("nobody"), "and is warned: " + string.Join(" | ", warnings));
+        var immediate = new ReactionConfig("l"); immediate.Set("signal", "Message"); immediate.Set("message", "m"); immediate.Set("timing", "Immediate");
+        Check(Build(immediate)?.Contains("next event") == true, "a message listener cannot be Immediate: " + Build(immediate));
+        var reserved = new ReactionConfig("r", "m1"); reserved.AddAction("Resume", group: ReactionBuilder.HoldGroup);
+        Check(Build(reserved)?.Contains("reserved for holds") == true, "a Resume cannot name the holds' group: " + Build(reserved));
+        // a KPI on a wait statistic: only of a reaction that waits
+        var plain = new ReactionConfig("plain", "m1"); plain.AddAction("SetElementProperty", target: "m1", name: "p", value: "1");
+        var built = new HeadlessModelFactory(new SimClock(1), enableLogging: false);
+        built.BuildModel(Model(plain));
+        string kpi = SimuLean.Results.Live.KpiDisplayCheck.Problem("reaction:plain.timed_out", built);
+        Check(kpi != null && kpi.Contains("Wait For Signal"), "timed_out of a reaction that never waits is refused: " + kpi);
+        var waits = new HeadlessModelFactory(new SimClock(1), enableLogging: false);
+        waits.BuildModel(SimuLean.Testing.ReferenceModels.ReactionHandover());
+        Check(SimuLean.Results.Live.KpiDisplayCheck.Problem("reaction:handover_hold.timed_out", waits) == null, "and accepted of one that waits");
+    }
+
+    static void TestMemberLoadSignals()
+    {
+        // model reactions on the AGV team's members: one per load and one per unload, each with its item and the step's time
+        SimulationConfig Model(Action<SimulationConfig> extra)
+        {
+            var c = SimuLean.Testing.ReferenceModels.TransportModel();
+            extra?.Invoke(c);
+            return c;
+        }
+        ReactionConfig OnTeam(string id, string signal, string team = "agv")
+        {
+            var r = new ReactionConfig(id);
+            r.Set("signal", signal);
+            r.Set("sourceTeam", team);
+            return r;
+        }
+        var counted = Model(c =>
+        {
+            var load = OnTeam("load", "Loading"); load.Set("condition", "signal.stay == 1"); load.AddAction("SetItemLabel", name: "loaded", value: "now()");
+            var unload = OnTeam("unload", "Unloading"); unload.Set("condition", "signal.stay == 1 && item.loaded >= 0");
+            unload.AddAction("SetItemLabel", name: "unloaded", value: "1");
+            c.Reactions.Add(load); c.Reactions.Add(unload);
+        });
+        var (model, _) = RunModel(counted, 2000);
+        double moved = model.GetElement("q2").GetStatsInputCount();
+        var lr = model.ReactionsById["load"]; var ur = model.ReactionsById["unload"];
+        // a load or an unload may be under way at the end of the run (signalled when it starts)
+        bool PerBox(double n) => n >= moved && n <= moved + 1;
+        Check(moved > 50 && PerBox(lr.Fired) && lr.Skipped == 0, $"one Loading per box the AGV carried, its stay the load time ({lr.Fired} / {lr.Skipped} for {moved})");
+        Check(PerBox(ur.Fired) && ur.Fired <= lr.Fired && ur.Skipped == 0, $"one Unloading per box, after its load ({ur.Fired} / {ur.Skipped})");
+        Check(lr.Sources.Count == 1 && lr.Sources[0] is SimuLean.Resources.TaskExecutor, "it listens to the team's member");
+
+        // view only: the deck lifts on each load, lowers on each unload; nothing changes in the model
+        void Deck(SimulationConfig c)
+        {
+            var up = OnTeam("deck up", "Loading");
+            up.AddAction("AnimatePart", part: "Deck", motion: "Translate", amount: 0.3, axis: "Y", durationMode: "Fraction", duration: 1);
+            var down = OnTeam("deck down", "Unloading");
+            down.AddAction("AnimatePart", part: "Deck", motion: "ToPlace", place: "Rest", durationMode: "Fraction", duration: 1);
+            c.Reactions.Add(up); c.Reactions.Add(down);
+        }
+        var (plain, eventsPlain, _) = RunVisual(Model(null), 2000);
+        var view = new CueRecorder();
+        var (viewed, eventsViewed, mv) = RunVisual(Model(Deck), 2000, view);
+        Check(viewed == plain && eventsViewed == eventsPlain, $"the same results and events with the deck reactions and a view ({eventsViewed} vs {eventsPlain})");
+        var ups = view.Cues.Where(q => q.Reaction.Name == "deck up").ToList();
+        Check(ups.Count == lr.Fired && ups.All(q => q.Signal == SignalKind.Loading && q.Stay == 1 && q.Item != null
+                                                                              && q.Source is SimuLean.Resources.TaskExecutor && q.Steps[0].Duration == 1),
+              $"a cue per load from the member, timed by the load ({ups.Count})");
+        Check(view.Cues.Count(q => q.Reaction.Name == "deck down") == ur.Fired, "a cue per unload");
+
+        // errors
+        string Build(Action<SimulationConfig> extra) => Fails(() => new HeadlessModelFactory(new SimClock(1), enableLogging: false).BuildModel(Model(extra)));
+        string e1 = Build(c => { var r = new ReactionConfig("x", "q1"); r.Set("signal", "Loading"); r.AddAction("SetItemLabel", name: "a", value: "1"); c.Reactions.Add(r); });
+        Check(e1 != null && e1.Contains("signal of a team's members"), $"Loading of an element is refused: {e1}");
+        string e2 = Build(c => { var r = OnTeam("x", "ItemEntered"); r.AddAction("SetItemLabel", name: "a", value: "1"); c.Reactions.Add(r); });
+        Check(e2 != null && e2.Contains("Loading, Unloading, StateChanged"), $"an item entry of a member is refused: {e2}");
+        string e3 = Build(c => { var r = OnTeam("x", "Loading"); r.AddAction("MoveItem", place: "Deck", duration: 1); c.Reactions.Add(r); });
+        Check(e3 != null && e3.Contains("Animate Part"), $"moving the item on a member is refused: {e3}");
+        string e4 = Build(c => { var r = OnTeam("x", "Loading", "nope"); r.AddAction("SetItemLabel", name: "a", value: "1"); c.Reactions.Add(r); });
+        Check(e4 != null && e4.Contains("no resource team 'nope'"), $"an unknown team: {e4}");
+        string e5 = Build(c => { var r = OnTeam("x", "RunStarted"); r.AddAction("SetElementProperty", target: "q1", name: "p", value: "1"); c.Reactions.Add(r); });
+        Check(e5 != null && e5.Contains("listens to no element"), $"a clock signal with a team: {e5}");
     }
 
     static void TestNoSubscribers()
@@ -838,7 +1156,7 @@ static class Program
         Check(Build(r => r.AddAction("SetItemLook", color: "reddish"))?.Contains("'reddish' is not a colour") == true, "an unknown colour fails");
         Check(Build(r => r.AddAction("SetItemLook", color: "#12345"))?.Contains("not a colour") == true, "a malformed hex fails");
         Check(Build(r => r.AddAction("SetItemLook", scale: -1))?.Contains("the scale -1 must be > 0") == true, "a scale ≤ 0 fails");
-        Check(Build(r => r.AddAction("SetItemLook"))?.Contains("give the colour, the scale or the look variant") == true, "a look that sets nothing fails");
+        Check(Build(r => r.AddAction("SetItemLook"))?.Contains("give the colour, the scale, the fill label or the look variant") == true, "a look that sets nothing fails");
 
         // a look variant: a text, or computed from the item (here its id's parity); it keeps the colour set before it
         Item last = null;
@@ -862,6 +1180,60 @@ static class Program
         string variantResults = Results(LookModel(SignalDelivery.Immediate, r => r.AddAction("SetItemLook", value: "'Primer'")));
         Check(variantResults == none, "a look variant changes no result");
         Check(Build(r => r.AddAction("SetItemLook", color: "red")) == null, "a good look builds");
+    }
+
+    static void TestSetItemLookFill()
+    {
+        // the fill is part of the look, outside the labels
+        Item seen = null;
+        var c = LookModel(SignalDelivery.Immediate, r => r.AddAction("SetItemLook", fillLabel: "stock_*", fillCapacity: 12));
+        var clock = new SimClock(c.Seed);
+        var model = new HeadlessModelFactory(clock, enableLogging: false);
+        model.BuildModel(c);
+        model.GetElement("sink").ItemEntered += (e, it) => seen = it;
+        model.StartModel();
+        clock.AdvanceClock(50);
+        var fill = seen?.Look?.Fill;
+        Check(fill != null && fill.IsPrefix && fill.Label == "stock_" && fill.Capacity == 12, $"the item carries the fill ({seen?.Look})");
+        Check(seen != null && !seen.HasLabel("fill") && !seen.HasLabel("fillLabel"), "no label written");
+
+        // a prefix adds up its numeric labels; a label reads alone; the capacity is the key, else the item's capacity label
+        var tote = new Item(0);
+        tote.Properties.SetDouble("stock_a", 6);
+        Check(Math.Abs(fill.FractionOf(tote) - 0.5) < 1e-12, $"stock_a = 6 of 12 draws half full ({fill.FractionOf(tote)})");
+        tote.Properties.SetDouble("stock_b", 3);
+        tote.Properties.SetString("stock_note", "x");
+        tote.Properties.SetDouble("other", 100);
+        Check(fill.ValueOf(tote) == 9 && Math.Abs(fill.FractionOf(tote) - 0.75) < 1e-12, $"the prefix adds up its numeric labels ({fill.ValueOf(tote)})");
+        tote.Properties.SetDouble("stock_a", 30);
+        Check(fill.FractionOf(tote) == 1, "a value over the capacity draws full");
+        tote.Properties.SetDouble("stock_a", 0); tote.Properties.SetDouble("stock_b", 0);
+        Check(fill.FractionOf(tote) == 0, "picked empty draws nothing");
+        Check(fill.Reads("stock_a") && fill.Reads("stock_zz") && !fill.Reads("other") && !fill.Reads("capacity"), "a prefix fill reads its labels only");
+        var one = new ItemFill("units");
+        var box = new Item(0);
+        box.Properties.SetDouble("units", 5);
+        Check(double.IsNaN(one.CapacityOf(box)) && one.FractionOf(box) == 0, "no capacity: nothing drawn");
+        box.Properties.SetDouble("capacity", 20);
+        Check(one.FractionOf(box) == 0.25 && one.Reads("capacity") && one.Reads("units") && !one.Reads("units2"), "the item's capacity label is the capacity");
+        var c2 = new ItemFill("c*");
+        Check(c2.ValueOf(box) == 0 && c2.CapacityOf(box) == 20, "a prefix matching the capacity label does not count it as content");
+
+        // the fill survives a later colour; results unchanged
+        tote.SetLook(new ItemLook(null, fill: fill));
+        tote.SetLook(new ItemLook(LookColor.Names["red"]));
+        Check(tote.Look.Fill == fill, "a colour keeps the fill");
+        string Results(SimulationConfig cfg) { var (m, _) = RunModel(cfg, 500); return ElementResults(m); }
+        string none = Results(LookModel(SignalDelivery.Immediate, null));
+        Check(Results(LookModel(SignalDelivery.Immediate, r => r.AddAction("SetItemLook", fillLabel: "stock_*"))) == none, "a fill changes no result");
+
+        // errors
+        string Build(Action<ReactionConfig> edit)
+            => Fails(() => new HeadlessModelFactory(new SimClock(1)).BuildModel(LookModel(SignalDelivery.NextEvent, edit)));
+        Check(Build(r => r.AddAction("SetItemLook", fillLabel: "stock_*", fillCapacity: -2))?.Contains("the fill capacity -2 must be > 0") == true, "a capacity ≤ 0 fails");
+        Check(Build(r => r.AddAction("SetItemLook", fillCapacity: 12))?.Contains("a fill capacity needs the fill label") == true, "a capacity without a label fails");
+        Check(Build(r => r.AddAction("SetItemLook", fillLabel: "*"))?.Contains("give the fill label") == true, "a bare * fails");
+        Check(Build(r => r.AddAction("SetItemLook", fillLabel: "units")) == null, "a fill alone builds");
     }
 
     // ── signals for the views and visual actions ────────────────────────────
@@ -1096,7 +1468,7 @@ static class Program
         gm.StartModel();
         gclock.AdvanceClock(50);
         Check(gone.Cues.Count == 0 && gclock.Context.Signals.Count < hooked, $"detached: no cue ({gone.Cues.Count}), fewer subscriptions ({gclock.Context.Signals.Count} < {hooked})");
-        Check(!VisualAction.IsPlaceExpression("WorkSocket (1)") && VisualAction.IsPlaceExpression("pick(1, 'A')") && VisualAction.IsPlaceExpression("item.bay")
+        Check(!VisualAction.IsPlaceExpression("Place_Occupant_Stand_0 (1)") && VisualAction.IsPlaceExpression("pick(1, 'A')") && VisualAction.IsPlaceExpression("item.bay")
               && !VisualAction.IsPlaceExpression("Next.Take"), "a copied node's name stays a name; a call, a label read are expressions");
     }
 
@@ -1255,5 +1627,147 @@ static class Program
         Check(Build(r => r.AddAction("SetItemModel", model: "X", modelMode: "AddInside", scale: -1))?.Contains("must be > 0") == true, "a scale ≤ 0 fails");
         Check(Fails(() => LookModel(SignalDelivery.NextEvent, r => r.AddAction("SetItemModel", model: "X", modelMode: "Inside"))) != null, "an unknown mode fails");
         Check(Build(r => r.AddAction("SetItemModel", model: "X", modelMode: "AddInside")) == null, "a good action builds");
+    }
+
+    // ── photo-eyes on a lane ─────────────────────────────────────────────────
+
+    // a lane of 10 at 1 m/time with no output (items stand at the exit), PE1 at 5 and PE2 at 9.5 (jam 2); items of 1, gap 0.2
+    static (LengthLimitedQueue lane, SimClock clock, List<string> log) EyeLane()
+    {
+        var clock = new SimClock(1);
+        var lane = new LengthLimitedQueue("Lane", clock, 10) { Speed = 1 };
+        lane.AddSensor("PE1", 5);
+        lane.AddSensor("PE2", 9.5, jamTime: 2);
+        var log = new List<string>();
+        lane.SensorChanged += (l, k, item, kind) =>
+            log.Add($"{clock.GetSimulationTime().ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} {l.SensorName(k)} {kind} {item.GetId()}");
+        lane.Start();
+        return (lane, clock, log);
+    }
+
+    static void TestEyeCrossingsFromTheLanesTravel()
+    {
+        // item 1 enters at 0: its front passes PE1 at 5, its back at 6, it reaches PE2 at 9.5 and stands at the exit (jam at
+        // 11.5); item 2 enters at 3: PE1 from 8 to 9, then it stands behind item 1 (front at 8.8), short of PE2
+        var (lane, clock, log) = EyeLane();
+        var first = new Item(1); var second = new Item(2);
+        lane.Receive(first);
+        clock.ScheduleEvent(new ActionEvent(() => lane.Receive(second)), 3);
+        clock.AdvanceClock(20);
+        string want = $"5 PE1 EyeBlocked {first.GetId()}|6 PE1 EyeCleared {first.GetId()}|8 PE1 EyeBlocked {second.GetId()}|9 PE1 EyeCleared {second.GetId()}|" +
+                      $"9.5 PE2 EyeBlocked {first.GetId()}|11.5 PE2 EyeJammed {first.GetId()}";
+        Check(string.Join("|", log) == want, "crossings at the lane's own positions:\n    got  " + string.Join("|", log) + "\n    want " + want);
+        Check(!lane.EyeBlocked(0) && lane.EyeBlocked(1) && lane.Sensors[1].Jammed && lane.Sensors[1].Blocker == first, "at the end PE1 clear, PE2 blocked and jammed by item 1");
+    }
+
+    static void TestEyeStopShiftsTheCrossings()
+    {
+        // the lane stopped from 2 to 4: the item's travel pauses, so its crossings of PE1 move by 2 (7 and 8)
+        var (lane, clock, log) = EyeLane();
+        lane.Receive(new Item(1));
+        StopToken token = null;
+        clock.ScheduleEvent(new ActionEvent(() => token = lane.Stop(new StopRequest(ElementState.STOPPED))), 2);
+        clock.ScheduleEvent(new ActionEvent(() => lane.Resume(token)), 4);
+        clock.AdvanceClock(9);
+        Check(log.Count == 2 && log[0].StartsWith("7 PE1 EyeBlocked") && log[1].StartsWith("8 PE1 EyeCleared"), "PE1 at 7 and 8 after a stop of 2: " + string.Join("|", log));
+    }
+
+    static void TestEyeClearsWhenTheItemLeaves()
+    {
+        // with a sink after it the item leaves at the exit (10): PE2, blocked at 9.5, clears as it goes; no jam signal
+        var (lane, clock, log) = EyeLane();
+        var sink = new Sink("Sink", clock);
+        GeneralLink.CreateLink(lane, new List<Element> { sink });
+        sink.Start();
+        lane.Receive(new Item(1));
+        clock.AdvanceClock(20);
+        Check(log.Count == 4 && log[2].StartsWith("9.5 PE2 EyeBlocked") && log[3].StartsWith("10 PE2 EyeCleared"), "PE2 from 9.5 to the exit at 10: " + string.Join("|", log));
+        Check(sink.GetStatsInputCount() == 1, "the item left");
+    }
+
+    // src (one item every 4, the first at 4) → Lane (10 at 1 m/time, PE1 at 5, PE2 at 9.5) → no output
+    static SimulationConfig EyeModel()
+    {
+        var c = Model();
+        c.Elements.Add(Source("src", 4));
+        var lane = El("Lane", "LengthLimitedQueue");
+        lane.Set("speed", 1.0);
+        lane.Set("sensors", new List<LaneSensorSettings> { LaneSensorSettings.Of("PE1", 5), LaneSensorSettings.Of("PE2", 9.5, 0, 2) });
+        c.Elements.Add(lane);
+        Connect(c, "src", "Lane");
+        return c;
+    }
+
+    static void TestEyeSignalsAndEyeFunction()
+    {
+        // a reaction on PE1 only, one on every sensor reading signal.sensor, two reads of eye() while PE1 is blocked and clear
+        var c = EyeModel();
+        var pe1 = new ReactionConfig("pe1", "Lane");
+        pe1.Set("signal", "EyeBlocked"); pe1.Set("sensor", "PE1");
+        pe1.AddAction("SetElementProperty", target: "Lane", name: "lastPe1", value: "now()");
+        var any = new ReactionConfig("any", "Lane");
+        any.Set("signal", "EyeBlocked"); any.Set("condition", "signal.sensor == 'PE2'");
+        any.AddAction("SetElementProperty", target: "Lane", name: "lastPe2", value: "now()");
+        var read = new ReactionConfig("read");
+        read.Set("signal", "AtTimes"); read.Set("atTimes", new[] { 9.5, 10.5 });
+        read.AddAction("SetElementProperty", target: "Lane", name: "eye", value: "eye('Lane', 'PE1') * 10 + get('Lane', 'eye')");
+        c.Reactions.Add(pe1); c.Reactions.Add(any); c.Reactions.Add(read);
+        c.Elements.Find(e => e.Id == "Lane").Set("properties", new List<PropertySettings> { PropertySettings.Number("eye", 0), PropertySettings.Number("lastPe1", 0), PropertySettings.Number("lastPe2", 0) });
+        var (model, _) = RunModel(c, 15);
+        var lane = model.GetElement("Lane");
+        double P(string k) => Convert.ToDouble(lane.Properties.Get(k));
+        // the source's items at 4, 8, 12: PE1 blocked at 9, 13 (item 3: 17); PE2 by item 1 at 13.5
+        Check(model.ReactionsById["pe1"].Fired == 2 && P("lastPe1") == 13, $"the sensor filter: PE1 blocked at 9 and 13 ({model.ReactionsById["pe1"].Fired} firings, last at {P("lastPe1")})");
+        Check(model.ReactionsById["any"].Fired == 1 && model.ReactionsById["any"].Skipped == 2 && P("lastPe2") == 13.5, $"signal.sensor names the sensor (PE2 once at 13.5; {model.ReactionsById["any"].Fired} fired, {model.ReactionsById["any"].Skipped} skipped)");
+        Check(P("eye") == 10, $"eye('Lane', 'PE1'): 1 at 9.5 (item 1 over it from 9 to 10), 0 at 10.5 — read as 1·10 then 0 + 10 ({P("eye")})");
+    }
+
+    static void TestEyeBuildErrors()
+    {
+        string Build(SimulationConfig c) => Fails(() => new HeadlessModelFactory(new SimClock(1), enableLogging: false).BuildModel(c));
+        var c = EyeModel();
+        c.Elements.Find(e => e.Id == "Lane").Set("sensors", new List<LaneSensorSettings> { LaneSensorSettings.Of("PE1", 11) });
+        string e1 = Build(c);
+        Check(e1 != null && e1.Contains("PE1") && e1.Contains("not on lane"), "a sensor past the lane's end fails: " + e1);
+        c = EyeModel();
+        c.Elements.Find(e => e.Id == "Lane").Set("sensors", new List<LaneSensorSettings> { LaneSensorSettings.Of("PE1", 1), LaneSensorSettings.Of("PE1", 2) });
+        string e2 = Build(c);
+        Check(e2 != null && e2.Contains("two sensors"), "two sensors of one name fail: " + e2);
+        c = EyeModel();
+        var r = new ReactionConfig("r", "Lane");
+        r.Set("signal", "EyeCleared"); r.Set("sensor", "PE3");
+        r.AddAction("SetElementProperty", target: "Lane", name: "x", value: 1);
+        c.Reactions.Add(r);
+        string e3 = Build(c);
+        Check(e3 != null && e3.Contains("no sensor 'PE3'") && e3.Contains("PE1, PE2"), "an unknown sensor in a reaction names the lane's sensors: " + e3);
+        c = EyeModel();
+        c.Elements.Add(El("sink", "Sink"));
+        r = new ReactionConfig("r", "sink");
+        r.Set("signal", "EyeBlocked");
+        r.AddAction("SetElementProperty", target: "Lane", name: "x", value: 1);
+        c.Reactions.Add(r);
+        string e4 = Build(c);
+        Check(e4 != null && e4.Contains("'sink' has none"), "an eye signal of an element with no sensors fails: " + e4);
+        c = EyeModel();
+        r = new ReactionConfig("r", "Lane");
+        r.Set("signal", "ItemEntered"); r.Set("sensor", "PE1");
+        r.AddAction("SetElementProperty", target: "Lane", name: "x", value: 1);
+        c.Reactions.Add(r);
+        string e5 = Build(c);
+        Check(e5 != null && e5.Contains("photo-eye signals"), "a sensor filter on another signal fails: " + e5);
+        c = EyeModel();
+        r = new ReactionConfig("r");
+        r.Set("signal", "AtTime"); r.Set("atTime", 1.0);
+        r.AddAction("SetElementProperty", target: "Lane", name: "x", value: "eye('Lane', 'PE9')");
+        c.Reactions.Add(r);
+        string e6 = Build(c);
+        Check(e6 != null && e6.Contains("no sensor 'PE9'"), "eye() of an unknown sensor fails the build: " + e6);
+        c = EyeModel();
+        r = new ReactionConfig("r");
+        r.Set("signal", "AtTime"); r.Set("atTime", 1.0);
+        r.AddAction("SetElementProperty", target: "Lane", name: "x", value: "eye('src', 'PE1')");
+        c.Reactions.Add(r);
+        string e7 = Build(c);
+        Check(e7 != null && e7.Contains("not a lane with photo-eyes"), "eye() of an element with no sensors fails the build: " + e7);
     }
 }

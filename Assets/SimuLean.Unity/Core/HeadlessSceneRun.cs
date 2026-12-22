@@ -72,8 +72,9 @@ namespace SimuLean.Unity
         /// </summary>
         public static HeadlessSceneRun Start(double seriesInterval = 0, bool timeline = false) => Start(Extract(), seriesInterval, timeline);
 
-        /// <summary>Where the run goes (<see cref="ExternalRunner.Executor"/>; null = in the editor). Main thread.</summary>
-        public string RanIn => executor?.RunnerPath != null ? "runner (.NET, out of the editor)" : "editor";
+        /// <summary>Where the run goes (<see cref="ExternalRunner.Executor"/>; no runner = in this process: the editor or
+        /// the player). Main thread.</summary>
+        public string RanIn => executor?.RunnerPath != null ? "runner (.NET, out of the editor)" : Application.isEditor ? "editor" : "player";
 
         private ExternalRunner.Executor executor;
 
@@ -162,7 +163,7 @@ namespace SimuLean.Unity
                     Volatile.Write(ref simTime, clock.GetSimulationTime());
                 }
 
-                var results = RunResults.Capture(factory, modelName, recordTimeline);
+                var results = RunResults.Capture(factory, modelName, recordTimeline, footfall: true);
                 recorder?.AddTo(results);
                 Results = results;
                 ResultSet = ResultsOutput.SingleRun(results, modelName, startedAt, watch.Elapsed.TotalSeconds);
