@@ -324,11 +324,17 @@
     },
     {
       "path": "Assets/SimuLean.Packs/Showcases/Scenes/Automotive_Plant.unity",
-      "pack": "Showcases"
+      "pack": "Showcases",
+      "requires": [
+        "Automotive"
+      ]
     },
     {
       "path": "Assets/SimuLean.Packs/Showcases/Scenes/Container_Terminal.unity",
-      "pack": "Showcases"
+      "pack": "Showcases",
+      "requires": [
+        "Ports"
+      ]
     },
     {
       "path": "Assets/SimuLean.Packs/Showcases/Scenes/Container_Terminal/ContainerTruck.prefab",
@@ -340,7 +346,10 @@
     },
     {
       "path": "Assets/SimuLean.Packs/Showcases/Scenes/Emergency_Department.unity",
-      "pack": "Showcases"
+      "pack": "Showcases",
+      "requires": [
+        "Healthcare"
+      ]
     },
     {
       "path": "Assets/SimuLean.Packs/Showcases/Scenes/Fulfilment_Centre.unity",
@@ -348,7 +357,10 @@
     },
     {
       "path": "Assets/SimuLean.Packs/Showcases/Scenes/Shipyard_Block_Workshop.unity",
-      "pack": "Showcases"
+      "pack": "Showcases",
+      "requires": [
+        "Shipbuilding"
+      ]
     },
     {
       "path": "Assets/SimuLean.Packs/Showcases/Scenes/Shipyard_Block_Workshop/SPMT_Lengthwise.prefab",
@@ -356,23 +368,10 @@
     },
     {
       "path": "Assets/SimuLean.Packs/Showcases/Scenes/Surgical_Block.unity",
-      "pack": "Showcases"
-    },
-    {
-      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Tests/PV2_ServiceRule.unity",
-      "pack": "Showcases"
-    },
-    {
-      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Tests/PV3_Mobility.unity",
-      "pack": "Showcases"
-    },
-    {
-      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Tests/PV4_WalkGrid.unity",
-      "pack": "Showcases"
-    },
-    {
-      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Tests/PV5_RoomPresets.unity",
-      "pack": "Showcases"
+      "pack": "Showcases",
+      "requires": [
+        "Healthcare"
+      ]
     }
   ],
   "softReferences": [

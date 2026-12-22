@@ -20,7 +20,7 @@ Arguments in full: [commands.md](commands.md); errors: [errors.md](errors.md). C
 1. **Orient** — an existing scene: `simulean_model` (one answer, all by name; `info` is the model card); its decisions:
    `simulean_model section=logic`. An empty project: `simulean_types` (the Core entries, one line per other pack;
    `pack=Intralogistics`, `pack=all`; every entry has a `pack` and a `role`, its section of the Library). A pack marked *not installed* lacks its content
-   (models, example scenes): its presets are refused until `simulean_packs action=install pack=<Pack>` — an explicit
+   (models, example scenes): its presets are refused and the examples that use it (`missingPacks` in `simulean_models`) are drawn incomplete until `simulean_packs action=install pack=<Pack>` — an explicit
    download, so run it only when the brief needs that pack; its bare element types still place. Never edit an example scene: copy it
    (`simulean_models action=copy_example example=…`) or start one (`simulean_models action=new model=… timeUnit=min`).
    A copy has its own copies of the example's assets: never write it back over the example — the example's maintainer

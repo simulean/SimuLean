@@ -29,6 +29,7 @@ import tarfile
 
 PACKS = 'Assets/SimuLean.Packs'
 GUID = re.compile(r'^guid: ([0-9a-f]{32})\s*$', re.M)
+FIXTURES = re.compile(r'/Scenes/Tests(/|$)')          # never in a pack's archive
 NAME = re.compile(r'^[A-Za-z0-9]+$')
 VERSION = re.compile(r'^\d+\.\d+\.\d+$')
 
@@ -60,6 +61,8 @@ def assets_of(tree, pack):
         meta = disk + '.meta'
         if not os.path.isfile(meta):
             fail(f'{path} has no .meta')
+        if FIXTURES.search(path):
+            fail(f'{path} is a fixture scene of tests: it stays in the development tree (public-exclude.txt)')
         out.append((guid_of(meta), path, None if os.path.isdir(disk) else disk, meta))
 
     add(PACKS)

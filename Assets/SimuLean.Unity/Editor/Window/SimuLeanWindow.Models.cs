@@ -29,7 +29,7 @@ namespace SimuLean.Unity.Editor
 
         private void RefreshModels()
         {
-            try { modelList = SimuLeanModels.List(); exampleList = SimuLeanModels.Examples(); modelsError = null; }
+            try { modelList = SimuLeanModels.List(); exampleList = SimuLeanModels.ExamplesWithNotInstalled(); modelsError = null; }
             catch (Exception e) { modelList = new List<SimuLeanModels.Model>(); exampleList = new List<SimuLeanModels.Example>(); modelsError = e.Message; }
         }
 
@@ -74,16 +74,13 @@ namespace SimuLean.Unity.Editor
             GroupHeader("Examples", "Presets", "open as a copy");
             foreach (var group in exampleList.Where(e => ModelMatches(e.Name, e.Category, e.DisplayName)).GroupBy(e => e.Category))
             {
+                EditorGUILayout.BeginHorizontal();
                 EditorGUILayout.LabelField(group.Key, EditorStyles.miniBoldLabel);
+                if (group.Key == "Showcases" && group.Any(e => e.MissingPacks.Count > 0)
+                    && GUILayout.Button(new GUIContent("Choose showcases…", "Tick the showcases you want to see: the packs they need are installed together."),
+                                        EditorStyles.miniButton, GUILayout.Width(130))) ShowcasePicker.Open();
+                EditorGUILayout.EndHorizontal();
                 foreach (var e in group) DrawExampleRow(e);
-            }
-            // the examples of the packs that are not installed: named, with where to get them
-            foreach (var s in PackStatuses().Where(s => s.State == PackState.NotInstalled))
-            {
-                var scenes = SimuLeanCommands.ExampleScenesOf(s.Pack).Where(n => ModelMatches(n, s.Pack, null)).ToList();
-                if (scenes.Count > 0)
-                    EditorGUILayout.LabelField($"{s.Pack} pack ({s.Label()}): {string.Join(", ", scenes)} — Library ▸ Pack content ▸ Install.",
-                                               EditorStyles.wordWrappedMiniLabel);
             }
             EditorGUILayout.EndScrollView();
 
@@ -132,13 +129,20 @@ namespace SimuLean.Unity.Editor
         {
             int copies = modelList.Count(m => m.CopiedFrom == e.ScenePath);
             var r = EditorGUILayout.GetControlRect();
+            // an example that lacks a pack is greyed and says which; its button offers the install
+            bool lacks = e.MissingPacks.Count > 0;
+            using (new EditorGUI.DisabledScope(lacks))
             GUI.Label(new Rect(r.x + 10, r.y, r.width * 0.55f, r.height),
                       new GUIContent(e.DisplayName, string.IsNullOrWhiteSpace(e.Description) ? e.ScenePath : e.Description + "\n" + e.ScenePath));
             GUI.Label(new Rect(r.x + 10 + r.width * 0.55f, r.y, r.width * 0.45f - 90, r.height),
                       copies == 0 ? "" : copies == 1 ? "you have a copy" : $"you have {copies} copies", EditorStyles.miniLabel);
             if (GUI.Button(new Rect(r.xMax - 80, r.y, 80, r.height),
-                           new GUIContent("Open", "Opens your copy of the example (made the first time): the example itself is never edited."), EditorStyles.miniButton))
+                           new GUIContent(lacks ? "Install…" : "Open", lacks
+                               ? $"Asks first, then installs {PackInstaller.NameWithSize(e.MissingPacks)} and opens your copy of the example."
+                               : "Opens your copy of the example (made the first time): the example itself is never edited."), EditorStyles.miniButton))
                 OpenExample(e);
+            if (lacks)
+                GUILayout.Label("Needs " + PackInstaller.NameWithSize(e.MissingPacks) + ".", new GUIStyle(modelNote) { padding = new RectOffset(10, 0, 0, 0) });
             if (!string.IsNullOrWhiteSpace(e.Description))
                 GUILayout.Label(e.Description, new GUIStyle(modelNote) { padding = new RectOffset(10, 0, 0, 2) });
         }
@@ -213,7 +217,10 @@ namespace SimuLean.Unity.Editor
                 {
                     if (action == "open")
                     {
-                        if (EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) SimuLeanModels.Open(m);
+                        // a copy of an example takes its models from the same packs as the example
+                        bool go = PackInstaller.OfferForScene(m.DisplayName, SimuLeanModels.MissingPacksOf(m.CopiedFrom), canOpenWithout: true);
+                        ExamplesChanged();
+                        if (go && EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) SimuLeanModels.Open(m);
                     }
                     else if (action == "delete")
                     {
@@ -233,6 +240,18 @@ namespace SimuLean.Unity.Editor
             };
         }
 
+        /// <summary>Packs were installed from another window: what this one shows of them is read again.</summary>
+        internal void PacksCame() => ExamplesChanged();
+
+        // packs may have come: their states, previews and the examples are read again
+        private void ExamplesChanged()
+        {
+            packStatus = null;
+            previews.Clear();
+            RefreshModels();
+            Repaint();
+        }
+
         /// <summary>An example opens as a copy: made the first time; then "Open my copy" or "New copy".</summary>
         private void OpenExample(SimuLeanModels.Example e)
         {
@@ -240,6 +259,8 @@ namespace SimuLean.Unity.Editor
             {
                 try
                 {
+                    if (!PackInstaller.OfferForScene(e.DisplayName, e.MissingPacks, canOpenWithout: e.InProject)) { ExamplesChanged(); return; }
+                    ExamplesChanged();
                     var copies = SimuLeanModels.CopiesOf(e.ScenePath);
                     SimuLeanModels.Model mine = copies.FirstOrDefault();
                     bool newCopy = mine == null;

@@ -354,7 +354,8 @@ this document.
 **Step 3 — The move (done).** As built: the files moved with `git mv` (asset and `.meta`, so the GUIDs are the same);
 member and item prefabs are named by a prefab id (`Prefabs/ResourceMembers/X.prefab`, `Prefabs/Items/X.prefab`) that
 `LibraryModels` resolves in the core and then in each pack; the fixture scenes of tests that need a pack lie in
-`Showcases/Scenes/Tests/`; the reference models read their own copy of the healthcare showcases' tables
+`Showcases/Scenes/Tests/` (the development tree only: no table lists them, and the export and the archive builder refuse
+them); the reference models read their own copy of the healthcare showcases' tables
 (`Assets/SimuLean.Net/Testing/Tables/`), so the engine's tests need no pack; `pack.json` has the name and the contents
 (version, core range and hash come with Step 5). The plan was: in the editor, one pack at a time, `AssetDatabase.MoveAsset` of its folders, prefabs and scenes
 to `Assets/SimuLean.Packs/<Pack>/`; the postprocessor's roots; `pack.json`. Paths that documents cite are updated

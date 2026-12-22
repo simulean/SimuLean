@@ -45,6 +45,68 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void AnExampleListsThePacksItsModelsComeFrom()
+        {
+            var scenes = PackContents.Read().assets.Where(a => a.path.EndsWith(".unity", StringComparison.Ordinal)).ToList();
+            Assert.IsNotEmpty(scenes);
+            foreach (var s in scenes)
+            {
+                CollectionAssert.DoesNotContain(s.requires, s.pack, s.path + ": its own pack is not a requirement");
+                if (!LibraryModels.IsInstalled(s.pack) || s.requires.Any(p => !LibraryModels.IsInstalled(p))) continue;
+                // what the scene references itself, by Unity's own graph (a pack's prefab in between counts too)
+                var used = AssetDatabase.GetDependencies(s.path, false).Select(PackContents.PackOfAsset)
+                    .Where(p => p != SimuLeanPacks.Core && p != s.pack).Distinct().ToList();
+                Assert.IsEmpty(used.Except(s.requires), $"{s.path} uses packs it does not list (python Tools/Packs/classify.py --write)");
+            }
+            CollectionAssert.AreEqual(new[] { SimuLeanPacks.Showcases, SimuLeanPacks.Shipbuilding },
+                PackContents.PacksOfScene("Assets/SimuLean.Packs/Showcases/Scenes/Shipyard_Block_Workshop.unity"));
+            CollectionAssert.IsEmpty(PackContents.PacksOfScene("Assets/MyModels/Line.unity"), "a user's scene is not classified");
+        }
+
+        [Test]
+        public void NoFixtureSceneOfTestsIsListedAmongAPacksScenes()
+        {
+            CollectionAssert.IsEmpty(PackContents.Read().assets.Where(a => a.path.Contains("/Tests/")).Select(a => a.path));
+        }
+
+        [Test]
+        public void TheExamplesOfAPackThatIsNotInstalledAreListedWithWhatTheyLack()
+        {
+            var table = new PackContents.Table
+            {
+                assets =
+                {
+                    new PackContents.Asset { path = "Assets/SimuLean.Packs/NotHere/Scenes/Big_Yard.unity", pack = "NotHere", requires = { "NorHere" } },
+                    new PackContents.Asset { path = "Assets/SimuLean.Packs/NorHere/Prefabs/X.prefab", pack = "NorHere" },
+                },
+            };
+            using (PackContents.Using(table))
+            {
+                var e = SimuLeanModels.ExamplesWithNotInstalled().Single(x => x.Name == "Big_Yard");
+                Assert.IsFalse(e.InProject);
+                Assert.AreEqual("Big Yard", e.DisplayName);
+                CollectionAssert.AreEqual(new[] { "NotHere", "NorHere" }, e.MissingPacks);
+                var error = Assert.Throws<ArgumentException>(() => SimuLeanCommands.ExampleNamed("big_yard"));
+                StringAssert.Contains("simulean_packs action=install pack=NorHere", error.Message);
+            }
+            Assert.IsFalse(SimuLeanModels.Examples().Any(x => x.Name == "Big_Yard"), "only the project's scenes are examples to copy");
+        }
+
+        [Test]
+        public void ThePacksOfSeveralShowcasesAreInstalledOnceEach()
+        {
+            var rows = new List<ShowcasePicker.Row>
+            {
+                new ShowcasePicker.Row { ScenePath = "a", Missing = { SimuLeanPacks.Showcases } },
+                new ShowcasePicker.Row { ScenePath = "b", Missing = { SimuLeanPacks.Showcases, SimuLeanPacks.Healthcare } },
+                new ShowcasePicker.Row { ScenePath = "c", Missing = { SimuLeanPacks.Showcases, SimuLeanPacks.Healthcare } },
+                new ShowcasePicker.Row { ScenePath = "d", Missing = { SimuLeanPacks.Showcases, SimuLeanPacks.Ports } },
+            };
+            CollectionAssert.AreEqual(new[] { SimuLeanPacks.Showcases, SimuLeanPacks.Healthcare }, ShowcasePicker.PacksFor(rows, new[] { "a", "b", "c" }));
+            CollectionAssert.IsEmpty(ShowcasePicker.PacksFor(rows, new string[0]));
+        }
+
+        [Test]
         public void EveryFolderHasOnePack()
         {
             var table = PackContents.Read();

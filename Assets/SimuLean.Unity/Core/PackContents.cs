@@ -19,7 +19,13 @@ namespace SimuLean.Unity
         public const string FilePath = "Assets/SimuLean.Unity/Core/PackContents.json";
 
         [Serializable] public class Folder { public string folder; public string pack; }
-        [Serializable] public class Asset { public string path; public string pack; }
+        [Serializable]
+        public class Asset
+        {
+            public string path; public string pack;
+            /// <summary>A scene: the other packs its models come from (none = its own pack and the core are enough).</summary>
+            public List<string> requires = new List<string>();
+        }
 
         [Serializable]
         public class Table
@@ -113,6 +119,14 @@ namespace SimuLean.Unity
         public static IReadOnlyList<string> ScenesOf(string pack) =>
             Read().assets.Where(a => a.pack == pack && a.path != null && a.path.EndsWith(".unity", StringComparison.Ordinal))
                 .Select(a => a.path).OrderBy(p => p, StringComparer.Ordinal).ToList();
+
+        /// <summary>The packs a pack's scene takes content from: its own first, then the others the classification lists.
+        /// Empty for a scene of the core or of the user.</summary>
+        public static IReadOnlyList<string> PacksOfScene(string scenePath)
+        {
+            var row = string.IsNullOrEmpty(scenePath) ? null : Read().assets.FirstOrDefault(a => a.path == scenePath);
+            return row == null ? new List<string>() : new[] { row.pack }.Concat(row.requires ?? new List<string>()).Distinct().ToList();
+        }
 
         static Dictionary<string, string> assetPacks;
 

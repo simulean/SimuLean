@@ -19,12 +19,15 @@ authors:
     affiliation: "University of A Coruña"
 license: GPL-3.0-only
 repository-code: "https://github.com/simulean/SimuLean"
-version: "1.5.0"
+version: "1.5.1"
 doi: "10.5281/zenodo.24460337"
 identifiers:
   - type: doi
     value: "10.5281/zenodo.24460337"
     description: "SimuLean on Zenodo, all versions (resolves to the latest)"
+  - type: doi
+    value: "10.5281/zenodo.25530553"
+    description: "SimuLean 1.5.0 archived on Zenodo"
   - type: doi
     value: "10.5281/zenodo.24664766"
     description: "SimuLean 1.4.0 archived on Zenodo"

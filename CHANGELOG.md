@@ -7,6 +7,26 @@ to do. Seeded results may change between minor versions when a random stream dra
 1.1.0 and 1.2.0 were development milestones, not released separately: 1.3.0 is the first release after 1.0.0 and
 contains all three sections below.
 
+## 1.5.1 — 2026-12-22
+
+- **An example says which packs it needs, and offers them before it opens.** Five of the seven showcases take their 3D
+  models from a sector pack; opened without it they showed holes and a row of *Missing Prefab* warnings. The Models tab
+  now greys such an example and names the pack with its size; *Install…* asks, installs what is missing and opens it (or
+  opens it without). Your copy of an example asks the same. For agents, `simulean_packs` gives each example's `needs`,
+  `simulean_models` its `missingPacks`, and copying one warns.
+- **Choose which showcases to see.** *Library ▸ Pack content ▸ Showcases ▸ Choose…* (also in the Models tab) lists the
+  showcases with the pack and the megabytes each needs: tick some and their packs are installed together, each once,
+  with a report of how each ended.
+- **The runner's state, with a button to get it.** The Experimenter, the Optimizer and *Settings* say whether the runner
+  is ready, missing or on its way, and *Download* fetches it before the first study, which otherwise runs in the editor
+  while it downloads.
+- **Fix: four test scenes were listed among the examples.** The *Tests* group of the *Showcases* pack held checks of the
+  development; a release can no longer include them.
+- **Fix: a pack's install could stop with *Access to the path … is denied*.** Windows refuses to move a folder while
+  another program, such as a virus scanner, reads the files just unpacked: the install now waits for it, and copies the
+  folder if the file stays in use.
+- **The README's warehouse GIF is recorded again**: the inbound pallet truck goes round the robot field's fence.
+
 ## 1.5.0 — 2026-12-22
 
 - **Breaking change — the content packs are installed from the release.** The repository's tree is the core: the

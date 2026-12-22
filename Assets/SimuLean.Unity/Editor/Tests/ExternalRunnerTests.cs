@@ -1,9 +1,12 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using SimuLean.Optimization;
 using SimuLean.Results;
 using SimuLean.Testing;
+using UnityEditor;
+using UnityEngine;
 
 namespace SimuLean.Unity.Editor.Tests
 {
@@ -25,6 +28,66 @@ namespace SimuLean.Unity.Editor.Tests
             var executor = ExternalRunner.Prepare(force: true);
             if (executor.RunnerPath == null) Assert.Inconclusive("No runner on this machine yet: " + executor.Note);
             return executor;
+        }
+
+        [Test]
+        public void TheRunnersLineOffersToGetItOnlyWhenItIsMissing()
+        {
+            foreach (ExternalRunner.RunnerState state in System.Enum.GetValues(typeof(ExternalRunner.RunnerState)))
+            {
+                Assert.IsNotEmpty(RunnerGUI.Text(state, null, null, out string button), state.ToString());
+                Assert.AreEqual(state == ExternalRunner.RunnerState.CanDownload ? "Download"
+                                : state == ExternalRunner.RunnerState.CanBuild ? "Build" : null, button, state.ToString());
+            }
+            StringAssert.Contains("the last attempt failed", RunnerGUI.Text(ExternalRunner.RunnerState.CanDownload, "HTTP 404", null, out _));
+            StringAssert.Contains("12 MB", RunnerGUI.Text(ExternalRunner.RunnerState.Preparing, null, "Downloading — 12 MB of 40 MB", out _));
+        }
+
+        // the runner gets ready beside the editor's thread: also between a window's layout and its repaint
+        private sealed class LineWindow : EditorWindow
+        {
+            public Exception Error;
+            public int Repaints;
+
+            private void OnGUI()
+            {
+                bool layout = Event.current.type == EventType.Layout;
+                if (Event.current.type == EventType.Repaint) Repaints++;
+                try { RunnerGUI.Draw(layout ? ExternalRunner.RunnerState.Preparing : ExternalRunner.RunnerState.CanBuild, null, "being built"); }
+                catch (Exception e) when (!(e is ExitGUIException)) { Error = e; }
+            }
+        }
+
+        [Test]
+        public void TheRunnersLineStandsAChangeOfStateInTheMiddleOfItsDrawing()
+        {
+            var w = ScriptableObject.CreateInstance<LineWindow>();
+            try
+            {
+                w.ShowPopup();
+                const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+                object view = typeof(EditorWindow).GetField("m_Parent", any)?.GetValue(w);
+                var repaint = view?.GetType().GetMethod("RepaintImmediately", any, null, Type.EmptyTypes, null);
+                if (repaint == null) Assert.Inconclusive("this Unity has no immediate repaint of a window");
+                repaint.Invoke(view, null);
+                if (w.Repaints == 0) Assert.Inconclusive("nothing is drawn in this run");
+                Assert.IsNull(w.Error);
+            }
+            finally { w.Close(); }
+        }
+
+        [Test]
+        public void AskingForTheRunnersStateStartsNothing()
+        {
+            bool before = ExternalRunner.Preparing(out _, out _, out _);
+            var state = ExternalRunner.State(out _);
+            for (int i = 0; i < 600 && state == ExternalRunner.RunnerState.Checking; i++)
+            {
+                System.Threading.Thread.Sleep(50);
+                state = ExternalRunner.State(out _);
+            }
+            Assert.AreNotEqual(ExternalRunner.RunnerState.Checking, state, "the look at the runner ends");
+            if (!before) Assert.IsFalse(ExternalRunner.Preparing(out _, out _, out _), "the look downloads and builds nothing");
         }
 
         [TestCaseSource(nameof(Models))]

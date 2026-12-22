@@ -113,9 +113,10 @@ namespace SimuLean.Unity.Editor
                     "in Library/SimuLeanRunner; about 10x faster per run). Off, or while there is no runner, they run in the editor."), s.runOutsideEditor);
                 using (new EditorGUI.DisabledScope(!s.runOutsideEditor))
                     s.downloadRunner = EditorGUILayout.Toggle(new GUIContent("Download the runner",
-                        "When there is no runner, download the release's prebuilt one (once, about 35 MB, from the SimuLean repository " +
+                        "When there is no runner, download the release's prebuilt one (once, about 40 MB, from the SimuLean repository " +
                         "on GitHub) into SimuLeanRunner/ — only while the project's engine is the release's own. Off: a .NET 10 SDK " +
                         "builds it, or the work runs in the editor."), s.downloadRunner);
+                RunnerGUI.Line();
                 s.maxStudyScenarios = System.Math.Max(1, EditorGUILayout.LongField(new GUIContent("Max scenarios",
                     "Scenarios a study or experiment may have (a full factorial multiplies its factors' levels): a larger one is refused " +
                     "before anything is enumerated. Default 10,000; raise it on purpose."), s.maxStudyScenarios));
