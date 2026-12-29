@@ -532,7 +532,6 @@ MonoBehaviour:
   recordHistory: 1
   historyBucket: 0
   statePeriod: 0
-  timeUnitLabel: tu
 --- !u!114 &619964818
 MonoBehaviour:
   m_ObjectHideFlags: 0

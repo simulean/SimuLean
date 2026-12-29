@@ -357,14 +357,25 @@ namespace SimuLean.Unity.Editor
                 string why = KpiDisplayCheck.Problem(k, model.Factory);
                 if (why != null) c.Blocking.Add($"{c.Name}: kpi {why}");
             }
+            var clock = UnityCompat.FindAny<UnitySimClock>();
+            var dashboard = UnityCompat.FindAny<UnityDashboard>();
+            bool trends = false;
             foreach (string k in charts)
             {
+                var chart = dashboard != null ? dashboard.ChartNamed(k) : null;
+                if (chart != null && KpiDisplayCheck.Problem(k, model.Factory) != null)
+                {
+                    bool gantt = chart.spec.Kind == SimuLean.Results.Charts.ChartKind.Gantt || chart.spec.Kind == SimuLean.Results.Charts.ChartKind.JobGantt || chart.spec.Kind == SimuLean.Results.Charts.ChartKind.TaskGantt;
+                    if (gantt && clock != null && !clock.RecordTimeline) c.Warnings.Add($"{c.Name}: its chart '{k}' stays empty — the clock does not record the timeline (Record Timeline)");
+                    trends |= chart.spec.Kind == SimuLean.Results.Charts.ChartKind.Line;
+                    continue;
+                }
+                trends = true;
                 string why = KpiDisplayCheck.Problem(k, model.Factory);
                 if (why != null) c.Blocking.Add($"{c.Name}: chart {why}");
             }
             if (charts.Count > 3) c.Warnings.Add($"{c.Name}: {charts.Count} charts stack up the right side of the picture (3 at most read well)");
-            var clock = UnityCompat.FindAny<UnitySimClock>();
-            if (charts.Count > 0 && clock != null && clock.SeriesInterval <= 0)
+            if (trends && clock != null && clock.SeriesInterval <= 0)
                 c.Warnings.Add($"{c.Name}: its charts stay empty — the clock records no series (Series Interval 0)");
         }
 

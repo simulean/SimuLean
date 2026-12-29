@@ -65,6 +65,9 @@ namespace SimuLean
         // room; the admission (input strategy) is checked by the link
         public override bool CheckAvailability(Item theItem) => Capacity <= 0 || GetQueueLength() < Capacity;
 
+        /// <summary>It never lacks room for an item (no limit of places): without a capacity.</summary>
+        public override bool AlwaysHasRoom => Capacity <= 0;
+
         // a place freed: upstream may send (without a capacity nothing ever waits for room)
         private void PlaceFreed()
         {
@@ -170,6 +173,12 @@ namespace SimuLean
             if (finished.Count > 1 && GetOutput() is IAdvertisingLink list) list.Advertise(item, this);
             UpdateState();
             if (offered && !AwaitsCarrier(item)) RaiseItemBlocked(item);   // refused (not queued behind others, not waiting for its carrier)
+            if (!offered) PrepareLine();
+        }
+
+        protected override IEnumerable<Item> LineToOffer()
+        {
+            foreach (Item it in finished) if (!AwaitsCarrier(it)) yield return it;
         }
 
         public override bool Unblock()
@@ -200,6 +209,8 @@ namespace SimuLean
             vElement.ReportState("Exit");
             UpdateState();
             PlaceFreed();
+            PrepareLine();   // another item is first now
+            OfferNext(finished.First?.Value);
             return true;
         }
 

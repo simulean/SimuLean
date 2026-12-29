@@ -130,8 +130,8 @@ namespace SimuLean.Unity
             public string hud = "";
             [Tooltip("KPI names or metric paths shown first in the shot's tiles, separated by ';' (empty = the HUD's pins).")]
             public string kpis = "";
-            [Tooltip("Trend charts of the shot, bottom right: KPI names or metric paths separated by ';' (their recorded " +
-                     "series — the clock's Series Interval sets the step).")]
+            [Tooltip("Charts of the shot, bottom right, separated by ';': KPI names or metric paths (their recorded series — the clock's " +
+                     "Series Interval sets the step), or the names of the Dashboard's charts (a Gantt needs Record Timeline).")]
             public string charts = "";
             [Tooltip("Elements the shot is about, separated by ';': their badges ringed and named, the others dimmed.")]
             public string focus = "";

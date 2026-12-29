@@ -124,7 +124,15 @@ namespace SimuLean.Unity
 
             /// <summary>Runs <paramref name="study"/> (its scenarios applied here: <see cref="Study.Batch"/>).</summary>
             public ResultSet Run(Study study, CancellationToken token = default, Action<int, int> progress = null)
-                => Run(study.Batch(), token, progress);
+            {
+                try
+                {
+                    var set = Run(study.Batch(), token, progress);
+                    study.DescribeLayouts(set);
+                    return set;
+                }
+                finally { ReleasePlanners(); }
+            }
 
             /// <summary>Where it ran, for an answer: <c>runner</c> or <c>editor</c> with the reason.</summary>
             public string Description => RanIn == "runner" ? "runner (.NET, out of the editor)" : "editor" + (Note != null ? " — " + Note : "");
@@ -580,6 +588,20 @@ namespace SimuLean.Unity
                 else lock (job.Errors) job.Errors.AppendLine(line);
             }
 
+            /// <summary>Has it end the planners' programs it keeps ready, and waits until it has (a moment when it has none).</summary>
+            public void ReleasePlanners()
+            {
+                oneBatch.Wait();
+                try
+                {
+                    var job = new Job();
+                    current = job;
+                    process.StandardInput.WriteLine("{\"kind\":\"release\"}");
+                    job.Done.Wait(10000);
+                }
+                finally { current = null; oneBatch.Release(); }
+            }
+
             public ResultSet Run(StudyBatch batch, CancellationToken token, Action<int, int> progress)
             {
                 oneBatch.Wait(token);
@@ -587,6 +609,8 @@ namespace SimuLean.Unity
                 {
                     var job = new Job { Id = (++nextId).ToString(System.Globalization.CultureInfo.InvariantCulture), Progress = progress };
                     current = job;
+                    // a planner's program kept ready here may hold the only licence the runner's own will ask for
+                    SimuLean.Planning.ExternalPlanner.CloseUnused();
                     process.StandardInput.WriteLine(StudyBatch.Serialize(batch, job.Id));
                     using (token.Register(() => { try { process.StandardInput.WriteLine("{\"kind\":\"cancel\",\"id\":\"" + job.Id + "\"}"); } catch { } }))
                         job.Done.Wait();
@@ -648,6 +672,17 @@ namespace SimuLean.Unity
                 foreach (var s in sessions.Values) s.Kill();
                 sessions.Clear();
             }
+        }
+
+        /// <summary>The work given to the runner is over: the planners' programs it keeps ready for more end, so that one here (the
+        /// scene's, the best candidate's run) finds a licence free. Between two batches of a search they stay: starting one is slow.</summary>
+        public static void ReleasePlanners()
+        {
+            List<Session> alive;
+            lock (gate) alive = sessions.Values.Where(s => s.Alive).ToList();
+            foreach (var s in alive)
+                try { s.ReleasePlanners(); }
+                catch (Exception e) when (e is IOException || e is InvalidOperationException || e is ObjectDisposedException) { /* it has ended, and they with it */ }
         }
 
         private static ResultSet RunExternal(string exe, string jobs, StudyBatch batch, CancellationToken token, Action<int, int> progress)

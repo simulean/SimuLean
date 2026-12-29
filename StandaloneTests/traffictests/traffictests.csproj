@@ -9,5 +9,9 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="Zones.cs" />
+    <Compile Include="Ways.cs" />
+    <Compile Include="CutShort.cs" />
+    <Compile Include="Edges.cs" />
+    <Compile Include="EndOfRun.cs" />
   </ItemGroup>
 </Project>

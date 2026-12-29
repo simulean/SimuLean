@@ -79,5 +79,23 @@ namespace SimuLean.Unity.Editor.Tests
             }
             finally { Object.DestroyImmediate(go); Object.DestroyImmediate(box); }
         }
+
+        [Test]
+        public void ACarrierIsToldThePlaceOfALineWhereItsLoadWillStand()
+        {
+            var go = new GameObject("Line");
+            go.transform.SetPositionAndRotation(new Vector3(3f, 0f, 2f), Quaternion.Euler(0f, 90f, 0f));
+            var boxes = new[] { GameObject.CreatePrimitive(PrimitiveType.Cube), GameObject.CreatePrimitive(PrimitiveType.Cube), GameObject.CreatePrimitive(PrimitiveType.Cube) };
+            try
+            {
+                var q = go.AddComponent<UnityQueue>();
+                var items = System.Array.ConvertAll(boxes, b => new Item(0) { vItem = b });
+                var held = new[] { items[0], items[1] };
+                Assert.IsTrue(ItemLayout.PivotOf(q, held, items[2], QueueLayoutMode.Line, 1.5f, Vector2.zero, null, out Vector3 pivot, 2f));
+                ItemLayout.Arrange(q, items, QueueLayoutMode.Line, 1.5f, Vector2.zero, null, 2f);   // the third folds back
+                Assert.Less((boxes[2].transform.position - pivot).magnitude, 1e-3f);
+            }
+            finally { Object.DestroyImmediate(go); foreach (var b in boxes) Object.DestroyImmediate(b); }
+        }
     }
 }

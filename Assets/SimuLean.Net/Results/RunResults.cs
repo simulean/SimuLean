@@ -49,7 +49,7 @@ namespace SimuLean.Results
         /// <summary>Traffic on a network that reserves its nodes: entries a vehicle of a team that avoids deadlocks made
         /// without a certificate (0 = no deadlock could form among such teams; see <c>TrafficControl</c>).</summary>
         public const string UncertifiedEntries = "uncertified_entries";
-        /// <summary>Traffic on a network that reserves its nodes: the longest a vehicle waited for a track or a node, a
+        /// <summary>Traffic: the longest a vehicle waited for a track or a node, a
         /// wait under way at the end included — a floor that stops making progress shows here.</summary>
         public const string WaitMax = "wait_max";
         /// <summary>A track of the network (the <c>segments</c> table): vehicles that entered it and the time-weighted mean
@@ -107,20 +107,34 @@ namespace SimuLean.Results
         /// <summary>Milk run (<see cref="SimuLean.Resources.MilkRun"/>): tours (total and <c>tours:TYPE</c>), tour time
         /// (mean, max: assignment → empties unloaded), the four stages (mean: at the depot until departure incl. waiting,
         /// outbound incl. deliveries and empties pick-up, return, unloading empties), waiting for the departure rule (mean,
-        /// total), carriers delivered (total and <c>delivered:FLOW</c>), empties returned, carriers on board (time-weighted
-        /// mean over the trains, after the warm-up) and the distance its trains travelled.</summary>
+        /// total), carriers delivered (total and <c>delivered:FLOW</c>), empties returned.</summary>
         public const string Tours = "tours", TourTimeAvg = "tour_time_avg", TourTimeMax = "tour_time_max";
         public const string StageDepotAvg = "stage_depot_avg", StageOutboundAvg = "stage_outbound_avg", StageReturnAvg = "stage_return_avg",
                             StageEmptiesAvg = "stage_empties_avg";
         public const string DepartureWaitAvg = "departure_wait_avg", DepartureWaitTotal = "departure_wait_total";
         public const string Delivered = "delivered", EmptiesReturned = "empties_returned";
-        public const string LoadAvg = "load_avg", Distance = "distance";
         /// <summary>Fleet distances (a member of a spatial team, from its own counters: <c>TaskExecutor.DistanceLoaded</c>…;
-        /// its team's sums): the distance travelled (<c>distance</c>, the milk run's name), loaded and empty (walks home and
+        /// its team's sums): the distance travelled (<c>distance</c>), loaded and empty (walks home and
         /// to parking included), and the empty moves — moves that ended since the warm-up. Only for spatial members.</summary>
-        public const string DistanceLoaded = "distance_loaded", DistanceEmpty = "distance_empty", EmptyTrips = "empty_trips";
+        public const string Distance = "distance", DistanceLoaded = "distance_loaded", DistanceEmpty = "distance_empty", EmptyTrips = "empty_trips";
         /// <summary>Re-routes round a closed level crossing: a member's and its team's sum (only for a team that re-routes).</summary>
         public const string Reroutes = "reroutes";
+        /// <summary>A team's planner: the plans asked for, and the tasks given outside its plan (waiting for longer than the
+        /// longest wait, no plan at that tick, a request that takes a busy member) — many of these, and the result is not the
+        /// planner's. Only for a team with a planner.</summary>
+        public const string Plans = "plans", ServedOutsidePlan = "served_outside_plan";
+        /// <summary>Of the same team: tasks a plan gave to another member than the plan before; tasks of a plan that were over, or
+        /// in somebody's hands, when it took effect (only a plan that takes time has them); and the mean difference between when a
+        /// task given by the plan was expected to end and when it did.</summary>
+        public const string PlanChanges = "plan_changes", PlanDropped = "plan_dropped", PredictionErrorAvg = "prediction_error_avg";
+        /// <summary>Work with a due time (a team some use of which gives one): what ended, what ended late, and by how much, on
+        /// average over all of it (0 for work on time) and at most.</summary>
+        public const string DueDone = "due_done", LateDone = "late_done", TardinessAvg = "tardiness_avg", TardinessMax = "tardiness_max";
+        /// <summary>Work asked for with a due time that is past and has not ended: not in the four before, which count what ended.</summary>
+        public const string LateOpen = "late_open";
+        /// <summary>The trips of a team with a capacity: how many ended (<c>rounds</c>), the loads in each, the most carried in it over
+        /// the capacity, and the time from when it was given until its last delivery, on average.</summary>
+        public const string Rounds = "rounds", RoundLoadsAvg = "round_loads_avg", RoundFillAvg = "round_fill_avg", RoundTimeAvg = "round_time_avg";
         /// <summary>Moves sent on to a riding element's new place: a member's and its team's sum (only for a team that follows
         /// riding elements).</summary>
         public const string Retargets = "retargets";
@@ -178,6 +192,10 @@ namespace SimuLean.Results
         /// max), lot wait (oldest order → carrier start: mean), orders waiting (time-weighted mean).</summary>
         public const string Carriers = "carriers", Gaps = "gaps", StockOutTime = "stockout_time";
         public const string OrderWaitAvg = "order_wait_avg", OrderWaitMax = "order_wait_max", LotWaitAvg = "lot_wait_avg", OrdersWaitingAvg = "orders_waiting_avg";
+        /// <summary>Erection dock (<see cref="SimuLean.Naval.ErectionDock"/>): blocks erected and their weight, both of every hull
+        /// (over time, the erection curve), the hulls they make (1 = a whole one; only with a known number of blocks); and
+        /// <c>starved_time</c>, a begun hull waiting for its next block.</summary>
+        public const string BlocksErected = "blocks_erected", SteelErected = "steel_erected", HullsErected = "hulls_erected";
         /// <summary>Tours of one tour type: <c>tours:A</c>.</summary>
         public static string ToursOf(string tourType) => Tours + ":" + tourType;
         /// <summary>Carriers delivered by one flow: <c>delivered:F1</c>.</summary>
@@ -195,9 +213,13 @@ namespace SimuLean.Results
         /// storage): no utilisation or time per state to show.</summary>
         public static bool IsFlowOnly(string elementType) => elementType != null && FlowOnlyTypes.Contains(elementType);
 
-        /// <summary>A short name of a time unit given in seconds ("s", "min", "h", "d", else "× n s").</summary>
+        /// <summary>What an answer or an export says of a time unit that was not kept with the result.</summary>
+        internal const string UnknownTimeUnit = "unknown";
+
+        /// <summary>A short name of a time unit given in seconds ("s", "min", "h", "d", else "× n s"; NaN: <see cref="UnknownTimeUnit"/>).</summary>
         public static string TimeUnitName(double secondsPerUnit)
         {
+            if (double.IsNaN(secondsPerUnit)) return UnknownTimeUnit;
             if (Math.Abs(secondsPerUnit - 1) < 1e-9) return "s";
             if (Math.Abs(secondsPerUnit - 60) < 1e-9) return "min";
             if (Math.Abs(secondsPerUnit - 3600) < 1e-9) return "h";
@@ -206,10 +228,10 @@ namespace SimuLean.Results
         }
 
         /// <summary>An element's utilisation, the one definition (results and views): the mean slot utilisation of a
-        /// Multi-Server, Combiner or Erection Dock, else the PROCESSING share.</summary>
+        /// Multi-Server, Combiner or Erection Dock, the share of its time a member of a team works for tasks, else the PROCESSING share.</summary>
         public static double UtilizationOf(Element e)
             => e is MultiServer ms ? ms.GetUtilization() : e is Combiner cb ? cb.GetUtilization() : e is ItemsQueue q ? q.GetUtilization()
-             : e is SimuLean.Naval.ErectionDock dk ? dk.GetUtilization() : e.GetStateRatio(ElementState.PROCESSING);
+             : e is SimuLean.Naval.ErectionDock dk ? dk.GetUtilization() : e is SimuLean.Resources.Resource r ? r.Utilization : e.GetStateRatio(ElementState.PROCESSING);
         /// <summary>The model: end of the statistics, makespan (the last entry into a sink), deadlock flag (0 / 1)
         /// and time, time the model became empty, end condition met (0 / 1).</summary>
         public const string EndTime = "end_time", Makespan = "makespan", Deadlocked = "deadlocked", DeadlockTime = "deadlock_time",
@@ -271,7 +293,7 @@ namespace SimuLean.Results
         public static readonly IReadOnlyList<string> List = new[]
             { Pushed, Pulled, Content, ContentAvg, ContentMax, WaitAvg, WaitStd, PendingPullsAvg };
         public static readonly IReadOnlyList<string> Downtime = new[] { Stops, DowntimeTotal, DowntimeScheduled };
-        public static readonly IReadOnlyList<string> Traffic = new[] { Waits, WaitTotal, DeadlocksResolved };
+        public static readonly IReadOnlyList<string> Traffic = new[] { Waits, WaitTotal, DeadlocksResolved, WaitMax };
         public static readonly IReadOnlyList<string> Reaction = new[] { Fired, NotMet, Waiting, TimedOut };
         /// <summary>A queue's stay percentiles (<see cref="StayP90"/>, <see cref="StayP95"/>).</summary>
         public static readonly IReadOnlyList<string> QueueStay = new[] { StayP90, StayP95 };
@@ -288,6 +310,12 @@ namespace SimuLean.Results
         public static readonly IReadOnlyList<string> Rerouting = new[] { Reroutes };
         /// <summary>Following riding elements: a member's and its team's (a team with <c>followRiders</c>).</summary>
         public static readonly IReadOnlyList<string> Following = new[] { Retargets };
+        /// <summary>The planner's: a team's (a team with a <c>planner</c>).</summary>
+        public static readonly IReadOnlyList<string> Planning = new[] { Plans, ServedOutsidePlan, PlanChanges, PlanDropped, PredictionErrorAvg };
+        /// <summary>Work with a due time: a team's (some use of it with a <c>dueTime</c>).</summary>
+        public static readonly IReadOnlyList<string> Lateness = new[] { DueDone, LateDone, TardinessAvg, TardinessMax, LateOpen };
+        /// <summary>Its trips: a team's (a team with a <c>capacity</c>).</summary>
+        public static readonly IReadOnlyList<string> RoundStatistics = new[] { Rounds, RoundLoadsAvg, RoundFillAvg, RoundTimeAvg };
         /// <summary>Energy: a member's (of a team with an <c>energy</c> group).</summary>
         public static readonly IReadOnlyList<string> Energy = new[] { ChargeAvg, ChargeMin, Charges, EnergyUsed };
         /// <summary>Energy: a team's.</summary>
@@ -375,6 +403,10 @@ namespace SimuLean.Results
     {
         public string Model { get; set; } = "";
         public int Seed { get; set; }
+        /// <summary>The random generator that made the run's draws (<see cref="Stochastics.Streams.DefaultRandomEngine.Algorithm"/>):
+        /// the seed reproduces the run only with it. Empty in results stored before it was recorded, made with .NET's
+        /// <c>System.Random</c>.</summary>
+        public string Generator { get; set; } = "";
         /// <summary>Simulated time at the end of the run.</summary>
         public double EndTime { get; set; }
         /// <summary>Statistics were reset at this time (0 = no warm-up).</summary>
@@ -384,7 +416,8 @@ namespace SimuLean.Results
         public double WarmupPending { get; set; }
         /// <summary>True while the run has not reached its warm-up's end (<see cref="WarmupPending"/>).</summary>
         public bool WarmingUp => WarmupPending > EndTime;
-        /// <summary>Seconds per model time unit (the calendar's; 1 = seconds): the unit of every time in the results.</summary>
+        /// <summary>Seconds per model time unit (the calendar's; 1 = seconds): the unit of every time in the results. NaN = not known
+        /// (a result stored before its unit was).</summary>
         public double TimeUnitSeconds { get; set; } = 1.0;
         /// <summary>Why the run ended (<see cref="RunEndReason"/>: Horizon, StopAtCount, Empty, Deadlock, Stalled, Finished, NoProgress).</summary>
         public string EndReason { get; set; } = nameof(RunEndReason.Horizon);
@@ -394,9 +427,62 @@ namespace SimuLean.Results
         /// <summary>What the model warned about while it ran (<see cref="SimContext.ModelWarnings"/>: an unpacker given an
         /// empty carrier, a label read that the item did not have…), in order: a run outside the editor carries them back
         /// in its results, where its log is not the answer's.</summary>
-        public List<string> Warnings { get; } = new List<string>();
+        public List<RunWarning> Warnings { get; } = new List<RunWarning>();
+        /// <summary>The planners that decided the work of its teams, one per team that has one: which, and what they cost.</summary>
+        public List<PlannerUse> Planners { get; } = new List<PlannerUse>();
         /// <summary>Time the statistics cover (<see cref="EndTime"/> − <see cref="WarmupTime"/>).</summary>
         public double ObservedTime => Math.Max(0, EndTime - WarmupTime);
+    }
+
+    /// <summary>A warning of a run: its text, and how often it happened (<see cref="ModelWarning.Times"/>; 0 = not counted).</summary>
+    public sealed class RunWarning
+    {
+        public string Text { get; }
+        public int Times { get; }
+
+        /// <summary>What it is about (its kind, and the team or the reaction), when it is told only at the end of the run; else
+        /// empty. The same key in two runs is one cause, though the text names another vehicle or item in each.</summary>
+        public string Key { get; }
+
+        public RunWarning(string text, int times = 0, string key = "") { Text = text ?? ""; Times = times; Key = key ?? ""; }
+
+        /// <summary>The text, and how often when it was more than once.</summary>
+        public override string ToString() => Text + HowOften;
+
+        /// <summary>What <see cref="ToString"/> adds to the text: how often, or "" when it happened once or was not counted.</summary>
+        public string HowOften => Times > 1 ? $" (it happened {Times.ToString(System.Globalization.CultureInfo.InvariantCulture)} times in the run)" : "";
+
+        /// <summary>True when an answer that lists <paramref name="told"/> already says what was <paramref name="logged"/>: the same
+        /// text, or that text and how often, perhaps after the scenarios or the layout that say it (<c>Scenario 'A': …</c>).</summary>
+        public static bool Says(IEnumerable<string> told, string logged)
+        {
+            foreach (string t in told)
+            {
+                if (t == null) continue;
+                int often = t.LastIndexOf(" (it happened ", StringComparison.Ordinal);
+                bool ofSome = t.StartsWith("Scenario", StringComparison.Ordinal) || t.StartsWith("Layout '", StringComparison.Ordinal);
+                foreach (string text in often < 0 ? new[] { t } : new[] { t, t.Substring(0, often) })
+                    if (text == logged || ofSome && text.EndsWith(": " + logged, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>A planner in a run: whose, which one (its own version and the hash of what it is made of, "" when not known) and the
+    /// real time the run waited for its plans, which depends on the machine and is therefore no statistic.</summary>
+    public sealed class PlannerUse
+    {
+        public string TeamId { get; }
+        public string Team { get; }
+        public string Planner { get; }
+        public string Version { get; }
+        public string SourceHash { get; }
+        public double SolvingSeconds { get; }
+
+        public PlannerUse(string teamId, string team, string planner, string version, string sourceHash, double solvingSeconds)
+        {
+            TeamId = teamId ?? ""; Team = team ?? ""; Planner = planner ?? ""; Version = version ?? ""; SourceHash = sourceHash ?? ""; SolvingSeconds = solvingSeconds;
+        }
     }
 
     /// <summary>
@@ -419,6 +505,9 @@ namespace SimuLean.Results
         /// <summary>Where each item was and when (the job Gantt), when the run recorded its timeline with a
         /// <see cref="JobRecorder"/> attached; empty otherwise.</summary>
         public List<JobEntry> Jobs { get; } = new List<JobEntry>();
+        /// <summary>The tasks of the jobs of the assembly stations (when, what each waited for, which fix the end), recorded with
+        /// <see cref="Jobs"/>; empty otherwise. A table of its own, not statistics of the model's objects.</summary>
+        public List<TaskEntry> Tasks { get; } = new List<TaskEntry>();
         /// <summary>The traffic of each track of the network a vehicle entered or waited for (traversals, waits, time
         /// waited, mean vehicles on it), in the order of its node ids; empty without traffic control. A table of its own,
         /// not statistics of the model's objects.</summary>
@@ -610,6 +699,14 @@ namespace SimuLean.Results
             return r;
         }
 
+        /// <summary>The statistics now and only <paramref name="part"/> of the timeline (null = none): what a live view that is refreshed often draws.</summary>
+        public static RunResults Capture(HeadlessModelFactory model, string modelName, TimelinePart part)
+        {
+            var r = CaptureStatistics(model, modelName);
+            if (part != null) AddTimeline(model, r, part);
+            return r;
+        }
+
         /// <summary>The walk grids' footfall as a table: <c>grid, kind, walker, x, z, center_x, center_z, cell_size, passes,
         /// occupancy_avg</c>.</summary>
         public ResultTable ToFootfallTable()
@@ -654,10 +751,12 @@ namespace SimuLean.Results
 
         /// <summary>
         /// The state intervals of every element and resource from their state logs (the state trackers: the one source of
-        /// the time per state), up to now; each log starts at the run's start or its warm-up. Read-only.
+        /// the time per state), up to now; each log starts at the run's start or its warm-up. With <paramref name="part"/> only
+        /// what it asks for: whole intervals that touch its window. Read-only.
         /// </summary>
-        public static void AddTimeline(HeadlessModelFactory model, RunResults r)
+        public static void AddTimeline(HeadlessModelFactory model, RunResults r, TimelinePart part = null)
         {
+            part = part ?? TimelinePart.All;
             double now = model.Clock.GetSimulationTime();
             bool cut = false;
             void Of(ResultScope scope, string name, IReadOnlyList<StateLogEntry> log)
@@ -666,9 +765,12 @@ namespace SimuLean.Results
                 // consecutive intervals in one state are merged (a state left and re-entered at the same instant)
                 string state = null;
                 double from = 0, to = 0;
-                for (int i = 0; i <= log.Count; i++)
+                int first = 0, last = log.Count;   // the log is in time order: the interval going on at the window's start, found without reading those before it
+                for (int hi = log.Count; first < hi;) { int mid = (first + hi) / 2; if ((mid + 1 < log.Count ? log[mid + 1].Time : now) <= part.From) first = mid + 1; else hi = mid; }
+                while (last > first && log[last - 1].Time >= part.To) last--;
+                for (int i = first; i <= last; i++)
                 {
-                    if (i < log.Count)
+                    if (i < last)
                     {
                         double start = log[i].Time, end = i + 1 < log.Count ? log[i + 1].Time : now;
                         if (!(end > start)) continue;
@@ -687,7 +789,8 @@ namespace SimuLean.Results
                     return true;
                 }
             }
-            model.Jobs?.AddTo(r);
+            model.Jobs?.AddTo(r, part);
+            if (!part.States) return;
             foreach (var kv in model.GetAllElements()) Of(ResultScope.Element, kv.Value.Name, kv.Value.GetStateLog());
             var ids = ResourceIds(model);
             foreach (var ex in model.Executors) Of(ResultScope.Resource, ids[ex].id, ex.GetStateLog());
@@ -701,6 +804,7 @@ namespace SimuLean.Results
             var r = new RunResults();
             r.Info.Model = modelName ?? "";
             r.Info.Seed = clock.Context.Seed;
+            r.Info.Generator = Stochastics.Streams.DefaultRandomEngine.Algorithm;
             r.Info.EndTime = now;
             r.Info.TimeUnitSeconds = clock.Context.Calendar != null ? clock.Context.Calendar.SecondsPerUnit : 1.0;
             r.Info.WarmupTime = model.WarmupTime > 0 && model.WarmupTime <= now ? model.WarmupTime : 0;
@@ -709,7 +813,9 @@ namespace SimuLean.Results
             r.Info.EndReason = run.EndReason.ToString();
             r.Info.Deadlocked = run.Deadlocked;
             r.Info.Waiting.AddRange(run.Waiting);
-            r.Info.Warnings.AddRange(clock.Context.ModelWarnings);
+            var warned = clock.Context.CountedWarnings;
+            foreach (var w in warned) r.Info.Warnings.Add(new RunWarning(w.Text, w.Times));
+            r.Info.Warnings.AddRange(RunEndNotes.Of(model, now));
             var modelObject = r.Add(new ResultObject(ResultScope.Model, "model", "model", "Model"));
             double makespan = double.NaN;
 
@@ -765,6 +871,8 @@ namespace SimuLean.Results
             if (run.NoProgress) modelObject.Set(ResultMetrics.NoProgressTime, run.NoProgressTime);   // only when it ended the run
             // the model's own KPIs: arithmetic over the statistics above, in their order
             model.Kpis?.Evaluate(model.Clock.Context, (name, value) => modelObject.Set(ResultMetrics.Kpi(name), value));
+            var kpiWarned = clock.Context.CountedWarnings;   // a KPI may warn itself
+            for (int i = warned.Count; i < kpiWarned.Count; i++) r.Info.Warnings.Add(new RunWarning(kpiWarned[i].Text, kpiWarned[i].Times));
 
             var ids = ResourceIds(model);
             // a member's team by membership: the team's key is its id, which differs from its name in a scene model
@@ -820,6 +928,11 @@ namespace SimuLean.Results
                 foreach (string m in ResultMetrics.TeamEnergy) Put(m);
                 foreach (string m in ResultMetrics.Rerouting) Put(m);
                 foreach (string m in ResultMetrics.Following) Put(m);
+                foreach (string m in ResultMetrics.Planning) Put(m);
+                foreach (string m in ResultMetrics.Lateness) Put(m);
+                foreach (string m in ResultMetrics.RoundStatistics) Put(m);
+                if (d.Planning is IBatchPlanning p)
+                    r.Info.Planners.Add(new PlannerUse(kv.Key, d.Name ?? kv.Key, p.Name, p.Version, p.SourceHash, p.SolvingSeconds));
             }
 
             foreach (var kv in model.Lists)
@@ -868,11 +981,11 @@ namespace SimuLean.Results
                 o.Set(ResultMetrics.Waits, traffic.Waits);
                 o.Set(ResultMetrics.WaitTotal, traffic.TotalWait);
                 o.Set(ResultMetrics.DeadlocksResolved, traffic.DeadlocksResolved);
+                o.Set(ResultMetrics.WaitMax, traffic.LongestWait(now));
                 if (traffic.ReservesNodes)   // only where nodes are held
                 {
                     o.Set(ResultMetrics.IdlePasses, traffic.IdlePasses);
                     o.Set(ResultMetrics.UncertifiedEntries, traffic.UncertifiedEntries);
-                    o.Set(ResultMetrics.WaitMax, traffic.LongestWait(now));
                 }
                 r.Segments.AddRange(traffic.SegmentStatistics(now));
                 foreach (var z in traffic.ZoneStatistics(now))

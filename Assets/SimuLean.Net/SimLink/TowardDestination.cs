@@ -268,7 +268,7 @@ namespace SimuLean
         /// <summary>The label of the default destination.</summary>
         public const string DefaultLabel = "dest";
 
-        private HashSet<string> warned;
+        private Dictionary<string, ModelWarning> warned;   // null = logged only (no model)
         private DestinationRoutes routes;
 
         public TowardDestinationStrategy(string destinationLabel = DefaultLabel, double loadWeight = 0, int fallbackOutput = -1)
@@ -388,13 +388,15 @@ namespace SimuLean
             string why = string.IsNullOrEmpty(name) ? $"the item has no label '{DestinationLabel}'"
                        : Routes(source).Find(name) == null ? $"its label {DestinationLabel} = '{name}' names no element of the model"
                        : $"no output leads to '{name}' (its label {DestinationLabel})";
-            if (warned == null) warned = new HashSet<string>(StringComparer.Ordinal);
-            if (!warned.Add(name ?? "")) return;
+            if (warned == null) warned = new Dictionary<string, ModelWarning>(StringComparer.Ordinal);
+            if (warned.TryGetValue(name ?? "", out var told)) { told?.CountItem(item); return; }
             var clock = source?.GetSimClock();
             string at = clock != null ? "t=" + clock.GetSimulationTime().ToString("0.###", CultureInfo.InvariantCulture) + " " : "";
             string message = $"[SimuLean] {at}Element '{source?.Name}': cannot route item {item?.GetId().ToString() ?? "-"} toward a destination: {why}, " +
                              "and it has no fallback output; it waits, and later items like it wait too, without another warning.";
-            if (clock != null) clock.Context.Warn(message); else SimLog.Warning(message);
+            if (clock != null) told = clock.Context.Warn(message); else SimLog.Warning(message);
+            warned[name ?? ""] = told;
+            told?.CountItem(item);
         }
 
         /// <summary>

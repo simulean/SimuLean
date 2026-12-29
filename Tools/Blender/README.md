@@ -91,8 +91,8 @@ convention, read in Unity through `ServicePlaces` (never by a view of its own):
   `Place_Staff_Work_0` (an operator at a machine), `Place_Staff_Sit_0` (a clerk at a desk).
 - `Place_Carrier_<n>` — where a bed, stretcher or trolley parks (no pose).
 - `Way_In` / `Way_Out` — where people and items come in and go out (a box's door, a tunnel's mouths, a pipe's ends).
-- The empty's +Z is where the person looks (for a lying place, its head end as the room's view says); its origin is on
-  the floor for Stand / Work / Carrier, at the hips for Sit / Lie.
+- The person looks along the empty's −Z, the model's front when the empty is not turned (`place_turns.py` lists the ones
+  that are); on a lying place the head is at +Z. The origin is on the floor for Stand / Work / Carrier, at the hips for Sit / Lie.
 - A carrier's own point for its rider is `RiderSocket`, not a place: it moves with the bed, stretcher or wheelchair. Bins
   and loads keep their sockets (`StockSocket_k`, `PartsSocket`, `LoadSocket`, `BodySocket`…).
 A name starting `Place_` that does not follow the convention is no place (`ServicePlacesTests` checks the shipped ones).
@@ -333,26 +333,29 @@ the jaws on the item's width.
 
 ## Ship blocks (shipyard)
 
-`assets/ship_block.py` builds two prefabricated hull blocks for a shipyard model in
-`Art/Models/ShipBlock/`. Both FBX share the texture set `ShipBlock_*.png` and `ShipBlock.mat`.
-They are visualisation only: shop-primer red-brown, a little metallic, with the block number
-painted on the +Y side.
+The Shipbuilding pack has one reference ship, a merchant hull 24 m wide, and the blocks that make it: the double-bottom block of
+`assets/ship_stages.py` (see *Ship stages*), the side block of `assets/ship_block.py`, in `Art/Models/ShipBlock/`, which goes on
+either side of it, and the ends and upper works of `assets/ship_ends.py`, in `Art/Models/ShipEnds/`. Bottom, sides and hatch repeat along the hull.
+They share the length, and bottom and sides their floors, open frames, longitudinals and double-bottom height
+(`specs/ShipStages.json`; own sizes: `specs/Block_Side.json`, `specs/ShipEnds.json`). Other ships are other sizes in the block table, not
+other models.
 
-| FBX | what | LOD0 / LOD1 / LOD2 tris (renderers) |
+| FBX | what | LOD0 tris (renderers) |
 |---|---|---|
-| `ShipBlockCurved` | bilge / side block, 12 × 16 × 5 m: bottom shell turning into the side shell (bilge radius 2.5 m), double bottom with floors (lightening holes), girders, tank top and hopper, web frames, longitudinals, light-grey deck; open at both butts and on the inboard side; number `B204` | 3.4 k (1) / 1.5 k (1) / 0.6 k (1) |
-| `ShipBlockFlat` | double-bottom panel, 12 × 16 × 1.6 m: bottom shell, floors, girders, longitudinals, margin plates; open on top; number `B105` | 2.6 k (1) / 1.2 k (1) / 0.5 k (1) |
+| `Block_Side` | 14.4 × 6.0 × 7.2 m: bottom shell, bilge (radius 1.5 m), side shell, double bottom, hopper, double side with a stringer and the deck beside the hatches; open at the butts and inboard | 4.1 k (1) |
+| `Bow_Port`, `Bow_Starboard` | half of the fore body each, 14.4 × 12.0 × 7.2 m at the side: raked stem, bulb, sheer, bulwark, windlass | 2.7 k (1) |
+| `Stern_Port`, `Stern_Starboard` | half of the aft body each, 14.4 × 12.0 × 7.2 m: run, skeg, transom, mooring winch | 2.2 k (1) |
+| `Hatch` | the deck between two sides, 14.4 × 12.0 × 2.2 m: coaming and folding covers; its deck is 0.5 m over its base | 2.5 k (1) |
+| `Accommodation`, `Bridge`, `Funnel` | 9.6 × 12.0 × 7.2 m, 6.6 × 12.0 × 2.8 m (its mast stands over it), 3.6 × 4.4 × 5.0 m | 3.4 k, 1.6 k, 1.1 k (1) |
+| `SternGear` | propeller (1.55 m radius) and rudder | 0.3 k (1) |
 
-Unity frame: length along X, breadth along Z (side shell at +Z), pivot at the base centre (the
-bottom's outer face is y = 0). Nodes: `Lug_1..4` sit at the pad-eye hole centres, where the slings
-attach. `LiftPoint` is 6 m above the lugs, where the crane hook sits. Dimensions, scantlings and the
-block number are parameters of `build_curved` / `build_flat` / `build_block`.
-
-The script was built live through the Blender MCP. `build_scene()` previews both blocks and
-`export()` writes the FBX. It also runs headless:
+Unity frame: length along X (the bow to −X), breadth along Z (port at +Z: the side block turned half a turn is the starboard one), pivot at the base centre.
+Nodes: `Lug_1..4` at the holes of the lugs, two on the tank top and two on the double side; `LoadSocket` on top. No block number is
+painted: it is the item's label (`ItemLabelView`).
 
 ```bash
-"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/ship_block.py -- --quick
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/ship_block.py -- --look
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/ship_ends.py -- --look   # the whole ship
 ```
 
 The bake uses CUDA and skips OptiX (`setup_cycles_gpu(backends=...)`): in a live Blender 5.2.2
@@ -361,24 +364,47 @@ session, OptiX bakes come out black.
 ## Block workspace (shipyard)
 
 `assets/block_workspace.py` builds the bay of the block-assembly workshop where a ship block
-rests while it is welded and outfitted. It writes two FBX to `Art/Models/BlockWorkspace/`, which
-share `BlockWorkspace_*.png` and `BlockWorkspace.mat`. Lifting in and out of the bay uses the
+rests while it is welded and outfitted, and the bays of its earlier stages. It writes two kits, one atlas and material each: `Art/Models/BlockWorkspace/`
+(`BlockScaffold`) and `Art/Models/FlatBlockBays/` (the two bays); `--kit` picks one. Lifting in and out of the bay uses the
 `OverheadCrane` kit.
 
 | FBX | what | LOD0 / LOD1 / LOD2 tris (renderers) |
 |---|---|---|
-| `BlockWorkspace` | a 16 × 20 m concrete floor pad (20 mm thick). Painted on it: a yellow bay border, hazard corners, the block footprint (12 × 16 m) as a white dashed line, and a yellow square around each stool. Eight adjustable steel stools (keel block top at 1.20 m) stand in 2 rows of 4 under the block's floors | 4.1 k (1) / 2.2 k (1) / 1.1 k (1) |
+| `BlockWorkspace_Panel` | a 16 × 9 m bay for panels, webs and parts: five cross-trestles 2.8 m apart, so narrow and short pieces rest on them too | 3.2 k (1) / 1.7 k (1) / 0.8 k (1) |
+| `BlockWorkspace_FlatBlock` | a 16 × 15 m bay for the blocks and their sub-blocks: a concrete pad 20 mm thick with a yellow border, hazard corners, the footprint (14.4 × 12 m) as a white dashed line, and 12 adjustable stools (top at 1.20 m) | 6.1 k (1) / 3.2 k (1) / 1.5 k (1) |
 | `BlockScaffold` | one scaffold bay, 2.5 × 0.75 m, with its deck at 2.0 m. Guard rails are on the local −Z side only, so the open +Z side faces the block. It also has toe boards, base jacks and a face brace. Repeat it along its local X | 1.0 k (1) / 0.7 k (1) / 0.4 k (1) |
 
 Unity frame: pivot at the floor centre; the shop floor is y = 0. Node `BlockSocket` sits at the
-stool top above the centre: put a `ShipBlockCurved` / `ShipBlockFlat` root there and the block
-rests on the stools. The pad and footprint size, the stool height and the scaffold deck height
-are parameters of `build_workspace` / `build_scaffold`. `build_scene()` previews the bay with
-a ShipBlock on the stools and four scaffold bays along its side.
+stool top above the centre: put a block's root there and it rests on the stools. The bays' sizes are in
+`specs/BlockWorkspace_Panel.json` and `specs/BlockWorkspace_FlatBlock.json`.
 
 ```bash
-"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/block_workspace.py -- --quick
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/block_workspace.py -- --kit FlatBlockBays --quick
 ```
+
+## Crane load gear (shipyard)
+
+`assets/panel_line.py` builds the ten pieces of a shipyard panel line; `specs/PanelLine.json` is its spec. It writes the kit `Art/Models/PanelLine/`
+(Shipbuilding pack): portal leg, girder segment and its end, floor rail, clamping beam and its hanger, and the heads that join plates, mark, press stiffeners
+and fillet weld. `PanelLineEquipment` puts them together to the panel's width; `-- --look` renders previews only.
+
+`assets/berth_kit.py` builds the thirteen pieces of a slipway or a building dock; `specs/BerthKit.json` is its spec. It writes the kit `Art/Models/BerthKit/`
+(Shipbuilding pack): floor slab, wall panel and coping, keel and bilge block, launching way, crane rail, gate panel and cap, staging with its end and rail,
+and water. The long pieces join end to end; `UnityBerth` puts them together to the hull's size. `-- --look` renders previews only.
+
+`assets/block_shop_kit.py` builds the eighteen pieces of a paint hall (wall, filters, column, floor, folding door, ducts, fan unit, work platform) and of a block
+turner (tower, slide, plate, beam, claw); `specs/BlockShopKit.json` is its spec. It writes the kit `Art/Models/BlockShopKit/` (Shipbuilding pack), which
+`UnityPaintHall` and `UnityBlockTurner` put together to the block's size. `-- --look` renders previews only. The bake takes about 10 min.
+
+`assets/crane_load_gear.py` builds what hangs between a hall crane's hook and a long, wide load; `specs/CraneLoadGear.json`
+is its spec. It writes the kit `Art/Models/CraneLoadGear/` (Shipbuilding pack) with one piece, `SpreaderBeam`: a master
+link, two bridle legs, a box beam 8.6 m along X with a 5.3 m cross-head at each end, and four slings with a clamp. It has
+no capacity mark, as it goes under cranes of any size.
+
+Unity frame: the pivot is the hook point, everything hangs below it. Nodes: `LoadSocket` (a load's top), `Sling_1..4` (upper
+ends; the mesh is 1 m long, so `localScale.y` is the length) and `Clamp_1..4` (pivot at the lug it holds). `CraneLoadGear`
+in Unity turns the beam along the load and reaches the load's nodes `Lug_1..4`: `ship_stages.py` (`LIFT`) and
+`ship_block.py` give them to every piece a crane lifts.
 
 ## Level-luffing crane (shipyard)
 
@@ -428,6 +454,7 @@ the table above describes.
 ```bash
 "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/level_luffing_crane.py -- --quick
 ```
+
 
 ## Warehouse load units (kit)
 
@@ -611,6 +638,24 @@ Bake notes:
 Production bakes (CUDA, RTX 4050): the cranes, the AGV and the ship 4096 → 2048; the charger, the containers, the
 chassis, the gate and the quay kit 2048 → 1024.
 
+## Airport departures baggage (Airport pack)
+
+Generic shapes, no marks. Sizes, sockets and budgets are in `specs/<Name>.json`; the node contract of each model is in its
+script's docstring.
+
+| Folder / FBX (script) | what | LOD0 / LOD1 / LOD2 tris |
+|---|---|---|
+| `CheckInDesk` (`checkin_desk.py`) | one desk of a row, 2.0 m wide (the row's pitch) × 3.1 deep, weigh belt and injector; `Path_1..3` the bag's way, `Place_Occupant_Stand_0`, `Place_Staff_Sit_0` | 4 756 / 1 292 / 338 |
+| `BaggageScreener` (`baggage_screener.py`) | in-line screening machine, 5.5 × 2.4 × 2.2 m, belt 1.0 m wide at 0.80; `Way_In` / `Way_Out` at the belt's ends, `Curtain_In/_Out`, `Lamp_Clear` / `Lamp_Alarm` (both baked lit: show one) | 15 598 / 4 482 / 916 |
+| `BaggageTrain/BaggageTractor`, `BaggageCart` (`baggage_train.py`) | electric tractor and covered cart for 50 bags; `Hitch_Front` of a cart goes on the `Hitch_Rear` before it (0.6 m between bodies). In the scene each cart turns as one rigid piece with both hitches on the path the tractor drove: in a 90° turn the bodies stay apart from a path radius of about 7 m, and in a tighter one, or at a corner with no arc, neighbouring carts cut into each other at the inside; `Fill_1..3` thirds of the load | 10 066 / 3 318 / 1 086; 5 444 / 1 798 / 396 |
+| `Suitcases/Suitcase_Cabin`, `_Medium`, `_Large`, `_Holdall` (`suitcases.py`) | bags lying flat, handle first (item frame), `Tag` a part of its own; six colour sets | ≤ 1 160 / 260 / 64 |
+| `Suitcases/Suitcase_Cabin_Upright`, `_Medium_Upright`, `_Large_Upright` (`suitcases_upright.py`) | the same bags on their wheels, the handle end up: the shipped FBX turned, so run it after `suitcases.py` | as lying |
+| `AirportPeople/` (`airport_people.py`; needs MPFB: without `--factory-startup`) | `TravellerCasual`, `TravellerBusiness`, `TravellerSummer`, `CheckInAgent`, `SecurityOfficer` and `*_Female`, built like the operator (same bones, 1.74 m), one atlas; `--look` and `--check` without a bake | 8.4–10.9 k / 2.9–3.8 k / 1.0–1.3 k |
+| `AircraftSingleAisle`, `AircraftDoubleDeck` (`aircraft.py --variant single\|double`) | parked aircraft, dressing: a single-aisle twin and a four-engined double-decker | 19 316 / 6 200 / 1 202; 38 838 / 10 990 / 2 126 |
+
+The train's bake (`tugger_train.bake(..., whole_atlas=True)`) and the screener's use proxies that enclose LOD0: a transfer
+ray starts only 0.02 m outside its proxy.
+
 ## Fulfilment centre (showcase X5)
 
 The fulfilment centre's library: a shuttle AS/RS for totes, a cross-belt sorter, the goods-to-person station and the
@@ -651,32 +696,13 @@ only texel density).
 "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/tote_shuttle_asrs.py
 ```
 
-### Cross-belt sorter (kit)
+### Cross-belt sorter induction
 
-`assets/cross_belt_sorter.py` builds `Art/Models/CrossBeltSorter/` (one atlas `CrossBeltSorter_*`,
-`CrossBeltSorter.mat`): a horizontal loop of belt carriers (belt 0.85 across × 0.44, deck 1.50, pitch 0.70) on a light
-steel frame with formed side fairings, an automatic induction and gravity chutes into roll cages. Station frame per
-piece: flow along Unity +X, left on +Z, origin on the floor. The loop tiles in whole pitches: a straight run is
-7 `Straight` + 1 `Filler` = 16.10 m, a `Curve`'s half circle 12.60 m (centre-line radius 4.0107), the loop 57.40 m =
-82 carriers.
-
-**The chain contract.** Each carrier piece has `Carriers` (one renderer: carrier bodies and belts) › `Carrier_1..n`
-(empties at the carrier centres on the deck, in travel order). One ring phase φ = (v t + φ0) mod 0.70 drives every
-piece: on a `Straight` / `Filler` move `Carriers` along local +X by φ; on the `Curve` turn it about local Y by −φ / R
-(pivot on the curve centre (0, 1.50, R)). φ0 puts a carrier at the induction's `Path_4` at t = 0 (the docstring gives
-the formula).
-
-| FBX | nodes / sockets | LOD0 / LOD1 / LOD2 tris (renderers) |
-|---|---|---|
-| `CrossBeltSorter_Straight` | 2.10 m module, 3 carriers; `Path_1` (0, 1.50, 0) → `Path_2` (2.10, 1.50, 0) | 1 376 / 663 / 120 (2) |
-| `CrossBeltSorter_Filler` | 1.40 m module, 2 carriers; `Path_1` → `Path_2` (1.40, 1.50, 0) | 1 168 / 588 / 108 (2) |
-| `CrossBeltSorter_Curve` | 180° left curve with its outer mesh fence; `Path_1..9` every 22.5° on the centre line | 5 690 / 2 041 / 448 (2) |
-| `CrossBeltSorter_Induction` | scan arch, 30° belt curve and a synchronising run at 30° to the sorter; `Path_1..4` (`Path_4` on the carrier edge) | 1 868 / 1 088 / 292 (1) |
-| `CrossBeltSorter_Chute` | stainless gravity chute with a status lamp and a number plate; `Path_1..4` (carrier centre → edge → lip → over the roll cage) | 948 / 592 / 132 (1) |
-
-LOD2 of the straight pieces and the curve is a body built simple (flat covers, beams, a plain stand; the curve's on half
-the frames), not decimated: a 0.25–0.3 collapse of the formed fairings crumpled them into slivers that baked dark (the
-filler's LOD2 came out 27 % darker than its LOD0 on the `--baked` sheet).
+`assets/cross_belt_sorter.py` builds `Art/Models/CrossBeltSorter/CrossBeltSorter_Induction` (atlas `CrossBeltSorter_*`,
+`CrossBeltSorter.mat`): the automatic induction that feeds a cross-belt sorter, a scan arch, a 30° belt curve and a
+synchronising run at 30° to the sorter. Flow along Unity +X, left on +Z, origin on the floor; `Path_1..4`, `Path_4` on the
+carrier edge at the deck (1.50). The sorter itself (deck, carriers, chutes) is no model: its component draws it from its
+settings.
 
 ```bash
 "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/cross_belt_sorter.py -- --look
@@ -833,6 +859,7 @@ kit's 0.0025 left three quarters of the atlas empty): about 78 texels/m on the t
 |---|---|
 | `SemiTrailer` | 9.3 k (4) / 3.4 k (4) / 1.2 k (1) |
 | `SemiTrailer_DoorsOpen` | 10.0 k (4) / 3.8 k (4) / 1.2 k (1) |
+| `FlatbedTrailer` | 8.6 k (4) / 3.3 k (4) / 1.2 k (1) |
 | `TractorUnit` | 25.0 k (4) / 7.5 k (4) / 2.0 k (1) |
 
 `SemiTrailer_DoorsOpen` (showcase X5) is the same trailer parked at a dock: both rear doors swung 270° about their
@@ -840,6 +867,18 @@ hinges and lying back against the sides (2.73 m wide over the doors), with hinge
 a plywood lining on the leaves' inner faces. It is built after the bake from a copy of the `SemiTrailer`'s parts and
 shares their atlas islands (its added parts are pinned to existing texels), so the kit's atlas is unchanged; same nodes
 and sockets as the `SemiTrailer`, spec `specs/SemiTrailer_DoorsOpen.json`.
+
+`FlatbedTrailer` is the same trailer open from above, for loads a crane lifts off it: chassis, wheels, king pin, bottom
+rails and deck (1.27 m) as the `SemiTrailer`, without curtains, roof, top rails, rear doors or posts. The headboard is
+the `SemiTrailer`'s cut down to 1.20 m above the deck, with a capping rail and two ribs; a low kerb rail runs along each
+side, outside the 2.48 m loading width, and a sill closes each end of the frame. Same nodes and sockets as the
+`SemiTrailer`, spec `specs/FlatbedTrailer.json`. It shares the atlas as the doors-open variant does, and needs no bake
+to be rebuilt: `--flatbed` rebuilds the trailer, takes its UVs from the shipped `SemiTrailer.fbx` (it stops if the
+shape no longer matches), checks the spec and writes `FlatbedTrailer.fbx` alone, with `previews/flatbed_*.png`:
+
+```bash
+"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/truck_trailer.py -- --flatbed
+```
 
 ## Car carrier (finished-car dispatch)
 
@@ -1366,14 +1405,16 @@ vehicles are member prefabs (`Prefabs/ResourceMembers`); pallets, totes, roll ca
 
 ## Block-shop steel by stage and shop equipment
 
-`assets/ship_stages.py` builds the kit `ShipStages/` of the Shipbuilding pack: the steel of a flat double-bottom block at each stage —
-`CutPlate`, `Panel_Stiffened`, `Panel_Web`, `Part_Shell`, `Part_Floors`, `Part_Girder`, `Part_TankTop`, `SB_Bottom`,
-`SB_Structure`, `SB_TankTop`, `Block_DoubleBottom` — and the material kits `Kit_Brackets` / `Kit_Pipes`. Real sizes
+`assets/ship_stages.py` builds the kit `ShipStages/` of the Shipbuilding pack: the steel of a merchant ship's flat double-bottom block
+(14.4 × 12.0 × 1.8 m) at each stage — `CutPlate`, `Panel_Plain`, `Panel_Stiffened`, `Panel_WebPlain`, `Panel_Web`, `Part_Shell`, `Part_Floors`, `Part_Girder`, `Part_TankTop`, `SB_Bottom`,
+`SB_Structure`, `SB_TankTop`, `Block_DoubleBottom_Bare` (welded), `Block_DoubleBottom` (outfitted) — and the material kits `Kit_Brackets` / `Kit_Pipes`. Real sizes
 (length along Unity X, breadth along Z, base on the pivot), so a `ParametricBlockLook` picks one by a label
-(`kindLabel`) and scales it to the item. `assets/shipyard_shop.py` builds `ShipyardShop/` (same pack): `PlasmaCuttingTable`
-(node `Portal`, plate place `PlatePoint`), `PlateStack`, `ProfileRack`, `WeldingMachine`, `GasRack`, `WeldingScreen`,
-`Workbench`, `FumeExtractor` and the `SteelFloorGrid` segment. Both take `--look` (procedural preview render, no bake)
-and `--only A,B`.
+(`kindLabel`) and scales it to the item. Every piece is cut from one set of frames (`specs/ShipStages.json`): a floor,
+a longitudinal or a manhole is at the same place in the panel, the sub-block and the block. Plates and perforated webs
+keep all their triangles at every level of detail, because decimation tears thin plates. `assets/shipyard_shop.py` builds `ShipyardShop/` (same pack): `PlasmaCuttingTable`
+(an empty 12.6 m bed; node `Portal`, parked at the −X end; `MachineStateView` drives it over the bed while the station works; plate place `PlatePoint`), `PlateStack`, `ProfileRack`, `WeldingMachine`, `GasRack`, `WeldingScreen`,
+`Workbench`, `FumeExtractor` and the `SteelFloorGrid` segment. Both take `--look` (procedural preview render and
+spec check, no bake), `--only A,B`, `--out DIR` (a bake outside the library) and `--baked` (a sheet of the baked result).
 
 ```bash
 "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" -b --factory-startup -P Tools/Blender/assets/ship_stages.py -- --bake 2048 --save 2048
@@ -1493,7 +1534,7 @@ conventions on import, for any model under `Art/Models/`:
   - uses the folder material `<Folder>.mat`;
   - imports the meshes *readable*, so Unity can merge them into chunks.
 
-`Tools ▸ SimuLean ▸ Reimport 3D Model Library` re-applies all of this.
+`SimuLean ▸ Maintenance ▸ Reimport 3D Model Library` re-applies all of this.
 
 ## Performance budget
 

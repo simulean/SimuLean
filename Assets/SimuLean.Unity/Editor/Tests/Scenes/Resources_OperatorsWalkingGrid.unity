@@ -1301,7 +1301,6 @@ MonoBehaviour:
   recordHistory: 1
   historyBucket: 0
   statePeriod: 0
-  timeUnitLabel: tu
   panelWidth: 520
 --- !u!114 &1811185833
 MonoBehaviour:

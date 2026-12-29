@@ -39,6 +39,7 @@ namespace SimuLean.Stochastics.Distributions
         }
 
         public double DegreesOfFreedom => degreesOfFreedom;
+        public override double Mean => degreesOfFreedom;
 
         public void SetDegreesOfFreedom(double value)
         {

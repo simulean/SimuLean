@@ -7,7 +7,7 @@
 > the event or link mechanics, alter the headless/serialization pipeline, or add
 > a subsystem, update the relevant section and the diagrams below.
 
-Last verified against the codebase: **2026-12-22** (the packs an example needs, the runner's state).
+Last verified against the codebase: **2026-12-28** (the runs asked for from Python).
 
 > **Companion documents:** [`project-overview.md`](project-overview.md) (fast orientation),
 > [`api/index.html`](api/index.html) — a generated, searchable API reference for every public type and member of
@@ -22,7 +22,7 @@ SimuLean is a **discrete-event simulation (DES) engine** for manufacturing /
 logistics systems, written in C#, together with **UnitySimuLean**, a Unity
 integration layer that lets you build a model visually in a Unity scene and watch
 items flow through it in 3D. On top of that sits an **optimisation module** —
-pluggable algorithms (`IOptimizationAlgorithm`: `RandomSearch`, `GeneticOptimizer`, engine §3.19) with a Unity
+pluggable algorithms (`IOptimizationAlgorithm`: `RandomSearch`, `GeneticOptimizer`, `SimulatedAnnealing`, `TabuSearch`, `DifferentialEvolution`, `BayesianOptimizer`, `EveryCombination`, engine §3.19) with a Unity
 front-end (§5) — that tunes model parameters by running the simulation headlessly thousands of times.
 
 Three questions the architecture answers:
@@ -77,7 +77,7 @@ layering (Unity / GA / experiments) is a convention inside `Assembly-CSharp`.
 
 | Layer | Folder | Main namespace(s) |
 |---|---|---|
-| Core engine | `Assets/SimuLean.Net/` | `SimuLean`, `SimuLean.Collections`, `.Data`, `.Downtime`, `.Expressions`, `.Headless`, `.Logic`, `.Naval`, `.Optimization`, `.Resources`, `.Results(.Charts)`, `.Serialization`, `.Statistics`, `.Stochastics(.Streams/.Distributions/.Fitting)`, `.Storage`, `.Testing`, `.Transport` |
+| Core engine | `Assets/SimuLean.Net/` | `SimuLean`, `SimuLean.Collections`, `.Data`, `.Downtime`, `.Expressions`, `.Headless`, `.History`, `.Logic`, `.Naval`, `.Optimization`, `.Resources`, `.Results(.Charts)`, `.Serialization`, `.Statistics`, `.Stochastics(.Streams/.Distributions/.Fitting)`, `.Storage`, `.Testing`, `.Transport`, `.Works` |
 | Unity integration | `Assets/SimuLean.Unity/` (`Core/`, `Elements/`, `Config/`, `Serialization/`, `Resources/`, `Transport/`, `Lists/`, `Data/`, `Downtime/`, `Naval/`, `Charts/`, `Inspector/`, `Visuals/`, `Art/`, `Prefabs/`, `Editor/`) | `SimuLean.Unity`, `SimuLean.Unity.Naval`, `SimuLean.Unity.Editor(.Naval/.Tests)`; the extractors are in `SimuLean.Serialization` |
 | Optimisation (Unity front-end) | `Assets/SimuLean.Optimization/` (`Setup/`, `Evaluator/`, `Editor/`) | `SimuLean.Optimization`, `.Evaluator`, `.Editor` (the algorithms: engine `SimuLean.Optimization`, §3.19) |
 | Experimentation | `Assets/SimuLean.Experimentation/` (`Controller/`, `Core/`, `Editor/`) | `SimuLean.Experimentation.Controller` / `.Core` / `.Editor` |
@@ -117,9 +117,20 @@ silent `NoView`), `SetupMatrix.From` gets the decoder of its time cells from the
     monitor fills (§3.5). `IBackgroundEvent` / `BackgroundActionEvent` are in `SimClock/ActionEvent.cs`.
   - `SimTime` (`SimClock/SimTime.cs`): the tolerance of time comparisons — `SimTime.Epsilon` (1e-9, absolute) and
     `SimTime.ToleranceAt(t)` (relative to the size of `t`); lengths, quantities and chart axes keep their own.
+  - **What a run that ends when nothing is left waits for** (`StopWhenEmpty`): every pending event that is not a background
+    one. An event that serves nothing (any more) must say so, in one of two ways. One that would do nothing is cancelled with
+    what it served (a photo-eye's jam check, a member's wait at a pick-up, a max wait, the wait of a resequencing bank's front, the dwell of a load in
+    a storage). One that still does something, but
+    moves nothing, goes to the background: **`EventHandle.SetBackground(on)`** (`WorkHandle.SetBackground` for an element's
+    work, kept over its pauses; a stop that waits for the work in hand makes it count until it takes effect) changes only whether it counts, not its time, its turn nor what it does, so a run to its
+    horizon gives the same figures; it may be changed back. In the background are: the takt of a paced line with no vehicle on
+    it nor refused at its entry, a milk run's next departure (`ScheduleWhenReady`) with no
+    load at its origins, the longest wait of a list pull that no reaction that is on
+    hears (`Element.HasTimeoutListeners`; looked at again when one is switched), a row of a source's table when neither it nor a later one brings an item, the times of a reaction that is off. It
+    must stay in the foreground while an item may wait for it: else the run monitor takes the wait for a stall.
   - **Run control.** `Stop()` ends the run (an end condition): `AdvanceClock` returns at
     once and never moves the clock again, so statistics end at `StopTime`. **Background events** (`IBackgroundEvent`,
-    `BackgroundActionEvent`: shift / calendar ticks, the next calendar-time MTBF failure, a timetable or periodic stop's
+    `BackgroundActionEvent`, or an event put there by `SetBackground`: shift / calendar ticks, the next calendar-time MTBF failure, a timetable or periodic stop's
     start, the warm-up reset, the run monitor's "no progress" check) never move items; the heap counts the others (`ForegroundEventCount`) and the clock raises **`Idle`** when none is
     left (after an event, and when `AdvanceClock` starts) — the run monitor (§3.5) tells an empty model from a stall or
     a deadlock. A stop's end, paused work and arrivals are foreground events (an AfterCurrent stop's end is scheduled
@@ -224,7 +235,7 @@ as `UnderlyingState` and only reaches the tracker when no stop masks it; without
 
 | Group | Classes | Role |
 |---|---|---|
-| **Sources** | `InterArrivalSource`, `ScheduleSource`, `RateTableSource` (file `Source.cs`, on `SourceBase`: creation labels, model size, demand factor, `ArrivalsOnStop` and lost arrivals, the pending arrival paused and resumed — each source says when its items arrive), `ReleaseSource` | Create items: by inter-arrival times, data-table driven, by a **rate per period** (a non-stationary Poisson process, `RatePeriod` start / rate / labels, piecewise constant, rate 0 before the first start, the last rate to the end; each next arrival is the exact inversion of the cumulative rate — a unit exponential from the element's stream `rateTable`, walked across the periods (`TimeAfter`, `Mass`), never one period's rate carried past its end; rate 0 for good schedules nothing more, so a stop-when-empty run ends at the last exit; one item per arrival, BLOCKED and the next drawn after it left as `InterArrivalSource`; Pause keeps the remaining expected arrivals; `DemandFactor` multiplies the rates), or **released on demand by control logic** (`ReleaseSource.Enqueue` — FIFO, pushed when downstream accepts, retried on `Unblock`; a finite downstream buffer acts as a kanban). `ScheduleSource` creates each row's items with **that row's** name and labels |
+| **Sources** | `InterArrivalSource`, `ScheduleSource`, `RateTableSource` (file `Source.cs`, on `SourceBase`: creation labels, model size, demand factor, `ArrivalsOnStop` and lost arrivals, the pending arrival paused and resumed — each source says when its items arrive), `ReleaseSource` | Create items: by inter-arrival times, data-table driven, by a **rate per period** (a non-stationary Poisson process, `RatePeriod` start / rate / labels, piecewise constant, rate 0 before the first start, the last rate to the end; each next arrival is the exact inversion of the cumulative rate — a unit exponential from the element's stream `rateTable`, walked across the periods (`TimeAfter`, `Mass`), never one period's rate carried past its end; rate 0 for good schedules nothing more, so a stop-when-empty run ends at the last exit; one item per arrival, BLOCKED and the next drawn after it left as `InterArrivalSource`; Pause keeps the remaining expected arrivals; `DemandFactor` multiplies the rates), or **released on demand by control logic** (`ReleaseSource.Enqueue` — FIFO, pushed when downstream accepts, retried on `Unblock`; a finite downstream buffer acts as a kanban). `ScheduleSource` creates each row's items with **that row's** name and labels. With `CarrierColumn`, the items of consecutive rows of one time and one value of that column come **inside one item** (a lorry: type and label = the column, its own size), which a Separator empties and lets go; its view comes from `IVCarriers.GenerateCarrier` where the source's view has it |
 | **Servers / workstations** | `MultiServer`; `Combiner` (n assemblies in parallel); single-job station `SingleJobStation` → `PickingStation`; `AssemblyStation`; `Delay` (every item waits its own delay at once, drawn on entry, as `ScheduleWork`; finished items that cannot leave wait in finishing order, BLOCKED when nothing else runs; `capacity` — items held, in their delay or finished — 0 = no limit (the default), enforced in `CheckAvailability`, a freed place notifying upstream as a queue's; `reserveExit`: an item's delay starts only once its place downstream is reserved, §*Room reserved downstream*) | Process/transform items over sampled delays |
 | **Queues / buffers** | `ItemsQueue` (`Gated` — items leave against release credits, `ReleaseItems(n)`), `CombinerInput`, `LengthLimitedQueue` (§3.13) | Hold items; gate/validate admission; `LengthLimitedQueue` = accumulation lane(s) limited by the total item length |
 | **Conveyor junctions** | `Transfer` (`SimElements/Transfer.cs`, handler `TransferHandler`, settings `TransferSettings`) | A pop-up transfer, corner or angled merge: several plain inputs and outputs, **one item at a time**, the time set by the (input, output) pair — `inputLegs[i]` ÷ `speed` to the centre, then `liftTime` (a sampler, stream `name/lift`, drawn only when the heading changes by `liftAngle`, default 60°, or more) + `outputLegs[j]` ÷ `speed` out (defaults 0.4 m legs, 1 m/s, 0.82 s lift: through 0.8 s). The output is **chosen once, at entry**, by the element's output strategy and kept; at the centre a place there is reserved (`TryReserveExitAt`, the *Room reserved downstream* ledger) and the item waits in the module (BLOCKED) until one frees — never re-routed. A strategy that picks among the outputs that can take the item now chooses *ahead* (`Element.SelectOutputAhead` / `ChoosingAhead`): the item reaches the output only after its out-leg, so a lane whose entry is still covered by the item before answers by its place (`FindLane`, `GetFreeCapacity`); the hand-over at the edge waits for the entry (the link's check, woken by `EntryCleared`). Back to back the headway is the legs (through 0.8 s, sideways 1.5 s) when the lane has room, the lane's entry clearance when that is longer, and place-freed + lift + out-leg when the lane is full. Its input index comes from `ReceiveFrom` (below), in the order of its listed `inputs` (feeder ids, a scene's input ports; a feeder not listed fails the build), else of the connections into it (`InputOrder`, set by the handler from the configuration — the links are made per source, in another order). States IDLE / PROCESSING / BLOCKED; legs are element work (`ScheduleWork`). The build refuses carried, walking or list inputs and outputs. Views `Phase`, `Progress`, `InputOf`, `OutputOf`. `componenttests` (*Transfer: …*); reference model `tote_transfer_loop` (a divert routing on entry, a merge with loop priority and a loop cap read from a reaction counter, two lifting corners, a photo-eye's jam reaction, a divert downtime). Why one element: a lane has one way in and out and one time; a junction's time depends on the pair and it holds one item whichever pair it serves. |
@@ -443,7 +454,65 @@ as `UnderlyingState` and only reaches the tracker when no stop masks it; without
     of `CompleteOrderCells` are enabled; `ClearViews` restores the model as authored. The library `PutWall` and
     `G2PStation` models carry these nodes. `storagepickingtests`, EditMode `StationLookTests`.
 - `AssemblyStation : Element, IResourceUser` (one event per task, up to `workerCount` tasks at once: a precedence
-  network, not one process per job — kept apart from `SingleJobStation`).
+  network, not one process per job — kept apart from `SingleJobStation`). **Its network of tasks:**
+  - **Relations** (`TaskRelation`: `Type` finish / start to start / finish, `Lag`), besides the plain `Predecessors`. A task is
+    *ready* when every relation on its start is met, `NotBefore` has come and its materials are there; it *ends* when its work is over,
+    every relation on its end is met and `EndNotBefore` has come. A lag is a wait of nobody (concrete that cures): it runs through the station's
+    stops, so its instant is an event of the clock (`WakeUp`) and not `ScheduleWork`. A lag below zero is an **overlap** with the
+    other's *work*, measured from when that work is due to be over, so a stop or a preemption moves it; the other must have begun — an
+    overlap longer than its work starts with it, and the run warns. On a start-to-start or start-to-finish a lag below zero is refused (it would need the future).
+    Cycles are looked for over the starts and the ends (two nodes a task) when the network is set.
+  - **A task whose work is over but may not end yet** gives back its worker and its resources: nobody waits beside it, and two
+    tasks that hold each other's end cannot starve each other.
+  - **One dispatch an instant** (the `Dispatch` event): of the tasks that may start at one instant, the priority and then the declaration
+    order decide, not the order in which their events happen to come.
+  - **`At`** is the place where a task's resources work (`WorkAt` of its request; empty = the station's `Location`): one crew goes round the
+    zones of a building. **`TimeFactor`** (stream `taskTimeFactor:<id>`) multiplies each task's time.
+  - **`WorksTimeFactor`** (key `worksTimeFactor`, stream `worksTimeFactor`): one factor for all the tasks of a job that somebody works on and for their loads, drawn when the job comes (`WorksFactor`). It
+    is what the delays of a work have in common. Independent times cancel out over many tasks, so the range of the end that they give is too narrow. Where some tasks have resources, those without any (a
+    cure, a crane that only brings pieces) keep their time; where none has, all of them take it. The turns (`taskRule`) do not read it: they weigh the times of the plan, so with a factor far from 1 a cure counts
+    for a little more or less than it will.
+  - **Turns** (`TaskTurns`; keys `taskRule`, `taskOrder`): who goes first where several tasks wait for the same team, at equal priority. `taskOrder` names
+    tasks (`a > b > c`, or one a line); those it leaves out go after, by `taskRule` (`LongestPath`: the longest way to the end; `MostWork` / `MostTasks`: all that follows;
+    `Shortest` / `Longest`: its own time; expected times). Each task gets a number (`AssemblyTaskSpec.Turn`, 1 = first), its requests and those of its loads carry it
+    (`ResourceRequest.Turn`, field `turn`; 0 = none, before the others), and `ResourceBuild` gives `|priority desc, turn` to the teams that have no order of their own; a team with
+    one keeps it, and the build warns if that order does not read `turn`. The turn is an order of who *waits*: a team is never kept idle for a later task.
+    When a task ends (`LetGo`) the teams wait until its followers have asked, and `ResourceDispatcher.ServeInTurn` serves the requests of all of them in one order: team by
+    team, a task over two teams would go before one with an earlier turn that waits only in the second. A team that gives out its work in batches, by its members or
+    by a plan goes on doing so. A name with `>` cannot be in an order: it is refused, and the importers of works leave it out of theirs. The turns are of one station: works that share crews and are
+    planned together go in one. Without a rule or an order nothing changes.
+  - **Loads** (`AssemblyLoadSpec`, `tasks[i].loads[j]`: `team`, `members`, `count`, `time`, `priority`): what equipment shared by several tasks (a
+    crane, a hoist) brings to a task one by one. The task's own resources stay for the whole work; the equipment is free between two loads. The work
+    cannot pass the share k / `count` before load k (from 0) is there: it is held (`WorkHandle.Hold`, a hold of its own beside those of a stop and of a
+    crew taken away) and its station shows WAITING_FOR_RESOURCE when no other task works. One load ahead and never two: load 0 is asked for with the crew,
+    load k + 1 once the work passes k / `count` with load k there. Several kinds go each at its own pace.
+    - `LookAtLoads` is the only place that asks, holds, releases and sets the next look (an event at the next share): it gives the same whenever it is
+      called, so what ends a pause of the work only calls it, and a time that a pause made wrong does no harm.
+    - Each load is a request of the kind's own `StationResources` with `HoldFor` (`AcquireFor`: one time drawn for each load, stream
+      `load:<id>/<team>`, and a call when it is over), at the task's place: way, calendar, order of requests and preemption are the team's. A load on its way
+      goes on while the station is stopped, as the equipment has a calendar of its own (another member takes it over if its own fails); the next is
+      asked for but waits. It has the priority, the preemption and *preemptable* of the task's requests, else of the station's; only the priority can be
+      its own. Their max wait is not for it.
+    - Under a stop that lets the work in hand end (AfterCurrent), the loads of a task are served while its own work goes on, also if that work began once
+      the stop had taken effect (its crew was on its way), and those of a task not begun wait: `ResourceRequest.ForWorkInHand`, asked for each time the
+      dispatcher looks. Held back as other requests, neither the work nor the stop would ever end.
+    - An overlap with the end of a task's work reads that end as it stands, without the waits to come, and is looked at again after each wait. The loads of
+      that task are looked at before the end is read, so at an instant that is both, the order of the events does not decide.
+    - The build warns when the team that brings loads is also in a crew: a crew stays while its task waits for a load, so tasks could wait for each other for ever.
+    - `DoneBefore`: the share of the work done before the run, whose loads are there.
+    - The record (`AssemblyTaskRecord.Loads`, `WaitedForLoadsAt`, `WaitsForLoad`) says how many are there, when the last began and ends, and the time
+      the work stood. The results do not have it yet: they count those waits as work of the task.
+
+    *Why not cut the task by relations:* a plan of 83 rows becomes 1,500, and a crew may leave for another task between two loads.
+  - **`TaskRecords`** (`AssemblyTaskRecord`: when it was ready and whose relation let it, supplied, called, started, its work over, ended) with
+    the events `TaskStarted` / `TaskEnded`: the current job's, for views. They are no statistic: a run
+    that records its timeline keeps them in its results (`RunResults.Tasks`, §3.11).
+  - **From a table** (`tasksTable`, `AssemblyTaskTable`: a row a task; `task`, `duration`, `after` = `A; B:SS:2; C:FS:-3`, `resources` =
+    `team:count; …`, `loads` = `team:how many:time of each; …`, `materials`, `at`, `priority`, `not_before`, `end_not_before`): the same typed tasks, read when the model is built, so a
+    study changes a whole plan by changing the table. Together with typed tasks it is refused.
+
+  *Why here and not in an element of its own:* a building site is an assembly that stays where it is — the job is the building —, and a second element
+  would be a second logic of precedence to keep right. Tests: `tasknetworktests` (by hand, and networks drawn at random against an independent calculation).
 
 **Setups (changeovers; `SimElements/StationSetup.cs`, `SetupMatrix.cs`).** `MultiServer`, `Combiner`,
 `SingleJobStation` (→ `PickingStation`), `AssemblyStation`, `Stacker` and `Naval.ErectionDock` are
@@ -607,6 +676,17 @@ round robin, starting after the one served last — until one sends.
   when an offer finds it with nothing to send); a freed place is offered to the longest-waiting origin first, then the
   next while the destination refuses their items (its input strategy still decides — a user gives a line priority
   there), then the origins not waiting in connection order, so no origin is starved.
+  **A place still open is offered again.** `Element.NotifyInput` asks its input until the place is taken or nobody sends:
+  an item may go straight on through the element (a queue that passes it) or leave its origin for another one, and then
+  nothing leaves this element later to tell the others (`SimContext.Moves` stops it when nothing moved). The same holds
+  for promised room (`Element.ReleaseRoom`): when the promise that took the last free place ends with the place open, the
+  input is told; until then nobody else is promised it (`roomNotice`), and with a place reserved upstream the others are
+  told before the sender's next job reserves it (`OfferRoomLeft`).
+  **The next item in line is offered** (`Element.OfferNext`): an item that was behind another has never been offered, and
+  the station it is for may have been free all the time. A queue, a Delay, a Multi-Server and a Combiner offer it in a
+  zero-delay event after the one before it left (by the output or by its max wait), when a destination could take it
+  (`GeneralLink.CouldTake`) or one gives turns (`Element.OutputGivesTurns`, a merge priority with a limit: the refused
+  offer makes it wait there); a source and the lanes go on sending by themselves.
   **Merge priority** (`Element.SetInputPriority(names, limit)`, config `inputStrategy.priority` / `priorityLimit`,
   `ElementInputPriority.cs`; off by default): a freed place is offered first to the named origins, in their order
   (`Element.NotifyInput` → `OfferByPriority`), then to the input's own fair turn above. An origin *waits* from the moment
@@ -618,7 +698,10 @@ round robin, starting after the one served last — until one sends.
   element's feeders once the links exist (build pass 2b, `ElementBuildHelpers.ApplyInputPriority`; a name that does not
   feed the element, or that two of its feeders bear, fails). The offers loop over a copy of the order (an offer may free
   a place again and offer it, re-entrant) and read per-origin counters of the items offered and entered; a turn holder
-  that does not send an item here when offered (stopped, sent it elsewhere, nothing to send) loses its turn. It adds no event of its own besides the admission's wake (`WakeInput`), so with no priority
+  that does not send an item here when offered (stopped, sent it elsewhere, nothing to send) loses its turn, and does not
+  get it back at the same moment while nothing has moved (`Pass`: it waits again as soon as it is asked, and the others
+  would be refused for it without end). A question that offers nothing (`GeneralLink.CouldTake` → `Element.CouldAccept`)
+  leaves no origin waiting. It adds no event of its own besides the admission's wake (`WakeInput`), so with no priority
   every result is unchanged.
   **Downtime enforcement lives here:** `SendItem` refuses when the source is output-blocked or the chosen target is
   input-blocked, and `NotifyAvailable` skips output-blocked origins — every element honours stops without
@@ -644,7 +727,8 @@ round robin, starting after the one served last — until one sends.
   drawn once per item from the source's stream `name/routing` and kept until the item leaves, `IRoutingMemory.Forget`
   called by every link once the item has left (a milk run when a train takes it): a busy choice is waited for,
   not redrawn; it is an `IRuleRouting`, so a
-  walk or a transport team draws over every destination too), **`BestScoreRoutingStrategy`**
+  walk or a transport team draws over every destination too; with no weight above 0 for its outputs nothing ever leaves, and the
+  build warns of it, `SimContext.Warn`), **`BestScoreRoutingStrategy`**
   (type `BestScore`, `outputStrategy.scoreExpression` evaluated once per output in the
   context `score` — `out.x` the output scored, `item.x`, `element.x` the router, model and table reads, no random
   functions; the highest score wins, ties to the first in connection order, a missing value scores 0;
@@ -698,9 +782,9 @@ round robin, starting after the one served last — until one sends.
   `ModelLogic.Applies`) — and `FallbackOutput` is `OutputIndex`: a model's catalog (`For`) bounds it to −1 … the
   element's last `General` connection, so a study never builds a fallback past the outputs. The logic viewer's sentence
   "toward item.dest by the shortest route · + w m per item on the output · only outputs with room / waits for the best
-  output · else output number k"; the vocabulary's `options.destination` explains it. The Unity inspector does not offer
-  the type yet (`OutputStrategyType`), so it is used from model files, the runner and code. `componenttests`
-  (`TowardDestinationTests.cs`).
+  output · else output number k"; the vocabulary's `options.destination` explains it. In a scene it is the *Toward Destination* routing of any element (`OutputStrategyConfig`,
+  the same four fields; `OutputStrategyType` offers every type of the engine: a test keeps them equal). `componenttests`
+  (`TowardDestinationTests.cs`), `LabelsAndRoutingSceneTests`.
 - **Labels set on hand-over** (`SimElements/LabelAssignments.cs`): any element may have
   `EntryLabels` / `ExitLabels` (config `entryLabels` / `exitLabels`, the settings paths; Unity `SElement.entryLabels`
   / `exitLabels`, inspector *Labels on Entry / Exit*): `name = expression` records over the item and the element
@@ -730,7 +814,7 @@ batch runs and GA optimization.
 
 - **`IVElement`** (`SimElements/IVElement.cs`) is the visual callback interface:
   `ReportState(string)`, `object GenerateItem(int type)`, `LoadItem(Item)`,
-  `UnloadItem(Item)`.
+  `UnloadItem(Item)`. A source's view may also be an `IVCarriers` (`GenerateCarrier(Item)`): the visual of the item that others come in.
 - **`HeadlessVElement`** (`Headless/HeadlessVElement.cs`) is the no-op implementation (`Headless/` holds only it;
   `HeadlessModelFactory` and `RunMonitor` live in `Serialization/` with namespace `SimuLean.Headless`). `Element`'s
   constructor defaults to the engine's own silent `NoView` (the same behaviour) when no view is passed, so the same
@@ -876,13 +960,13 @@ batch runs and GA optimization.
   `legs[i].time`…: its `strategyType` and the chosen distribution's fields; a text `Type~p1~p2` written to it is read
   strictly by `SamplerSpec.Parse`, the input form of studies and `simulean_set`); a downtime's (`timeToFailure`) too. Their numbers are catalog parameters named by the distribution's fields (`setup.time.uniformMax`, §3.19). Keys with no field behind them
   are named as the field of the component that holds them, else in clear camelCase: the derived `modelWidth` /
-  `modelHeight` / `modelLength`, `tableDatabase`, `arrivalsTable`, `inputOrder`, `pickups`,
+  `modelHeight` / `modelLength`, `tableDatabase`, `arrivalsTable`, `inputOrder`,
   `refX` / `refY` / `refZ`, `properties` (the `SElementProperties` component's list), the team's `members` (its count),
   `loadTime` / `unloadTime` (its members'), the connections' `Port` / `Input` / `Query` (typed members of `ConnectionConfig`, not element keys).
   The random streams have purposes of their own (`delay`, `interArrival`, `transportLoad`… —
   `ElementBuildHelpers.StreamPurpose`, the purposes `ResourceBuild` passes), not the key names. **An Assembly Station's
   tasks are typed records:** `tasks[i]` with `id`, `predecessors` (a list of ids), `materials[j]` (`sku`,
-  `qty`), `priority`, `duration` (a distribution) and its own `requirements`; each task's settings have their own path. **A task's
+  `qty`), `priority`, `duration` (a distribution), `relations[j]` (`task`, `type`, `lag`), `notBefore`, `endNotBefore`, `at`, `loads[j]` (`team`, `members`, `count`, `time`, `priority`), `doneBefore` and its own `requirements`; each task's settings have their own path. **A task's
   resource use:** `tasks[i].processBy` (`TaskUseSettings`: `team`, `requirements[j]`, `priority`,
   `preemption`, `preemptable`, `acquire`, `maxWait`, `onTimeout`); what a task does not set is the station's process use.
   **Requirements are typed records** on every element use — `processBy.requirements[j]`, `transportBy.requirements[j]`,
@@ -891,7 +975,7 @@ batch runs and GA optimization.
   `repairBy.requirements[j]` too (`RepairCrewSettings`). **Spelling of public names:**
   identifiers and statistic / state names are US English (`utilization`, `Optimization`), the prose British;
   hence the states `TRAVELING`, `TRAVELING_EMPTY` / `TRAVELING_LOADED`, `ChartData.Normalize`,
-  `MilkRun.DistanceTraveled`, `MilkRunPhase.Traveling`, the view `TravelingGantryRig`. **Overloaded names** are split: an offer order is `offerOrder` / `offerScan` (enum
+  `MilkRunPhase.Traveling`, the view `TravelingGantryRig`. **Overloaded names** are split: an offer order is `offerOrder` / `offerScan` (enum
   `OfferOrder`, `ItemsQueue` / `MultiServer.OfferOrder` / `.OfferScan`), a gate `gated` (a Queue released on command),
   what happens on a stop `arrivalsOnStop` (a Source) and `jobOnMemberStop` (a team); a resource release is
   `processBy.release`, unambiguous under `processBy` and paired with `processBy.releaseAt`.
@@ -1009,7 +1093,8 @@ batch runs and GA optimization.
   generators through the engine-pure **`DowntimeBuilder`**; **`StartModel()`** resets the lists, transport links and
   traffic, starts every element, then every resource and team, registers the lists' first pulls, starts every downtime
   generator, schedules the warm-up reset (elements, resources, generators, teams; `SimulationConfig.WarmupTime > 0`,
-  §3.2) and installs the `RunMonitor`. **Start-up timing:** the factory times its build passes and its start with a
+  §3.2; a study or an optimisation whose runs end before it is refused or told by `Study.WarmupNotReached` / `SimulationObjective.WarmupNotReached`, asked with the final horizon, and the result set keeps the
+  warning and the model's warm-up in its metadata (`SimulationObjective.NoteWarmup`), so `StudySpec.Answer` / `SettingsOfRuns` say them whenever it is read; Play and a run that ends by itself before it warn) and installs the `RunMonitor`. **Start-up timing:** the factory times its build passes and its start with a
   `Stopwatch` (`HeadlessModelFactory.Timing`, a **`StartupTiming`**, `Serialization/StartupTiming.cs`: wall-clock
   milliseconds per phase — `tables`, `locations`, `elements`, `properties`, `lists`, `resources`, `wiring`, `downtimes`,
   `reactions`, `checks`, `start.elements` (each element's `Start` also summed by its type: a storage's initial stock is
@@ -1097,7 +1182,11 @@ elements have received the count between them, counted from the warm-up (the mon
 factory's warm-up list; `bugfixtests` #84) — and `StopWhenEmpty` (stop when nothing is left to do). On the clock's
 `Idle` (no foreground event) it sorts the items held outside the sinks: **at rest** in a buffer (queue, lane) without
 outputs (the finished product), **surplus** — ready to leave while every element downstream is empty or holds surplus
-itself, so nothing will ever take them (an unlimited source blocked behind a full rack whose consumers are done) —
+itself, so nothing will ever take them (an unlimited source blocked behind a full rack whose consumers are done); never
+items that somebody has been asked to take on (a request that waits, a job or a move paused by the stop of a member) and are
+wanted further on: they would reach an end of the line, a list or a loop (a team off shift is a night, one stopped for good a
+stall). A load aboard a stopped carrier, which no element holds, keeps the run open in the same way. A kit for assemblies whose
+main items are over is wanted by nobody, though its cutter asks for an operator —
 **starved** — components in a Combiner with no main item whose main-input supply is exhausted (`Combiner.MainOrigin` and
 everything upstream of it hold nothing; at `Idle` no source creates more), e.g. the kit a cell took for its next job
 while it waited for its welder (a main input fed by a list is an unknown supply) — or **waiting**. A Combiner holding
@@ -1195,8 +1284,13 @@ the MCP. Tests: `resultstests`, EditMode `RunControlSceneTests` (an experiment i
 Randomness, distributions, probability and distribution fitting in one module:
 
 - **`Streams/`** (`SimuLean.Stochastics.Streams`) — `IRandomEngine` (thread-safe, seedable: `NextDouble`, `NextInt`,
-  `NextStandardNormal`, `SetSeed`), `DefaultRandomEngine` (locked `System.Random`; default seed is Guid-derived so
-  engines created in the same millisecond stay uncorrelated), `RandomEngineManager` (static global engine — only the
+  `NextStandardNormal`, `SetSeed`), `DefaultRandomEngine` (locked **xoshiro256\*\***, our own code, so a seed gives the same
+  numbers on every runtime; its 256-bit state filled from a 64-bit seed by SplitMix64; a double takes the high 53 bits, an
+  integer one draw whatever its range; without a seed, a Guid-derived one). It is not `System.Random`: with a seed that is a
+  subtractive generator in which every draw is exactly the draw 55 places back minus the one 34 back, and the waits of a
+  loaded queue came out about 1 % low. `RunInfo.Generator` / `ResultRun.Generator` record the generator's name
+  (`DefaultRandomEngine.Algorithm`) with the results, in the `runs` table, the JSON, the store and the Excel export: a seed
+  reproduces a run only with the generator that made it; empty = stored before it was recorded, made with `System.Random`. `RandomEngineManager` (static global engine — only the
   fallback for samplers built without a model stream, e.g. ad-hoc code; no model element uses it), `IRandomStreamUser`
   (`SetRandomEngine` — implemented by both distribution bases), `UnassignedStreamEngine`.
 - **`Distributions/`** (`SimuLean.Stochastics.Distributions`; the sampling contracts `IRandomSampler` /
@@ -1241,12 +1335,13 @@ Randomness, distributions, probability and distribution fitting in one module:
   reproducible; no model sampler does (every suite runs without the warning). Its seed is
   `SimContext.DeriveStreamSeed(modelSeed, "owner/purpose")`: a 64-bit FNV-1a hash of the key's UTF-16 code units (stable
   across processes and runtimes — **not** `string.GetHashCode`, which .NET randomises per process) mixed with the model
-  seed by the SplitMix64 finaliser and folded to a non-negative int. The **key, not the creation order**, decides the
+  seed by the SplitMix64 finaliser, all 64 bits kept (`DeriveIntSeed` folds it to 31 for a planner outside the program,
+  which is told its seed as a JSON number). The **key, not the creation order**, decides the
   numbers, so adding, removing or reordering other elements does not change what an element draws (common random numbers
   for the GA); a key requested again since the last (re)seed (the slots of a `MultiServer`, two elements with the same
   name) gets `key#1`, `key#2`… in request order. Deterministic samplers (constants, label expressions) consume no key.
   Owners / purposes in use: sources `interArrival`; MultiServer `delay` (one per slot); Delay `delay` (one); Combiner /
-  PickingStation / ErectionDock `delay` (one, shared by their slots); Stacker `cycleTime`; AssemblyStation `task:<id>`;
+  PickingStation / ErectionDock `delay` (one, shared by their slots); Stacker `cycleTime`; AssemblyStation `task:<id>`, `taskTimeFactor:<id>` and `worksTimeFactor`;
   an element's resource uses `processBy.holdFor`, `transportBy.loadTime`, `transportBy.travelTime`,
   `transportBy.unloadTime`; MTBF/MTTR downtime `<config id>:<target>` with `ttf` / `ttr` / `firstFailure`; StorageSystem
   `locationPolicy` (purposes, not keys). Owner = the engine element name, which is the GameObject name in the scene and
@@ -1388,8 +1483,7 @@ dispatcher like operators, and asked for through an element's *Transport* use (`
 moves. This module is the geometry:
 
 - **`TransportNetwork`** — nodes (`TransportNode`: id + abstract x/y/z) and typed edges (`Track`:
-  `TravelPath` / `Conveyor` / `Crane`, per-edge length auto-euclidean or manual, uni/bidirectional,
-  optional shared `TrackProfile`). Deterministic Dijkstra (`GetRoute` / `GetDistance`, ties by node-id
+  `TravelPath` / `Conveyor` / `Crane`, per-edge length auto-euclidean or manual, uni/bidirectional, optional speed limit and shared class, `TrackProfile`). Deterministic Dijkstra (`GetRoute` / `GetDistance`, ties by node-id
   ordinal, cached per query, mode-filtered by track type): one search per origin and set of track types settles the
   whole shortest-path tree (a binary heap ordered by distance, then node index in id-ordinal order — the order of a scan
   over the sorted ids, so each route is the one a search stopped at its target finds; `resourcetests` compares every
@@ -1397,6 +1491,19 @@ moves. This module is the geometry:
   reads Transforms once at build time. Conveyors are not travelled by vehicles (vehicle routing filters `Conveyor`
   tracks out); destination routing (§3.4) builds a private network of `Conveyor` tracks from a model's connections and
   uses its Dijkstra for the distances to each destination.
+- **Speed limits and the fastest way.** A track has a highest speed (`Track.MaxSpeed`: its own, else its class's, times the
+  class's `SpeedFactor`; 0 = none) and `Track.TimeAt(speed)` is the one place where a length becomes a time. In the
+  configuration a limit is in **m/s whatever the model's time unit or the team's** (`NetworkTrackConfig.MaxSpeed`,
+  `NetworkProfileConfig`: a limit is of the road; `BuildNetwork` takes the seconds of the model's unit), while a team's speed keeps its
+  own units. `GetRoute(from, to, types, fastestAt)` searches by the time at that speed; when no limit of the network is under it, the
+  way of least time is the shortest and the search is the metres' own, so times and ways are the same to the last bit.
+  `RouteResult.Tracks` are the tracks taken — of two between the same nodes, the one searched — and `TimesAt` when each node is
+  passed. A class is a factor (`network:<class>.speedFactor`, `.maxSpeed`), as is a track's `maxSpeed`; a track's class is
+  structural. No limits, no change: every seeded result is what it was.
+  **What is hardly ever meant** (`Serialization/NetworkCheck.cs`): a speed factor above 2 (80 for 0.8) is a warning of the build, so it is in validate and in
+  the run's results, and so are, in one line, the tracks with a limit above 250 km/h (80 m/s for 80 km/h); a factor on a class's `maxSpeed` that no track takes (each has its own) is refused (a lever: a warning), and one that some do not take is told with
+  how many (a limit typed in the network component for a class of an imported map: the same, by `UnityTransportNetwork.ToConfig`); a team with traffic control over ways `ScaleAt` 3 times as long as drawn whose tracks hold one vehicle each (`Study.OneAtATimeOnAMap`: a road of a map is not an aisle); a team that moves over the drawing (`Straight`, `Axes`, `Grid`) between places whose ways over the network (`ScaleAt`: the shortest, whole) are 3 times as long as drawn, or more, is warned by
+  `Study.Check`; with no two places joined, the ways from a home chosen on the network, else from a station on it (`ScaleFrom`; a home by default tells nothing). Importing a map over another, `RoadImportReport.Elsewhere` tells one that lies elsewhere, and whether latitude and longitude are exchanged.
 - **Elements stand at nodes** (`Element.Location`, optional): spatial carriers travel empty to the origin's
   location, load, travel to the destination's and unload.
 - **Traffic capacities live on the geometry:** `Track.Capacity` and `TransportNode.Capacity` (0 = the network's:
@@ -1484,7 +1591,7 @@ The subsystem, its `UnityStorageSystem` wrapper and its serialization handlers (
 - **Pass-through** (`ReleaseAfterDwell` + `MinimumDwellTime`; off by default — a rack's minimum
   dwell time; keys `releaseAfterDwell`, `minimumDwellTime`): with an output connection (a plain or a carrier's link, not a list),
   every load that joins the stock (stored at once or placed by a put-away) is due after the dwell (`SimClock.Schedule`,
-  not element work: a stop does not pause it; events of an earlier run are ignored); due loads are released oldest
+  not element work: a stop does not pause it; it goes with the load's stay, so a load that comes back starts a whole one); due loads are released oldest
   first, **one at a time** — a release starts only when none is on its way and, into a plain push connection
   (`GeneralLink`, in order), the outbound point is empty — as a
   retrieval of that load (its blockers re-homed, moved by the team, a lane awaiting a load skipped until it is placed)
@@ -1583,7 +1690,9 @@ The subsystem, its `UnityStorageSystem` wrapper and its serialization handlers (
 - **Two-stage moves through a level's buffers** (a shuttle AS/RS: shuttle → level buffer → lift). **`InboundPerIoNode`**
   (key `inboundPerIoNode`, default off) counts `InboundCapacity` at each I/O node (`IoNodeFor`, by `ioSideLabel`:
   `waitingAt`) instead of at the storage, so one level's in-buffer (connected to the storage, its end the level's I/O
-  node) does not wait for another level's shuttle. **`ReserveExit`** on a storage (the shared `reserveExit`, its
+  node) does not wait for another level's shuttle. A load the storage has taken in still stands in that buffer until a
+  member loads it (`AwaitsPutAway`, `PutAwayLoaded`): `UnityQueue` keeps drawing it on its place, ahead of the held ones —
+  also when it passed straight through. **`ReserveExit`** on a storage (the shared `reserveExit`, its
   settings have the `ReserveExit` group): a retrieval for the output — programmatic without a drop named by its
   caller (`TryRetrieve`: false while no place; a puller's node or a work-sequence step goes to its drop, unreserved) or
   a pass-through release (`ReleaseDue`: skipped, retried on `Unblock`; every release that can reserve starts at once
@@ -1592,8 +1701,8 @@ The subsystem, its `UnityStorageSystem` wrapper and its serialization handlers (
   `IRuleRouting`, e.g. `item.level - 1`) can reserve a place at a destination (§3.17 *Room reserved downstream before a job*); the
   chain then ends at **that element's location** (a level's out-buffer, not the storage's I/O point), and the output
   is a plain link (`StorageSystemHandler.OutputByTransport` false: its team does not carry it again), which sends the
-  item to the reserved element. The lift between the buffers and the I/O spur is a dynamic Milk Run with
-  `OneStopPerTrip` (§3.17, dynamic milk-run tours).
+  item to the reserved element. The lift between the buffers and the I/O spur is a team of one on
+  `Axes` with a capacity, `SamePickUp` and `OneDrop` (§3.17, *Rounds*).
 - A storage move's request carries its drop (`ResourceRequest.DropLocation`), which a rail team's zones read (§3.17); a
   transport link's request to a rail team carries its destination's location (a lane chosen at set-off by
   `deliverToLane` is not known then: keep such lanes inside the zones, e.g. by the placement score).
@@ -1700,8 +1809,23 @@ member of that name —, the build warns; one place, `RunResults.ResourceIds`, u
 timeline and the time series), team (`Team`), list (`List`), downtime generator
 (`Downtime`, group = its target — `<id>@<target>` when one downtime has several targets), reaction (`Reaction`, `fired` / `not_met`, §3.21) and the space's traffic control (`Traffic`), each with an ordered set of statistics,
 plus a **`RunInfo`** (model, seed, end time, warm-up, observed time, end reason, who waited, and `Warnings`: the model's own
-warnings of the run, `SimContext.ModelWarnings`, carried in the result set's JSON so that a run outside the editor brings
-them back).
+warnings of the run, `SimContext.CountedWarnings`, each a `RunWarning` — text and how often, 0 = not counted —, carried in the
+result set's JSON so that a run outside the editor brings them back; `ResultRun.Warnings` has them too when the statistics are not
+recorded).
+
+What only the end of a run can tell is added to `Warnings` by the capture (**`RunEndNotes`**): it reads the model and never
+calls `SimContext.Warn`, so that capturing twice, or in the middle, says each thing once; nothing at t = 0. For each team: due
+times that nearly all its work could not keep and loads for a place that opens after the end (§3.17, *Due times*), and the
+distance of the trips under way when it is a tenth or more of the team's (`TaskExecutor.DistanceUnderWay`: a move is counted
+when it ends, and that stays; from some ten trips a member on it is less). Vehicles whose wait in traffic
+is under way and has lasted a quarter of the run (`TrafficControl.WaitingSince`, `ModelDiagnosis.NoProgressShare`; since it
+began, whatever the warm-up; not one off duty or on its way to park, nor beside a stall or a deadlock, which say it
+themselves). Messages that came after the wait for them had run out (§3.21). Loads that a milk run leaves at the origins of its flows,
+when nothing is left to happen and none of the flows of the origin explains them: optional, without room for a tour, or `minPerTour` above what is left (`MilkRun.LeftAtOrigins`, `RunStatus.FinishTime`; not empties, and not
+in a run cut before). And the texts left out of the statistics of a monitored list field that has numbers too
+(`ListFieldStats.TextsLeftOut`; a field of texts only has no figures to mistake). Each has a **`RunWarning.Key`** (its kind, and the team,
+the reaction, the milk run or the field), by which a study tells it once though its text names another vehicle or item in each run; `ModelDiagnosis` lists them
+with the model's own warnings, and the scene's clock logs them when it publishes the run.
 
 An element (or port) with counters of its own implements **`IElementMetrics`** (`ReportMetrics(set)`, names from
 `ResultMetrics`, or an engine module's `Statistics`, §3.5):
@@ -1715,6 +1839,7 @@ An element (or port) with counters of its own implements **`IElementMetrics`** (
 | Replenisher | `trucks_ordered` / `trucks_received` / `trucks_unloaded`, `loads_released`, `lead_time_avg` / `lead_time_max` (the Agenda's names), `unload_time_avg`, `consumed`, `backlog` |
 | Storage system | `relocations` (blockers re-homed: the rehandles), `putaways` (loads placed in a lane), `retrievals` (at the end of the retrieval move; its `output` counts them when they leave) and `occupancy` (the link layer's `content_avg` read and divided by the total lane capacity — not a second content statistic; the last three are `ResultMetrics.StorageCounters`, kept out of the reference baselines by `ReferenceModelRunner.NotInBaselines`) |
 | Storage with a work sequence (§3.10; `ResultMetrics.WorkSequence`) | `moves` (retrieve and store steps done), `dual_cycles` (stores whose member came straight from a retrieve: a discharge and a load in one crane cycle), `hatch_moves` (relocate steps) and `ship_turn` (the run's start to the end of the last step; NaN until every step is done; not reset at the warm-up — a time, not a count) |
+| Erection dock | `blocks_erected`, `steel_erected` (their `weight` label), `hulls_erected` (over `expectedBlocks`; absent without it) — all of every hull, so that over time they only grow —, `starved_time` (its IDLE time between the first and the last block of a hull: a begun hull waiting for its next block; not between hulls, nor while stopped) |
 | Picking station | `picks`, `pick_lines`, `source_containers`, `face_turns`, `lines_per_presentation` (`pick_lines / source_containers`, 0 with none presented; source-container mode only: a station picking stock items reports none, so no baseline holds them) |
 
 Every such element restarts its counters at the warm-up (it overrides `ResetStatistics`; a line station's port is reset
@@ -1725,7 +1850,7 @@ The names are **`ResultMetrics`**:
 | Object | Statistics |
 |---|---|
 | element | `input`, `output`, `content` (at the end), `content_avg` (time-weighted), `content_max`, `stay_avg` / `std` / `min` / `max` / `count`, `utilization` (MultiServer, Combiner, Erection Dock: their own `GetUtilization()`, the mean over slots / assemblies / fronts; a Queue (`ItemsQueue`): the share **not empty**, PROCESSING + BLOCKED; otherwise the PROCESSING share), `stops` |
-| a Queue (`ItemsQueue`) | **`stay_p90`** / **`stay_p95`** (`ResultMetrics.QueueStay`: the 90th / 95th percentiles, type 7 as a tally's, of its stays — only a queue keeps them, `ElementStatsCollector.KeepStayValues` → `StayValues`, a `TallySamples`, 8 bytes per item that left) |
+| a Queue (`ItemsQueue`) | **`stay_p90`** / **`stay_p95`** (`ResultMetrics.QueueStay`: the 90th / 95th percentiles, type 7 as a tally's, of its stays — only a queue keeps them, `ElementStatsCollector.KeepStayValues` → `StayValues`, a `TallySamples`, 8 bytes per item that left, and as many again once a percentile is read: it sorts a copy, so that reading changes no statistic) |
 | a Sink | **time in system** `tis_avg` / `tis_std` / `tis_min` / `tis_max` / `tis_p90` / `tis_p95` (`ResultMetrics.TimeInSystem`: each item's age as it enters, now − its creation time, the tally `age`; recorded by the link layer in `ElementStatsCollector.OnEntry` once `RecordTimeInSystem` is on — the Sink's constructor — into `TimeInSystem`, kept for the percentile; reset with the other stays, warm-up included; 0 before the first item, as `stay_*`; a Sink's stays are 0 since nothing leaves it) |
 | resource | `utilization`, `tasks`, `state:X` |
 | team | `members`, `utilization` (mean of members), `state:X` (the mean over its members of their share of each state — they add up to 1 and the busy ones to the team's utilization), `served` (requests served: a job that gave up on its max wait and asked again counts again), `tasks` (completed tasks: a task withdrawn by a GiveUp is not one), `request_wait_avg` / `std`, `requests_waiting_avg` |
@@ -1735,7 +1860,7 @@ The names are **`ResultMetrics`**:
 | **setups** (only for a station with a setup rule, §3.2 *Setups*) | `setups` (completed), `setup_time` (their sampled durations summed) and `setup_time_avg` — a study reads them as 0 for a station without a rule (`ResultMetrics.Setup`, `simulean_vocabulary`'s `setup`) |
 | list | `pushed`, `pulled`, `content`, `content_avg`, `content_max`, `wait_avg` / `std`, `pending_pulls_avg` |
 | downtime | `stops`; `downtime_total` (the time the target **actually stood**: each stop from when it took effect — an AfterCurrent stop once the work in hand is done — to its end, overlapping stops of one generator once, a stop still running up to the capture; it equals the target's `state:<stateName>` time when nothing else stops it; `DowntimeGenerator.TotalDowntime`); `downtime_scheduled` (the stop time **as scheduled**: each stop's planned length from when it was due — a row's / periodic duration, a time to repair, a shift's off-shift window, with a crew wait + repair —, overlapping stops each; `ScheduledDowntime`; equal to `downtime_total` for Immediate stops that do not overlap); only for a downtime with a repair crew (§3.12), `repairs` (completed), `repair_waits` (crews arrived = repairs started), `repair_wait_avg` (stop start → crew there, its travel included; over the crews arrived) and `repair_time_avg` (crew there → end of the repair, a pause for a taken crew member included; over the repairs completed) |
-| traffic | `waits`, `wait_total`, `deadlocks_resolved` (`TrafficControl` is in the warm-up list: counted from its end, a wait under way from it) and, only on a network that reserves its nodes, `idle_passes`, `uncertified_entries` and `wait_max` (so the other models' results keep their shape) |
+| traffic | `waits`, `wait_total`, `wait_max` (the longest, a wait under way included), `deadlocks_resolved` (`TrafficControl` is in the warm-up list: counted from its end, a wait under way from it) and, only on a network that reserves its nodes, `idle_passes` and `uncertified_entries` (so the other models' results keep their shape) |
 | by prefix | `state:NAME` (share of time, states entered only) and `field:F:push_avg` / `pull_avg` / `pull_max` (list fields) |
 
 The queue's percentiles and the sink's time in system are read by `ElementMetrics.TryRead` and absent on other elements
@@ -1745,7 +1870,8 @@ The queue's percentiles and the sink's time in system are read by `ElementMetric
 in the expression context `kpi` (`Expressions/ModelKpis.cs`: model and data functions, no item, element or random draw; a
 bare name is a KPI defined before it; the names they read are checked with the build's other expressions) and evaluated
 by `RunResults.Capture` through `Results.IModelKpis` (the interface keeps `Results` from depending on `Expressions`) into
-the model object as `kpi:name` (`ResultMetrics.Kpi`); one that cannot be computed then is NaN. They compute nothing new:
+the model object as `kpi:name` (`ResultMetrics.Kpi`); one that cannot be computed then is NaN. `observed()` (`IObservedScope`, this context only) is the results' observed
+time — the clock less a warm-up already over — so a rate never writes its model's warm-up. They compute nothing new:
 arithmetic over the statistics of the two sources (and the model's own parameters, `param()`, §3.18). `resultstests`.
 **Named ports in paths:** a port is named `Owner.Port` wherever a path names an object — its owner element's name, a dot and its port name (`IPortedElement.Ports`), whatever the port element calls itself (`line.seats`, `line.seats.callOff`, a pick face's `face.empties`, whose element is `face/empties`): a study metric `line.seats.input` (`Study.Split` takes the longest model name as the owner, so the statistic reads `seats.input`; `MetricCatalog.AtPort` aims the metric at the port's object, the longest port name first, in `Read`, `Problem` and the `[*]` expansion; an unknown statistic of an element with ports lists them), a KPI display path (`MetricPath.Read` / `KpiDisplayCheck` fall back on `RunResults.FindPort` / `HeadlessModelFactory.FindPort`), `stat('line.seats', 'input')` (`SimContext.FindElement` also indexes each port as `Owner.Port`) and a chart's statistic path (split at the last dot outside a split value's brackets). The owner is found by the port object's id (`ownerId/port`), so two owners of one name keep their own ports; a metric that needs the run model (`property:`, a tally) finds the port element too (`MetricCatalog.ElementOf`). The value is always the port object's in the results: no second reader. `conformancetests` checks every port statistic of every reference model as a study metric (the same value), a KPI display path and a `stat()` name; `livetests`.
 **Item statistics:** an element's `tallies` (`name = expression` records over the entering
@@ -1799,7 +1925,7 @@ StopAtCount, Empty, Deadlock, Stalled, Finished, NoProgress), `Deadlocked` and `
 `MetricScope.Model` makes them metrics (`model.makespan`; a time never reached reads NaN). The traffic's statistics
 (the one `Traffic` object, §3.9) are metrics too: `MetricScope.Traffic`, path **`traffic.<statistic>`** (`waits`,
 `wait_total`, `deadlocks_resolved`, `idle_passes`, `uncertified_entries`, `wait_max` — `MetricCatalog.TrafficStatistics`;
-no target; the last three read 0 where the network does not reserve its nodes; a model without traffic control fails the metric's check, naming why).
+no target; `idle_passes` and `uncertified_entries` read 0 where the network does not reserve its nodes; a model without traffic control fails the metric's check, naming why).
 
 **Time series:** `SeriesRecorder(model, interval).RunTo(end)` advances the clock interval by interval
 (`AdvanceClock` runs every event up to each boundary, so the run is identical to one call — checked) and keeps, per
@@ -1836,11 +1962,13 @@ video takes show, computed without Unity so the panels only bind a view model:
   they are not catalog parameters (the model's KPIs are not either — studies vary what the KPIs read, not their display).
 - **The model now** (`NowState`, opt-in: `NowState.Capture(model, results)` sets `RunResults.Now`): each element's and
   resource's current state and since when (`Element.CurrentStateSince`, from the state tracker), each team's free / busy
-  members and requests waiting (`TeamMetrics`), each list's pending pulls (`ListMetrics`). Never in exports or baselines:
+  members and requests waiting (`TeamMetrics`), each list's pending pulls (`ListMetrics`), and the loads aboard vehicles and trains and the items on foot, in the
+  content of no element (`LoadsUnderWay`, with `ModelDiagnosis.LoadsUnderWay`). Never in exports or baselines:
   a run's results keep their shape.
 - **`LiveSummary.From(results, displays, query)`** — the immutable view model a worker thread may build from a capture:
   KPI tiles (the display records shown on the query's surface, pinned names first; else the model's KPIs, `_` helpers
-  hidden; else a default set — output and output per hour of the sinks, WIP now, mean time in system, the likely
+  hidden; else a default set — output and output per hour of the sinks, WIP now (the content of the elements, and with a `NowState` the
+  loads under way),  mean time in system, the likely
   bottleneck), each with value, text, unit, status, target and the last points of its series — **before the warm-up's
   end** (`RunInfo.WarmupPending`, set by the capture while the clock is before the model's warm-up; `ClockInfo.WarmingUp`)
   every tile with a value shows `LiveSummary.WarmingUpText` instead (`KpiTile.WarmingUp`: value NaN, no status, unit or
@@ -1865,7 +1993,8 @@ video takes show, computed without Unity so the panels only bind a view model:
 metrics, the run's `RunResults`), metadata (name, source, model, date, confidence, settings) and extra tables (an
 optimiser's `history`). Its tables are **the stable format** (`ResultSet.FormatVersion` = `simulean-results/1`), all
 long and keyed by run / scenario: `metadata(key, value)`, `scenarios(scenario, parameter, value)`, `runs(run,
-scenario, replication, seed, end_time, warmup, elapsed_s, end_reason, deadlocked)`, `metrics(run, scenario, replication, metric, value)`,
+scenario, replication, seed, end_time, warmup, elapsed_s, end_reason, deadlocked, generator)`, `warnings(run, scenario, replication,
+warning, times)` (what the model warned about, with the figures it qualifies; `times` empty = not counted), `metrics(run, scenario, replication, metric, value)`,
 `metric_summary(scenario, metric, n, mean, std, min, max, ci_low, ci_high)`, `results(run, scenario, replication,
 scope, name, type, group, metric, value)`, `summary(scenario, scope, name, type, group, metric, n, mean, std, min, max,
 ci_low, ci_high)`, `series(run, scenario, replication, scope, name, metric, time, value)`, `timeline(run, scenario, replication, scope,
@@ -1877,7 +2006,7 @@ missing numbers are empty cells, never NaN). **`ResultExport.Write(set, folder, 
 tables as `<source>_<table>`) and `Excel` (`XlsxWriter`, §3.8 — readable sheets: *Summary* (metrics per scenario with
 n, mean, std, CI), *Scenarios* (parameters, metric means ± half-width), one sheet per kind of object (*Elements*,
 *Server slots*, *Resources*, *Teams*, *Lists*, *Downtimes*, *Traffic*: the mean of each statistic per scenario, ± the
-half-width with several replications), *Runs*, then the long tables (*Statistics* = `summary`, *Run statistics* = `results`, *Series*), the extra
+half-width with several replications), *Runs*, then the long tables (*Warnings*, *Statistics* = `summary`, *Run statistics* = `results`, *Series*), the extra
 tables and *Metadata*; no native charts). The Unity side writes through `ResultsOutput` (§4.4). Tests:
 `StandaloneTests/resultstests`.
 
@@ -1887,7 +2016,7 @@ project database for good, in its own `rs_*` tables (the `Sqlite` export above i
 database gets the new tables when opened; a database with a newer version is refused), the catalog
 `rs_sets` (integer `id`, name, kind = the set's source, model, created, confidence), then per set `rs_set_meta`,
 `rs_metric_names`, `rs_scenarios` / `rs_parameters`, `rs_runs` (scenario, replication, seed, elapsed, the run info, or
-none for a failed run) / `rs_run_metrics` / `rs_run_warnings` (the model's own warnings of each run, in order — a table of its own, so a store made before it reads as it was), `rs_objects` (scope, id, name, type, group per run) / `rs_stats`,
+none for a failed run) / `rs_run_metrics` / `rs_run_warnings` (the model's own warnings of each run, in order — a table of its own, so a store made before it reads as it was) / `rs_run_warning_times` (how often each happened, for the counted ones) / `rs_run_units` (the seconds of its time unit; without a row, from a version that did not keep it, the unit is `unknown` in exports and answers, never taken for seconds) / `rs_run_planners` (the planners of its teams), `rs_objects` (scope, id, name, type, group per run) / `rs_stats`,
 `rs_series` (one row per point), `rs_extra` (an extra table as `MiniJson`) and `rs_candidates` /
 `rs_candidate_values`, with indexes by set and scenario / object name / metric. `Save(set, kind)` → id (a failed save
 deletes its rows), `List(model)` (newest first, with scenario / run / candidate counts), `Load(id)` (the same
@@ -1905,7 +2034,8 @@ result set carries them. `ResultSet.StoreId` is the set's id once saved or loade
 `SceneStudy.RunAndPublish`; the MCP studies (`simulean_run_headless` / `simulean_run_start`) are only published, never
 stored; a store failure is only logged. Any set (a single run, Play or *Run Headless*, too) is kept by hand: *Save* on the clock's run panel or in the Results tab
 (`ResultsOutput.Save`, once per set). Nothing is deleted on its own. `ResultsOutput.Store(projectRoot)` opens the store
-of the project database (`StoreOverride`: tests keep their sets elsewhere); `ResultsOutput.Stored` is raised on a save.
+of the project database (`StoreOverride`: tests keep their sets elsewhere); `ResultsOutput.Stored` is raised on a save,
+`ResultsOutput.Exported` on an export (the commands stop taking for theirs what somebody else exports).
 Tests: `resultstests` (round trip, list, rename, delete, cross-set queries, schema version, compare),
 `optimizationtests` (candidates), EditMode `PipelineCommandsTests` (the MCP studies stored).
 
@@ -1956,13 +2086,21 @@ inspector, the dashboards and the exported PNG draw alike, Unity-free and testab
   (§4.11) switch it on and write the two tables as CSV files. The `timeline` table (`run, scenario, replication, scope,
   name, state, start, end`) goes to every export (Excel sheet *Timeline*) and the results store (`rs_timeline`). **`ChartKind.Gantt`**: one run (the first scenario kept,
   `ChartQuery.Replication`), a row per object (`Y.Scope`, `Y.Objects`), the window `From` / `To`, the states' colours;
-  `ChartData.Segments` (`GanttSegment`); the renderer draws a row label column, time ticks, alternate row shading, and
+  `ChartData.Segments` (`GanttSegment`); the renderer draws a row label column (every row drawn has its name, smaller when the rows are thin; those that do not fit are counted in a note), time ticks, alternate row shading, and
   when a row has more intervals than pixels each pixel column takes its dominant state (so 10⁴–10⁶ intervals stay
   fast and the SVG small). The Results tab shows a *Timeline* section when the set has one.
+  **What is told follows the room.** `ChartQuery.Rows` (`TaskRows`: *Auto*, *Tasks*, *Places*) — with *Auto* a task Gantt also carries its bars joined into fewer rows
+  (`ChartData.Levels`: per place, then per what the places are of, the text before a comma in their names; work covers a wait, work that fixes the end covers the other) and the renderer, which
+  knows the height, draws the first that fits when the tasks do not; `GanttSegment.Label` (the crew, or what was waited for) is written on a bar that has room. So a zoom in time is only another window: fewer rows, then their names, then their texts.
+  `ChartQuery.Last` is a window that follows the run. A window never changes the colour of an element in a job Gantt (`FlowOrder`, over the whole run, kept with the table).
+  **The cost follows what is drawn.** `ChartBuilder.Needs(charts, now)` says which records and times some charts read (`TimelinePart`); `RunResults.Capture(model, name, part)` keeps
+  only those — whole entries that touch the window, found by bisection in the state logs and in the stays —; `ResultSet.TablesOnDemand()` makes a table the first time it is read.
+  The live views use both (`UnitySimClock.CaptureFor`); exports and stored sets keep the whole timeline.
   **Job Gantt:** with the timeline on, a **`JobRecorder`** (`JobRecorder.Attach(model)` before the model starts;
   `HeadlessModelFactory.Jobs`) listens to the link layer's `ItemEntered` / `ItemExited` (item flow has one source) and
   keeps every stay of an item in an element (`JobEntry`: item, element, start, end; items numbered by first arrival —
-  their ids are not unique —, compared by reference; a pass-through, reported exit-then-entry at one instant, is a
+  their ids are not unique —, or called as an element that knows them says (`INamesItems`: the erection dock's *Block 7*, *Sub-block 7.2*;
+  read when the jobs are, as an assembly gets its labels late, and kept unique: *Block 7 (2)* on the next hull) —, compared by reference; a pass-through, reported exit-then-entry at one instant, is a
   0-length stay and dropped, as the statistics do; sinks are left out; `JobEntry.Crew`: the members whose process or
   setup task for the element started while the item was its only one there — the members' `TaskStarted`, a task told
   just before the entry it serves kept for the item entering at that instant —, carried by the runner's JSON, not by
@@ -1986,6 +2124,20 @@ inspector, the dashboards and the exported PNG draw alike, Unity-free and testab
   sheet; `rs_jobs` in the store). **`ChartKind.JobGantt`**: a row per item (by first arrival), a colour per
   element in flow order (mean position along the routes), one run, time window; the Results tab's *Timeline* offers
   *jobs* beside the state kinds. Tests: one stay per entry (= the input statistic), stays never overlap.
+  **`RunResults.Tasks`** (`TaskEntry`, `Results/TaskTrace.cs`): the tasks of the jobs of each Assembly Station (§3.2), kept by the same
+  `JobRecorder` when a job ends — the station's records are of one job — and at the capture for the one under way. Each has its instants,
+  what it waited for last (`cause`: `start`, `setup`, `date`, `task`, `materials`, `worker`, `resources`; `after` = the task behind it, `held` = the
+  members of its team that task had) and whether its work fixes the end of the job (`critical`). That path is walked back from the last end
+  through the relations **and** through the workers and teams — who had them is noted as it happens (the station its workers, the recorder the
+  members' `TaskFinished` / `TaskInterrupted`), not worked out from the instants, which mislead with tasks of no time or members let go in the middle of a work —, so `critical_work` + `critical_wait` over a job are the time it took (the time that a task's work stood for a **load** that was not there, or without its team,
+  is wait: `critical_cause` = `loads`; `wait_loads` has it for every task and `loads` how many came: `crane:12/46`. The path stays in that task: whom the crane
+  served meanwhile is in the crane's own timeline); a delivery or a
+  date ends the walk, as nothing before it matters, and of several paths of one length one is told. Without teams to share it is tested against
+  its definition: the end moves when, and only when, a task on it takes longer. Why its own walk and not a planner's floats: with teams a
+  float depends on who gets them, and the run knows who had them. → the `tasks` table and `task_summary` (each task over the replications: the share of
+  the jobs over in which it fixes the end, its start and end with their 10 % and 90 %; `visit` tells apart those of a job that comes back); sheets *Tasks* and *Task summary*; `rs_tasks` in the store, a table
+  of its own; in the project database `results_tasks` when the user has a table called `tasks` (so for any name of ours); JSON `tasks`, only with rows. One list of columns (`TaskColumns`) serves the table, the JSON and the store. **`ChartKind.TaskGantt`**: a
+  row per task (wait, work, work that fixes the end); the Results tab's *Timeline* offers *tasks*. Tests: `tasknetworktests`.
   **`HistoryComparison`** (`Results/HistoryComparison.cs`): a run against a recorded history (`ObservedJob`: item,
   station — an element or the common name of parallel ones —, start, end, crew, weight; `Read` from a table). Each job is
   matched with the item's first stay at its station (by the trace's name, else the name without its number), else at a
@@ -1996,13 +2148,18 @@ inspector, the dashboards and the exported PNG draw alike, Unity-free and testab
   summary: start / end errors (avg, p90, max, bias), finished, same station, crew overlap, order (Kendall's tau per
   station), progress. Why: replaying a history (docs/agents/topics/history.md) needs a measure of the replay, the same
   for every model. Read-only over `RunResults.Jobs` / `Timeline`; tests in `resultstests` (a run against its own jobs).
-- **`ChartPalette`** — the series colours (a Tableau-10-like palette readable on light and dark) and **the** state
-  colours / order (`InspectorPalette` reads them); RECEIVING is khaki (told apart from PROCESSING's green).
+- **`ChartPalette`** — the series colours (a Tableau-10-like palette readable on light and dark) and **the** table of the
+  states: order, colour and symbol (`StateColor`, `StateSymbol`; `InspectorPalette` reads them). Every state that the engine or a module declares
+  has a row (`livetests`, EditMode `HierarchyBadgesTests`); only a state named by a model gets its colour from its name; RECEIVING is khaki (told apart from PROCESSING's green).
 Unity: **`ChartDefinition`** (ScriptableObject, *Create ▸ SimuLean ▸ Chart* or the Results tab's *New chart*, saved
 under `Assets/SimuLeanCharts/`) holds a `ChartQuery`, its source (`ShownResults` or `StoredSets` by id — several are
 compared through `ResultSet.Compare`) and the export size; `ChartTextures.ToTexture` turns an image into a texture
-(rows flipped). Its inspector (`ChartDefinitionEditor`) shows only the fields the kind uses, a ▾ beside every name
-listing what the results have, and a preview. Tests: `resultstests` (every kind, messages, the `.json` path, the
+(rows flipped). Its fields (`ChartQuestions`, the same in the Results tab and in its inspector `ChartDefinitionEditor`, which adds a preview) go by the
+question it answers — compare scenarios, compare elements, follow it over time, … —, then what is drawn, of which objects and in which scenarios, each a menu of
+what the results have; names by pattern, the interval, the time window and the source are under *More*. Why: a kind of chart, a source and a kind of object
+had to be known before anything was seen, and a question already chooses the three. A question that the results cannot answer says what is missing
+(no series, no timeline, one scenario, one run of each); the menus hold only what has a number in them, what is always 0 apart; and a choice drops the objects or
+scenarios of an earlier one that would leave nothing to draw (`Settle`). `ChartDefinitionTests` tries every question and value on a real model. Tests: `resultstests` (every kind, messages, the `.json` path, the
 stacked / area plots, PNG re-read with CRC / zlib), EditMode `ChartDefinitionTests`.
 
 ### 3.12 Downtime subsystem (`SimElements/ElementDowntime.cs`, `Downtime/`)
@@ -2046,7 +2203,7 @@ and applies to **any element**.
   `OverlapPolicy` Allow/Serialize/Merge, a late start clips running intervals; `DowntimeInterval.Mode` is nullable and
   falls back to the generator's `Mode`, as State does; `CancelPending` also cancels the end events of running stops),
   `MtbfMttrDowntime` (any `IRandomSampler` for time-to-failure/repair, optional first failure;
-  `DowntimeBasis.CalendarTime` from the end of the last repair, or `BusyTime` counted only in `BusyStates` via
+  `DowntimeBasis.CalendarTime` from the end of the last repair, or `BusyTime` counted only in `BusyStates` (PROCESSING; of a team's member, `ResourceStates.Busy`) via
   `StateChanged`), and `ShiftDowntime` (a `WeeklyShiftPattern` — `"Mon-Fri 06:00-14:00,14:00-22:00; Sat 06:00-14:00"`,
   overnight windows, holidays — its own plus **the model's** (`SimulationConfig.Holidays` → `SimContext.Holidays` /
   `IsHoliday`, Unity `UnitySimClock` *Holidays*: one working calendar for every shift and agenda; a bad date fails the
@@ -2311,7 +2468,14 @@ gravity lanes) whose capacity is a **length**, not an item count.
   port's edge: `ConveyorLayout.Misfit`, end-face centres within 1 cm along, across and in height, headings within 2°), a
   lane end landing on another lane's side away from its ends (`EndsOnSides`, kind `SideJoint`: within its half width +
   0.1 m of its centre line, heading across it, over 0.5 m from its ends), lanes running through each other (not linked,
-  within 0.5 m in height) and a lane whose model length differs from its drawn one by over 2 cm. Each problem's fix is
+  within 0.5 m in height), a lane whose model length differs from its drawn one by over 2 cm and a piece of a shaped bed
+  without a length (`EmptyPiece`: an incline is then a vertical drop). Connected ends farther than 3 m apart, or a lane over 1 m
+  from the outlet or infeed point of its cross-belt sorter (`UnityCrossBeltSorter.OutletsWorld` / `InfeedWorld`), are a `Jump`,
+  unless the first has its items carried (its `transportBy`): a link passes an item in no time, so the missing stretch is missing from
+  the results too. A lane that moves its items through a station's model, with no bed of its own (`BodyKind.Machine`: a screening machine), is judged as a
+  belt where a conveyor meets it, and only there; a height step there gives what takes it off, unless the belt's other end meets a conveyor too: `bedHeight` and `itemHeight` of a belt that stands on the floor, so its legs still reach it, or the move of one that is off the floor or needs less than `LayoutCheck.FloatHeight`. Steps of one height at machines, with no fix, are one warning in validate. The answer names the connections it does not look at (`NotChecked`: a conveyor with a server, a sink).
+  `RaisedLegs` (validate's `info`) names the lanes
+  whose legs end at a base above the floor: right on a platform, so not a warning. Each problem's fix is
   the joiner's dry run (`ConveyorJoiner.FixFor`), so the check never proposes a command connect refuses and applying its
   fixes in turn clears a line. `simulean_model section=conveyors` answers it, `simulean_validate` repeats the warnings
   (`conveyors:`). Why only conveyor bodies and flow joints: the general layout check reports thousands of footprint
@@ -2500,7 +2664,7 @@ engine-pure, so the same definitions and baselines serve:
   rule self-tested); they include `seedtests` (per-element streams — same seed identical, an unrelated branch leaves the
   existing one unchanged, order independence, parallel = sequential, pinned stream-seed values);
 - `SimuLean.Unity/Editor/Testing/SimuLeanTestRunner` runs the EditMode suite inside an **open** editor (MCP `eval`, or
-  *Tools ▸ SimuLean ▸ Checks ▸ Run EditMode Tests (Safe)*). It does not start while a scene has unsaved changes, because
+  *SimuLean ▸ Maintenance ▸ Run EditMode Tests (Safe)*). It does not start while a scene has unsaved changes, because
   the Test Runner's save dialog would block the editor and the MCP. It runs asynchronously and writes
   `Temp/simulean_test_results.json` (a full run also `…_full.json`, with the gate's working-tree fingerprint `treeFp`);
   it refreshes the asset database first, so it never tests scripts the unfocused editor has not compiled (see
@@ -2524,7 +2688,7 @@ engine-pure, so the same definitions and baselines serve:
 - `SimuLean.Unity/Editor/Tests/ReferenceModelEditModeTests.cs` — Unity Test Framework EditMode
   tests: the same baselines with the Unity-compiled engine, and the tutorial `04_Lists` extracted and run headless
   (`SampleSceneRunsHeadless`; `02_ChoiceLogic` has its own `ChoiceLogicDemoTests`).
-  `ExampleResultTests` runs `Walk_In_Clinic` and `Shipyard_Block_Workshop` headless with a fixed seed (`SceneStudy`): no
+  `ExampleResultTests` runs `Road_Map`, `Europe_Stores`, `Shop_Rounds`, `Walk_In_Clinic` and `Shipyard_Block_Workshop` headless with a fixed seed (`SceneStudy`): no
   error, deadlock or stall, every station processed items and every sink received some, and the numbers of the
   scene's card hold (the seeded ones, or exact ones where every time is constant). `SimuLeanTestRunner` also offers
   `ModifiedScenes()` and `OpenNeutral()` (opens `Assets/Scenes/Neutral.unity` before a branch switch, `CLAUDE.md`).
@@ -2542,8 +2706,9 @@ one access layer: item labels (numeric or text), value fields, built-ins `age`, 
 as `item.x` / `origin.x`, and named calculated fields (`DefineField`). `TryPeek` / `TryPull` / `Pull` (back-order if
 nothing matches, **delivered by a zero-delay event**, cancellable through `ListPull`; a pull cancelled
 after its match puts the entry back as it was and is not counted; a query's own order replaces the list's default
-order). Entries without the order field (or with a non-numeric value) rank as **0**, so ordering never fails on a
-missing label. Statistics: time-weighted content and pending pulls (a cancelled pull stops counting), waiting time,
+order). Entries without the order field, or with a text that does not read as a number, rank as **0**, so ordering never fails;
+either is told once per list and field, counting the items (`MissingField`, `TextOrder`), also a label (`item.x`) that the load of a team's request lacks; and so is a
+condition that compares a text such as `'10'` with a number letter by letter when that changes its answer (`ComparedAsText`; the comparison stays, and a value in quotes, `'5'`, is a text on purpose: not told). A text that reads as a number ranks as it. Statistics: time-weighted content and pending pulls (a cancelled pull stops counting), waiting time,
 pushes / pulls; `SimList.Changed` is raised where they change (read-only listeners: the admission wake-up, §3.21); lists
 register in `SimContext.Lists` and the warm-up resets them. `ListQuerySpec` / `ListCondition` are the serializable form
 (text `field op value;…|orderBy[ desc]`). `ModelList.Pull` returns a cancellable `BackOrder`. **A puller's max wait**
@@ -2572,7 +2737,9 @@ context, stream `<list>/field:key:TEXT`); team requests, members and milk-run re
 their fields have no expression scope yet). A requirement's member conditions are checked against its team's member
 fields at build — those of the use's own team too (`ResourceBuild.CheckMemberQueries`, from
 `ResourceRequirement.QueryText`) —, so an expression (`||`, `&&`) or an unknown field is a build error naming the
-station and the query, and `simulean_validate` an error, instead of a request no member ever matches.
+station and the query, and `simulean_validate` an error, instead of a request no member ever matches. A use that asks for
+more members at a time than its team has, or has with those properties, is a model warning (`WarnTooFewMembers`), not an
+error: a team's size is a study's factor.
 
 **List fields.** `SimList.DefineFields(ListFieldSpec…)`: each field has a name, a kind — `Label` (an item label,
 optionally under another name), `BuiltIn` (`age`, `pushTime`, `item.type`, `item.priority`, `item.id`, `origin.name`,
@@ -2701,7 +2868,7 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   `ReturnHome` a member of a team with parking nodes goes after each task to the nearest free one
   (**`ParkingPool`**: one member per node, ties by the list order, given up when the member starts its next task, held
   from the start by a member standing on it) — or, every node taken, home (the team's when its own home is a parking
-  node). `Study.Check` warns when traffic-controlled members start on one node. `Capacity` (items carried), `CurrentTask`, `IsAvailable` (no task — or
+  node). `Study.Check` warns when traffic-controlled members start on one node. (What it says of teams it reads on each scenario's model, a varied setting included; what only some scenarios say names them.) `Capacity` (items carried), `CurrentTask`, `IsAvailable` (no task — or
   its own work that yields, *Energy* below —, not stopped, not finishing before a stop), `IdleSince`, `BecameAvailable` event; **properties** via `SetProperty` /
   `GetProperty` / `GetPropertyText` / `PropertyNames` (stored in the element's `Properties`); `DistanceTo(location)` (0 when
   abstract). It is an element for its
@@ -2739,17 +2906,19 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   `destination.x` (where that load goes, `ResourceRequest.Destination`: a carrier's destination — `|destination.content`
   serves the emptiest destination first) and `lane.x` (the storage lane a storage's move works at,
   `ResourceRequest.Lane`: `lane.level`, `lane.id`, a lane property); a root the request does not have reads as missing; `ListFields.RequestRoots`,
-  `RequestView.Item` / `Destination` for choice rules; `location`, `taskType`,
-  `skill` (the first requirement's label), `oldestItemTime` (the time of the oldest item the request works for,
+  `RequestView.Item` / `Destination` for choice rules; `turn` (`ResourceRequest.Turn`, of an assembly station's tasks, §3.2; 0 = none); `location`, `taskType`,
+  `skill` (the first requirement's label), `dueTime` (`ResourceRequest.DueTime`, +∞ without one), `oldestItemTime` (the time of the oldest item the request works for,
   `ResourceRequest.OldestItemTime`, given by `StationResources.Acquire(…, oldestItemTime)`; NaN = the request time),
   plus the list's `age` and user fields). The priority rule is two list orders —
   `RequestOrder` (which request first) and `ResourceOrder` (which free resource) — **null = FIFO if
   available** (requests by arrival, resources longest idle first). **Named request orders**:
-  a team's `namedOrders[i]` (`NamedOrderSettings`: `name`, `query` — the record a milk run's named orders use too) and `requestOrder` a `ChoiceFrom` over them: a name picks one (`ResourceBuild.NamedOrder`; a plain word that
+  a team's `namedOrders[i]` (`NamedOrderSettings`: `name`, `query`) and `requestOrder` a `ChoiceFrom` over them: a name picks one (`ResourceBuild.NamedOrder`; a plain word that
   names none fails the build naming them), a query text written in place still works; the catalog offers
   `team:T.requestOrder` as a choice of the names, so a study compares dispatch rules. `resourceOrder` is a `ChoiceFrom`
   over the same named orders (`ResourceBuild.NamedMemberOrder`; Unity `resourceOrderName`), so a study compares member
-  orders too (nearest `|distance` vs longest idle ""); a named order's query reads the fields of what it orders. A request lists
+  orders too (nearest `|distance` vs longest idle ""); a named order's query reads the fields of what it orders. **A request
+  order's keys may be formulas** (`|priority * 10 + age desc`; context `requestOrder`): the requests are a `SimList`, so they become calculated
+  fields of it (`DefineExpressionKeys`), as in any list; a formula that reads `distance` needs *Resource First*, as the field does. A request lists
   **`ResourceRequirement`**s (count + filter query, e.g. `skill == painting`; several = "operator and
   tool"), all from that dispatcher, served **all-or-nothing**. A condition of the query whose right side is an unquoted
   request-rooted name (`level == lane.level`, `zone == item.zone`) is a **`RequestTerm`**
@@ -2768,7 +2937,7 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   resource from the others; `StationResources` retries the dispatcher on the station's `Resumed`
   (`ResourceDispatcher.Retry`). Work already running when a stop begins keeps its resources unless its use has a
   preemption mode (below); transport requests are not held back, nor a repair crew's (`ResourceRequest.ServeWhileDown`,
-  §3.12 *Repair crews*). `bugfixtests` #45.
+  §3.12 *Repair crews*), nor what work that goes on under an AfterCurrent stop needs (`ForWorkInHand`: an assembly task's loads). `bugfixtests` #45.
   Dispatching runs on every request and every `BecameAvailable`, re-entrant-safe (zero-time tasks loop,
   not recurse). The lists keep their statistics (request wait = waiting for resources). API: `Request(request)`,
   `Cancel(request)`, `Retry()`, `Members`, `Served`; a `ResourceRequest` has `State` (`RequestState`: Pending /
@@ -2792,7 +2961,8 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   does; the yardstick). **`BatchPeriod`** > 0: the single-member requests wait for the next multiple of the period from
   time 0 (`ScheduleEvent` of a `BatchTick`, a team timetable, not a member's work — architecture lint allow-list), and the
   tick is scheduled only when a dispatch finds a free member and such a request waiting, so an idle team leaves the event
-  list empty; a `generation` counter voids the ticks of an earlier run. `Batches` counts the batches solved. A single
+  list empty; a `generation` counter voids the ticks of an earlier run. A tick at the instant of the last request goes behind the
+  events of that instant, once more for each new request, so all that is asked for then is matched together. `Batches` counts the batches solved. A single
   request with a preemption mode that no free member can serve takes a member from lower work as before
   (`PreemptSingles`). Batch at every dispatch (period 0) rarely differs from the greedy order — requests arrive and
   members free one at a time, so the matrix is mostly one row or one column; the period is what gives the batch a choice
@@ -2804,11 +2974,254 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   request order that reads `distance` when the mode is not ResourceFirst (no member is matched then; it names the member
   order `|distance` instead); the period and the rule (with its `rule` records) are only read by a batch, so a study
   comparing the modes keeps them while it runs the others. With a period, a single request with a preemption mode
-  preempts at once when no member is free (it does not wait for a tick). An assignment rule's +∞ stops the run. Unity: `UnityResourceTeam.assignment` / `batchPeriod` / `assignmentRule`. The members
+  preempts at once when no member is free, a stopped one not counted (it does not wait for a tick); one that found every member stopped is
+  looked at again when a busy one resumes. An assignment rule's +∞ stops the run. Unity: `UnityResourceTeam.assignment` / `batchPeriod` / `assignmentRule`. The members
   count their own moves (`TaskExecutor.DistanceLoaded`, `DistanceEmpty`, `DistanceTravelled`, `EmptyTrips`: a move counts
   when it ends — arrived (its planned distance), or stopped at a node after an interruption (the distance along its route
   up to that node; a traffic move, `drainedDistance`) —;
   walks home and to parking are empty moves; reset at start and warm-up). Tests: `allocationtests`.
+- **A planner on the batch** (`Planning/`, namespace `SimuLean.Planning`; `ResourceDispatcher.Planning`, an
+  `IBatchPlanning` that `FleetPlanning` implements, so `Resources` does not know the planners; null = none; what reports read
+  of it is apart, `IPlanningReport`). The team's side is in `ResourceDispatcher.Planning.cs`: when it is asked, and carrying
+  out what it answers. The other side is one class per job, so that a new kind of decision touches the one it is about:
+  `FleetPlanning` holds the conversation (state, question, check, answer), `WorkBook` knows the work through all its requests and
+  who has it, `SnapshotTaker` writes the state down, `PlanGiver` turns a plan into what each member does now, `PlanToCome`
+  keeps the plans of a team whose plans take time, `PlanTimes` and `PlanCounts` the expected times and the counts.
+  A class of the user's (`IFleetPlanner`) decides the batch in place of the assignment
+  policy, seeing what the policy does not: every waiting single-member request, the busy members too, and the option of
+  leaving a task for later. It needs Batch and excludes an `assignmentRule` (checked at `Start`).
+  With a period it is asked at its ticks; with 0, at every change, in an event of its own at the same time, so that it sees
+  all that happens then at once (a tick with nothing pending otherwise never exists: the event list still empties).
+  - *Settings of a team*: `planner` (the name of a class or of a program of the machine; `SettingRole.MachineName`: a text
+    setting, so a study's levels are any names, "" = none — what this machine has says nothing of the one that will run it),
+    `plannerParameters` (records of its own, not the rules' `rule`; the catalog completes a class's with their defaults,
+    in a list of its own, and never starts a program to ask for its own) and `longestWait` (time, required above 0). A study
+    or a search that sets another `planner` leaves the model's own in `plannerParametersOf`: the parameters were written for
+    that one, so the new one takes those it has and passes over the rest, in whichever order the factors are applied;
+    otherwise a parameter the planner does not have is an error. A scene writes there the planner of a team that does not assign in
+    batches (`planner` stays empty), and `Study.Check` says that it is never asked. Read only by a batch, as the assignment rule. `FleetPlanning.Of` makes the planner from them, called by `HeadlessModelFactory` once
+    `ResourceBuild.BuildTeam` has built the team: `Serialization` does not depend on `Planning`. What is wrong in the model
+    fails the build with an `ArgumentException` / `FormatException`; what the machine lacks (the planner, a readable list of
+    programs), with a `PlannerException`. A parameter that a *program* does not have is known only when it starts: a
+    `PlannerException` too. Unity: `UnityResourceTeam.planner` / `plannerParameters` / `longestWait` (extracted with Batch
+    only), and in Play the inspector shows the last plan.
+  - *In a search*, a run that ends with a `PlannerException` ends the search (`OptimizationRun.Evaluate`, in process or
+    from the runner): the planner may have failed because of the machine, and taking the candidate for a bad one would give
+    another best solution there. A study keeps the failed run with its error, as any other.
+  - *Messages* (`Contract.cs`; as text, `PlanJson`): the **`FleetSnapshot`** (`SnapshotTaker.Take`) holds the
+    members — free first, in member order; busy ones with when and where they are expected free; stopped ones —, the waiting
+    tasks in request order with pick-up, drop, waiting time, priority and who may do them, the **classes** of members
+    that share travel and handling times, what closed since the last question and the last plan. The **`FleetPlan`** is a
+    task sequence per member, what is left out, and optionally objective and bound; `NoPlan` is a normal answer. Unknown is
+    NaN (JSON null), never 0. `PlanCheck` names what is wrong with a plan (unknown or repeated ids, a member that may not
+    do a task); an invalid plan or a planner that throws stops the run with a `PlannerException` that carries the snapshot.
+  - *What is armed goes with its work* (`Disarm`): the ticks for the longest wait, for a member kept and for the time to ask again are cancelled when the last work
+    they were armed for is given or withdrawn, so a run that ends when nothing is left ends with its last delivery. The same for the longest wait of a milk run's train,
+    the timeout of a reaction's wait and the patience of a vehicle in traffic.
+  - *At a tick* (`ResourceDispatcher.Planned`): first the requests waiting for longer than `LongestWait` (finite, so a
+    planner cannot starve one), by the batch's own assignment; then one question; the **first** task of each free member is
+    served, in request order, and nothing of the plan is kept — the next tick asks again, with the last plan as a start.
+    After `NoPlan` the batch's own assignment serves the rest of that tick. Both are counted (`ServedOutside`, `NoPlans`).
+  - *Statistics and trace*: the team's **`plans`** and **`served_outside_plan`** (`ResultMetrics.Planning`, from the
+    team's `IBatchPlanning`; only for a team with a planner, 0 in a study that compares it with none): with many of the
+    second, the result is not the planner's. Which planner it was goes beside the statistics, never among them, because it
+    depends on the machine: `RunInfo.Planners` / `ResultRun.Planners` (`PlannerUse`: team, name, version — a program's own —,
+    a hash of what it is made of — a class's source, as for a choice rule, when it is found; a program's executable, the files its
+    arguments name and those of their kind beside them, not what it finds by itself (a Python module, a library) — and the real time the run waited for its plans, warm-up included). It is kept also when a study
+    does not record statistics; in the set's `planners` table (*Planners* sheet, `rs_run_planners` in the store, JSON
+    `planners`) and in a study's answer (`planners` of each scenario).
+  - *Diagnosis*: `IBatchPlanning.LeftOut` says whether a waiting request could be under way: the last plan left it out and
+    a member it left without a task that may do it is still free; `ModelDiagnosis` marks it (`heldBy`), adds the team's `planner` and a note, so an idle vehicle
+    beside waiting work is not taken for a fault of the model. **The last plan in words** is `IPlanningReport.Told(steps)` → `ToldPlan` (`Resources/ToldPlan.cs`): when it was
+    made, when it takes effect if it is the one awaited, when the last answer was that there is no plan (`NoPlanAt`), and by member its next steps (a task, or the tasks of a round: id, load, from → to, under way or not ready yet), without those over since, withdrawn or in the hands of another member, and those after the first
+    `ToldPlan.StepsShown` counted. It is written at each reading from the plan and the `WorkBook`, and kept by nobody, so a run that nobody looks at pays nothing. `ModelDiagnosis` (`planner.lastPlan`), the team's drawer in the HUD
+    (`TeamInspectorReport`) and the team's inspector read it. `RequestWait` is the one reading of a request that waits: the planner that keeps it (`KeptBy`) and, as a fact and not as a reason, when its destination opens (`OpensAt`); shared by the diagnosis and the drawer of its load
+    (`ItemInspectorReport`; only in teams with a planner). `simulean_rule_show` lists the planners a team can name (of a
+    program only its name), and `RuleParameterChecks` says at the edit what the build would refuse.
+    The planner is asked again only when something changed (`changes`: a request, a member free, a withdrawal, a member
+    that stops or runs again). A separate
+    tick is armed for the first longest wait to expire while a member is free, never for work already overdue: a model with
+    nothing left to happen still empties its event list. Requests for several members or over several teams go as in a
+    batch, and a preempting request takes a member only when no free one could serve it.
+  - *Identity*: a task keeps its id ("T1"…) while its **work** asks again (`ResourceRequest.Work`: the arrival of a
+    transport move, a station's job, a storage move, a stacker's cycle): a vehicle taken on its way, a wait given up. Its waiting time goes on through the
+    waits it gives up and starts again after it was served.
+  - *Expected values never draw.* `IExpectedValue.Mean` (the distributions, a constant), `Samplers.Expected` (an expression
+    without a random function; NaN otherwise); `ITravelTimes.TimeOf` (each travel model with a time of its own; an external
+    or open-ended one is unknown; under traffic, the free way); `TaskSequence.Expecting` tells the expected time of a step,
+    and `TaskExecutor.ExpectFree` adds up what is left of a task: a random step under way counts as its start plus its mean,
+    not as the time already drawn. `ResourceRequest.Estimate` (`IWorkEstimate`) tells a task's end place and times.
+    `Element.ExpectedArrivalNodeFor` is the read-only twin of `ArrivalNodeFor`, which keeps a place in some elements.
+  - *Work that is not ready yet* (`AnnouncedWork`; only for a planner that says it reads it: `IPlannerReads`, `reads` of a
+    program's greeting; `IBatchPlanning.LooksAhead`). `Element.AnnounceOutput` tells the link that takes an element's loads
+    away (`ResourceTransportLink.Announce`), from three places: a job starts or ends in a station (`RaiseProcessStarted`,
+    where `ExpectedWorkTime` is known), a carrier sets off with a load for a queue (`AnnounceArrival`; the time is
+    `TaskExecutor.ExpectedUnloadIn`), a storage's member starts to bring one out. `TransportMoves` keeps the work
+    (`Arrival`) and `Request` uses the same one, so it keeps its id; a load that leaves another way withdraws it
+    (`RaiseItemExited`). The request it holds is never made: it is there for its place, priority and requirements. The time is
+    evaluated at each question, never from a drawn one, and so are the priority and the due time (`AnnouncedWork.Renew`);
+    where the time is not known then (a stopped station) the work is not told. Work that is late by more than the longest wait
+    is taken as withdrawn only when its load is neither in work (`Element.WorksOn`) nor still to be put down by its carrier
+    (`TaskExecutor.WillUnload`).
+    Not announced: list links, picking returns, joint requests, teams on a rail.
+    A free member whose first task is not ready is **kept** (`IBatchPlanning.Kept`): after the tick it drives to the pick-up
+    as own work that gives way (`TaskExecutor.KeepFor`, `OwnWorkKind.Ahead`) and waits there IDLE, free and listed as any
+    other, so the longest wait takes it too. The wait ends at the plan's `waitUntil`, at most the longest wait after the time
+    first expected, and never later than it was once told for that member; a tick is armed for it. A member kept no longer does
+    what any free one does (home, parking).
+  - *A plan that takes time* (`planLatency`, `FleetPlanning.Latency`; 0 = the plan is used at once and not kept). The planner is
+    asked, in simulated time, and its plan **takes effect later**; one is awaited at a time, and it is asked also while
+    all are busy. Meanwhile the plan before is followed, member by member. What a member is expected to start
+    by then is **frozen**: told as in its hands, with `FreeAt` / `FreePlace` after it, so a planner needs to know nothing
+    of this; if it has not started, it stays first of that member. Two checks: the answer against the state it was asked with
+    (`PlanCheck`, an error of the planner's) and, when it takes effect, against the present (what is over or in
+    somebody's hands is dropped: `Dropped`). The same state is not asked twice (`PlanToCome.Prepare`).
+    A newly announced task is a new state, and one plan is awaited at a time: with a latency, what is asked for just after
+    waits for up to two of them, which a comparison with and without announcements has to count with. The plan takes effect at its own time, not at the next
+    of the batch period.
+  - *Nobody can get there* (`ResourceDispatcher.SayOutOfReach`, `EnergyPolicy`): work, or a charger, that no member has a way to is said once in a run
+    (`SimContext.Warn`); `Study.Check` says it before one (`Study.OutOfReach`; a place on no track and an element without a place where a team
+    needs one, `WithoutAPlace`, are always warnings that say what happens if work comes to it — the run stops there, or that work waits for ever —: the
+    connections do not say whether an item ever comes, and a run that never needs the way must not be refused), and `ModelDiagnosis` names the free members that are stuck.
+  - *Asked again* (`FleetPlan.AskAgainAt`): a plan may leave work out because it is too early for it and say when to be asked again; a tick is armed for
+    that time itself, not for the next of the batch period. Without it a planner is only asked when something changes. A free member it holds may drive off to its
+    parking meanwhile: `PlanMember.IdlePlace` says where (`ParkingPool.Nearest`, nothing is claimed; of a busy one, from its `FreePlace`), and `SavingsRounds` holds a member only if it would be in time from there.
+  - *More to read* (`PlannerReads`): the next planned stop of each member (`DowntimeGenerator.NextPlanned`: timetable,
+    periodic, shift — never a failure), its battery, and the loads that are ready with no room where they go (`Blocked`,
+    from `Element.AnnounceReady` at the end of a job and at the entry of a queue: to know, not to be given).
+    `announcementError` tells the announced times wrong on purpose: a factor of mean 1 on the time to go, drawn once for each
+    work from the team's own stream `announcements`, which exists only when it is above 0.
+  - *The traffic* (`PlannerReads.Traffic` → `FleetSnapshot.Traffic`, `PlanTraffic.Of`; null in a team without traffic control):
+    the network over the team's track types, one `PlanTrack` per direction (both share the engine's one segment, so its
+    capacity and holders), nodes with their capacity, holders and closed crossings, zones, and every vehicle the
+    `TrafficControl` knows (`Vehicles`: the members of all its teams), with its way ahead read from its move
+    (`TrafficMover`). It only reads: nothing is reserved or scheduled, and it is taken anew at each question. A vehicle of
+    another team has an id of the same numbering as the members, and is none of them. With a latency it is the present
+    situation, not the one when the plan takes effect.
+    *Waits per track and direction* (`TrafficControl.RecentWait`; kept only once a planner that reads the traffic starts:
+    `KeepsWaits`): from when a vehicle asks for a track (`TrafficMover.AskedAt`) to when it enters it, gives it up for another
+    way or ends its move there; the mean of the last 10 (`RecentWaits`) and of those waiting now for longer than it. They
+    are not the statistics of the track: the warm-up keeps them, and a wait belongs to the track that was asked for.
+  - *Ways* (`FleetPlan.Through`; only for a planner that reads the traffic): the empty and the loaded way of a task, as nodes.
+    `PlanCheck` refuses one without a track, with a node twice or with other ends (where the empty way of a later task starts
+    is not known yet). They travel with the task: `ResourceDispatcher.Serve` → `TaskExecutor.TakeWays` (`PlannedWays`), and each
+    is for one move of it, the first empty and the first loaded; `PlanTravel` takes it if where the member is lies on it (with a
+    latency it may have moved on along it) and it ends where the move goes (`TrafficNetworkTravel.PlanAlong`), else the shortest, counted (`WaysTaken`, `WaysNotTaken`, in the
+    diagnosis). Its path is made for that move and not kept with the network's (`TrafficControl.PathOf`). From then on it is a
+    move like any other: a re-route round a closed crossing changes it, avoidance plays it forward. A member kept for
+    announced work takes its empty way too. The times expected (`ExpectFree`, the plan's expected end) go by the ways.
+    Under traffic, a free member on the move is told at the next node of its way, where it would start (`PlaceIfTaken`).
+    *A change on the move* (`FleetPlan.Reroute`; checked from the vehicle's next node to its present destination) is told to the
+    move once the plan's tasks are given (`IBatchPlanning.ChangeWays` → `TrafficMover.ChangeWay`): it is tried where the vehicle asks for
+    its next track, at once when it waits (`TrafficControl.TryWay`, `ChangeWaiting`; the same try as a re-target, `TryPath`), and
+    kept only if the first step is made then, certified for an avoiding team. A try never forces its way (`onlyFree`: through a deadlock,
+    past the certificate when the avoidance lets a vehicle through, or by a third way round a closed crossing), since the way the
+    vehicle has may be free; one that fails puts all back, the step it waits for included (`StepTo`: the search for cycles reads it).
+    Off the new way, bound for another place or told yet another way, the change is forgotten and counted. With a latency it is
+    for the move the member was on at the question (`PlanToCome.MoveOf`).
+  - *Rounds* (`PlannerReads.Rounds`; `FleetPlan.Round`, `PlanRound` of `PlanStop`s): in place of a task, the stops of several. Told: `PlanMember.Capacity`,
+    `PlanTask.Size` (NaN: it goes alone, `Round.CanBeMade`) and `NotBefore` (told to every planner, as `Due`). `PlanCheck` refuses a member without a capacity or a planner that
+    does not read rounds, a load picked up or dropped other than once and in that order, one that goes alone or is not ready, more than the capacity
+    at any stop, a stop without a way, ways of its own. `TasksOf` lists a round's loads one after another, so counts and changes
+    of plan need to know nothing of rounds. `PlanGiver` gives the whole round by the work of its first stop and only while all its loads
+    can start; `IBatchPlanning.RoundOf` tells the team its stops (`PlannedRound`, below). With a latency the whole round is frozen, and
+    what is over by then is taken out of it (`PlanRound.With`).
+    A planner that does not read rounds gives one load per trip: a note of `Study.Check` in a team with a `capacity`, and a counted warning of the run when
+    another load that waited would have fitted (`ResourceDispatcher.AnotherWouldFit`). The run also tells a `longestWait` that sends work outside the plan
+    (`FleetPlanning.Served`: from 5 tasks, 1 in 5 or more), with the wait in the team's unit and the model's. In a team whose planner does (`IBatchPlanning.MakesRounds`), what the team gives by itself
+    (waited too long, `NoPlan`, a preempting request) is a `GatheredRound` too: alone, each trip would make more work wait too long and the team would not
+    recover. It takes only what waits at the same place then and is laid out at once, so that the planner is told when its member is free.
+    A load delivered in a round that goes on is over (`KnownWork.Delivered`).
+    **`SavingsRounds`** is the one included: the savings method (Clarke and Wright) and, as a second beginning, each load where it adds least; both
+    improved by moving a load, changing two and moving a round, within a count of work (never a time), and the cheaper kept. With 10 to 40 loads one beginning alone is 0.4 to 10 % dearer on average; `roundtests` compares it with all the orders there are
+    for 3 to 5 loads. `Tools/Planner/examples/milp_rounds.py` minimises the same measure exactly.
+  - *Due times* belong to the use, not to the planner: `transportBy.dueTime` / `processBy.dueTime` (an expression, absolute model
+    time, no random functions; an assembly task has its station's), read when the work is asked for and kept when it asks
+    again. The requester tells the team when the work ends (`ResourceDispatcher.WorkEnded`: the delivery, the end of the
+    process) and the team counts it (`Lateness`; `ResultMetrics.Lateness`: `due_done`, `late_done`, `tardiness_avg`,
+    `tardiness_max`, only for a team some use of which gives one), so a local rule (`|dueTime`) and a planner (`PlanTask.Due`)
+    compare by the same number. Of announced work it is told as it would be if it were asked for then. What has not ended is not in
+    these four: **`late_open`** is the work asked for, past its due time and not ended (waiting, on the way or at work), read
+    from the work the team has open (`ResourceDispatcher.OpenWork.cs`: opened by the requester when it asks, once however many
+    requests a job makes, closed by `WorkEnded` or when the work is given up; the warm-up does not empty it). The same record tells two things
+    at the end of the run: that nearly all the work was due before it could be done (asked for + the expected load, loaded way
+    and unload, or process, of the fastest member already there; at least 5 and 90 % of it, without what ended in time; judged at the end,
+    so that a few late orders at the start say nothing; work already overdue when it is asked for counts only when it could not have been done since its
+    item was created, because its wait before may be the team's; a job secured before its item is judged when the item enters), and that a place
+    which nothing ever entered opens after its end (`notBefore`). Those times are read with **`SimContext.Look`**: a label that is not there yet
+    tells and counts nothing, and is unknown. The way out it gives (a time allowed written as a time of the run, or a time too short), and its example, are those of most
+    of them (`DueBeforeItWas`).
+  - *Plans against facts* (`ResultMetrics.Planning`): `plan_changes` (tasks given to another member than the plan before),
+    `plan_dropped` (`Dropped`), `prediction_error_avg` (when a task given by the plan was expected to end against when it did,
+    from the same `WorkEnded`): how much the times a planner is told are worth, with traffic for instance.
+  - *C# planners* (`FleetPlanners`) are found and given their parameters as the choice rules are (§3.25).
+    **`OptimalAssignment`** is the batch written as a planner: with a batch period the same run, seed by seed, directly and
+    through JSON (with none the batch matches at each request or freed member, while a planner waits for a tick after
+    all that happens at that instant, and the runs may differ); except with members that can be taken on their way (to a parking place): it is told the next node, where the member would leave
+    from, while the batch measures from the last one it passed.
+  - *Planners in another program* (`ExternalPlanner`; Python: `Tools/Planner`, README there with the messages). A
+    **`PlannerProgram`** is a full path and separate arguments, started without a shell. A model only **names** it: the
+    programs are in the user's profile (`PlannerRegistry`, `<ApplicationData>/SimuLean/planners.json`), never in the project
+    nor registered by a command, so that a model from somebody else cannot choose what is executed. `FleetPlanners.Create`
+    looks for a class first, then for a program. A person registers them in the SimuLean window (Settings ▸ Planners, §4.6.1),
+    which also tries one (`PlannerRegistry.Try`: starts it, asks it a small example, checks the plan) and writes a first
+    planner in Python where the user says (`PlannerExample`, from `Tools/Planner/my_planner.py`).
+    `PlannerProcess` speaks JSON lines (`hello`, `startRun`, `plan`, `endRun`, each answered; read by bytes, since a `StreamReader` holds back what fills its buffer exactly); each of its streams has a
+    thread, so nothing the program does holds the caller past its limit of real time. Any fault — it ends, is late, answers
+    something else or for another run — stops the run with the last of its error stream: going on without the plan
+    would make the results depend on the machine. `ProcessTree` ends it with what it started (a Windows job; elsewhere
+    what the runtime can do).
+    `PlannerProcesses` lends a process to one run at a time, shared by its teams, and keeps it for the next (closed after
+    60 s unused, or when its files change; at most `MaxProcesses`; waiting runs in order of arrival). A run takes all it
+    needs **before it starts and in one order** (`FleetPlanning.Reserve`, called by `HeadlessModelFactory.StartModel`), so
+    two runs never wait for each other. **Whoever starts a model disposes it** (`HeadlessModelFactory.Dispose` →
+    `IBatchPlanning.EndRun`): that gives the process back; a finaliser does it for a run that was forgotten. A scene
+    does not wait for a process that a study holds (`PlannerPatience`), and a planner that fails ends its run
+    (`UnitySimClock.EndFailedRun`), without publishing its results: `SimEvents.OnSimFailed` (not `OnSimFinish`), which also
+    ends an experiment in the scene. `MaxProcesses` counts per program that runs SimuLean: the editor and the runner
+    outside it each have their own processes; the editor ends its unused ones before it hands a batch to the runner
+    (`ExternalPlanner.CloseUnused`, which waits for their end), and has the runner end its own when a study or a search is
+    over (`ExternalRunner.ReleasePlanners`, the session's `release`): both may need the same licence.
+  Tests: `planningtests`, EditMode `TeamPlannerSceneTests`; reference model `fleet_planner`.
+- **Rounds: several loads per trip** (`ResourceDispatcher.Rounds.cs`, `Round`: what all share; `GatheredRound`, the team's rule; `PlannedRound`, the stops a planner said). A team with a `Capacity` and a `RoundRule` gives a member
+  one task with several loads; without a capacity nothing of this runs. `TransportMoves.Assigned` offers its request to
+  `ResourceDispatcher.StartRound`; false = the move goes alone, as always. What a round needs of a load is `IRoundLoad`, implemented by the
+  same `TransportMoves.Arrival` that a single move uses, so loading, delivery, a full destination, a stopped origin and due times are the
+  same steps.
+  - *The task decides at each stop* (`TaskSequence.Expand`): at a pick-up it asks the team for what else it can take
+    (`GatherFor`: the waiting requests in the team's order, read for that member; each one taken is `Grant`ed, the part of `Serve` that takes no
+    member off the list), loads one, asks again; then the next pick-up, the wait to fill up, and the deliveries. `SamePickUp` keeps to the
+    first place. At a pick-up it loads in the order of the requests, whatever opens first. The order of drops (`DropOrder`) is the nearest each time (then the one that opens first, then the order taken),
+    as they were loaded, or the last loaded first; fixed when it sets off.
+  - *Collecting on the way* (`Round.OnTheWay.cs`, `MaxDetour` ≥ 0, not beside a planner): the round keeps the list of its stops to come, all of them laid out in
+    the task, so the expected times hold; when it sets off and after each stop it asks the team again (`GatherFor`; `IsOnTheWay` answers in place of
+    `Wants`), and with something new it drops the steps to come (`TaskSequence.DropRest`) and lays them out again. A request takes the
+    cheapest pair of places that respects the room on every leg, the drop order and what is left of the allowance; the last drop ends the round.
+    A destination that gives the load a slot of its own as it is granted may leave no such pair: the load asks again, by that slot. It is never picked up after a drop:
+    that drop could be waiting for it to leave.
+    The fill of the round is then the most aboard at once.
+  - *The wait to fill up* (`FillWait`, once per round, or with `WaitAtEachPickUp` once at each place, before going on to the next pick-up) ends at its time or when a request comes that fits: `Request` offers a new one first to the
+    members that wait (`TakenByARound`), before the assignment, a batch period included; what is asked for
+    while requests are being given (work taken from a member) is offered after (`OfferToRounds`). A stopped member takes nothing: it looks again
+    when it runs; one that is to stop after its task sets off at once.
+  - *Taken away* (`ITaskInterruption`) only while nothing is aboard and it travels: every load asks again. A stop pauses it.
+  - `TaskSequence.WaitUntil` is a hold that ends at an absolute time, also while the member is stopped (`TaskStep.Until`); it serves
+    `StationResources.NotBefore` (every transport, not only rounds) and the wait to fill up. The expected times count it.
+  - `StationResources.LoadSize` → `ResourceRequest.Size`, read when it is asked for; bigger than the member's capacity, the run stops naming the load.
+  - *Statistics* (`RoundStatistics`, `ResultMetrics.RoundStatistics`: `rounds`, `round_loads_avg`, `round_fill_avg`, `round_time_avg`; only for a team with a
+    capacity): counted at the last delivery; a move that goes alone, or with several members, is a round of one; those of a carrier that stays
+    with its load are not counted (its trip goes on from place to place). The round's usage time belongs to
+    the element whose load began it.
+  - With a planner the rule is not used (a warning): `StartRound` asks it for the round of the request (`StartPlannedRound`), whose stops are laid out at once;
+    its fill is the most carried at any stop.
+  - *Its loads in Unity* stand on one another on the member (`UnityVehicleAnimator.StackedUnder`), or each on its own place of a vehicle with two or
+    more (`CargoSlot_i`, `Place_1…`, a transfer car's lanes). A member may be **an object of the scene** (`ResourceMemberSpec.view`, e.g. a lift's
+    `Carriage`): the run draws a copy of it, kept where it stands relative to the home node, and hides the scene's own until the run is over.
+  - *Where a load waits for its carrier* is `Element.DepartureNodeFor`: the element's **`PickupLocation`** (`pickupLocation`) when its items are taken
+    from another place than where they are brought (`Location`), e.g. a buffer a shuttle fills at one end and a lift empties at the other. Any
+    element but a storage, which has its I/O points; the build refuses one without a `location`.
+  Tests: `roundtests`, EditMode `TeamRoundsTests`; reference models `store_rounds`, `shuttle_line` (a rail shuttle of two places in a production
+  line) and the lifts of `fulfilment_centre`.
 - **Turnaround of a member (`Resources/Turnaround.cs`, `MemberTurnaround`; config `turnaround.*` of a team).** After each
   task it completes (not one withdrawn by a give-up) a member of a team with a turnaround is not free until it has been
   turned round: `turnaround.time` (a sampler, drawn from the member's own stream, purpose `turnaround`), optionally with a
@@ -2862,17 +3275,19 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   `ResourceDispatcher.Serve` before the requester's `OnAssigned` (`TaskExecutor.YieldForTask`, so a station plans from where
   the member now is), or in `Execute` for a task given directly (`YieldOwnWork` → the owner's `Interrupted`: the charger
   is given back, to the line only): a move goes on to the next node of its route
-  (`DrainToNextNode` / `DrainOpenEnded`; a move that has not left yet just stops), a charge stops at the charge reached. An
+  (`DrainToNextNode` / `DrainOpenEnded`; a move that has not left yet just stops, under traffic too: `IDrivenTravel.TakeBack` gives the first track back), a charge stops at the charge reached. An
   opportunity charge started under `releaseAbove` is not available until its charge reaches it (two `CHARGING` steps, a
   callback in between makes it yield and calls `BecomeAvailable`). Under traffic with node reservation a member at work on
   its own task holds its node like any other (`TrafficAgent.Free` is false while it has a task), so a charging member
   keeps its charger node; once free it is driven past. `TeamMetrics.Busy` counts members on a task that are not free.
   A stop ends yielding own work at once (a break is not delayed by a drive to parking); back from a stop a member
   under `chargeBelow` charges before it is free, a free one starts its idle work again; the walk home (`ReturnHome`)
-  ends with it too.
+  ends with it too, and one owed because the stop began when the task ended is made then, if there is no work for it. A charge
+  that a stop interrupted is measured again at its end (`ChargeTo`): what was used meanwhile is charged too.
   **Simplifications:** the thresholds are checked when a task, a walk home or a charge ends, when a stop ends and when a
   charger frees — a free member's own idle use does not wake it, and a run's start does not (members park or
-  opportunity-charge after their first task); an AfterCurrent stop waits for a mandatory charge to end; the dispatcher's
+  opportunity-charge after their first task); a member that has charged tops up again only when it would be under the threshold without what its drive to parking used (else its
+  drive to parking could take it under the threshold, and members taking turns at a charger would drive for ever); an AfterCurrent stop waits for a mandatory charge to end; the dispatcher's
   `distance` to a member on its way is from where its move started; waiting for a charger is shown as IDLE;
   the charge during a move falls by its distance only when the move ends. Build errors (naming the team): a capacity or
   charge rate not above 0, a threshold outside 0–1, `chargeTo` under `chargeBelow`, `opportunityBelow` above `chargeTo`,
@@ -2889,8 +3304,7 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   where it leaves (`SimContext.ItemLeftModel`, raised by a sink's entry (`ItemEntered`, once the link recorded it) and the Combiner's consumption; the item or a
   container it travels in), through the same release as at `ReleaseAt`, so the member's HELD time ends there; they stay
   HELD only while the item rests elsewhere. `simulean_validate` warns of a way out of the station that does not pass
-  `ReleaseAt` (`Study.ReleasesOffSomePath`: connections, lists and timeout targets, to a sink or an element without
-  outputs)) + request `Priority` (`Func<Item,double>`, an expression over the item and the station,
+  `ReleaseAt` (`Study.ReleasesOffSomePath`: connections, lists and timeout targets, to a sink or an element without outputs, but not a sink right after the station, which frees them at once unless the item is carried or walks there; one line for the stations that share the end or the release element)) + request `Priority` (`Func<Item,double>`, an expression over the item and the station,
   `ResourceBuild.PriorityOf`) + an optional **crew per job** (`StationResources.Crew`, a `Func<Item,string>` from config
   `processBy.crew` — an expression in context `crew` over the item and the station, `ResourceBuild.CrewOf`; Unity
   `ProcessResourceUse.crew`): the names of the members who do the job, separated by `;`. `JobRequirements(station, item)`
@@ -2983,7 +3397,8 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   `TaskExecutor.DrainToNextNode`: the leg truncated there, `TravelStarted` raised again; a route with no node in between
   — straight, matrix, abstract travel time — ends where it was going); the next task starts there. An **open-ended**
   empty move drains too: under traffic (`IDrivenTravel.EndAtNextNode`, `TrafficMover`) it ends at the end of
-  the segment it is on, or at once at the node where it waits for one (its wait withdrawn); a move driven from outside
+  the segment it is on, or at once at the node where it waits for one (its wait withdrawn; if it never left, no distance or energy); when it
+  gets to that node the dispatcher looks whether more urgent work came meanwhile (`TaskExecutor.MoveCutShort`); a move driven from outside
   (Unity physics) ends where it was going, at its `Arrive`. The interrupted task
   never completes (`WasInterrupted`; not in `TasksDone`, its time so far in the usage), `TaskInterrupted` is raised.
   **A member's Immediate stop** (breakdown, shift) interrupts a station's job the same way — only when the job's use has a
@@ -3058,10 +3473,12 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   start and its choice kept — the job waits for room *there*, never redirected (its random draws are kept per item,
   §3.18); any other strategy chooses among the destinations with room beyond the promised ones (a place a destination
   already promised to this very item — a list pull that matched it, its puller fed by this output — is its own and
-  counts as room). With no destinations to reserve at (a list, a milk run) nothing is reserved
-  (`ReservesExitPlaces` false). The item is then sent to
-  the reserved destination (`Element.ReservedExitOf`): a general link skips the routing and releases the reservation when
-  the item enters; a carrier or walk link takes the **same promise over** (a promise is per item: counted once, never
+  counts as room). When the strategy finds none and some secure their resources before the part — nobody has asked
+  for them yet —, it chooses again by their places (`SelectOutputAhead`, `ChoosingByPlace`; a Transfer chooses its output
+  the same way). With no destinations to reserve at (a list, a milk run) nothing is reserved (`ReservesExitPlaces` false).
+  The item is then sent to the reserved destination (`Element.ReservedExitOf`): a general link skips the routing and releases the reservation when
+  the item enters — at a station that secures its resources before the part, only once they are there: the place alone
+  does not bring them; a carrier or walk link takes the **same promise over** (a promise is per item: counted once, never
   twice) and releases it at the delivery. A reserved place is honoured by **every** link, a general one too:
   `Element.CanAccept` refuses other items while the free room is reserved (`RoomReservedForOthers`, only when something is
   reserved). Several slots reserve one place each. Other element types fail the build with the key. **On a `Delay`** an item's delay (drawn at entry)
@@ -3077,20 +3494,35 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   item — and a station that pulls from a list — a list offers only what the puller takes now — fail the build with the key;
   the inspector offers it only on the Multi-Server). Two steps:
   1. **The request.** Admission checks have **no side effects**: `Element.CanAccept`, `CheckAvailability` and
-     `GeneralLink.CouldTake` only read `StationResources.ReadyForEntry` (a grant is there). A link that could not hand an
+     `GeneralLink.CouldTake` only read `StationResources.ReadyForEntry` (a grant is there for the item, besides those the
+     items that set off for it count on: `Element.ComingIn`, not the places reserved upstream). A link that could not hand an
      item over (`GeneralLink.TrySend` with no destination chosen, a carrier / walk link with no destination or a refused
      delivery, a milk-run delivery) tells the destinations (`Element.OfferForEntry`: the one a routing rule names, else
      the first in order) through **`Element.PrepareForEntry(item, origin)`**. The Multi-Server checks its admission
      **first** — not input-blocked, its input strategy, no place promised to others, a free slot, with `ReserveExit` an exit place
-     it could reserve (`CouldReserveExit`) — and only then asks for one job's resources (`StationResources.RequestAhead`,
-     priority and max wait from that item): one request at a time per station, at most one grant per free slot; when
-     granted its input is told (`Element.NotifyInputLater`). An item routed elsewhere asks nothing.
+     it could reserve (`CouldReserveExit`) that no other item it asked for counts on — and only then asks for its job's
+     resources (`StationResources.RequestAhead`, priority and max wait from that item): **one job per waiting item, no more
+     jobs than free slots**; when granted its input is told (`Element.NotifyInputLater`). An item routed elsewhere asks
+     nothing. **The items behind the offered one ask too** (`Element.PrepareLine` over `LineToOffer`: Queue, Source, Delay,
+     Multi-Server; `SimElements/ElementEntryPreparation.cs`), so several free slots fill at once and several members walk
+     at the same time. With another kind of element upstream, the station asks for the next item as each one enters. What
+     keeps members from waiting HELD for an item that cannot come while others need them:
+     - an item behind others asks **only where every item before it could enter too** (the station the rule names now, the
+       input strategies): members secured where the first item cannot go would wait for one that cannot pass it;
+     - what no waiting item can use any more is **given back** (`KeepEntryAsks`, `StationResources.GiveBackLater`: its item
+       went elsewhere, stands behind one for another station, or the rule names another now; at a stop that blocks the input,
+       `GiveBackFurther`), after the moves of the moment, as another item may take it over. The station's **first** job stays for the next item;
+     - an item **sets off** (walk, carrier) with its own job: the next one waits for another. A max wait does not drop a job
+       that an item on its way counts on. Loads that wait for carriers ask only when they are offered;
+     - with requirements taken in order, one job asks at a time (two would each hold a part and wait for the other's);
+     - with a setup crew of a team the process takes from too (`MultiServer.CrewSharesTeam`), one part at a time asks until
+       its setup is over; a gate's items ask up to its credits (`MayLeave`).
   2. **The entry.** An item enters only once the resources are there (walked to the station when spatial; the station is
-     never WAITING_FOR_RESOURCE with a part). **The grant is for the next item that enters** (`TakeForEntry(item)`), the
-     offered one or another: taking it **ends the wait and its max wait** (`ResourceJob.ItemIn`), so a GiveUp can never
-     leave a station processing without its operator. The members wait **HELD** at the station
-     (`ResourceJob.BeforeEntry`), not preemptable and not interrupted by their stop, until the work starts
-     (`StationResources.Entered`, `ResourceJob.WorkStarted`): then they set up (with `setup.keepForProcess`, no new
+     never WAITING_FOR_RESOURCE with a part). **The grant is for the next item that enters** (`TakeForEntry(item)`): the
+     job asked for it when that is there, else another item's, which takes over the job of the one that entered. Taking it
+     **ends the wait and its max wait** (`ResourceJob.ItemIn`), so a GiveUp can never leave a station
+     processing without its operator. The members wait **HELD** at the station (`ResourceJob.BeforeEntry`), not preemptable
+     and not interrupted by their stop, until the work starts (`StationResources.Entered`, `ResourceJob.WorkStarted`): then they set up (with `setup.keepForProcess`, no new
      request) or wait **HELD** while a setup crew of its own (or the machine alone) sets up, until the process starts
      (`ResourceJob.ProcessBegun`, set by `ProcessStarted`) — never PROCESSING during another crew's setup. The setup crew's
      work is its own job's (`StationResources.SetupStarted(job, slot, work)`), so it can be preempted as without `AcquireBeforeEntry`.
@@ -3130,7 +3562,7 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
     waits BLOCKED (`MultiServer.RetryReroutes` in `Unblock`); a place reserved downstream (`ReserveExit`) is given back
     (`Element.DropExitReservation`). A job secured before its part has no item yet: Reroute is refused at the build. **Not for transport uses** (a
     carrier request belongs to a link's move, with its promised room and joint moves; an item waiting for its carrier in a
-    queue is covered by the queue's own max wait, KeepWaiting) nor the milk run (its `readyMaxWait` / `loadTimeout` are
+    queue is covered by the queue's own max wait, KeepWaiting) nor the milk run (its `readyMaxWait` is
     its own).
   - **Queue items — reneging** (`ItemsQueue.MaxWait`; keys `maxWait`, `onTimeout`, `timeoutTarget` of the Queue): an item's
     wait runs from its entry until it leaves (a pass-through has none). **Reroute** — and **GiveUp**, which for an item is
@@ -3293,7 +3725,7 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   the element; a bare name = the item's label), `processBy.holdFor` (a distribution) for its process, and
   `processBy.acquire` (`AllAtOnce` / `InOrder`; a requirement's fourth field = its team), `processBy.acquireBeforeEntry`
   and the element's `reserveExit`, and
-  `transportBy.team`, `transportBy.requirements`, `transportBy.priority` (expression), `transportBy.loadTime` / `transportBy.travelTime` /
+  `transportBy.team`, `transportBy.requirements`, `transportBy.priority` (expression), `transportBy.dueTime` (below), `transportBy.loadSize` / `transportBy.notBefore` (rounds, below), `transportBy.loadTime` / `transportBy.travelTime` /
   `transportBy.unloadTime` (distributions, own random streams), `transportBy.release` (`AtDelivery` / `WhenItemLeaves`, above)
   for the transport of its items; a station's setup crew
   `setup.setupBy.team`, `setup.setupBy.requirements`, `setup.setupBy.priority`, `setup.setupBy.preemption`, `setup.setupBy.preemptable` (the `setup` settings, §3.2 *Setups*,
@@ -3365,8 +3797,10 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   work point (`StationResources.WorkPointFor`, one walker per point while it works there, freed when the job releases
   them; more walkers than points share the station's location), so welders stand beside the block, not on it; the
   station's `location` stays where items are picked / delivered (`bugfixtests` #40). Reference model:
-  `resource_walk_matrix`. Unity: `UnityTravelMatrix` tool (nodes + entries; fill from straight lines or
-  network routes), team travel *Matrix*; views place matrix travellers at their nodes and move them straight.
+  `resource_walk_matrix`. Unity: `UnityTravelMatrix` tool (nodes + entries; fill from straight lines, network
+  routes or a walk grid, or typed), team travel *Matrix*; a filled matrix keeps what it was filled from (`filledBy` and a key of the nodes' places and of
+  the tracks or the grid, `filledAt`), so `OlderThanScene` tells when they have moved and `Refill` fills it again the same way — one that is typed, or corrected by hand since
+  the fill (`Source`), is never old nor filled again; views place matrix travellers at their nodes and move them straight.
   **A place per item by a label (`Element.SlotLabel`, config `slotLabel`; Multi-Server, Queue, Delay, Combiner; default
   none):** an item whose label names one of the element's work nodes has that node as its place there
   (`Element.SlotNodeOf`): the carriers set it down and collect it there (`ArrivalNodeFor` / `DepartureNodeFor`) and
@@ -3374,7 +3808,8 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   (`StationResources.WorkPointFor`, not one of the free work points; with `acquireBeforeEntry` they go to the offered item's node before it enters). A patient keeps its bay through the stations of a
   treatment area that all list the bays and read the same label; the place is chosen once upstream (a label set when the
   bay is allocated) rather than by each element, because the slot it took first must hold across several elements.
-  An item without the label, or naming no work node, uses the location (warned once). The build refuses it without work
+  An item without the label, or naming no work node, uses the location (warned once, `SimContext.Warn`); a value known when the model
+  is built that is a work node of no element reading the label is warned then (`Element.CheckSlotLabels`). The build refuses it without work
   nodes, or on a queue that rides on a member (`HeadlessModelFactory.SlotLabelOf`); the key is structural (it names a
   label). A Combiner places its main item so (a patient waiting to be
   matched with a ward bed stays in its bay; without it the assemblies stand side by side at the element).
@@ -3520,7 +3955,8 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   team without a home node's position): a room. A wall's door gap stays open (the door is skipped). Then
   **`WalkGrid.OpenTo`** gives each work place and transport node in a blocked cell a 4-connected lane (one cell wide, a
   dead end; not opened when it would touch two separate free areas — a doorway through a thin wall) to the nearest
-  free cell, so a location node inside a closed machine is reached on grid cells. A mesh that
+  free cell, so a location node inside a closed machine is reached on grid cells; all are opened in one call, in the order of
+  their cells (`OpenTo(points)`), so the rows do not depend on the order the scene lists its objects in. A mesh that
   cannot be read (a built player: the editor reads every mesh, in Play too, so scene and headless bakes agree) or a skinned
   one counts as its box, and a mesh renderer without a mesh blocks nothing (`WalkGridSolid.AddBox`). Straight travel does
   not switch to a grid when one exists: it is by definition obstacle-free (above); a team that must go round
@@ -3531,14 +3967,18 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
   **Membership by kind, corrected by two lists.** What people walk through is library metadata, never a name test in the
   grid: **`LibraryPassages`** (`Visuals/Building`) lists the models and model nodes that pass — the hospital wall's
   door piece (`HospitalWall/HWall_Door.fbx`), the bays' curtains (`Curtain`, `Curtain_Open` of `EdTreatmentBay`,
-  `PacuBay`, `PreOpBay`, `ConsultationBox`) — read by a mesh's library id in the editor; an industrial door
+  `PacuBay`, `PreOpBay`, `ConsultationBox`), the theatre's three doors (`Door_In`, `Door_Out`, `Door_Core` of `Theatre`;
+  closed, no team on a grid reached its table) and its far mesh, which draws them shut (`Body_LOD2`) — read by a mesh's library id in the editor; an industrial door
   (`UnityIndustrialDoor`) passes by its component. A combined building-kit strip draws its door in one mesh with the wall,
   so `UnityModularStrip.PassableSpan` gives the stretch of a passable centre piece (`ModularKit.StripLayout`) and the
   bake opens it. **`UnityWalkGrid.exclude`** (objects or elements that block nothing: their models and colliders) and
   **`include`** (objects that block their footprint, the full obstacle height, whatever their kind) correct the rest —
   inspector or `simulean_set <grid> exclude "A,B"`. The rows record the lists they were baked with (`bakedWith`, empty
   when both lists are): `Build` / `ToConfig` bake again when the lists changed (`NeedsBake`), so saved grids without
-  lists keep their rows. **Reach** (`Editor/Transport/WalkGridReach`): the work places (staff position, staff places),
+  lists keep their rows. They also record what stood there (`bakedFrom`, **`WalkGridModels.Fingerprint`**: the grid's settings, and the bounds and
+  turns of the colliders, meshes, doors and places the bake reads, hashed in no order and without ids, so it holds between sessions):
+  **`OlderThanScene`** is true when any of it changed since. An old grid that a team or walking items use, directly or through a matrix filled from it, is told — its inspector (`SceneLook`: read again when
+  the scene changes, not in Play), the model's warnings (below), never a run's refusal — and not baked by itself: baking changes results. Rows baked before the record was kept are unknown, not old. **Reach** (`Editor/Transport/WalkGridReach`): the work places (staff position, staff places),
   ways in / out and transport nodes inside the area with no free cell within 3 cells, or in a free area other than the one
   where the grid's teams start (teams naming the grid; none: its largest; the baked rows, never baked by the check) — listed in the grid's inspector, and a `simulean_validate` error
   for each that belongs to an element a team travelling on that grid serves. The inspector's **Use this grid for…**
@@ -3598,12 +4038,14 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
     `StackingCrane`) is driven as a travelling gantry. `CraneResourceView.DrawAt(t)` draws a frame at a model time (its
     `Update` calls it with the scene clock's time). On an unload the head goes down to where the load will rest: it asks
     the views registered in `ItemRestPlaces` (`IItemRestPlace.RestOf(item, node, carrier, out pivot)`, read only — a
-    storage answers with its lane's next tier, a queue riding on a crane's sockets with its free socket, a Combiner laying
-    its parts *OnLoad* with the place on the main item's load) and, when none answers, sets the load down on the point
+    storage answers with its lane's next tier, a queue riding on a crane's sockets with its free socket, a Combiner with the
+    work point its main item will stand on (its `itemPosition`, else the top of its footprint; not with a `slotLabel`) and,
+    laying its parts *OnLoad*, with the place on the main item's load) and, when none answers, sets the load down on the point
     itself. The head goes down over that place, and on a load over the item where it lies, easing there from the point
     with its way down and back with its way up (a crane's own platform beside the point).
   - **`ICraneRig`** (`Visuals/`) = what `CraneResourceView` drives: `HasHead`, `RestCup`, `Plan`,
-    `CupWorld`, `PlanOf` / `HeightOf`, `SetHead(plan, cup)`, `FitAround(points, margin)`. Implemented by `GantryRig`, by
+    `CupWorld`, `PlanOf` / `HeightOf`, `SetHead(plan, cup)`, `FitAround(points, margin)`, and two members with a default:
+    `PlanBetween` (the head's way between two points; the default = on the axes, as the engine moves it) and `LoadGear` (none). Implemented by `GantryRig`, by
     **`TravelingGantryRig`** (`Visuals/`: a gantry whose `Bridge` carries its legs `Leg_W` / `Leg_E` on ground rails
     `Rail_W` / `Rail_E`, `Trolley` along the girder, `Head` on `Ropes` (scaled with the drop), a load's top at
     `HookSocket`; `Fit` moves the legs / rails and stretches the girder / rails; `reachAcross` / `reachAlong` per model —
@@ -3613,6 +4055,13 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
     less `reachAcross`) is the trolley's travel in the model's frame, e.g. −31.25 … 77.25 for the `StsCrane` (origin midway between the rails, sea on +X: back-reach 16 and outreach 62 beyond a 30.5 m gauge)) and by **`UnityOverheadCrane`** (the hall crane member: trolley = plan
     x, bridge = plan z, the hook socket = the cup; `FitAround` turns the runway along the longer side and sizes span,
     runway and rail height, then rebuilds — the `HallCrane` prefab holds only the component and is built when fitted).
+  - **`CraneLoadGear`** (`Visuals/`) = what hangs between a hall crane's hook and a long, wide load. It is a **finish of
+    the crane**, not another member or preset: `CraneViewOptions.loadGear` (the team; its inspector's *Crane Finish* lists
+    `CraneLoadGear.Library`) → `UnityOverheadCrane.loadGear`; empty = the bare hook, the default. The model (pivot at the
+    hook point; nodes `LoadSocket`, `Sling_1..4` with a 1 m mesh, `Clamp_1..4`) is mounted on the `HookSocket`; the crane's
+    cup is then under it, and `FitAround` raises the rails for one load to pass over another. `CraneResourceView` tells it
+    the load it holds or goes down to: the beam turns along it and each sling reaches one of its nodes `Lug_1..4`, else
+    four points on its top. No pendant is drawn (its cable would hang through the load). View only: the run is the same. Tests: `ShipyardResourceTests`.
   - **`AxisLegPath`** (`Visuals/`) = where a member is along its leg: with `AxisTravel` every axis x / y / z
     on its own profile (together, or x → y → z when sequential), else a straight line — used by `CraneResourceView`
     (plan only) and `RobotArmView` (all three axes).
@@ -3644,7 +4093,8 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
       in the middle. The item hangs on its slings under `HookSocket` and turns with the jib.
     The linkage dimensions are serialized fields that must match the model; an out-of-reach point stops the crane
     at its limit with one warning. EditMode test: `LevelLuffingCraneViewTests` (tip level within 1 m, reach
-    inversion, hook on targets, tie joined to the jib tail).
+    inversion, hook on targets, tie joined to the jib tail). Its hook goes over the load where it lies and over its rest place
+    (`IItemRestPlace`) where it is set down: across first, high, then down.
   - `UnityVehicleAnimator` also drives forklift parts by name (`MastInner` / `Carriage` lift: low to pick up,
     raised while carrying, lowered to put down within the load / unload times; the load rides on `LoadSocket`;
     `Wheel_*` spin with the distance) and follows walk-grid paths. A load set down onto a place or lifted off one is
@@ -3914,13 +4364,15 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
     never stops on a crossing — a step that enters one, or that starts while its body still covers one, reserves the way
     on to the first node past every crossing on it where its body and gap are clear of them (`StepTarget`, `Target`,
     `ClearOf`; `TrafficMover.StepTo` / `ReservedTo`), all its tracks and nodes at once (`AcquireStep`, `HoldThrough`);
-    it then drives through without asking again (an interrupted move gives up what lies beyond its new end:
-    `ReleaseAhead`). Waiting for such a step it may queue for a node past the crossing with its next track and node
+    it then drives through without asking again (an interrupted move ends where that step does, `TrafficMover.StopsAt`, and gives up what lies beyond:
+    `ReleaseAhead`). At the end of its route there may be no such node: one whose body stays over a crossing is a warning, once a run (`WarnOnCrossing`). Waiting for such a step it may queue for a node past the crossing with its next track and node
     free: the cycle check (`ClosesCycle`) and the look for vehicles none of which will move by itself (`Stuck`) follow
     every track and node of the step (`PushStep`). A vehicle at a closed crossing waits for the rail: it counts as one
     that will move unless every user of the crossing waits for crossings to clear (`ICrossingUser.AwaitsCrossings`: a
     crane whose move waits for a vehicle's body) — then it waits for the vehicles on those crossings (`PushRailWaits`, in
-    `Stuck` and `ClosesCycle`), so a cycle through a crane is resolved, or let in uncertified under Avoid.
+    `Stuck` and `ClosesCycle`), so a cycle through a crane is resolved, or let in uncertified under Avoid. Nobody is let through a
+    closed crossing: when the last to wait is a vehicle there, or the rail, one of the others in the cycle is let through (`LookForKnots`, `OpenKnot`,
+    a zero-delay event).
     **Re-routing round closed crossings** (opt-in: team `rerouteAtCrossings`, `rerouteRetry`;
     `TrafficNetworkTravel.Reroute` / `RerouteRetry`). A vehicle looks for another way (`RerouteDue`) when its next step
     meets a closed crossing, or when it stands at a branch (several ways out) and its route meets one further on — once
@@ -3937,8 +4389,13 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
     `TrafficControl.Reroutes`; `ResultMetrics.Rerouting`: a member's and its team's, only for a team that re-routes —
     `TeamMetrics`, `team:<T>.reroutes`); the warm-up restarts them. Reference model `crossing_reroute`: a crane on a rail
     closing the crossings of two lanes, three re-routing AGVs with bodies and Avoid. The play takes the same step at once (`PlayTarget`, `CanStep`) and counts a closed crossing as no
-    room. So the rail waits only for vehicles driving off, and no wait cycle runs through a crossing: a vehicle at a
-    closed crossing waits for the rail, which waits for no waiting vehicle. Not covered: a vehicle whose move ends on a
+    room. So a move of the rail waits only for vehicles driving off. **Locked for good:** something may stand on the crossing until
+    a vehicle comes (a crane that waits for its AGV) while that vehicle is held up by the one at the crossing — a cycle that no move of
+    the rail ends. When a vehicle's look after `rerouteRetry` leaves it at the crossing, every user of the crossing stands with no end in
+    sight (`IRailStander.Stands`: no move, no failure, no timed step — nor on its rail, for one that waits for its stretch) and no vehicle of
+    the floor moves by itself (a busy one under repair will), it takes the shortest
+    way round the crossing without a certificate (`LeaveLockedCrossing`; counted: `reroutes`, and `uncertified_entries` for an avoiding
+    team). It never enters the closed crossing. Without `rerouteRetry`, or without another way, the floor stays locked. Not covered: a vehicle whose move ends on a
     crossing or within its reach after one, or that stands idle there (`Study.Check` warns on homes and parking nodes
     on a crossing), keeps the rail waiting while it stands. The rail side is `RailZone` (below). Statistics: the
     members' and vehicles' state trackers (`state:CROSSING_WAIT`, read as `team:<team>.state:CROSSING_WAIT`; a
@@ -3986,12 +4443,24 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
     axes, calibrated or external). `turnTime` (traffic control only): the time to turn 90° on the spot at a node where
     the heading changes (x / z plane, in proportion to the angle; the first track of a move against the heading the
     last move left) — the vehicle stands on its node while it turns, the way ahead reserved (`SegmentTurnTime`).
-    Physical units convert both (`ResourceBuild.InModelUnits`). **`bidirectional`** (team, default off;
+    Physical units convert both (`ResourceBuild.InModelUnits`). A track's speed limit (§3.9) holds the move back on that
+    track only: `NetworkTravel.TimeAlong` adds up the tracks of the way, the traffic control times each segment with it
+    (`TrafficPath.Limits`), and a leg that a limit holds back carries when it passes each node (`TravelLeg.NodeTimes`,
+    `StepAt`: the view, the node an interrupted move ends at). **`routeBy`** (team; `Distance` by default, or `Time`: the
+    way that takes a member the least time at the speed it has, so not always the same empty and loaded) is also the criterion
+    round a closed crossing and of what a planner is told; the distances told and travelled are those of the way taken.
+    Calibrated travel keeps its measured times (a warning says that limits do not change them). **`bidirectional`** (team, default off;
     `TrafficNetworkTravel.Bidirectional`): either end leads (a container AGV with all-wheel steer) — a turn takes the
     smaller angle to either end (at most 90°), so a reversal, backing out of a dead end (a rack bay, a parking spur), takes
-    no turn; the view (`UnityVehicleAnimator`) then drives it with the end nearer the track's direction leading.
+    no turn; the view (`UnityVehicleAnimator`) then drives it with the end nearer the track's direction leading. The view
+    follows every move from its start (`TravelStarted`), so tracks and whole moves a fast clock ends between two frames
+    still leave their heading: a member stands along the last track it drove, drawn or not. **A whole train in one member
+    prefab** (a tractor with a `Hitch_Rear`, and behind it carts with a `Hitch_Front` and a `Hitch_Rear`, in a straight line)
+    bends in the turns: `TrailerChain` places each cart, and the part of the load that stands on it, along the way the tractor
+    drove, with the trail of the milk run's trains (`MilkRunTrainView.RecordTrail` / `PointBehind`). View only: the traffic
+    keeps the length the team declares.
   - **Statistics.** `Waits` (waits longer than zero), `TotalWait`, `DeadlocksResolved`, `IdlePasses`,
-    `UncertifiedEntries`, `LongestWait(now)` (`wait_max`: the longest wait, one under way included — the three only
+    `UncertifiedEntries`, `LongestWait(now)` (`wait_max`: the longest wait, one under way included — the two before it only
     where nodes are reserved), captured by
     `RunResults` as the `traffic` object (`ResultScope.Traffic`; the reference runner records them as `traffic`), and
     per track `TrafficControl.SegmentStatistics(now)`: traversals, waits, time waited and the time-weighted mean of the
@@ -4004,7 +4473,8 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
     (tracks only), `amrnodes` (nodes + Avoid on a two-way floor: outside the guarantee, the costly case) and `amrbody`
     (the same with bodies 1.8 long, nodes 1.5 apart). Bodies and crossings cost a little on every check even when
     absent (≈ 5 % on `amr`, 15–25 % on `amrnodes`); with bodies an event costs ≈ 1.1–1.4 × `amrnodes`'s.
-  - A segment's time uses the length on the track types the route was planned on; finished moves are not kept.
+  - A segment's time uses its own track's length (`NetworkTravel.StepLength`, on the track types the route was planned on),
+    not the shortest way between its two nodes, which a route round a closed crossing may not take; finished moves are not kept.
     Config, besides the keys named above: team `traffic`, `trafficDeadlocks`; network `SegmentCapacity`,
     `NodeCapacity`; `NetworkTrackConfig.Capacity`, `NetworkNodeConfig.Capacity`. Unity: team *Traffic* / *Deadlocks* /
     *Turn Time* / *Vehicle Length* / *Gap Between Vehicles* / *Speed When Loaded*, a member's *Vehicle Length* and
@@ -4029,7 +4499,9 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
     (`ReadyRule` Any / All flows of the tour have a ready carrier whose destination has room; a tour without flows: an
     empty ready at one of its stops; **`ReadyMaxWait`** > 0 — key `readyMaxWait`, Unity `readyMaxWait`: once the
     train has waited that long at the depot for the due type it leaves as soon as any flow is ready, of the due type or of
-    the next type of the pattern that has one, so a train never waits for a flow that cannot become ready, e.g. a full
+    the next type of the pattern that has one (the wait counts from its arrival at the depot; its end is an event only while
+    there is something it would leave with then, or a load that a filter refuses for now, `WatchWait`, so a train with nothing to carry does not lengthen a run that
+    ends when nothing is left), so a train never waits for a flow that cannot become ready, e.g. a full
     line side while the line is stopped by another part; **per flow** (key `flowReadiness` =
     `flow|minPerTour|optional`, Unity `FlowSpec.minPerTour` / `optional`): `MinPerTour` n ≥ 2 = the flow is ready only with
     n carriers at its origin — the one it offers and the ones queued behind it, which origins advertise
@@ -4052,71 +4524,25 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
     first destination's, the depot its first origin's), else `DefaultLegTime` (the Transport block's travel time), else
     none (abstract). Per-carrier times: the flow's, else the Transport block's load / unload, else the member's; empties:
     `EmptiesLoadTime` / `EmptiesUnloadTime`.
-  - **Dynamic tours** (`TourMode = Dynamic`, e.g. a rail shuttle): origins at any stop (`MilkRunStop.Pickups`,
-    the depot included), flows to any stop, the destination of a carrier = the flows of its origin that accept it and have
-    room, chosen by the origin's output strategy (its route). Open transport requests are entries of the **`Requests`**
-    `SimList` (`MilkRunRequest`: `kind` pickup / delivery, `stop`, `distance` from the
-    deciding train — travel model, or the constant leg time —, `onBoard`, `originFill`, `item.x` (the carrier), `origin.x`,
-    `destination.x` (`origin.name`, `origin.content`…), `age`; one name per value, §3.18);
-    the next stop = the stop of the first actionable request in **`RequestOrder`** (a list query: FIFO by default,
-    `|distance` = nearest stop, `|origin.content desc` = longest queue, filters by kind / destination / type). Policies
-    (`MilkRunDynamicPolicy`): `Opportunistic` (at each stop unload what is due, then load what fits) and
-    `FillThenDeliver` (visit origins until full or nothing more to pick up, then deliver everything); **`LoadTimeout`** =
-    wait at a loading stop for more carriers until full or T after the arrival; capacity 1 = the reference single-load
-    shuttle. One task per busy period (it ends when the train is empty and no request is actionable); the train then
-    waits empty for its next request in `WAITING_DEPARTURE` (not busy), while the waits inside a trip — `WaitOnBoard`
-    (carriers on board, nothing actionable), `LoadTimeout` / `FillTimeout` waits at a stop — are `WAITING` (busy: the
-    train is mid-trip). Pick-up waits are the `Requests` list's wait statistics.
-    Generic extensions (tests in `milkruntests`, reference model `milk_run_shuttle_line`):
-    - **`Assignment`** (`MilkRunAssignment`): `AtStop` (above; the request only picks the stop) or `BeforeTrip` — the chosen
-      request is assigned at once (a pick-up is reserved before the trip, so it already counts for its destination's room)
-      and the train serves only that carrier, then decides again ("pull one request, travel, load / unload it").
-    - **`DeliveryOrder`** (list query; null = `RequestOrder`): the order once the train delivers (fill-then-deliver's
-      delivery phase; the opportunistic train while it carries something — deliveries and pick-ups that fit mixed, e.g.
-      `|distance` = nearest stop). `|pushTime` = loading order (a delivery request is pushed when its carrier is reserved).
-    - **`FillTimeout`** (fill-then-deliver): 0 = deliver when nothing more can be picked up (default); T > 0 =
-      wait (WAITING, where it is) for more until full or T after the first carrier of the cycle was loaded; < 0 = wait
-      until full. A train with carriers on board and nothing actionable waits inside its task (`WaitOnBoard`).
-    - **`OneStopPerTrip`** (key `oneStopPerTrip`, default off): once a train carries a load, `PickupFlow` offers it
-      another only from the same origin for the same destination (`SameTrip`) — a double-load lift serving one level a
-      trip; with `FillTimeout` 0 the fill ends when nothing of that kind is waiting. The flows that do not go its way
-      are left out before the origin's routing chooses; a **routing by rule** (`IRuleRouting`: an index expression, a
-      probability) is instead read over all the origin's destinations, in order, and the load waits for room there and for
-      a trip going its way (read over the flows left, an index would name the wrong one). A **destination routing**
-      (`TowardDestinationStrategy`, §3.4) is read that way with `OneStopPerTrip` off too: else the only flow with room,
-      taken without asking the routing, could lead off the load's route (other rule routings keep the default path).
-    - **`OriginAccess`** (`MilkRunOriginAccess`): `Head` (default: a queue's first carrier) or `Any` — every carrier an
-      origin holds is a request (free access, each pushed when it entered); origins advertise the ones behind their head
-      through **`IAdvertisingLink`** (`SimLink/IAdvertisingLink.cs`, implemented by `ListLink` and `MilkRun`; used by
-      `ItemsQueue`, `LengthLimitedQueue`, `ReleaseSource`).
-    - Opportunistic stops are served **one carrier at a time**: unload what is due, load one, look again — a carrier
-      loaded for the stop it is at (a feed queue at the same stop) is unloaded before the next is loaded.
-    - Request field **`origin.x`** = a property or built-in of the origin element (e.g. `|origin.priority desc`).
-    - Request fields **`originFill`** (origin content / capacity, 0…1) and **`origin.free`**
-      (its free capacity), pick-ups only (NaN for deliveries); setting **`requestFields`** (records
-      `requestFields[i]`: `name`, `formula` — `MilkRunRequestFieldSettings`) defines calculated fields of `Requests`
-      (`SimList.DefineFields`, Expression kind, not monitored) usable in the orders, e.g. `urgent=originFill >= 0.8` with
-      the named order `|urgent desc, distance` = nearest stop with priority to near-full origins.
-      Engine / headless only: the Unity wrapper has no field for it yet (a scene sets it through `ConfigureModel`). Test `milkruntests` (*Urgency rule*).
-    - **Named orders** (`namedOrders[i]`: `name`, `query`): `requestOrder` / `deliveryOrder` may name one; then they are
-      parameters (choices) of the optimiser / Experimenter — `ParameterSchema.ChoiceFrom(key, optionsKey)` (§3.19), a
-      choice whose options are the names of another setting's records (`ParameterSchema.RecordNames`: typed records with
-      a `name`, or `name=…` texts).
+  - **`OriginAccess`** (`MilkRunOriginAccess`): `Head` (default: a queue's first carrier) or `Any` — every carrier an origin
+    holds may be loaded; origins advertise the ones behind their head through **`IAdvertisingLink`**
+    (`SimLink/IAdvertisingLink.cs`, implemented by `ListLink` and `MilkRun`; used by `ItemsQueue`, `LengthLimitedQueue`,
+    `ReleaseSource`).
+  - **Several loads on demand are not a milk run**: a vehicle that goes where there is something to carry is a team with a
+    capacity (*Rounds*, above), so there is one way of making rounds, and a planner can decide them.
   - **Statistics** (`ReportMetrics`, `ResultMetrics`): `tours`, `tours:TYPE`, `tour_time_avg` / `max` (assignment →
     empties unloaded = the four stages), `stage_depot_avg` (waiting + loading), `stage_outbound_avg` (to the end of the
     last stop: deliveries and empties pick-up), `stage_return_avg`, `stage_empties_avg`, `departure_wait_avg` / `total`,
-    `delivered`, `delivered:FLOW`, `empties_returned`; dynamic: `request_wait_avg`, `load_avg` (carriers on board,
-    time-weighted) and `distance` (travel-model distances, or the constant legs' values). The element's state: PROCESSING while
+    `delivered`, `delivered:FLOW`, `empties_returned`; the distance is the team's. The element's state: PROCESSING while
     a train is on tour (its `utilization` = share of time on tour), `WAITING_DEPARTURE`, IDLE.
   - **Config** (`MilkRunHandler` over the typed `MilkRunSettings`; element references are config ids or
     names): `depotName`, `depotNode`, typed records `stops[i]` (`name`, `location`, `emptiesOrigins`,
     `emptiesDestination`, `emptiesFilter`), `flows[i]` (`name`, `origin`, `stop`, `destination`, `maxPerTour`,
     `loadTime`, `unloadTime`, `filter`), `flowReadiness[i]` (`flow`, `minPerTour`, `optional`), `tourTypes[i]` (`name`,
-    `flows`, `stops`), `capacityByType[i]` (`type`, `capacity`), `legs[i]` (`from`, `to`, `time`), `pickups[i]` (`stop`,
-    `origins`), `namedOrders[i]`, `requestFields[i]`; `pattern` (a list of tour type names, `A, B, B`), the enums `patternMode`, `departure`,
-    `readyRule`, `tourMode`, `policy`, `assignment`, `originAccess`; `departureInterval`, `firstDeparture`, `timetable`
+    `flows`, `stops`), `capacityByType[i]` (`type`, `capacity`), `legs[i]` (`from`, `to`, `time`); `pattern` (a list of tour type names, `A, B, B`), the enums `patternMode`, `departure`,
+    `readyRule`, `originAccess`; `departureInterval`, `firstDeparture`, `timetable`
     (a `double[]`), `timetableCycle`, `capacity`, `typeLabel`, `trains`, `emptiesDestination`, `emptiesLoadTime`,
-    `emptiesUnloadTime`, `symmetricLegs`, `loadTimeout`, `requestOrder`, `deliveryOrder`, `fillTimeout`. Each record type
+    `emptiesUnloadTime`, `symmetricLegs`. Each record type
     has an `Of(…)` for code. The team and default times are the element's Transport use settings. `HeadlessModelFactory` gives the milk run its Transport use (pass 1a); the handler's
     `Wire` resolves the references and connects the links (`MilkRun.Connect`; a flow origin connected elsewhere is warned
     about and re-linked). An empties origin that empties carriers itself (a `Separator`: its output hands out the
@@ -4128,16 +4554,13 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
     (`UnityMilkRun.LegPath`, `PolylinePath`); the leg time is unchanged. The trailers follow a trail of the tractor's positions
     (`MilkRunTrainView.RecordTrail` / `PointBehind`); a tractor driving back the way it came (a stop at the end of a line)
     turns its train about — the trail restarts straight behind it — so the trailers never fold back inside one another.
-    What draws a train (`vehicleView`, view only): `Tractor` — a spatial team's member view, else an own tractor from
+    What draws a train: a spatial team's member view, else an own tractor from
     `tractorPrefab`; with neither, nothing (one warning naming the keys; no stand-in box, which would draw a straight
-    glide between the stops' positions the model does not have) — or `ModelPart`: the node `vehiclePart` of the milk
-    run's own model (a lift's `Carriage`), first train only, moved over each leg's time to the stop's position — only its
-    height with `vehicleVerticalOnly` — the depot without a node being its rest pose in the model; lane indexing
-    (`alignLanes`) is off for it and `Clear` puts it back at rest. On board, carriers ride the vehicle's `CargoSlot_i`,
-    else `Place_1…` nodes (`MilkRunTrainView.SlotsOf`). A rail shuttle can be drawn as a procedural
+    glide between the stops' positions the model does not have). On board, carriers ride the vehicle's `CargoSlot_i`,
+    else `Place_1…` nodes (`MilkRunTrainView.CargoPlaces`). A rail shuttle can be drawn as a procedural
     **`UnityTransferCar`** (`TransferCarMesh`), and the vehicle animator's `keepHeading` keeps a rail vehicle's heading.
-    Reference models `milk_run_two_tours` (hand-checked tour ends 41, 77, 122, 186, 227) and `milk_run_shuttle_line`;
-    tests `StandaloneTests/milkruntests` (fixed and dynamic tours, hand-computed), EditMode `MilkRunSceneTests`,
+    Reference models `milk_run_two_tours` (hand-checked tour ends 41, 77, 122, 186, 227);
+    tests `StandaloneTests/milkruntests` (hand-computed), EditMode `MilkRunSceneTests`,
     `MilkRunVehicleViewTests`, `TransferCarTests`. The scene extractor's third pass (`IElementReferenceExtractor`) writes the parameters that name
     other elements once every element has its id.
 - **Test fixture scenes** (`Assets/SimuLean.Unity/Editor/Tests/Scenes/`, one per resource kind, kept out of
@@ -4293,17 +4716,53 @@ times **without allocating** (`expressiontests`). Values are **`ExprValue`** (nu
   `if` / `pick` / `??`, a constant table's column), a reaction's number, a `ScheduleSource` arrivals-table column
   (`HeadlessModelFactory`). When every write of a label is known, each value given to a function that names an object
   (`content free get stat count team list table cell rows sum`) through that label (`content(item.dest)`) must name one of
-  the right kind, or the build fails naming the writer. A computed write, or a label set only by element code (not seen),
-  leaves the name to the run-time check.
+  the right kind, or the build fails naming the writer. A computed write leaves the name to the run-time check, and so
+  does a label that an element of the model writes by itself (**`Element.OwnLabels`**: an agenda's `no_show`, a batcher's quantity, a
+  stock label by its prefix `stock_*`): what the records say of it is not all there is. An element class that calls `SetLabelValue` /
+  `SetLabelText` overrides it (`architecturelint` asks for it).
+- **A text as an output.** A routing expression is evaluated by `Expression.Output`: as `Number`, but a text that does not read as a number throws (it
+  would count as 0, the first output); the value of a reaction's Release and SetRate is held to the same (`Reaction.NumberOf`; a constant text by the builder). `ExpressionCheck.OutputProblems` tells it at build: a result (each branch
+  on its own) that is a constant text, or an item label whose every write is known and is such a text. A storage's `callerLabel` is always an
+  element's name (`LabelWrites.ElementName`). Labels with some numbers and some texts are left to the run.
+- **A text as any other number.** One rule for every place that asks an expression for a number: a context where only a number has a
+  meaning (`ExpressionContext.IsNumber`) refuses, in `Expression.Parse`, a formula whose constant value is a text that does not read as one;
+  `Expression.Number` (`NumberOf` where a missing value is told apart) takes a text met in the run as 0 and warns (`TellText`): once per formula
+  of the model (`SimContext.Told` / `Tell`, by owner, field and text: the slots of a station each parse theirs), counting the items. `ItemTallies`
+  leaves the value out instead. Numbers pay one null check. Not `IsNumber`: label records, crews, member properties and reaction values, which
+  may be texts; a routing (above); an offer order, documented to rank a text as 0. A new use that reads `Evaluate(…).AsNumber()` skips the
+  rule: call `Number`.
 - **Run-time warnings.** Item labels and list entry fields are dynamic: the first read of one that is missing warns once
   per reference (time, owner, field, expression, name) through **`SimContext.Warn`** (`ModelWarnings`, also `SimLog`),
   unless the read is inside `has()` or left of `??`. A routing value that names no output warns once per value
   (`ExpressionRoutingStrategy.Unrouted`); `RunMonitor` / `ModelDiagnosis` report it, and the diagnosis lists the model's
-  warnings. `RunResults.Capture` keeps them in `RunInfo.Warnings`, and a study's answer (`StudySpec.Answer`:
+  warnings. **How often:** `SimContext.Warn` returns the `ModelWarning`, told once and counted from then on by what gave it: the
+  items it happened to (`CountItem`: missing labels and fields, routings, work nodes, empty carriers, a sorter's lost items; each
+  item once, by object, however often it is looked at) or the draws (`Count`: a formula's times below 0), the warm-up included. A
+  warning about the model as built, or about a state that lasts (a team out of reach, a flat battery), has no count.
+  `IModelScope.ReadItem` gives an expression's warning its item. `RunResults.Capture` keeps them in `RunInfo.Warnings`, and a study's answer (`StudySpec.Answer`:
   `simulean_run_headless`, `simulean_run_status`) lists them under `warnings` (`StudySpec.ModelWarningNotes`): one line per
   cause over the runs — the same text up to its numbers (time, item id) in several runs is its first text with "(and in k
-  more run(s) of this answer, at other times)", the k-th of a kind in one run another cause —, the first 10, then a count.
-  The command's log capture (`AgentReply`) words its copy of a `[SimuLean] t=…` warning the same way, so the two merge.
+  more run(s) of this answer, at other times)" and "(it happened n times in the run)" (its first run's), the k-th of a kind in one run another cause —, the first 10, then a count.
+  A cause of which the check told every text (of each scenario with its own number, say) is left out.
+  The command's log capture (`AgentReply`) words its copy of a `[SimuLean] t=…` warning the same way, so the two merge
+  (`RunWarning.Says`).
+- **What only the scene knows** travels with the model: `SimulationConfig.Warnings` (texts, left out of the file when empty and of `ModelComparison`), which the
+  extractor fills and the build tells through `SimContext.Warn`, so the check, a run, a study, Play and the saved results say each once. In it: walk grids
+  and matrices older than what they were made from (`Transport/OldGeometry`; Play uses what was found before it began, and a built player tells none), and that the map of
+  the roads seems to lie somewhere else, kept in the `NetworkAsset` until the next import (`warning`; a far map answered `elsewhere` is not told, and a place joined to
+  another road is only in the import's report). Looking at the grids takes about as long as the extraction in a large plant, so only a model to check or run has it
+  (`SceneExtractor.ExtractForRun`, `SceneStudy.Of`); one to look at or compare goes without (`Extract`, `SceneStudy.ModelOf`).
+- **Values that look like a slip**. `rand()` ordered against a constant outside
+  0 to 1 (`rand() < 20`) is told by the build (`Expression.DecidedDraws`); against a value worked out in the run, once, from 2 up,
+  because a share that grows may pass 1 on purpose. A time below 0 counts as 0 (`ExpressionSampler`), told once unless the text
+  says so (`max(0, …)`). **`TimeCheck`** (`Serialization/`, called by `BuildRandomProcess`: every sampler of a model is a time)
+  refuses a typed time below 0 and tells the share of a distribution's draws below 0 — a Normal's from 1 % up, since it is cut at 0
+  by design. `HeadlessModelFactory` also tells a station connected to nothing (`UnjoinedStations`), an element with one end open
+  (`EndsLeftOpen`: items come and have no way out, by the output wired to it — a connection, a list, a milk run —, or it leads on and nothing feeds or names it; a queue
+  that comes after an element with another way to an exit is taken for a stock: a note of `Study.Check` from `StocksAtTheEnd`, and a warning once it is full; a list that nothing takes from is no way out, and one that nothing
+  fills — no element puts items in it and no setting names it; a reaction puts values, never items — is told with those that pull from it) and the exits
+  that a `FirstAvailable` routing never reaches, after one that takes every item (`ExitsNeverUsed`; quiet when that one may refuse or stop), and `ReactionBuilder` a reaction
+  that labels an item after waiting for longer than its lane takes. All go through `SimContext.Warn`, so they stay with the results.
 - **Uses** (context, owner field): times (`ExpressionSampler`, sampler type `Expression` — an empty text fails the build,
   no hidden default), request priorities (`ResourceBuild.PriorityOf`, stream `<station>/priority:<key>`), routing
   (`ExpressionRoutingStrategy`; random draws kept per item until it leaves, `IRoutingMemory`), routing scores
@@ -4312,7 +4771,7 @@ times **without allocating** (`expressiontests`). Values are **`ExprValue`** (nu
   (`ConditionStrategy`; `origin` = the sender), labels and member properties (`LabelAssignments`; `true` / `false` are not
   names), tallies (`ItemTallies`), max waits (`WaitLimit`), the agenda, the call-off, the sequencing station, milk-run
   filters (`element` = the milk run, `origin` = the carrier's origin; streams `<milk run>/filter:<flow>`,
-  `empties:<stop>`), list and milk-run request fields, reactions (`ReactionBuilder`: the context by signal kind), the
+  `empties:<stop>`), list fields, reactions (`ReactionBuilder`: the context by signal kind), the
   optimiser's fitness and the study's `where` / `derived`.
 - **Unity.** Every expression field carries **`SimuLeanExpressionAttribute`** (context key, `Records` for `name = expr`); the
   shared drawer **`ExpressionField`** checks it on edit with the same parser and the scene's element names, and
@@ -4320,7 +4779,7 @@ times **without allocating** (`expressiontests`). Values are **`ExprValue`** (nu
 - **List queries** (`ListQuerySpec`, §3.16) use the expression's quoting (`kind == 'pickup'`), operators with or without
   spaces and `desc` / `asc` in any case; their fields are the entries' own plus `item.x` / `origin.x` / `destination.x`
   (**`ListFields`**: the fixed fields of team requests, members and milk-run requests); an unknown one fails the build, a
-  label missing from an item entry warns once per list and field.
+  label missing from an item entry, or from the load of a team's request, warns once per list and field.
 - **Data tables.** `table('t', key, 'col'[, 'keyCol'])`, `cell('t', row, 'col')`, `rows('t'[, 'col', value])`,
   `sum('t', 'col'[, 'keyCol', key])` over `SimContext.Data` (§3.8); cells that parse are numbers, else texts; no row / an
   empty cell = missing; a constant table / column name is checked when the model is built.
@@ -4332,7 +4791,9 @@ Engine-pure (no Unity, no external library), so optimisation runs anywhere the e
 - **`SearchSpace`** of **`DecisionVariable`s** — `Integer` / `Real` in [min, max] (one, or a vector of `Length`),
   `Choice` of `Options`, `Permutation` of n items, `Binary` vector of n decisions — and **`Candidate`** (the values of
   each variable: `Number`, `Values`, `Vector`, `Option`; `Text` / `SetText` read and write any kind as text — numbers,
-  the option, `true` / `false`, values separated by commas; `Key` identifies the point).
+  the option, `true` / `false`, values separated by commas, a permutation of named items by its names; `Key` identifies the point).
+  `StartFrom(i, values)` gives a variable values worth trying first (`Starts`): `OptimizationRun.FirstCandidates(n)`, which both built-in
+  algorithms use, gives them out first, all that fit, and goes on at random; a space without them is searched draw by draw as before.
 - **`IObjective.Evaluate(candidate)` → `Evaluation`** (`Fitness`, maximised; `Metrics` (means); `MetricValues` (each
   replication); `Error`; `Evaluation.Failed(error)` = −∞). Called from several
   threads at once.
@@ -4350,10 +4811,22 @@ Engine-pure (no Unity, no external library), so optimisation runs anywhere the e
   (`Algorithm`, `Best` / `BestEvaluation`, `Evaluations`, `Seconds`, `StopReason`: `finished` / `evaluation budget` /
   `time limit` / `cancelled`, `History`, and `Candidates`: every simulated candidate, `EvaluatedCandidate`, copied to a
   result set by `CopyCandidatesTo`). `Candidate.Text` is exact ("R"; `DisplayText` rounds for display).
+- **`AlgorithmComparison`** runs several algorithms on one problem (`Rival`: a name and how to create it): every search gets the same budget (the fewest evaluations
+  that any of them plans, or `MaxEvaluations`), the same objective, and the seed of its number (`Seed` + 0, 1, 2…; one that tries every combination searches once); the first search of each goes before the
+  second of any, so a comparison that is stopped still compares. `Tables` gives `algorithms` (mean, best and worst of its searches, evaluations until its best) and
+  `algorithm_history` (the best so far after each evaluation), from the candidates of each search, not from its iterations, which are of different sizes.
 - Built-in algorithms: **`RandomSearch`** (baseline) and **`GeneticOptimizer`** (mixed spaces: tournament selection,
   elitism, uniform / blend crossover and step / Gaussian mutation for numbers — per component for vectors —, a
   parent's option and a different option for choices, order crossover and swap for permutations, uniform crossover
-  and bit flips for binary vectors). A library (GeneticSharp or another metaheuristics
+  and bit flips for binary vectors), **`SimulatedAnnealing`** (one solution improved by small steps, the same moves as the
+  genetic mutation: each step tries `Neighbours` at once and may accept a worse one while it is hot),
+  **`TabuSearch`** (always moves to the best neighbour; what a move changed cannot take its former value for `Memory` steps, unless it
+  gives the best so far), **`DifferentialEvolution`** (trials made of differences between candidates; an order is a rank per item),
+  **`BayesianOptimizer`** (a Gaussian process with a scale per decision and the noise of the runs forecasts the fitness, and the candidates with
+  the largest expected improvement are simulated next, a batch at a time; it learns from the 200 best at most and ends when a small space is
+  known whole; no numerics library) and
+  **`EveryCombination`** (each combination once, real numbers cut in `RealValues`; its size depends on the space, so it is
+  planned through `IPlannedOverSpace` and refused before it starts when it is too large). A library (GeneticSharp or another metaheuristics
   library) is connected the same way: one class implementing `IOptimizationAlgorithm`.
 
 **Study designs (`Optimization/StudyDesign.cs`).** A study's `Design` (the `design` argument, `StudySpec.Design`) picks
@@ -4364,6 +4837,22 @@ resolution, then fewest shortest words; exhaustive up to 200 000 generator sets,
 the study's base seed (reproducible; integers when both bounds are). The design is counted before it is enumerated
 (`StudyDesign.Count`), refused with explicit scenarios or factors it cannot take, named in the answer's `settings`
 (`design`, `designScenarios`, `resolution`, `generators`), and its scenarios are named as the factorial names them.
+
+**Layouts (`Optimization/StudyLayouts.cs`).** `Study.Layout(name, model)` gives the study another whole model, and the factor
+`layout` takes their names (`base` = the study's own). Each scenario is made on its layout's model, so a run is the run of
+that model alone, digit for digit, in process and in the external runner (a batch already carries one model per scenario);
+the random streams keep their names, so layouts are compared on common seeds. A factor of an element, team or list that
+one layout has and another lacks takes only `n/a` in the latter — neither varied nor counted twice (`LevelSets`) — and a metric of
+it has no value there, never 0 (`Scenario.NotPresent`, `notPresent` in the answer). A layout with other run settings (horizon,
+warm-up, time unit, end conditions) is refused: it would not compare. The layouts are slowest in the plan. `LayoutValuesTakenBack` finds
+the explicit scenarios that give a factor the base's value where their layout sets another (a warning of `Check`), and `LayoutValuesReplaced` the levels of a crossed factor that replace a layout's own value (a warning, with both values; also in the results'
+metadata, `layout_values_replaced`). What only the scene shows wrong in a layout and not in its base (`SceneProblems.AddedTo`: a place its walk grid does not
+reach, two objects in one place) is an error or a warning of `simulean_validate`, and a warning of a run. The result set keeps
+in its metadata the fingerprint of the model of each layout it ran, as extracted (`Study.LayoutKey` + name, `DescribeLayouts`), and which
+part of the scene the model is (`Study.ModelRoot`), and what a run reads different in each layout from the base (`Study.LayoutChangesKey` + name: the first `ChangesKept`), so the Results tab and `simulean_results changedSince=true` can say which have changed since. When the scene
+shows a layout, the study's own model is that layout (`Study.AsLayout`, from `SimuLean.Unity.OpenLayout`): its scenario without factors, its metadata and
+`settings.openLayout` carry the name; so do a single run's metadata (without a fingerprint) and the HUD's title. A layout is not made, nor the base opened, while an
+Experimenter or Optimizer of the scene runs (`LayoutReplay.AtWork`): opening the scene again would cancel it. Tests: `optimizationtests` (`LayoutStudyTests.cs`), EditMode `SceneLayoutsTests`.
 
 **Study size limits (`Optimization/StudyLimits.cs`).** A study, an experiment and a search are counted before anything
 is enumerated or allocated, with saturating 64-bit arithmetic (`StudyLimits.Multiply` / `Add`): `Study.ScenarioCount`
@@ -4414,7 +4903,7 @@ for a scene, a headless model or a model written in code:
   - **by the `ParameterSchema`** for texts and lists — **for elements generated by reflection from the settings classes
     (the catalog by reflection):** each setting's `[Setting]` attribute (`SettingAttribute`: `Role` —
     `SettingRole.Structural`, `Choice` with `Options` (an enum) or `Choices`, `ChoiceFrom` with `OptionsFrom`, `SamplerType`,
-    `Sampler`, `NumberList`, `Properties`, `File`, `Expression`; an enum-typed field is a choice by itself, a number
+    `Sampler`, `NumberList`, `Properties`, `File`, `Expression`, `MachineName`; an enum-typed field is a choice by itself, a number
     array (`double[]` / `int[]`) a vector —,
     `Label`, `Units`, `Description`, `Min` / `Max`, `Integer`) is its one declaration; `ParameterSchema.Of(settingsType)`
     walks `SettingsPaths.DeclaredMembers` (a list of records once as `tasks[].field`; `Find` looks an indexed path up by
@@ -4434,7 +4923,8 @@ for a scene, a headless model or a model written in code:
     schedule source's `fileName`, a storage's `contentsFrom`: varied by a study with file names as levels, not offered to the
     numeric optimisers), `Expression` (an expression that is a number parameter while it is a constant — the resource
     uses' `processBy.priority` / `transportBy.priority` / `setup.setupBy.priority`, a downtime's `repairBy.priority`; a
-    level is written as the expression's text; one that reads the item is a **text setting**, below), `Structural`
+    level is written as the expression's text; one that reads the item is a **text setting**, below), `MachineName` (a name the machine that runs the model resolves — a
+    team's `planner`: a text setting whatever it says), `Structural`
     (names, references, tables, other expressions, coordinates: not a parameter);
     `SamplerSettings` declares a flat sampler (its `field.strategyType` choice, `field.expression` structural, the
     labels of the numbers; `delayStrategy` and `interArrivalDistribution` in `Common`);
@@ -4444,7 +4934,7 @@ for a scene, a headless model or a model written in code:
   - **what the current settings use**: an element's distribution keys only for its chosen
     distribution, labelled by the setting's label ("Service time" for `delayStrategy.…`, "Inter-arrival time — Uniform min" for
     `interArrivalDistribution.…`, "Setup time — Uniform max"); a factor on the distribution itself
-    (`transportBy.loadTime`) stands for its number when it has one; a team's travel properties only for its travel mode (`speed` / `speedLoaded` / `traffic` / `trafficDeadlocks` / `turnTime` for *Network*,
+    (`transportBy.loadTime`) stands for its number when it has one; a team's travel properties only for its travel mode (`speed` / `speedLoaded` / `routeBy` / `traffic` / `trafficDeadlocks` / `turnTime` for *Network*,
     `axisSpeed` / `axisAccel` / `axesSequential` for *Axes*…); a setting marked `[Setting(OfferOnlyWhen = true)]` only
     while its `LogicWhen` holds (its siblings read from the config, `ModelLogic.Applies`: the destination routing's
     `loadWeight` / `requireRoom` / `fallbackOutput` only under `strategyType=TowardDestination`), and an `OutputIndex`
@@ -4474,7 +4964,8 @@ for a scene, a headless model or a model written in code:
   as given, each written through `ConfigParameter.ApplyText`; `Study.OptionsOf`, the optimiser's `a|b|c`; a numeric key
   given options is never searched between them),
   `ScheduleSequenceParameter` (the jobs of a schedule table in the candidate's order; the time slots — column `Time`
-  by default — stay in place), `ScheduleBinaryParameter` (one 0 / 1 per row, written to a column the model reads);
+  by default — stay in place), **`TaskOrderParameter`** (the `taskOrder` of an assembly station, `Site.taskOrder=*`: a permutation of its tasks, typed or of its table,
+  that starts from the order it has and from that of each rule; a study, which enumerates, refuses the `*`), `ScheduleBinaryParameter` (one 0 / 1 per row, written to a column the model reads);
   the `Study` parameters `TeamPropertyMembersParameter`, `SourceTableParameter` and `DataTableParameter`
   (`Optimization/Study.cs`, §3.5) are `ModelParameter`s too;
   **`TextSettingParameter`** (a declared text setting varied by its texts: a `Choice` of the texts as given, each written
@@ -4502,8 +4993,16 @@ for a scene, a headless model or a model written in code:
   was not given); a study that gives the level `Expression` sets it as a text (`ModelParameterCatalog.IsDistributionType`,
   `Study.Ranged`) and gives the formula as another factor — e.g. `Station.setup.time.strategyType = Expression` with
   `Station.setup.time.expression = max(0, table('T', item.k, 'start') - now())`, a setup without a crew that holds the job
-  until a date. `Study.Check` refuses a factor on a key of a distribution the element does not use unless the study
+  until a date. `Study.Check` refuses a factor on a key of a distribution its owner does not use unless the study
   varies that distribution's type too.
+  **A type varied with the keys of its types** (`Study` in `StudyDistributions.cs`; `DistributionKeys`): which type uses which key comes from `SamplerSpec.Fields`, and what a type can go without from `SamplerSpec.Optional`. A
+  key that the model does not hold is described by the catalog on a copy of its owner that does (`DistributionKeys.Parameter`). It is told as a layout's lack is: `n/a` (`Study.NotApplicable`) in a scenario whose type
+  does not use it, so the combinations of a type are those of its own keys (`CountOf` counts them in closed form, `ByType` lists them, types slowest). `DistributionProblem` tells, before anything is built, a key of no type
+  among the levels and a type that needs a number nobody gives (the build would take a default in silence). A design keeps its rows as they are, for they are what its analysis reads: a value that a type does not use is not applied, and
+  a warning says that its effect is mixed with the type's (`MixedByDesign`). Scenarios given one by one may give every value: `CheckExplicitScenarios` turns one that their type does not use into `n/a` and `Check` tells it (`ValuesNotUsed`),
+  and those that come out equal are warned of (`ScenariosAlike`). The type of a time given by a formula is described by `DistributionKeys.TypeInfoOfAFormula`: the catalog does not offer it, so no search swaps a formula unasked. In a search the key has no part in a candidate of another type (`ParameterOfAType`, `SearchSpace.UseOnlyWhen`): its text is `n/a` and it is
+  not in `Candidate.Key`, so the cache answers the equal ones. `Study.SearchOver` builds the parameters of a search together; the Optimizer uses it too, and the Experimenter `Study.WhereTheyApply`. A lever of an experiment
+  only moves keys of the distribution that the model has, and one on the type offers the types that the model has the numbers of (`DistributionKeys.TypesHeld`) and warns of those it leaves out.
 - **`ModelMetric`** (name, element / team / list, statistic) read by **`MetricCatalog`** from the run's `RunResults`
   (§3.11; the lists are `ResultMetrics`):
 
@@ -4539,7 +5038,9 @@ for a scene, a headless model or a model written in code:
   `RunTime` (0 = the config's `MaxSimulationTime`), `Replicate(candidate, runs)` (every replication with its
   `RunResults`, used for the Optimizer's best), `SeriesInterval` / `RecordTimeline` (inspected runs only),
   `BuildSpace()`, `ConfigFor(candidate)`. A metric and a parameter cannot share a name; a fitness that names an unknown
-  variable fails at construction.
+  variable fails at construction. **A metric with `_p` and a number from 0 to 100** (`-end_p80`) is that percentile over the replications of the candidate, worked out as
+  that of a tally: the end that 80 of each 100 runs do not pass. It is added to the candidate's metrics; `TooFewReplications()` tells when the replications
+  cannot tell it from their extreme, and `StudySpec.IntervalOf(…, range: true)` answers `p50` and `p80` from 5 values on.
 - **Experiment records** (`Optimization/Experiment/`): what a model offers its user to try, kept in the config as inert
   data (no run reads them). `SimulationConfig.Levers` holds `path: key=value` records (`LeverRecord`: label, unit,
   min / max / step, options, group, `load=true` for a table the user may replace; numbers in the invariant culture);
@@ -4551,7 +5052,8 @@ for a scene, a headless model or a model written in code:
   lever / scenario; **`ExperimentSelection`** is the user's choice for a run (a scenario, lever values over it, loaded
   tables — held for a session, never saved) and applies it to a run's config; **`ScenarioComparison`** builds the
   comparison study (the base — the record marked base, else the model as built —, the chosen records, the current
-  settings; each factor with every level its scenarios take; metrics from the KPI display records, common random numbers)
+  settings; each factor with every level its scenarios take; what a scenario does not set has the model's value, and the
+  parameter of a rule or a planner the one it has with those of that scenario, as when it runs alone; metrics from the KPI display records, common random numbers)
   and reads its `ResultSet` into rows of mean ± half-width and paired differences with a verdict against each KPI's
   `better`. `ExperimentCheck.BuildProblems` builds the model with each scenario applied (what `simulean_validate` reports).
   Tests: `experimenttests`; `conformancetests` "Experiment records" (every catalog key of every reference model is a
@@ -4562,7 +5064,8 @@ for a scene, a headless model or a model written in code:
 The shipbuilding module. **`BlockBreakdown`** is a ship's product structure, one row per
 **sub-block**: `block`, `sub` (required), `kind`, `turn`, `length` / `breadth` / `depth` / `weight`,
 any `t_<stage>` work content, the block-level `erect_seq`, `erect_after` (predecessors, separated by spaces / commas /
-semicolons / `|`) and `hull_x / y / z` (written once per block or repeated equal); other columns are kept as labels.
+semicolons / `|`), `hull_x / y / z` and, when the assembled block is not as its sub-blocks, what it is (`block_kind`, `block_length`, `block_breadth`,
+`block_depth`), written once per block or repeated equal; other columns are kept as labels.
 - Read by **`Load(source, databasePath)`**: a table (default `block_breakdown`) or a `SELECT` / `WITH` query of the
   project database (§3.8: SQL is the source of data) or a `.csv` / `.data` file; `FromTable` / `FromRows`; **`Save(db, table)`** writes it back
   (TEXT columns; the Unity import of Excel / CSV goes through it).
@@ -4573,7 +5076,7 @@ semicolons / `|`) and `hull_x / y / z` (written once per block or repeated equal
 - **`Generate(part, ReleaseOptions)`** — the tables a Schedule source reads (`Name`, `Time`, `Q` + labels), in erection
   order, released every `BlockInterval` from `Start`: `SubBlocks` (one kit per sub-block, every column), `Blocks` (one
   order per block: `block`, **`nsub`** — the component count of a block-assembly Combiner with `updateRequirements` —,
-  `weight`, `erect_seq`, `erect_after`, `hull_*`, `level`), `Erection` (one token per block); sub-block kits
+  `weight`, `erect_seq`, `erect_after`, `hull_*`, `level`, and its `kind` and size — its own, else from its sub-blocks), `Erection` (one token per block); sub-block kits
   `SubBlockLead` before their block. A source reads a part through `TableSources`
   (`naval:<part>[;interval=h][;start=h][;lead=h]:<source>`, parts `subblocks` / `blocks` / `erection` and aliases, built
   by `TableSources.NavalSpec`), so the three parts always agree. Unity: `UnityBlockBreakdown` (§4.6.1, tool category `Data`). Tests: standalone `navaltests`, EditMode
@@ -4604,14 +5107,43 @@ on existing elements (no new engine type): *Steel Stockyard* (`UnityStorageRack`
 *Turning Station*, *Outfitting Station*, *Blasting & Painting Hall* (MultiServer; the painters held 6 h by `holdFor`),
 *Sub-Block Welding* (Combiner, routing on `item.turn`), *Block Assembly Bay* (Combiner, SingleLabel `block`,
 `updateRequirements` from `nsub`), *Slipway* / *Building Dock*, *Launch* (Sink, keeps the ship). The times are
-expressions with a default (`has(t_sba) ? t_sba : 6`), so a breakdown column drives them. Two composites place connected
-elements under one parent: *Panel Line* (4 stations in line) and *Block Process* — the flow of the reference model
-**`naval_block_process`** (`ReferenceModels.NavalBlockProcess`, on the generic `ReferenceModels.SampleHull()`) with its
-teams and a `UnityBlockBreakdown` on the project database's `sample_hull` table (written from the sample hull only when
+expressions with a default (`has(t_sba) ? t_sba : 6`), so a breakdown column drives them. Four composites, the templates, place connected
+elements under one parent: *Panel Line*, *Block Shop*, *Paint Shop* and *Erection Berth* (below); the example `Assets/SimuLean.Packs/Shipbuilding/Scenes/Block_Process.unity` joins the four with the stations between them (its KPIs read the dock's statistics, and its Dashboard shows the blocks' Gantt and the steel erected over time: both general chart kinds, nothing naval in the charts), and the reference model
+**`naval_block_process`** (`ReferenceModels.NavalBlockProcess`, on the generic `ReferenceModels.SampleHull()`) is the same flow without a scene.
+The last three read a `UnityBlockBreakdown` on the project database's `sample_hull` table (written from the sample hull only when
 missing — by the preset, and by `SampleHullOnOpen` when a scene that reads it is opened, since the database is not in
 the repository). Teams (*Shipbuilding ▸ Resources*; *Hall Cranes* is a Core team): *Goliath Cranes*, *Level-Luffing Cranes*, *SPMT Transporters*,
-*Welding Gantries*, *Welding Robots*. The block workspace model stands in for the station models still to come. Tests: standalone `navaltests`
-(the block process), EditMode `BlockBreakdownTests` (every preset visible with its icon, the composite runs headless, an opened scene gets the missing sample hull).
+*Welding Gantries*, *Welding Robots*. The block workspace model stands in for the yard models.
+**`UnityBlockStation`** (`Naval/`, a `ModularAssetBehaviour`) is the base of what stands round a station that takes whole blocks: one place for each slot of the
+`UnityMultiServer` or `UnityCombiner` beside it, as large as the largest block. `Fit` draws it again and sets the station's spacing, item place and staff places;
+as an `IItemRestPlace` it tells a crane where the block will lie (a Combiner answers for itself). **`UnityBlockBays`** draws the bays of a block shop from existing pieces:
+floor with stools, scaffolds, welding sets and screens. The composite *Block Shop* is only the core every yard shares: a yard of sub-blocks and two assembly
+bays where a hall crane with a spreader beam lays each block's own sub-blocks in place (`componentLayout = OnLoad` on an `OrderFootprint` order) and welders join them.
+Sub-assembly, turning and outfitting differ from yard to yard, so they are single presets, the first and the last with bays of their own. `CraneViewOptions.railHeight` makes the hall high enough to pass one block over another. Tests: `BlockShopTests`, `BlockBreakdownTests`.
+**`UnityPaintHall`** (a `UnityBlockStation`) draws the *Blasting & Painting Hall* from the largest block: a cell for each of the station's slots,
+side by side, with walls, filters, fan unit, supports and a folding door, from the `BlockShopKit/` pieces. The capacity is the number of cells: a change of it,
+whoever makes it, draws the hall again (`Fit`, which also sets the station's `separation`, item place and staff places). A cell's door is shut while its slot
+processes. **`UnityBlockTurner`** (beside a `BlockTurnView`) draws the *Turning Station*'s positioner, two towers on floor rails, and gives the view the axis
+(`axisHeight`) that lifts the block clear of the floor to roll it; towers, slides, plates and claws follow the block held. Both are view only. The composite
+*Paint Shop* joins a source, a yard, a hall of two cells with painters, a yard of painted blocks and a sink, with an SPMT and a breakdown. Tests: `PaintShopTests`.
+**`UnityBerth`** (`Naval/`, a `ModularAssetBehaviour` beside a `UnityErectionDock`) draws the berth from the hull's length and breadth: a **slipway** (inclined
+floor, launching ways, sea) or a **building dock** (pit, walls, gate), keel and bilge blocks, staging and crane rails, from the `BerthKit/` pieces. View only.
+It says where the hull stands (`HullPose`; the dock view places the blocks and the ship there), where the crane's rails are (`CraneLine`), where its people
+stand (`WorkPoint`, and `FloorAt` as an `IWorkFloor`) and where the ship floats (`AfloatPoint`). A dock opens the scene's floor (`FloorOpenings`). An edit
+through the commands or the inspector's *Rebuild* goes through `NavalPresets.FitBerth`: the staff places, the crane on its track and the sink at the afloat
+point go with it; an undone edit is drawn again too (`Stale`). The composite *Erection Berth* joins a source, a block yard, a
+slipway and the launch with a rail crane, welders and a breakdown; the example is `Assets/SimuLean.Packs/Shipbuilding/Scenes/Block_Erection.unity`. Tests: `BerthTests`.
+**`UnityPanelLine`** (`Naval/`) is a panel line made from its data: the panel's width (across) and length (along the line) and a list of
+stations (kind, length, portals, heads). The editor-only `PanelLineBuilder.Build` — run by its inspector, the preset and an edit through the
+commands (`SimuLeanPostSetHooks`, once per `simulean_apply`) — makes one `UnityMultiServer` per row, end to end along +X. **No new engine
+element**: the line takes no part in a run. A station that stays keeps the user's name, times, team and links; the builder writes only its position,
+equipment, the properties `heads` and `metres` and the first station's size labels, and connects or disconnects only pairs that become or stop being neighbours
+(`built` remembers the last order). Times, in hours: `metres / (speed × heads) + handling`, the item's `seam_m`, `mark_m`, `stiffener_m` or `web_m` first;
+`speed` and `handling` are station properties, so study factors. `PanelLineEquipment` (a `ModularAssetBehaviour` in each station) draws roller beds
+(`UnityRollerConveyor`), portals of the `PanelLine/` kit and their heads, moved in Play while the station works. The panel's look follows its `stage`
+(`plain`, `stiffened`, `webbed`); a `ParametricBlockLook` variant can `tile` its model over a larger item and draw a second one `over` it. Tests: EditMode
+`PanelLineTests`; standalone `navaltests`
+(the block process), EditMode `BlockBreakdownTests` (every preset visible with its icon, the Block Shop runs headless, an opened scene gets the missing sample hull).
 
 ### 3.21 Signals and reactions (`Signals/`, namespace `SimuLean.Signals`)
 
@@ -4729,7 +5261,8 @@ the repository). Teams (*Shipbuilding ▸ Resources*; *Hall Cranes* is a Core te
   `ResultMetrics.Reaction`; the exports' *Reactions* sheet), metrics `reaction:Name.fired` (`MetricScope.Reaction`).
 - **Config and build** (one build path): `SimulationConfig.Reactions` — `ReactionConfig` (`Id`, `Sources` element ids,
   and typed settings, `ReactionSettings`, read and written by path — the paths of the component's
-  fields: `reactionEnabled`, `signal` (`SignalKind`), `state`, `condition`, `timing` (`SignalDelivery`), clock signals'
+  fields: `reactionEnabled` (off, the times to come of a clock signal are background events: they do not hold a run that ends when
+  nothing is left; `Reaction.Enabled` set during a run turns them back), `signal` (`SignalKind`), `state`, `condition`, `timing` (`SignalDelivery`), clock signals'
   `period` / `firstTime` / `atTime`, and the records `actions[i]` (`ReactionActionSettings`, one record for every kind:
   `kind`, `target`, `name`, `value` — a plain number or an expression's text, the builder reads a number as a number —,
   `onlyIf`, `state`, `mode`, `duration`, `team` / `count`, `group`, and the visual actions' fields above); an unknown path or option fails when written;
@@ -4747,7 +5280,10 @@ the repository). Teams (*Shipbuilding ▸ Resources*; *Hall Cranes* is a Core te
     (`SignalHub.Subscribe`, next event) or to a message (`ListenMessage`). A waited signal goes through the parked firings
     in the order they parked and continues every one whose `Until` holds (context `ExpressionContext.ReactionWait`:
     `item` / `element` = the firing's, `waited` = the waited signal's item, `signal` = what it carries). A timeout
-    (`ReactionAction.Duration` > 0) is a `WaitTimeout` event: the rest runs with `signal.timedOut` = 1. A reaction with a
+    (`ReactionAction.Duration` > 0) is a `WaitTimeout` event: the rest runs with `signal.timedOut` = 1. A waiter for a message
+    keeps its last 100 firings that ran out, by what their message must carry (the item, or the label that `Until` compares with the message by
+    `==`, alone or joined by `&&`: `Expression.Match`): a message that nobody waiting takes finds its own there, without evaluating the others, and counts as late,
+    told at the end of the run (`Reaction.LateMessages`). Not one for which the reaction waits again, nor one anybody may take. A reaction with a
     wait reports `Waiting` (parked now; `WaitingNow` lists them) and `TimedOut`; `RunResults` adds `waiting` /
     `timed_out` only to such reactions, so every other reaction's results are unchanged (a KPI path asks for them only
     of a reaction that waits). The actions after a wait read the signal that released it: `waited.x` (its item),
@@ -4763,7 +5299,8 @@ the repository). Teams (*Shipbuilding ▸ Resources*; *Hall Cranes* is a Core te
     its addressees (its sources / team; none = every message of that name). Always delivered as the next event (an
     Immediate listener is refused at build); more than
     `SignalHub.MessagesAtOneTime` messages at one time stop the run (a loop). `ReactionBuilder.MessageWarnings` warns at
-    build about a message nobody hears or nobody sends. Reference model `reaction_handover`; tests in `signaltests`.
+    build about a message nobody hears or nobody sends; a `LevelReached` reaction whose expressions compare
+    `signal.threshold` with a name none of its sources has (`Element.LevelThresholdNames`) is a model warning. Reference model `reaction_handover`; tests in `signaltests`.
 - **Parameters**: `ParameterScope.Reaction`, `ParameterSchema.Reaction` — `reactionEnabled`, the clock's
   `period` / `firstTime` / `atTime` and each action's `actions[i].value` (while a number) / `actions[i].duration` /
   `actions[i].count` are catalog parameters (the schema of `ReactionSettings`, declared once as `actions[].value`…); signal, actions, modes, names, expressions are the
@@ -4775,7 +5312,8 @@ the repository). Teams (*Shipbuilding ▸ Resources*; *Hall Cranes* is a Core te
   no draw, no event —, hooked by the hub only when subscribed: **`ItemProcessStarted(element, item, duration)`** right
   after the work is scheduled (`ScheduleWork`) in Multi-Server, single-job station, Combiner (`StartProcessing`),
   assembly station (each task's `StartTask`), Separator (its process time) and Paced Line (a station's `BeginWork`);
-  **`ItemReady`** at a Delay's `Done`, before it offers the item; **`ItemBlocked`** once per item where a ready item is
+  **`ItemReady`** at a Delay's `Done`, before it offers the item (`ReactionBuilder` refuses a reaction or a wait on it of any
+  other element of the engine, naming what that one raises; the hub does not, the views listen to every element); **`ItemBlocked`** once per item where a ready item is
   refused (Delay → finished list, Multi-Server / single-job / Combiner / assembly station → BLOCKED slot, Paced Line's
   last vehicle — once per vehicle, not per retry); **`ItemIndexed(line, vehicle, pitch, takt)`** after the index and the
   next takt's draw, once per vehicle (the loop runs only when hooked). `SignalArgs.Stay` (`signal.stay`) is the stay
@@ -4864,7 +5402,7 @@ item that comes in, a conveyor its centre at the entry, with no speed the tail o
   Rest steps after it. Each tick advances every chain's groups to now at their exact model times, then draws the parts,
   the items attached to parts (an item keeps its pose in the part's frame from Attach to Detach) and the items moving on
   their own (Move: straight or through the waypoints, by arc length; Turn: to a place's +X, the flow or by an angle;
-  Animate Part: rotate / translate / to a place, eased, `returnAfter` back to the rest pose after it in as long again — a
+  Animate Part: rotate / translate (metres in the world, whatever the scale of the part's parent) / to a place, eased, `returnAfter` back to the rest pose after it in as long again — a
   part's place `MySlot` is its item's slot (where the element's view draws it, its bottom), `Rest` its rest pose, and a
   Translate with a place and no amount moves along its own axis only, by what brings its carry point level with the place
   there (the bottom of the item riding it or a part under it, else its origin: a crane reaches a slot one axis per part,
@@ -5071,7 +5609,7 @@ line-side unpacking → fitting); case models use them through their public API.
   `SequenceFit` (the lane whose tail is the highest `sequenceLabel` below the item's), else an empty lane, else the
   shortest; `Shortest`. Release, while the output takes items: a front already behind the expected number at once (a
   late body), else the front with the expected number (from `firstSequence`); else it waits until the bank is full or the
-  oldest front waited `maxWait` (a `ScheduleWork` timer; 0 = only full), then the front of the last released group, else
+  oldest front waited `maxWait` (a `ScheduleWork` timer, cancelled when the front leaves; 0 = only full), then the front of the last released group, else
   the lowest number, and the expected number moves past it — so a full bank always releases (no deadlock). That is
   `releaseRule = Sequence` (`ResequencingReleaseRule`, the default). **`GroupRuns`** sorts by colour (a painted-body
   store before a paint booth): it never holds back an item the output could take; a front past `maxWait` leaves first
@@ -5142,7 +5680,7 @@ results are unchanged (`logictests`: every reference model's `ConfigJson` is the
   `scoreExpression` under BestScore, an admission's label / condition under its mode, `onTimeout` under `maxWait!=|0`,
   `timeoutTarget` under a max wait and a leaving action, `releaseAt` under `release=AtElement`, `groupLimit` under
   `groupBySetup`, `offerScan` under AnyAccepted, a Combiner's component labels under their pull mode, a milk run's
-  dynamic settings under `tourMode=Dynamic` and its fixed ones under `Fixed`; `ModelLogic.Applies`). The report walks
+  timetable under a scheduled `departure`; `ModelLogic.Applies`). The report walks
   each element's / team's / downtime's settings (`SettingsPaths.Members`): a declared leaf becomes a `DecisionSite` (a
   list of records declared as a whole is shown as its records), an undeclared group or record list is walked into. **Coverage:** `ModelLogic.Undeclared(type)` lists the
   settings of a type that look like decisions (an enum, an expression / choice / sampler-type role, or a name such as
@@ -5223,20 +5761,30 @@ results are unchanged (`logictests`: every reference model's `ConfigJson` is the
   its own `settings`, `reads`, `writes`, `viewOnly`, `rule`, `problem`; a default one only `site`, `say`, `default` —; an
   owner without decisions is left out, except a downtime — every downtime is listed with its `targets`, a call-away
   without a repair crew has no decision; `only` = one owner, an unknown name suggests) is the answer of `simulean_model
-  section=logic` (§4.11). The editor window *Tools ▸ SimuLean ▸ Model Logic* (`ModelLogicWindow`, IMGUI, also the *Logic*
-  button of the SimuLean window's Model tab) draws the same `LogicReport`: by default only the real decisions (not
-  default), one line each — a chip coloured by site (rule decisions their own colour; light and dark theme colours) and
-  the sentence, its raw settings and reads / writes in the tooltip —, the elements without a decision of their own in one
-  dimmed line of links; *All* shows every decision with its raw settings and the wake-up map. Every name a decision links
-  (`Decision.Links`) and the dimmed names are links: a click selects and pings the object and scrolls the window to it.
-  A search, *Refresh*, *Select*; `VisibleLines()` gives the lines of the current view (tests). In Play it shows the running
-  model's decisions (`UnitySimClock.Model.Config`) with their counters under each line (`ShowLive`, read every
-  `LiveInterval` = 0.5 s from `Update`, never every frame); after Play the last run's counters stay until *Refresh*. The
+  section=logic` (§4.11). In the editor the **Model Map** (below) draws the same `LogicReport`: the decisions of
+  what is chosen, or with nothing chosen all those of one kind (`OfOneKind`; those that decide the same are read once, `SameDecisions`), only the real ones unless the defaults are asked for.
+  In Play it shows the running model's decisions (`UnitySimClock.Model.Config`) with their counters under each (`ShowLive`, read every
+  `LiveInterval` = 0.5 s from `Update`, never every frame); after Play the last run's stay until *Refresh* or another scene. *Export ▸ Logic as text*
+  (`ModelLogicText`, Markdown, also to the clipboard) writes the whole report or what is drawn, to analyse it elsewhere. The
   Play inspector panel shows the selected element's non-default decisions with their counters (`DecisionInspectorContributor`,
   built into `ElementInspector`'s contributors: a code contributor, read-only, the report made once per run). A window, not a scene
   component, so no `[SimuLeanTool]`. `ModelLogic.Mark` gives `Study.Diagnose` (`simulean_diagnose`) a `decisions` list on
   each element holding items (`LogicReport.Marks`: its own non-default routing / order / pull / wait decisions, the
   admission of each next element, as sentences, their notes).
+- **Model Map** (*SimuLean ▸ Model Map*, `ModelMapWindow`, UI Toolkit, `Editor/Map/`; also *Map* in the Model tab): the same report on a drawing, read-only.
+  `ModelMap.Read` takes the objects and lines from `SceneConnections` and the decisions from the `LogicReport`, so a new element type needs no code
+  there; no position is stored. *Busy* draws the share of time each one works along the foot of its box, from the last results of the session when they are of this
+  model (`SimuLeanWindow.LastBusy`). *Follow an item* starts where items come in, or at the object chosen, and goes on step by step: the user picks the way where it
+  parts, since the map explains the model and runs nothing. *By flow* gives each element the column after the last that feeds it (the line that closes a loop is left out of the count),
+  goes on in the row below when a flow is long, and puts teams, reactions and downtimes under the row they act on; *As in the scene* is the plan from
+  above with the boxes moved apart. Drawn with `Painter2D`, not Unity's graph view, which is experimental. The selection is the editor's own; choosing a
+  decision marks the objects it names. `LogicSearch` is the one search of the map and the list: names, types, notes, sentences and settings. For a label,
+  a property, a list or a message it gives each place that sets it and each that reads it, with the decision and the setting; what no decision
+  says — a column of a source's tables, a label an element's settings name or an element sets by itself — comes from `ModelLogic.OtherLabelSources`. Its filters:
+  where (names, what sets, what reads), kind or type of object, kind of decision, with problems. `ActingOn` gives what acts on an object or names it, and who
+  sends the message a reaction waits for. A choice rule in C# counts only with what it declares. `ModelMapTheme` holds its dark and its light colours (*Light*, whatever the editor's skin is).
+  *Export* (`ModelMapExport`) writes what is drawn: `.svg` and `.png` on the charts' canvases (`SvgCanvas`, `RasterCanvas`, §3.11) and `.html`, one page with
+  its data and script inside (`ModelMapHtml`). The shape of the lines is `ModelMap.Path` for all of them.
 - **Tests:** `StandaloneTests/logictests` (coverage, each kind of site, reactions, wake-ups and notes, the data form, the
   diagnosis marks, every reference model; `LogicView.cs`: each routing strategy / admission mode / wait / milk-run tour
   mode shows and reads only its settings, every `LogicWhen` names settings of its type, values written at their default
@@ -5253,7 +5801,7 @@ results are unchanged (`logictests`: every reference model's `ConfigJson` is the
   `position` / `callOffTime`, a stacker's `stack*`, a sequencing station's `slot` / `pieces`…, an agenda's `appt_time`…,
   an erection dock's `ship` / `blocks`), the item built-ins, and any text of a setting that is not an expression (a
   schedule table's columns, a reference / type / sequence label: a configured name is never flagged). A model reading a
-  file at run (a `SettingRole.File` setting) flags nothing. `Study.Check` adds them as warnings (`simulean_validate`);
+  file at run (a `SettingRole.File` setting) flags nothing; a source's `dataTable` adds the columns of that table. `Study.Check` adds them as warnings (`simulean_validate`);
   `simulean_set` of an expression field warns for its owner, `simulean_apply` once after its last edit. Test: bugfixtests
   *A label read that nothing sets* (also: no reference model is flagged), EditMode `AgentBulkCommandsTests.AnUnquotedLabelTextIsFlagged`.
 
@@ -5290,14 +5838,18 @@ eligibility and waiting, exactly as for the declarative form the site already ha
   `requestOrder` stays a choice of named orders). The parameters are the owner's `rule` records (`ElementSettings.Rule`,
   `ResourceTeamConfig.Rule`: `PropertySettings`, `SettingRole.Properties`): catalog keys `<Element>.rule.<Field>` /
   `team:T.rule.<Field>` for numbers and yes / no (the catalog bags complete them from the rules' defaults,
-  `ChoiceRules.Complete`, so every parameter is offered); a routing and a release rule of one Queue share a name. The rule
+  `ChoiceRules.Complete`, so every parameter is offered; in a list of their own: the model keeps only what was given); a routing and a release rule of one Queue share a name. A study or
+  a search that sets another rule, or none, leaves those the owner had in `ruleParametersOf` (the catalog bags' `Set`,
+  `ChoiceRules.Replaced`): the records were written for them, so the new rule takes the parameters it has and passes over
+  theirs, in whichever order the factors are applied; a name that is of none of them is still an error. The rules the
+  settings name count too when the present mode does not use them (`ChoiceRules.NamedBy`). The rule
   type is `SettingRole.Rule`: a choice among the rules of the setting's site (`SettingAttribute.Logic`, or `RuleKind` when
   the site is not the one the logic site implies: a team's `assignmentRule`, logic site Dispatch, rule site Assignment —
   `ChoiceRules.SiteOfKey`). Assignment: a team's `assignment = Batch` + `assignmentRule` (`ChoiceRules.AssignmentRuleOf`).
 - **Registry** (`Rules/ChoiceRules.cs`): every `IChoiceRule` class of the loaded assemblies that reference the engine
   (cached; `Refresh`). `Resolve` (missing → did you mean, two of a name, wrong site, no parameterless constructor),
-  `Create` (parameters from the records: unknown name with suggestions, kind, range; a record of the owner's other rule is
-  skipped), `ContractProblems` (static mutable fields, `System.Random` / thread / stream / Unity fields, bad parameter
+  `Create` (parameters from the records: unknown name with suggestions, kind, range; a record of the owner's other rule, or
+  of one a study replaced, is skipped), `ContractProblems` (static mutable fields, `System.Random` / thread / stream / Unity fields, bad parameter
   fields — the build refuses them), `Parameters`, `SourceFile` / `SourceHash` (`Assets/SimuLean.UserLogic` under the current
   directory, or `SourceFolder`).
 - **Logic viewer:** `LogicForm.Rule`; a site decided by a rule shows `rule: <Type> (source <hash>)`, its declared reads and
@@ -5334,10 +5886,32 @@ eligibility and waiting, exactly as for the declarative form the site already ha
   seeds, build and run errors, the viewer, the round trip; the card's scripts, the rungs and the rule warnings); EditMode
   `ChoiceRuleTests`.
 
-### 3.26 Cross-belt sorter — a composition (`Intralogistics/CrossBeltSorter.cs`, namespace `SimuLean.Intralogistics`; Intralogistics pack)
+### 3.26 Cross-belt sorter — a composite element (`Intralogistics/CrossBeltSorter.cs`, `CrossBeltSorterElement.cs`, namespace `SimuLean.Intralogistics`; Intralogistics pack)
 
-A cross-belt (or tilt-tray) sorter is **no new element**: `CrossBeltSorter.AddTo(config, spec)` adds existing elements
-and connections to a `SimulationConfig` (one build path: they build, extract and run as any other).
+A cross-belt (or tilt-tray) sorter is one element of the configuration, type `CrossBeltSorter`
+(`CrossBeltSorterSettings`, declared by `IntralogisticsModule`), **built as existing elements**: no engine element of its
+own, so carriers, accumulation, stops and statistics are those of the lanes.
+- **Composite elements** (`Serialization/CompositeExpansion.cs`): a handler that is an `ICompositeHandler` adds its parts
+  to a configuration (`Expand`) instead of building an element. `HeadlessModelFactory.BuildModel` starts with
+  `CompositeExpansion.Expand(config, registry)`: the config itself when it has no composite element, else a copy with the
+  parts in the element's place and what referred to it moved to them — a connection in goes to `CompositeParts.Input`; a
+  `PortOutput` out leaves from the part behind its `Port`, and what the next element says of its feeders (a Combiner's
+  `inputOrder`, a Transfer's `inputs`, a merge `priority`) names that part; a downtime stops every part of `Stops`, in Timetable (rows in
+  the model) and Shift only, because each part has a generator of its own and random failures would stop them apart. Any
+  other connection fails naming the element, and so does a reaction that listens to it or acts on it (it raises no signal). *Why in the engine and before the build:* the catalog, a study, the optimiser
+  and a runner file see one set of keys per sorter (`Sorter.speed`), so a factor cannot give two lanes of a ring different
+  speeds; results, metrics and diagnosis name the parts (`Sorter_Ring03`, `Sorter_Chute07`). `param('Sorter', 'speed')`
+  reads the element's own settings (`IParameterOwners`); the logic report shows the element, its next elements by port.
+- **The element's settings:** the loop is 2 × `straightLength` + 2π × `curveRadius`; positions run along it from the start
+  of the first straight. `carrierPitch` is adjusted to the nearest one that closes the loop with a whole number of
+  carriers. Chutes: `chutesPerStraight` from `firstChute` every `chuteSpacing` on both straights, or `chutePositions`;
+  `chuteNames`, `chuteRoutes` (default their number) and `chuteConditions` (one for all or one each). A chute is a lane
+  (`chuteLength`, `chuteSpeed`, `chuteGap`, the item's length from `lengthLabel`): it holds what fits in its length.
+  Ports: `1`, `2`… or a chute's name, and `reject`. Shared settings that no part could take (`location`, `properties`,
+  labels, tallies) fail the build.
+- **The composition by code:** `CrossBeltSorter.AddTo(config, spec)` adds the same parts to a configuration directly, for
+  positions measured from the induction; `CrossBeltSorterLayout.Exits` are the ways out (the reject one last) and
+  `Connect(config, exit, target)` joins one to what follows it.
 - **The ring:** a loop of carriers (`RingLength`, `CarrierPitch`, `Speed`, `Phase` = a time a carrier is at the
   induction point) cut at the points where items get off into `LengthLimitedQueue` lanes with an entry pitch (§3.13):
   `Name_Ring00` from the induction (0) to the first point, point to point, the last one back to 0. Each lane's
@@ -5346,18 +5920,44 @@ and connections to a `SimulationConfig` (one build path: they build, extract and
 - **The induction:** `Name_Ring00` (`CrossBeltSorterLayout.Induction`) serves the last lane first
   (`inputStrategy.priority`, §3.4 *Merge priority*, strict), so the induction connected to it loads only the carriers the
   ring leaves free; its entry label counts the rounds (`rounds = (item.rounds ?? 0) + 1`).
-- **The outlets:** chutes (`SorterOutlet`: position, name, route value) and the reject chute are `Delay`s (capacity,
-  time) with an admission condition: a chute admits `item.route == <its route>`, the reject chute
-  `(item.rounds ?? 0) >= MaxRounds || item.nodest == 1`. The lane ending at a point is connected to the outlets there first,
+- **The outlets:** chutes (`SorterOutlet`: position, name, route value, a further condition) and the reject chute
+  (lanes, above) have an admission condition: a chute admits `item.route == <its route> && (item.nodest ?? 0) != 1`, the reject chute
+  `(item.rounds ?? 0) >= MaxRounds || (item.nodest ?? 0) == 1`. The lane ending at a point is connected to the outlets there first,
   then to the next lane (`FirstAvailable`): an item whose chute admits it and has room goes down it, otherwise it stays on
   its carrier — round again when its chute is full, into the reject chute after `MaxRounds` rounds. Outlets at one
-  position (both sides of the ring) share the point. Label names are settings (`RouteLabel`, `RoundsLabel`,
-  `NoDestinationLabel`); a spec that cannot be built fails with a `FormatException` naming the sorter.
-- **Drawing:** the carriers are drawn by the Intralogistics view `CarrierChainView` (§4.7.6) from the ring lane's speed,
-  pitch and phase; items ride with the lanes' own views; a chute's path draws the discharge.
+  position (both sides of the ring) share the point.
+- **An outlet without a chute** (`chuteLength`, `chuteLengths[k]` or `rejectLength` 0) has no element: the ring lane that ends
+  there is connected to the outlet's next element itself (`CompositeParts.Connected`, once every composite element is in its
+  parts), before its next lane, and routes by destination (`TowardDestination`, `requireRoom`): on entering it an item gets
+  the element it is to leave into as the label `sorterOutlet` (its route and the outlet's condition read there; empty = none),
+  the next lane is the fallback. An item its next element cannot take stays on its carrier, and so does every item when
+  nothing is connected; nothing else is written into the next element. The next element's feeder names (`inputOrder`,
+  `inputs`, `priority`) are then the ring lane. Two outlets at one position into one element share a connection; of two
+  there for one route the first is tried. Refused at the build: a chute condition that reads `element.` or
+  `origin.` (at the ring they would be other elements), and a station with `processBy.acquireBeforeEntry` as next element
+  (an item that can go on never announces itself to it), one whose name another element has (a destination is a name), and
+  two outlets at one position when one's next element leads on to the other's (a way round a full one).
+- **An item no chute is for** rides on until `MaxRounds`: with more than 5, the sorter warns once per route value when an item has made 5
+  rounds (`CrossBeltSorterHandler.WatchLostItems`, through `CompositeParts.Built`, called with the built elements). It is told in the
+  run, not by the build: an item may get its route as it circles, and one label may serve two sorters.
+- Label names are settings (`RouteLabel`, `RoundsLabel`, `NoDestinationLabel`); a spec that cannot be built fails with a
+  `FormatException` naming the sorter.
+- **In a scene** (`UnityCrossBeltSorter`, Intralogistics pack; extractor in `IntralogisticsExtractorModule`): one component
+  with the same settings. Its `nextElements` are ports (`SElement.NextElementsArePorts`): entry `k` is chute `k + 1`'s, the
+  extractor writes the `PortOutput` connections, and an empty entry keeps its place (the connection cleaner leaves it);
+  `rejectTo` is the reject chute's. It is an `ICompositeElement` (§4.1): it draws its parts' items (`SorterPartView`) — on the
+  ring at the carriers' speed, down a chute standing one behind another — and its carriers at the ring lane's speed, pitch
+  and phase, standing while the ring is stopped. **Generated look** (`Rebuild`, in the editor only; `CrossBeltSorterMesh`
+  the deck, a carrier and a chute): the loop (`SorterLoop`) from the settings, the chutes outwards, the
+  second of two at one position inwards. `carrier` (`SorterCarrier`, look only) is a cross belt, a tilting tray or a flat
+  plate (a carousel). A tray tips where its item leaves the ring, to its outlet's side, and is level again after 1.8 m: the
+  view listens to the ring lanes' `ItemExited` and their outputs' `ItemEntered`; an outlet without a chute keeps an empty
+  child, because a chute is known by its place.
 - **Tests:** `warehousetests` (items to their chute; a full chute's items go round and are rejected after 3 rounds, an
   item without a destination after 1; every ring entry at a carrier time and no wait between two lanes; the layout,
-  connections and spec errors). The Intralogistics preset *Cross-Belt Sorter* (scene objects and the 3D kit) is separate.
+  connections and spec errors; the element's parts, run, use as one element, outlets without a chute and errors); reference model
+  `cross_belt_sorter`; `fulfilment_centre` and its scene use the element too. EditMode: `CrossBeltSorterSceneTests` (ports, look, a scene run's items on the carriers, the tipping trays),
+  `FulfilmentPresetsTests` (the preset *Cross-Belt Sorter*: the element and its infeed belt).
 
 ### 3.27 Continuous module — tanks and flow rates (`Assets/SimuLean.Continuous/Engine/`, namespace `SimuLean.Continuous`)
 
@@ -5518,6 +6118,73 @@ declares its nine types, their settings, the `FlowMetrics` statistics and five r
 - Not yet (later phases of the design): the downloadable Continuous pack (with the content packs), a reaction that
   changes a source's grade, the views coloured by grade.
 
+### 3.28 Networks from a map (`Assets/SimuLean.Gis/Engine/`, namespace `SimuLean.Gis`)
+
+Roads and places from georeferenced data into an ordinary `NetworkConfig` (§3.9), for transport between sites. An assembly of its own
+(`SimuLean.Gis.asmdef`, engine code: no Unity, no other library) that **the run does not need**: the network is saved with the
+model, so the runner, its fingerprint and the engine library do not carry the module. User guide: `Assets/Docs/Road_Networks.md`.
+
+- **`GeoFiles`** reads GeoJSON (through `MiniJson`) and OpenStreetMap XML (`XmlReader`) into a `GeoMap`: `GeoRoad` (points, the
+  data's ids of them, tags) and `GeoPlace`. WGS84 (and ETRS89, the same degrees within a metre); coordinates in another system are an error that says how to export them; the text is in its declared encoding or in strict UTF-8.
+  A place may be an outline (its middle), when a place tag is asked for. Longitudes are kept together across the 180° meridian (`Turn`, `Towards`).
+  A way of an extract that names points the file lacks breaks there.
+- **`GeoPoint.DistanceTo`** measures on the ellipsoid (radii of curvature half way: within 0.01 % at the size of a
+  region); `GeoProjection` gives metres east and north of an origin, for the drawing only.
+- **`RoadSurvey.Of(map, answers)`** looks before importing: `RoadQuestion`s for what the data lack or nobody explained, each with a proposal
+  or without one (only the person knows). **An answer is data** (`RoadAnswers`, JSON: per file, per value of the data or single), and the
+  `RoadImportSettings` are worked out from the answers, with the proposal where there is none yet, so everything is asked at once and
+  `Preview` tells what there would be. Property names are per file (`RoadReading`); a value of the data and a class of roads are two
+  things (`RoadImportSettings.Values`), so a class has a name a factor path can hold. `RoadImport.Build` with settings made in
+  code asks nothing.
+- **Roads that share no point** (`RoadJoints.cs`), only when answered: an end that touches nothing takes the nearest point within reach, or
+  becomes a point of the road beside it (itself too); crossings get a common point unless one is a bridge, a tunnel or a one-way class. Stretches
+  are looked up by squares of ground, their size from the middle length, which a few points far away do not change. A bridge is met at its ends
+  only. `GeoMap.Remarks` says what the files lack: shapes not read, roads without their points, a stretch of more than 300 km;
+  and, file by file, the points left out without the tag of the places (`LeftOut`, five by name) and the shops and amenities of an `.osm` read without one, or with one that nothing in it has (`Offered`, `NothingHas`).
+- **`RoadDownload.Save`** asks a `RoadSource` for the roads of a `GeoArea`: an Overpass server, or an address with a rectangle that answers
+  GeoJSON, in pages (OGC API Features). A source is data. The file appears only when the whole answer came and has roads.
+- **`MapPicture.Save`** asks a source of kind `Picture` (a WMS address in CRS:84) for one picture of a rectangle, at most 4096 pixels a side; the
+  file is there only when it is a whole PNG or JPEG. `AreaOf` says the rectangle of a picture of the person: said, or from its world file. A picture
+  evenly spaced in degrees fits the import's projection, linear in degrees, as it is.
+- **`RoadImport.Build`** (settings, report): roads → classes and speeds → pieces between shared points, one per direction →
+  the largest strongly connected part (an own stack: a road network is too deep to recurse) → places joined to the nearest
+  piece that allows it, which is cut there → stretches between junctions, simplified (Douglas–Peucker) with the length of the
+  original → nodes, tracks (`Profile` = the class, `MaxSpeed` only when it differs from it), profiles.
+  - *Names are stable*: a road node has the data's id (`n123`), or one made from its position; places have their name and
+    come first. A track is known by its two ends, so a second road between the same nodes keeps a point of its own and a ring two.
+  - *Everything left out is in the report*, and what is wrong with the places is one error that lists them and says what to do (`WayOut`). A place much nearer to a road left out than
+    to one kept (`LeftOut`: at most half as far, 200 m or more of difference) is told in that error, or in `RoadImportReport.TakenElsewhere` when the reach
+    lets it in: a one-way road when that road touches the rest, else the metres missing. `Warnings` has it with `Elsewhere`.
+- **Unity layer** (`Assets/SimuLean.Gis/Unity/Editor/`; nothing in the core names it): **`RoadImporter`** puts the result in the
+  scene — the roads in a **`NetworkAsset`** (`SimuLean.Unity/Transport`: nodes, tracks and profiles kept as an asset, which
+  `UnityTransportNetwork.roads` adds in `ToConfig`; its positions are the network object's, its lengths real), each place as a
+  `UnityTransportNode`, and floor markings with one colour per class (`UnityNetworkMarkings`, `LaneTint.ByProfile`; colours that show on a photo, a street map and the bare floor). A second
+  import writes the same asset with the same origin, moves the places by name and keeps those no longer in the files. It says which places moved on the ground and the
+  kilometres and changed limits per class before and after (`RoadChanges`, `Done.Changes`; a move smaller than the rounding of the two drawings is none; a place the roads before did not reach is told apart, not as moved), and which elements their place went away from (`Done.LeftBehind`): it never moves an element. A place no
+  road reaches where a Network team starts, parks, works or serves an element is told (`Done.Stranded`). Front
+  ends: `RoadImportWindow` (*SimuLean window ▸ Build ▸ From a file ▸ Roads from a Map…*) and `simulean_import_roads`; both show the open questions and
+  import nothing while there is one. The answers stay in the asset (`NetworkAsset.answers`), so a corrected file asks only what is new.
+  **`RoadDownloads`** (window *Download an Area*, `simulean_download_roads`): the sources a person turned on, in
+  the project's `UserSettings` folder (theirs, never in the repository; the command cannot turn one on), one download at a time off
+  the editor's thread, and a note `<file>.source.json` with the origin, the credit and the source's answers. **`MapUnderRoads`** (`MapPictureWindow`,
+  `simulean_map_picture`) lays a picture under the roads: a `FloorPlanUnderlay` (§4.7.2) in a `Map` child of the network, its rectangle worked out
+  from the asset's origin and scale; the note beside the picture keeps the area it covers, so every import places it again. Levels of detail: `MapPicture.Round`
+  gives squares round the places (near ones share, at most 12), `AskFine` / `PutFine` lay their pictures of 2048 pixels over the one of the whole
+  (`FloorPlanUnderlay.layer`). **`BuildingsOnMap`** (`MapBuildingsWindow`, `simulean_map_buildings`) raises the buildings that `MapBuildings`
+  finds near the places or in an area: `GeoFiles.Read(shapes: true)` gives outlines (closed ways, multipolygon relations, GeoJSON polygons), `Look`
+  their heights and what must be asked, `BuildingShape` walls and roofs in triangles (ear clipping, courtyards joined by a cut; an outline
+  that crosses itself is left out and a courtyard that touches it is filled, both counted). One mesh per square of 500 m, in an asset beside the roads, each with a `LODGroup` that only
+  culls: a question over 5000, refused over 20 000 or for a file over 100 MB.
+  The `Buildings` child of the network (`MapBuildingsView`: credit, origin, and the answers with the file and ground they are for — other data are asked again) is in metres and scaled to the drawing;
+  the shapes it took the place of go to the recycle bin when the scene is saved without them, not before; like the map it is
+  outside the extraction, the layout check and the walk grid. The *Roads* pack's *Lorries*, *Map Lorries*, *Road Network* and *Road Deliveries* (`RoadPresets`); the last
+  is a wired template on a small network drawn by hand, without the import. An access track whose place was
+  deleted is left out with a warning. Tests: `RoadImporterTests` (EditMode).
+- **Tests:** `gistests` covers the questions, the joints and the downloads (against a server of the test: no test goes to the network); reference model `road_deliveries` (two teams, by time and by distance, limits per track and per class, a class slowed by its
+  factor, a model in minutes); `gistests` (its trips by hand; lengths against those of a degree; bridges, one-way streets, roundabouts, classes, places,
+  simplification, a round of deliveries by hand; 40 000 pieces of road in under a second).
+
+
 ## 4. Unity integration layer (`Assets/SimuLean.Unity/`)
 
 ### 4.1 The wrapper pattern: `SElement` + `IVElement` — one build path
@@ -5530,17 +6197,22 @@ by its extractor) and its *view*.
 
 **One build path.** (The extractor takes the model's own clock — under the root, else in the root's scene, else the
 active scene's — not any open scene's.) A run in the scene builds its model exactly as a headless run does:
-1. `SceneExtractor.Extract(root, sceneRun: true)` (`Serialization/SceneExtractor.cs`) turns the scene into a
+1. `SceneExtractor.ExtractForRun(root, sceneRun: true)` (`Serialization/SceneExtractor.cs`) turns the scene into a
    `SimulationConfig` plus the id of every component (`SceneExtraction`: elements, lists, teams, downtimes). In a scene
    run, teams that move with Unity physics are exported with **external travel** (`Travel = External`, the estimate
    model as `CalibrationBase`; the physics times the moves and the engine records them); headless they use their
    calibration.
 2. `SceneModelBuilder.Build(clock, bound, root, configure)` (`Core/SceneModelBuilder.cs`) does step 1 itself, applies
    `configure` to the extracted config (`UnitySimClock` passes `ConfigureModel`), then runs the **engine factory**
-   (`HeadlessModelFactory`, §3.5) with a view provider: each element is built with its component as `IVElement`.
+   (`HeadlessModelFactory`, §3.5) with a view provider: each element is built with its component as `IVElement`. A part of
+   a composite element (§3.26; `HeadlessModelFactory.CompositeOf`) gets the view its component gives it
+   (`ICompositeElement.PartView`).
 3. The components are **bound** to what was built: `SElement.Bind(element)` → `OnBound(element)` (each wrapper keeps
    its typed engine element and prepares its views), `UnityResourceTeam.Bind(dispatcher, points)`,
-   `UnitySimList.Bind(listLink)`, `UnityDowntime.Bind(generators)`, `UnityTransportNetwork.Traffic`.
+   `UnitySimList.Bind(listLink)`, `UnityDowntime.Bind(generators)`, `UnityTransportNetwork.Traffic`. A composite element
+   has no engine element (`GetElement()` is null): it is given its parts (`BindParts`), answers which one is clicked
+   (`PartAt`; chosen by its name, the lane where its items get on), `Parts` gives the view check its items, and it takes no location by itself, so no team walks to it. `PartNames` gives its parts' names at edit time (the
+  editor's expression check knows them).
 4. `HeadlessModelFactory.StartModel()` resets the list links, transport links and traffic, then starts elements →
    resources → teams → lists → downtimes → warm-up and creates the `RunMonitor`; then `UnitySimClock` calls
    `OnRunStarted()` on every element component and every `UnityResourceTeam` (member views).
@@ -5564,7 +6236,7 @@ one a member carries — so a reaction can drive items on any element; with no v
 
 | Unity wrapper | Core `Element` | Notes |
 |---|---|---|
-| `UnitySource` | `ScheduleSource` / `InterArrivalSource` (`mode`) | InterArrival: `itemsPerArrival` (default 1) items per arrival, created at once and sent in order — a blocked source holds the rest of the batch and draws the next arrival once the last has left; a source that loses its arrivals loses the whole batch. RateTable: `ratePeriods` (`RatePeriodSpec` start, rate, labels) inline, or the same data table / table source with the columns `Start`, `Rate` (`Name`, labels; `RateTables.PeriodsOf`); the extractor writes `ratePeriods` or the rows. Schedule: the arrivals are a **data table** (`dataTable`, a `UnityDataTable`; inspector: *New* creates one named after the source; `simulean_load_table` creates / reuses it; a file table's *Read file at run* / stale-copy warning live on the `UnityDataTable`; rows set from code with `SetArrivalsTable` are exported as `arrivalsTable`, `UnitySource.TableForRun`; configs run without the scene carry their table); or `tableSource` (+ `tableDatabase`): an `sql:` / `naval:` spec read at build (`TableSources`, §3.8 / §3.20); inter-arrival: a distribution; item labels `assignLabels` (label = expression); **`demandFactor`** (default 1, always extracted so the catalog offers it: `Source.demandFactor=1|1.2` runs demand scenarios) — the inter-arrival rate times the factor, or each table row's quantity times it with the fractions carried from row to row (deterministic; the total is the table's times the factor); ≤ 0 fails the build. `arrivalsOnStop` (`SourceStopPolicy` Hold / Pause / Lose, a catalog Choice; §8 item 2): what the arrivals do while the source is stopped; with Lose the source reports `lost_arrivals` (`IElementMetrics`). View: a new item faces the source's flow (`UnitySource.FlowHeading`: its +Z along the source's +X, times the prefab's own rotation, §4.8 *The item frame*) — an element that only positions items (a Multi-Server's slots) keeps that heading; the components of a new item's view that implement **`IItemViewInit`** are told the item's id (`OnItemCreated`), e.g. **`MaterialVariants`** (Visuals: one of several shared materials per item, weighted, deterministic by id — paint colours of car bodies) |
+| `UnitySource` | `ScheduleSource` / `InterArrivalSource` (`mode`) | InterArrival: `itemsPerArrival` (default 1) items per arrival, created at once and sent in order — a blocked source holds the rest of the batch and draws the next arrival once the last has left; a source that loses its arrivals loses the whole batch. RateTable: `ratePeriods` (`RatePeriodSpec` start, rate, labels) inline, or the same data table / table source with the columns `Start`, `Rate` (`Name`, labels; `RateTables.PeriodsOf`); the extractor writes `ratePeriods` or the rows. Schedule: the arrivals are a **data table** (`dataTable`, a `UnityDataTable`; inspector: *New* creates one named after the source; `simulean_load_table` creates / reuses it; a file table's *Read file at run* / stale-copy warning live on the `UnityDataTable`; `carrierColumn` (+ `carrierPrefab`, its look, and `carrierFloor`, the ground on it where its load is packed round its load socket: `UnityCombiner.PlacesOnLoad`) brings the rows on lorries; rows set from code with `SetArrivalsTable` are exported as `arrivalsTable`, `UnitySource.TableForRun`; configs run without the scene carry their table); or `tableSource` (+ `tableDatabase`): an `sql:` / `naval:` spec read at build (`TableSources`, §3.8 / §3.20); inter-arrival: a distribution; item labels `assignLabels` (label = expression); **`demandFactor`** (default 1, always extracted so the catalog offers it: `Source.demandFactor=1|1.2` runs demand scenarios) — the inter-arrival rate times the factor, or each table row's quantity times it with the fractions carried from row to row (deterministic; the total is the table's times the factor); ≤ 0 fails the build. `arrivalsOnStop` (`SourceStopPolicy` Hold / Pause / Lose, a catalog Choice; §8 item 2): what the arrivals do while the source is stopped; with Lose the source reports `lost_arrivals` (`IElementMetrics`). View: a new item faces the source's flow (`UnitySource.FlowHeading`: its +Z along the source's +X, times the prefab's own rotation, §4.8 *The item frame*) — an element that only positions items (a Multi-Server's slots) keeps that heading; the components of a new item's view that implement **`IItemViewInit`** are told the item's id (`OnItemCreated`), e.g. **`MaterialVariants`** (Visuals: one of several shared materials per item, weighted, deterministic by id — paint colours of car bodies) |
 | `UnityQueue` | `ItemsQueue` | FIFO; *Release on command* (`gated`, the key too; `ReleaseItems(n)` in Play). Item layout: *Grid* (default) — centred on the queue's footprint (its mesh, in its axes, or `gridArea`), spacing from the item size (`separation` 0 = auto), rows across the flow from the exit side (+X) first and each row from the front (−Z), items facing +X (the model frame), layers on top when full — *Stack* (one column upwards), *Seats* (the queue's `Place_Occupant_Sit_0` nodes in hierarchy order, e.g. waiting chairs, the items facing the queue's front, −Z; then the grid) or *Line* (a single file, the head at the item position, the others behind along −X facing it, +X — the model frame; with `lineLength` the line folds back beside itself, 1.5 steps aside, as a serpentine — `ItemLayout.LineOffset`); the layouts live in **`ItemLayout`** (`Visuals/ItemLayout.cs`: shared by every holding element, `UnityQueue` and `UnityDelay`); `showFootprint` hides the queue's own pad (the footprint still sizes the grid, but the items stand on the pad's base,
 the floor — `UnityQueue.PadHidden`: a hidden tall pad never holds them in the air); no fixed sizes. `offerOrder` / `offerScan` (also on the Multi-Server) choose which waiting item leaves first; `groupBySetup` / `groupLimit` offer first the items the receiving station is set up for (§3.2 *Setups*); `ridesOn` / `rideNodes` (the nodes' ids) make it a buffer riding on a crane (§3.17, `Element.Ride`); the Length-Limited Lane has the same two fields. **`rideSockets`** (view only, default empty: the layout above) draws a riding queue's items on named sockets of the member's view (`RideSocketLayout`, `Visuals/RideSocketLayout.cs`): item i on socket i (its bottom on it, in the socket's frame; a load's own heading kept), those beyond the last stacked on it — so a quay crane's two platforms take their own `BackreachSlot_*` and follow the crane. The member's view is found among the teams' `MemberViews` by the engine member (`Element.Ride.Member`) at an item event, never searched each frame; its `LateUpdate` re-places the items only when its sockets moved — the member's view or only the part that carries them (a quay crane's `Bridge` travels along the rail while the crane's root stands still); no view or no socket → the queue's layout. A queue with an **item position of its own** (`itemPosition` other than itself: a rack model's `Place` socket) is an `IItemRestPlace` too: a load set down at its point (`ArrivalNodeFor`) rests where its layout draws it, its own place or the next (`ItemLayout.PivotOf`, Grid and Stack layouts), so a crane or a lifting AGV lowers a box onto the rack's arms. A riding queue with sockets is an **`IItemRestPlace`** (registered when bound): a crane setting a load down at one of its ride's places is told the free socket's pose (`RideSocketLayout.RestOf`: the load's own socket when it is in the queue, else the next, stacked on the last), but only for a load meant for it — the carrier's task's requester sends into it (`TaskSequence.Requester`'s output link reaches the queue: the ship's storage and its Out platform, never the In platform riding the same crane at the same places), or, with no requester, the carrier is the member it rides on; so the quay crane lowers a box onto its platform at 17 m, not to the ground under it. **`rideHandOver`** (view only, default *Off*; `RideHandOver` *SetDown* / *PickUp* / *Both*) draws the carriers' hand-overs there as a lift: each frame after the carriers have drawn their loads (`LateUpdate`), `RideSocketLayout.StepHandOver` finds the carriers (`UnityVehicleAnimator.Active`) unloading at the ride's current place (*SetDown*: the load goes up from the deck — `UnityVehicleAnimator.DeckPose` — to the socket it will take, after the items there) or loading one of the queue's items (*PickUp*: from its socket down to the deck), straight up then across (`HandOverPose`, eased over 10–90 % of the step); the step's times are the engine's, nothing is fed back. A load handed onto a socket keeps the end it leads with: of the socket's two headings along its axis the one nearer the load's (`ItemHeading.NearerEnd`, a load without a heading of its own; the end chosen is recorded as its `ItemHeading`, so the socket's layout keeps it), so a box lifted off an AGV never turns round in the air. A load set down is told by the place it is set down at, not by its destination (the engine's step does not carry one): one buffer per member and place takes *SetDown*. The lift passes over the loads already on the sockets (`HandOverPose(…, clear)`: up to their tops + `ClearGap`, across, then down onto the socket over `SetDownShare`). **`rideLifter`** (view only, default empty: the load moves alone) names a part of the member's model that lifts it — a quay crane's `PortalTrolley` — driven by **`LifterRig`** (`Visuals/LifterRig.cs`, one rig per part, its rest read when first found): the part travels in its parent's horizontal plane, a descendant ending in `Head` goes down below it with one ending in `Ropes` stretched to the drop (modelled as long as from its pivot to the head's at rest), the load's top hangs at one ending in `HookSocket`; over a hand-over it travels from where it stood over the load and down to its top (to `LifterReachTo` = 25 % of the step), the load hangs from it on the lift's path (to `LifterCarryTo` = 85 %), then it is hoisted clear; the reverse for a pick-up; a new run puts it back at rest. |
 | `UnityDelay` | `Delay` | *Processors ▸ Delay*: every item waits its own delay at once (`delayStrategy`, an expression reads the item; `capacity`, 0 = no limit, extracted as the key `capacity`; `reserveExit`, written when on) — a stay at home, a therapy, a curing time — whatever how many wait. Items drawn with the queue's layouts (`ItemLayout`); an `UnityElementLabel` can hide them behind a count. **Derived views** (drawing only, `itemView`, default `Layout`; never extracted — same element, handler, extractor, parameters, statistics and catalog): `Conveyor` hands the drawing to `ConveyorDelayView`, a plain C# object the wrapper owns (`DelayView`, `UnityDelay.View`), stepped in its `LateUpdate` at `UnitySimClock.ViewTime` (the smooth time in double, never past the model; the visual stage ticks on it too) and at once outside Play. *Conveyor*: the path is the entry (`Way_In`, else the footprint's −X end at item level), the `Path_n` of the element's pieces — each direct child a piece, **in hierarchy order** (the order a kit chains them, never sorted along a line: a U-turn works), a piece's points by number, a piece run backwards reversed —, then `conveyor.waypoints`, the exit; a piece with a part named `conveyor.tablePart` (`Table`: an `Oven_Turn`, a Skid Turntable) is a turntable. Items FIFO (order of `LoadItem`), each at `Delay.Progress` × travel (`PathTravel`: legs split at turntables, a turn adds `turnLength` of travel), `separation` apart (0 = their length + 15 %), accumulating at the exit, catching up at ≤ 2× pace (`PathTravel.CatchUp`), heading = chord over their span; a **conveyor transfer** (capacity 1, no turntable, fed by a conveyor lane — else feeding one, `DrawsByCentre`) moves its item at that lane's speed along the path and stands it at the module centre (`PauseAt`: the path's sharpest turn of at least 30°, else its middle) for the time the move leaves over — a pop-up transfer's lift and turn —, its time the model's (`ConveyorDelayView.TravelAt`; a stay no longer than the path at the speed is spread evenly, so a through transfer at the lane's speed just flows; with no lane, evenly as for every other Delay); a table aligns with the way in (rails = its local Z, either way round), the item stops centred, both turn, the item rolls off, the table returns (`PathTravel.TableTurn`, one item per table, the next held off it by `TurntableSeparation`). `conveyor.reverse` (default off) travels the path from its last point to its first, the items facing the way it was drawn (the heading negated): seen backing in, a truck reversing into its lane along the path it drives out on; the point list is reversed once when the path is built (turntables and their parts with it), so spacing, ride-in (onto the path's last point), accumulation and the tables work unchanged, and the path is rebuilt when the setting flips. `conveyor.backFrom` (default 0 = none) is a **reversing point**: the path point (in travel order, 0 the entry; with only waypoints, waypoint n is point n + 1) where the items stop driving forward and back along the rest, facing the way they came — a truck driving past its lane and backing in; `PathTravel.Build(…, backFrom)` splits a leg there (its corner never rounded, no travel added; turntables keep their own index through `tableLegs`), `PathTravel.BackFrom` is its travel and `PathTravel.Facing` turns the facing from the way in to the opposite of the heading over the item's own length (no snap; none when the backing leg starts back along the way in). With `reverse` too, the facing is flipped on both stretches. An item coming in drawn on the path's line (within `HandOverReach`, 0.1 m, from max(1 m, 1.5 × its span) behind the entry to the exit: a conveyor lane's exit, which draws its centre there, or a lane that ends short of the module) is **taken over** there (`PathTravel.Project`) and does not ride: it goes on along the path at its pace from that point, its offset from the path faded out by the module centre, its heading the way in (`PathTravel.ChordWithin`, before the centre) until it stands at the centre, turning there while it stands — from where the tote is, never before the pick-up point. Any other item coming in rides from its drawn pose in model time, however far it was left, to the path's entry (a station's exit) and along the path to its place, at least `RideMinSpeed` 1 m per time unit; an item that does not fit on the path yet waits before the entry (a described place) (2× its pace, ≤ ¼ of its stay; placed at once only without a stay to ride in: a placement would jump at the hand-over); an item the visual stage drives is skipped (`VisualStage.Drives(item, owner)`) and rides on from where the stage leaves it; an item gone is no longer written (the receiver starts from its drawn pose). Commands: `simulean_add_element itemView=`, `simulean_set key=itemView / conveyor.*` (a post-set hook rebuilds the path). Bodies carried between stations on skids are built from elements, not drawn by a Delay: *Skid Conveyor* lanes and *Skid Turntable*s (Automotive pack). A frame allocates nothing; the scene is searched only when a path is built |
@@ -5573,9 +6245,9 @@ the floor — `UnityQueue.PadHidden`: a hidden tall pad never holds them in the 
 | `UnityCombiner` | `Combiner` | Joins main + component streams. Every upstream element connects through its own `nextElements`; the combiner maps connection 0 to the main input and the next ones to component inputs 0..N−1 (`Combiner.ResolveInputFor`, called by `GeneralLink.CreateLink`; order = optional `inputOrder` list, then hierarchy order; exported as the `inputOrder` parameter; the editor's Connect tool and `simulean_connect` append the new upstream to `inputOrder` — `UnityCombiner.NoteConnected` — so the first element connected is the main input, as in the engine). Components can also be pulled from lists (`listInputs`). *Visuals:* the main item waits on the work point (`itemPosition`, `Combiner.prefab`'s `ItemPoint` on the work zone; else the top of the footprint, `ItemVisuals`), the components behind it, one column per input, spaced by their size — with `capacity` > 1 each assembly has its own work point, side by side along the combiner's right axis (`assemblySpacing`, 0 = from the items' size; set it to the pitch of the assembly beds when the model has one per assembly, with an explicit `itemPosition` at their centre — the automatic work point is the top of the largest single part); the waiting components stand behind the main item, one column per input (`componentLayout` **Behind**, default) or pile on the work point (*OnWorkPoint*: parts laid on the assembly bed; `UnityCombiner.PartOffset`, EditMode `CombinerLayoutTests`) or — *OnLoad* — each goes straight to its final place in the main item's load (the slots Attach ends with, `UnityCombiner.LayOnLoad`: what the main item carried in, then each input's parts in arrival order; the parts still to come keep their places with the size of their input's last one, the count from `requirements` / the `updateLabels`), so the load grows at the station as on a palletizer; before the main item is there they wait Behind, and at the process start nothing travels (view only, no engine change; the Palletizer and Tote Packer presets); *OnLoad* the combiner is an `IItemRestPlace` for its point (`Location`): a crane setting a part down there is told its place on the load of the first assembly gathering with its main item there (`PlacesOnLoad`, the same packing without moving anything: its own place, else the first one still to come, else the next) — a stacking crane lowers a box onto a truck's `LoadSocket` at a pickup lane; a part with a heading of its own (`ItemHeading`: lifted by a crane or vehicle that keeps its loads' heading) keeps it on the load and is never turned a quarter; at the processing start (`UnloadItem`) `visualMode` decides: **Attach** (default) — the components become children of the main item in a grid on its top and travel with it (`drawMainItem` off: a main item that only carries them, a batch header, has its own renderers hidden with `forceRenderingOff` — bounds kept, so the next views place the assembly as before — and the components are packed from its base, where it stands, instead of its top; view only, and nothing turns it back on: it stays hidden after a Separator takes them off); *MainOnly* — they are destroyed; *NewItem* — a `combinedItemPrefab` instance replaces the main item and becomes `vItem` (none set → Attach). *Assembly view:* `componentEntries` — a `Transform` per component input where its parts pile up while they wait (none = the layout above; with *OnLoad*, only for parts the process uses up, `MainOnly` / `NewItem`: a kit stands beside the bay while the panels lie in the footprint of the piece they make — the order itself may be a look that is never drawn, `OrderFootprint` of the Shipbuilding pack); a complete set waiting for its resources or a setup keeps those places (`LayComplete`); Attach packs the components on the main item's top in rows, then layers, each with its own size (`PackOnTop`; a `LoadSocket` marks where a container's load rests; the parts are turned a quarter when that packs them lower or, as low, further inside the top) and, with `animateAssembly` (default), they travel there one after another during the process time (all in place when the process ends — `ProcessEnded`; `MoveProgress`: the first 85 %, `MovePose`: straight and eased; driven by `SmoothSimTime` in `LateUpdate`, view only); without component entries the parts wait on the station model's `PartsSocket` (the library assembly bench's parts shelf). The view records each component's input when it arrives (`LoadItem`) and lays the assembly out at the process start, since an assembly can start in the instant its main item arrives — for the same reason the main item is kept on its work point while processing too when no `outItemPosition` moves it (`AMainItemWhosePartsAllWaitedIsDrawnOnTheWorkPointWhileItIsProcessed`), and while the assembly waits for its resources or is set up for it (`Assembly.Gathering`, `UnityCombiner.MainOnWorkPoint`: an operating theatre's patient lies on the table from the moment it comes in, never where the anteroom drew it). |
 | `UnityPickingStation` | `PickingStation` | Containers arrive through the upstream `nextElements`, stock from `stockSources` into the SKU stock port (`stockCapacity`); pick list from a `pickTable` data table, the container's labels or the static list; surplus goes to `returnsDestinations` (in order, each a `ReturnsOutput` connection, routed by `returnsStrategy` when there are several); with several open orders `cellLabel` names each order's cell and `subItemStock` counts a source's sub-items as stock; a model with a `SourceSocket` draws the source there and the next on `PreSource` (§3.2 *Picking Station*) |
 | *Setup section* of `UnityMultiServer`, `UnityCombiner`, `UnityPickingStation` | `StationSetup` (§3.2 *Setups*) | `setup` field (`StationSetupConfig`, `ISetupUser`): `when` (`SetupWhen`), `label`, `setup.setupFirst`, `time` (`RandomProcessConfig`, as the process time), `setupBy` (`SetupResourceUse`: team, requirements, priority, preemption, preemptable — `ResourceUseDrawer`), `keepForProcess`; inspector section *Setup* (`SElementEditorHelper.DrawSetup`, only the fields the rule uses; a warning when *Keep For Process* has another team than the process). Exported by the three extractors (`Export`: nothing with rule None) and `SceneExtractor` (the crew's team id, `ExportCrew`); built by the engine only. Views: the state lamp is green and the parts move while SETUP (`MachineStateView`), charts colour SETUP yellow (`ChartPalette`) |
-| `UnityAssemblyStation` | `AssemblyStation` | A precedence network of `tasks` (id, predecessors, materials by SKU, duration, priority), `workerCount` tasks at a time, materials from `materialSources` into a shared stock (`stockCapacity`) |
-| `UnityErectionDock` | `ErectionDock` (§3.20) | `capacity` fronts, `erectionRule`, duration, `expectedBlocks`, block / sequence / predecessor labels, `shipName`; view: a block hangs `hoistHeight` over its hull place (`positionLabels`) and settles when erected; the launched ship gathers the hull's blocks and travels on |
-| `UnitySink` | `Sink` | Terminal; `GetNumberItems()` / input count, `expectedItems` (progress); `keepItems` keeps the received items in the scene, laid out by `positionLabels` (else a row along +X), removed in `ClearViews` |
+| `UnityAssemblyStation` | `AssemblyStation` | A precedence network of `tasks` (id, predecessors, materials by SKU, duration, priority), `workerCount` tasks at a time, materials from `materialSources` into a shared stock (`stockCapacity`). Each task may have `relations`, dates and a node of its own (`at`), and `loads` that shared equipment brings one by one; or all of them come from `tasksTable`. `Station` gives views the run's records |
+| `UnityErectionDock` | `ErectionDock` (§3.20) | `capacity` fronts, `erectionRule`, duration, `expectedBlocks`, block / sequence / predecessor labels, `shipName`; view: a block hangs `hoistHeight` over its hull place (`positionLabels`: x, y, z and its turn, on the keel blocks of a `UnityBerth` beside it) and settles when erected; it is the block's `IItemRestPlace`, so a crane sets it down there; the launched ship gathers the hull's blocks, keeps its heading and travels on; each block keeps its own look (`ItemViews.Bind` skips the views inside another item's visual) |
+| `UnitySink` | `Sink` | Terminal; `GetNumberItems()` / input count, `expectedItems` (progress); `keepItems` keeps the received items in the scene, laid out by `positionLabels` (x, y, z and an optional turn) (else a row along +X), removed in `ClearViews` |
 | `UnityResourceTeam` | `ResourceDispatcher` + `TaskExecutor`s | Plain `MonoBehaviour` (not an `SElement`): a team of resources and its dispatch orders (§3.17); extracted by `SceneExtractor` (`UnityResourceTeamExtractor`), built by the model factory and bound (`Bind(dispatcher, points)`); member views created in `OnRunStarted`, removed in `ClearViews` (an Abstract team's members stand still at their spawn points). Travel `TeamTravel`: Abstract / Network / Matrix / Axes / Grid / UnityPhysics (+ `physicsEstimate`) / Straight (default, §3.17). Elements use it through their `processBy` / `transportBy` fields |
 | `UnitySimList` (`Lists/UnitySimList.cs`) | `SimList` + `ListLink` (§3.16) | Plain `MonoBehaviour` (library tool, group *Lists*): name, fields, default order; built by the model factory, bound with `Bind(ListLink)`; elements push / pull through `pushToList` / `pullFromList` + `pullQuery`; the inspector shows the live content |
 | `UnityDataTable` | a `ModelTable` of `SimContext.Data` (§3.8) | Library tool, group *Data* (`SimuLeanToolCategories.Data`): a named table — rows typed as CSV in the inspector (Inline), a file (CSV / `.data` / Excel through `TableFiles`; *Load* keeps a copy, *Read file at run* re-reads it at every run start, else a warning when the file's content differs from the copy — a SHA-256 of its bytes without carriage returns, not its write time, which a git checkout changes) or an SQL query on the project database (run at every run start). `SceneExtractor` adds each one's snapshot (`Snapshot`) to `SimulationConfig.Tables` and sets `DatabasePath`. A player build has no project database and no project files: its snapshot is always the rows stored in the scene (`Snapshot(…, storedRowsOnly)`), and an SQL / file table never loaded stops the run naming it (§8 item 21) |
@@ -5589,7 +6261,7 @@ the floor — `UnityQueue.PadHidden`: a hidden tall pad never holds them in the 
 | `UnityResequencingBuffer` (Manufacturing pack) | `ResequencingBuffer` | Lanes, lane capacity, lane rule, sequence and group labels, first number, max wait, lane travel time, minimum stock, empty-lane spread; `slotNodes` when its slots are points (`SlotsAreNodes`: a team travelling between points carries its items in or out — the extractor adds a point per slot at its seat, `SlotNodeId`). View: each lane along local −X from the exit (the element's position), lanes side by side along −Z, items `pitch` apart; in a store (`slotsRoot`) each item at the engine's place for it (`PlaceOf`), a released front left where it is for its carrier. **Derived view** (drawing only, `laneView`, default `Positions`; never extracted): `Conveyor` hands the drawing to `ResequencingLaneView` (a plain object the wrapper owns, stepped in its `LateUpdate` at `UnitySimClock.ViewTime`, at once outside Play; read by index — `ResequencingBuffer.CountOnLane` / `ItemOnLane` — so a frame allocates nothing): an item rolls to its lane position at `laneSpeed`, never nearer than a pitch to the one ahead; an item coming in rides from its drawn pose square to the lanes — along them to the transfer half a pitch behind the tail, across to its lane, into it — a transfer waiting for the tail to clear; a body that left and that its receiver still draws within a pitch of its lane's front (a transfer waiting for the station ahead) keeps the lane's next body a pitch behind it until it has moved a pitch on or off the lane; the transfers under way (and an item come in since the last frame) are described places. Leaving is the receiver's to draw (a Move Item `Square` ride-in keeps it orthogonal). Chosen by the Automotive *Colour Bank* preset. |
 | `UnityPacedLine` (Manufacturing pack) | `PacedLine` | Positions, takt, inline stations (`LineStationDef`: position index, match label, port capacity, feeders → `PortInput`, family, optional call-off at the line; `fitsParts`, `hasWork` with `workTime`, `operators` (a team) and `crew`). View: pitches along local +X (`pitchLength`; the model frame) or along an optional **`path`** (ordered waypoint transforms, corners rounded with `cornerRadius`; geometry in `PolylinePath`, `PoseAt(s)` / `PitchPose(i)`), so a long line can be folded into a serpentine; vehicles face along the line and move smoothly along it (arc length) during `indexMotionFraction` of the takt after each index — the takt that has just run, `PacedLine.CurrentTakt`, not the gap since the last index, which a stop lengthens (a vehicle entering while the line still moves rides in from the pitch before the start with the others, a place its `DescribeView` declares; its view state says its vehicles keep their pitch order, `ItemOrder.Sequence`; a section's carrier is mounted as the vehicle starts rising into it, and only when it is down when it goes down — a skillet does not wait in the air under a raised vehicle); parts wait beside their station (`partsSideOffset` to the right of the travel: a straight line's −Z, its front) and become children of the vehicle when fitted — **view hook:** a station's `vehicleSocket` names a node of the vehicle's view (e.g. `ConsoleSocket` of the `CarBody` model) where the fitted parts are shown, and its `fittedPrefab` replaces their own views by one model per station and vehicle (`ShowFitted`, named `Fitted_<station>`). View-only fields: not extracted, runs unchanged. EditMode `PacedLinePathTests` |
 | `UnitySequencingStation` (Manufacturing pack) | `SequencingStation` | Orders from `orderSources` (port `orders`), pieces from `pieceList` (list + query, pulled on demand by reference) or `pieceSources`, served orders to `servedOrdersTo`, carriers through the usual connections; times as `RandomProcessConfig`s (constant 0 = none); `operatorScope`. View: the carrier at `carrierPoint`; a placed piece goes into the carrier model's child `Slot_i` (any depth) or onto a grid on its top (`gridColumns`, `slotSpacing`), parented to the carrier; a taken piece waits at `pickPoint`; waiting orders line up at `orderPoint`; optional `stateIndicator` renderer in the state colour (`InspectorPalette`). Spatial operators walk to the station's `location` (team views). Extractor `UnitySequencingStationExtractor` |
-| `UnityMilkRun` | `MilkRun` | Trains = its transport team's members; fixed tours (stops with empties, flows origin → stop → destination, tour types, pattern, departure rule, legs with optional `via` points for the view) or dynamic tours (pick-ups at any stop, request / delivery orders, named orders, policy, assignment, origin access, fill time-out). View `MilkRunTrainView` (tractor and trailers, or carriers on board). Extracted by `UnityMilkRunExtractor` (its references in the third pass, `IElementReferenceExtractor`), built by `MilkRunHandler`; library *Transport ▸ Milk Run* |
+| `UnityMilkRun` | `MilkRun` | Trains = its transport team's members; fixed tours (stops with empties, flows origin → stop → destination, tour types, pattern, departure rule, legs with optional `via` points for the view). View `MilkRunTrainView` (tractor and trailers, or carriers on board). Extracted by `UnityMilkRunExtractor` (its references in the third pass, `IElementReferenceExtractor`), built by `MilkRunHandler`; library *Transport ▸ Milk Run* |
 | `UnityPickFace` (pack Intralogistics) | `PickFace` | SKU, positions, reorder point / quantity, initial fill (`startFull`, pieces per load, load / piece types), `emptiesDestination` (→ `PortOutput` from port `empties`), `sizeFromModel` (the load / piece prefab's size → `modelWidth` … / `pieceModelWidth` …, §3.16). View (read-only): loads at slots along local +X, pieces from a prefab or `UnitLoadVisuals` boxes, in a grid of the piece prefab's own size (else `pieceSize`); a load received with another look (e.g. a replenisher's full pallet) is opened with its `loadPrefab` and its pieces laid on it. Extracted by `UnityPickFaceExtractor` (`UnityWarehouseExtractors.cs`), built by `PickFaceHandler` (`ReplenishmentBuilders`); library *Storage ▸ Pick Face* |
 | `UnityBaseStockReplenisher` (pack Intralogistics) | `BaseStockReplenisher` | SKU table inline or from a CSV / Excel file anywhere (`skuTableFile`, read at extraction: the config carries the rows), truckload size, lead time, unloading windows, observed storages and picking stations (`observePicks`), per-SKU reorder policy (`useReorderPoint` + `reorderPoint`, `unitsPerPiece`, `initialOnOrder`), initial-stock target, load / piece types, `sizeFromModel` (the load and piece prefabs' sizes → `modelWidth` …, `pieceModelWidth` …); its transport block carries the loads. View: the loads waiting at the dock; with `drawPieces` each load is created with its pieces drawn as its children (`UnitLoadVisuals.CreatePieces` / `LayoutPieces`, shared with the pick face: layers in the load's bounds, the next to leave on top; pieces fit by nominal size — a mesh up to `PieceFitTolerance` (5 mm) over counts at its nominal — and are turned a quarter when that fits more per layer, `LayerGrid`: eight 400 × 300 cartons on a 1200 × 800 pallet), so they travel with it and a line-side unpacker takes them off one by one. Extracted by `UnityBaseStockReplenisherExtractor`, built by `BaseStockReplenisherHandler` (whose `Wire` resolves the observed storages / stations and the target by name); library *Sources ▸ Base-Stock Replenisher* |
 | `UnitySeparator` | `Separator` | Mode (Unpack / Split), capacity, unpack order, split quantity, optional process time (`RandomProcessConfig`), `emptiesDestination` (→ a `PortOutput` connection from port `empties`; Unpack). View (read-only), the Combiner's in reverse: the items held at slots along local +X (`firstSlot` + i × `slotStep`), a container's contents children of its GameObject; during the process time they travel one after another to `piecesPosition` (`animateSeparation`, `ProcessStarted`; `UnityCombiner.MoveProgress` / `MovePose`); a split copy a copy of the original's GameObject; with `slotNodes` (a `UnityTransportNode` per place) each item is drawn at the slot it keeps (`Separator.SlotOf`), not by arrival order. An emptied container is laid out no more once it is handed on (its receiver's view placed it: `Layout(leaving)` on `CarrierEmptied`, which comes before the job is dropped); the empties waiting at the `empties` port (`EmptiesPort.Pending`, its output full) stand past the item slots (`EmptiesWorld(k)`), re-laid on `ItemLeft`. Extracted by `UnitySeparatorExtractor`, built by `SeparatorHandler` (codec `FlowBuilders`); library *Processors ▸ Separator* (Core); EditMode `SeparatorSceneTests` |
@@ -5598,7 +6270,7 @@ the floor — `UnityQueue.PadHidden`: a hidden tall pad never holds them in the 
 | `UnityLengthLimitedQueue` | `LengthLimitedQueue` | Lane lengths list, gap, default length, length label, max items, oversize rule, input/output strategies. Local +X of `laneOrigin` = flow direction, origin = lane exit; items drawn end to end backwards along −X with their real lengths (a conveyor by their centres, its head's centre at the exit; §3.13), lanes offset by `laneSpacing` towards −Z; lanes drawn as gizmos; a shaped bed draws the items along its centre line (view only, §3.13). Extracted by `UnityLengthLimitedQueueExtractor`, built by `LengthLimitedQueueHandler`; `ridesOn` / `rideNodes` (riding on a crane, §3.17); `slotLane` / `slotAccess` / `slotNodes` (a `UnityTransportNode` per slot; a slot lane, §3.13 — the gizmo marks each slot's centre) |
 | `UnityFlowSource`, `UnityFlowSink`, `UnityTank`, `UnityFlowStation`, `UnityFlowSplit`, `UnityFlowMerge`, `UnityDischarge`, `UnityFlowBatcher`, `UnityFlowFiller` (`Assets/SimuLean.Continuous/Unity/`; module *Continuous*) | the *Continuous* module's flow elements (§3.27) | Base `UnityFlowElement`: its **ports** — `FlowInputs` / `FlowOutputs` material connections (`Any` for a split's outputs and a merge's inputs) and items in / out for the hybrids (`TakesItems` / `SendsItems`). Both kinds of connection are Next Elements: one to an element that takes material is a **material connection** (`IsMaterialConnection`, `MaterialOutputs()` in output order — a station's main then second output); each extractor (`FlowExtractor<T>`, registered by `ContinuousExtractorModule`, discovery) writes them as the element's `outputs` in the third pass (`IElementReferenceExtractor`) and takes back the `General` links the scene extractor made for them, so only item connections stay links. Every key written always (the catalog offers it); `thresholds` from `TankThreshold` records. The core's seam **`SElement.RefusesConnectionTo` / `RefusesConnectionFrom`** (`SElement.ConnectionRefusal`, read by the Connect tool's `ConnectionModel` and `simulean_connect`) refuses ends that do not fit, with the reason: items into a pure flow element (a Discharge in between), material into an item element (a Flow Batcher / Filler), a port already full (a tank's one input: a Flow Merge). The hybrids draw the item they hold at `itemPosition` (else the model's `Place_Occupant_…` / `Place_Occupant_Stand_0`, between its `Way_In` and `Way_Out`, or on top); a Flow Batcher's items get `itemPrefab`. The wrapper is an `IElementInspectorContributor` (`KpiRows`: rates against the limit, a tank's level in its unit and fill, a station's content, the quantities; Detail: the material connections and their rates). Its `Reset` (when added in the editor) adds its views: **`FlowView`** (`[ExecuteAlways]`, read-only: the model's `Level` node — local Y = fill × its rest scale (kept on the
 component, `restScale`, since the node itself is saved scaled), `Tank.FillAt(ViewTime)`, the initial level outside a run — and `Carousel` turning about Y at `carouselDegreesPerSecond` × inflow / rate limit while the clock advances; the `Beacon` lamps stay `MachineStateView`'s) and, with material outputs, **`FlowPipes`** (`[ExecuteAlways]`, read-only: per material connection a square run `Route` from the model's `OutletSocket` to the next one's `InletSocket` — stubs along each element's +X, the legs X, Y, Z at half way — drawn with the kit's `PPipe_Straight` stretched per leg, a cylinder without it, children under a root hidden from the hierarchy (`HideAndDontSave`: not saved, no part of the element's footprint)
-rebuilt when an end or a connection moves; in Play markers on the top of each run at a speed in proportion to the edge's rate against the fastest so far, hidden at 0). Outside Play both views are stepped by `EditTick` (`EditorApplication.update`, every 0.2 s): an `[ExecuteAlways]` `LateUpdate` runs in the editor only on a repaint, so pipes and levels would wait for one. Presets (`ContinuousPresets`, *GameObject ▸ SimuLean ▸ Continuous*, the Library's *Continuous* section, §4.6.1): Splitting Tee, Joining Tee and, under `Examples/`, the dairy equipment Process Tank, Process Silo, Pasteuriser, Rotary Filler — none folded under an element's tile —, each a `LibraryPresets.Station` with its process-equipment model; rates per hour converted to the clock's unit (`PerHour`). EditMode `ContinuousSceneTests` (extraction, refusals, a scene of the presets = the headless run, the views, the inspector rows, registration) |
+rebuilt when an end or a connection moves; in Play markers on the top of each run at a speed in proportion to the edge's rate against the fastest so far, hidden at 0). Outside Play both views are stepped by `EditTick` (`EditorApplication.update`, every 0.2 s): an `[ExecuteAlways]` `LateUpdate` runs in the editor only on a repaint, so pipes and levels would wait for one (`StepAll` steps them at once, for who compares the scene, since a level is a node's scale). Presets (`ContinuousPresets`, *GameObject ▸ SimuLean ▸ Continuous*, the Library's *Continuous* section, §4.6.1): Splitting Tee, Joining Tee and, under `Examples/`, the dairy equipment Process Tank, Process Silo, Pasteuriser, Rotary Filler — none folded under an element's tile —, each a `LibraryPresets.Station` with its process-equipment model; rates per hour converted to the clock's unit (`PerHour`). EditMode `ContinuousSceneTests` (extraction, refusals, a scene of the presets = the headless run, the views, the inspector rows, registration) |
 
 **Scene placement.**
 - **Layout by bounds:** `ItemVisuals.PivotHeight(go)` (pivot height above the bottom of its renderers, measured with the
@@ -5613,12 +6285,15 @@ rebuilt when an end or a connection moves; in Play markers on the top of each ru
   layer's **`ItemViews`** (`Visuals/Items/`, installed by `UnitySimClock.Awake`) binds every **`IItemView`** on the
   visual to its item — wherever the visual comes from (a source, a station's output look, a combiner's new item, an
   erection dock's ship). Views: **`ItemLabelView`** (a label — the block number — as world-space text over the item,
-  turned to the camera; `#id` / `#name`), **`ParametricBlockLook`** (the model of the item's `kind` scaled to its
-  `length` × `breadth` × `depth`, a block without them from its sub-blocks; child `Look`, length along local X,
+  turned to the camera; `#id` / `#name`; an item with a `tag` label shows that text instead), **`ParametricBlockLook`** (the model of
+  the item's `kind`, at its `stage` when a variant has one of its own — bound again when either label changes — scaled to its
+  `length` × `breadth` × `depth`, a block without them from its sub-blocks; the scale compares the labels with the
+  variant's `nominalSize`, or with the meshes' box on an axis left at 0 — lugs and pipes standing out of a piece would
+  otherwise shrink it; child `Look`, length along local X,
   breadth along Z), **`LookByLabel`** (a label value → prefab map; binds the chosen look's own views; an
   `ILabelItemView`, bound again when its label changes — `Item.LabelChanged`, §3.21). Station view
   **`BlockTurnView`** (on a MultiServer: the processed item rolls 180° about its long horizontal axis with the process
-  time and leaves turned). All read-only. Item prefabs `Prefabs/Items/` of the Shipbuilding pack (`SteelPlate`, `ProfileBundle`,
+  time and leaves turned, lifted to `axisHeight` meanwhile when it has one; `ItemVisuals.PivotHeight` lays an item upside down on what was its top). All read-only. Item prefabs `Prefabs/Items/` of the Shipbuilding pack (`SteelPlate`, `ProfileBundle`,
   `PlateKit`, `SubBlock`, `Block`, `BlockOrder`), used by the naval presets (sub-assembly output = SubBlock, block
   bays = NewItem Block, turning = BlockTurnView). EditMode `ItemLooksTests`, standalone `navaltests` (the hook).
 - **Per-member spawn points:** `ResourceMemberSpec.spawnPoint` (`UnityResourceTeam.SpawnPointOf(member)`, else the
@@ -5736,7 +6411,7 @@ headless.
 
 **Run Headless (results only) — `HeadlessSceneRun` (`Core/HeadlessSceneRun.cs`).** A separate inspector button, next to
 the scene run and kept apart from *Run As Fast As Possible* (which still drives the scene and its views). It runs the
-§3.5 pipeline on the open scene once: extraction on the main thread (`SceneExtractor.Extract`, with the scene's
+§3.5 pipeline on the open scene once: extraction on the main thread (`SceneExtractor.ExtractForRun`, with the scene's
 `UnityModelExtractor` model root when there is one; nothing is added to the scene, so Edit mode does not dirty it; clock
 `maxTime`, warm-up, seed and calendar come with it), then `HeadlessModelFactory` `BuildModel` / `StartModel` and
 `AdvanceClock` to `maxTime` on a worker thread (`Task.Run`), in 200 slices only for progress and cancel. Works in Edit
@@ -5749,6 +6424,17 @@ mode the headless run uses a fresh seed (the extracted config does not fix one).
 entering Play mode) drops a run in progress.
 
 ### 4.4 Batch experiments — `Experimenter`
+
+**From a program outside: `Tools/Python`.** A module without dependencies (`simulean.py`) starts the runner, has it load a model
+file and evaluates points: values by parameter path in, one value per metric and replication out. The runner's side is
+`ModelSession` (`Tools/Runner`; the requests are in its README): each point is a `Study` of one scenario, and up to 256 are merged
+into one `StudyBatch`, so a point alone, among others or in the Experimenter gives the same numbers for the same seeds. A point
+that fails is told and the others go on; a whole-number parameter refuses a value that is not whole, since the element would
+silently round it. The module stops a request out of time by ending the runner, as a run has no way to be interrupted in the
+middle. `save` runs the points again with every statistic and writes `ResultExport.ToJson`, which the Results tab opens. The editor
+writes the model file, the module and a first script with *Export for Python…* (`PythonExport`, the *Experiments* tab); the file
+names the engine that wrote it (root key `engine`, which the readers of the format ignore), and the module warns when the runner
+has another. It decides nothing inside a run: that is a planner (§3.17, `Tools/Planner`).
 
 **Outside the editor: `ExternalRunner`** (`Core/ExternalRunner.cs`, runtime assembly). The
 Experimenter, `SceneStudy.RunAndPublish`, the MCP's `simulean_run_headless` / `_start`, the **Optimizer** (and
@@ -5775,8 +6461,8 @@ or when the download fails, a project with its sources (`Tools/Runner`) and a .N
 first use (`dotnet publish`, self-contained); its fingerprint must be the editor's (`EngineFingerprint.OfSources` of
 `Assets/SimuLean.Net`, checked once per session — a stale runner is deleted and rebuilt). The background download or
 build reports itself (`ExternalRunner.Preparing`: what it does, the bytes so far and in all; `TakeOutcome`: how it
-ended, once) and the editor-side `RunnerProgress` shows it as a task of Unity's progress list and its outcome as a Scene
-view notification — never modal: the study that started it is running in the editor. `ExternalRunner.State` says what
+ended, once) and the editor-side `RunnerProgress` shows it as a task of Unity's progress list and its outcome as a small
+`Notice` in the Scene view — never modal: the study that started it is running in the editor. `ExternalRunner.State` says what
 there is (ready, missing and how it can be got, on its way, off) without starting anything — the files are looked at once
 per session, beside the editor's thread — and `Obtain` starts getting it on request: `RunnerGUI.Line`, one line with its
 *Download* / *Build* button at the foot of the Experimenter's and the Optimizer's inspectors and in the Settings tab.
@@ -5805,8 +6491,17 @@ text** — a number, an option, `true` / `false`, values separated by commas for
 every scenario without running it; the inspector draws each value by its kind (popup, toggle, number / text). Scenario
 names are unique (`Study.Plan` refuses two with one name; a new row gets the first unused "Scenario k"); the set's
 metadata keeps the study's `base_seed`, `cancelled`, `failed_runs` and `first_error`; removing a parameter removes its
-value in every scenario; an error during an in-scene run ends the experiment and gives the clock its settings back. Two
-modes:
+value in every scenario; an error during an in-scene run ends the experiment and gives the clock its settings back.
+
+**Layouts.** A scenario may name a layout of the scene (`ExperimentScenario.layout`, empty = the base; §4.11): its values are applied to
+that layout's model, `n/a` for a parameter of something the layout lacks (`Study.Applies`). Then `layout` is the study's first factor (§3.19). Only the
+editor can make those models, so the component is given them (`BuildStudy` / `Validate` / `StartExperiments` / `RunHeadlessNow(layouts)`)
+and refuses without them, as it does in the in-scene mode. `Editor/Models/LayoutExperiments.cs` makes them for the inspector, the
+window and `experimenter=` in the commands, inside `LayoutReplay.OnBase`; that opens the scene again, so the Experimenter is found
+again by its path. `Experimenter.LayoutStudy` takes its metrics and run settings alone, for the comparison in the window's Layouts section
+(`LayoutComparison.cs`: the ticked layouts, run in the background, the table by `ScenarioComparison`). EditMode `LayoutExperimentsTests`.
+
+Two modes:
 - **Headless** (`headlessMode`, default): the scene is extracted once; the objective's parameter ranges are the
   scenarios' values; every (scenario, replication) is a `SimulationObjective.Run(candidate, seed, inspect)` in
   `Parallel.For` (`threads`, 0 = `Study.DefaultThreads`: half the logical processors — about one per physical core —,
@@ -5839,23 +6534,28 @@ export — and store it when `storeResults`) to the results folder
 `Experiment_<name>_<time>`. `ExperimenterEditor` uses the Optimizer's `SpecGUI` (parameters without ranges) and draws
 the scenario rows. Scenes: `1WS_Experimenter_Scene`, `MM1`.
 
-**Large designs: the Experimenter window.** The inspector groups its settings in foldable sections with their counts
-("Parameters (12)", "Scenarios (24 · 120 runs)", "Metrics (8)", "Runs"), shows the run total beside *Run* and Validate's
-answer in place. Up to 48 cells (scenarios × parameters) the scenarios are edited there as cards; beyond, one line per
-scenario and *Open Table*. `ExperimenterWindow` (*Open Table*, *Tools ▸ SimuLean ▸ Experimenter Table*, the component's
-context menu; it follows the selected Experimenter) has the tabs **Scenarios** (a grid of scenarios × parameters, the
-name and replications frozen at the left, only the visible cells drawn, cells that differ from the first — base —
-scenario tinted, add / duplicate / delete / reorder rows, a column search, *Copy as TSV* / *Paste TSV* with Excel —
-columns matched by header name, the whole paste checked against each parameter's kind and applied whole or not at all,
-one Undo step), **Parameters** and **Metrics** (the `SpecGUI` lists with a search) and **Results** (after an experiment
-of this editor session: each metric's mean ± 95 % Student-t half-width per scenario from `Experimenter.Results`, and the
-full set in the SimuLean window's Results tab). The table logic (TSV, merge, differences, run total, summaries) is the
-pure `ExperimentTable`; the window edits only the component's serialized fields.
+**The Experiments window.** `ExperimenterWindow` (*Set Up and Run…*, *SimuLean ▸ Experiments*, the component's context menu; it follows the
+selected Experimenter) holds the whole experiment in the order it is thought: **Parameters** and **Metrics** (the `SpecGUI` lists with a search),
+**Scenarios** (a grid of scenarios × parameters, the name and replications frozen at the left, only the visible cells drawn, cells that differ
+from the first — base — scenario tinted, add / duplicate / delete / reorder rows, a column search, *Copy* / *Paste* with Excel and *Open…* for a CSV
+file — columns matched by header name, the whole table checked against each parameter's kind and applied whole or not at all, one Undo step),
+**Runs** (length, warm-up, replications for all, where and what is kept) and **Results** (after an experiment of this editor session: each
+metric's mean ± 95 % Student-t half-width per scenario from `Experimenter.Results`, and the full set in the SimuLean window's Results tab).
+Validate, Run, Stop and the progress (`Experimenter.Progress`) are one row below every tab, the same as the inspector's (`ExperimenterEditor.RunRow`).
+With a scenario selected in the table, the row has *Run Only* too, which runs it alone: `StartExperiments(layouts, scenario)` builds the study of that one, so another that is wrong or whose layout is not made does not stop it.
+The inspector shows the counts and the way to the window; the same lists are there too, folded (up to 48 cells, scenarios × parameters, as cards;
+beyond, one line per scenario). The SimuLean window follows the experiment or optimisation under way from any tab (`DrawRunStrip`) and
+ends with *See results*.
+**The search is in the same window** (`ExperimenterWindow.Search.cs`: *Experimenter* / *Optimizer* at the top): an experiment and a search differ only in what stands
+between the parameters and the metrics (the name at the top changes to another of the scene, duplicates it or adds one), so the tabs are the same with **Objective** (fitness, algorithm, limits) in the place of the scenarios. It draws the pieces of
+`OptimizerEditor` (`ObjectiveFields`, `RunFields`, `RunRow`, `Result`), whose inspector has them folded, as the Experimenter's. The two components keep their own lists;
+`TakeFrom` copies them to the empty ones of the other, a number with the range suggested around its present value. The table logic (TSV, CSV, merge, differences, run total, summaries) is the pure `ExperimentTable`; the window edits only the
+component's serialized fields.
 
 ### 4.5 Stats display
 
 - An element's live statistics are the **Statistics** section of its inspector (Play only): the same KPIs as the
-  run-time element panel (`ElementInspectorReport.Build`, no charts). *Tools ▸ SimuLean ▸ Checks ▸ Remove Missing
+  run-time element panel (`ElementInspectorReport.Build`, no charts). *SimuLean ▸ Maintenance ▸ Remove Missing
   Scripts* cleans scenes that still hold a removed component.
 - **Results of a run.** A finished Play-mode run is captured as a `RunResults` before `OnSimFinish` (read-only) and
   published as the last results (`ResultsOutput.Publish`, the *Results* tab), and written in the clock's
@@ -5874,27 +6574,32 @@ pure `ExperimentTable`; the window edits only the component's serialized fields.
 
 **Inspector standard (`Editor/Inspectors/Framework/`).** `SElementInspector` is the base of the element inspectors: a
 header (the element's prefab / Library preview as icon, name, type · module from `[SimuLeanElement]`, the state badge
-in Play, the description) with the problems found and a button that fixes them (`InspectorIssue`; shared checks: sends nowhere, no list chosen,
+in Play, the description as its tooltip) with the problems found and a button that fixes them (`InspectorIssue`; shared checks: sends nowhere, no list chosen,
 nothing feeds it, carried items without a location node; plus the element's own `CollectIssues`), then the sections
-**Parameters → Flow → Resources → Reactions → Visual → Statistics** (collapsible, state per session; the Flow,
+**Parameters → Flow → Resources → Reactions → Visual → Statistics** (collapsible, state per session, only *Parameters* open at first; the Flow,
 Resources and Reactions headers summarise their content; Statistics only in Play). *Flow* shows the next elements as a
 numbered list with ✕ / + Add, the routing and *Receive From*, and the rest — routing asset, labels on exit / entry,
 admission, item statistics — in an *Advanced* foldout that counts what is set; time fields show the clock's unit
 (`SimuLeanGUI.TimeUnit`). *Reactions* (`ReactionsSection`) lists the scene's `UnityReaction`s that listen to the element or act on it — each a link with its sentence —
 and **+ Reaction** creates one listening to it. An element inspector implements `DrawParameters` (and
 `DrawVisual`, `CollectIssues`); Flow / Resources come from `SElementEditorHelper.DrawFlow` / `DrawResourceFields`.
-`SimuLeanGUI` holds the shared pieces (sections, header, issue boxes, read-only rows, number fields shown rounded —
-`2.0999999642` reads `2.1` — and applied on Enter). `RandomProcessConfigDrawer` draws a distribution in two lines
-(type + mean, then its parameters side by side); routing / admission (`OutputStrategyConfigDrawer`,
+`SimuLeanGUI` holds the shared pieces (sections, header, issue boxes, the room between rows (`RoomyRows`), read-only rows, number fields shown rounded —
+`2.0999999642` reads `2.1` — and applied on Enter). `RandomProcessConfigDrawer` draws a distribution:
+its type, its parameters side by side under their names, and its shape with the mean marked (`DistributionCurve`, relative heights only) or what is wrong with them; a constant takes one line; routing / admission (`OutputStrategyConfigDrawer`,
 `InputStrategyConfigDrawer`) are one line with the rule's description as its tooltip, then only the fields the rule
 needs (an expression shows its error). Every element follows it: Multi-Server, Source, Queue, Sink,
 Combiner (its inputs in Flow), Stacker and Storage Rack (their fields through `DrawRemaining`, which splits scene
 references / layout fields into Visual), and `GenericElementInspector` (fallback for any other `SElement`).
 **No field left out:** after `DrawParameters` / `DrawVisual` the base draws every serialized field
 not drawn by the shared sections nor declared by the inspector (`DrawnFields`, drawn by it; `HiddenFields`, hidden on
-purpose) through `DrawRemaining` — unless the section called `DrawRemaining` itself at the place it chose. An inspector
+purpose) through `DrawRemaining`, split between what is in sight and *More* — unless the section called `DrawRemaining` itself at the place it chose. An inspector
 that declares fields must declare every one: the EditMode test `InspectorCoverageTests` fails on a field neither declared
 nor shared (and on a declared name that is not a field), so a new field is placed deliberately.
+**Usual settings first** (`SElementInspector.More.cs`). Under the name, up to three figures: capacity, mean time and next element, or the first results
+in Play. In *Parameters*, the seldom used settings are folded in *More*, whose line names those that differ from the default of the type
+(`ElementDefaults`, read from a component that is created and removed at once): a value set is never out of sight. An inspector that draws its fields says which go there
+(`MoreFields` + `DrawMore`); for the others the first eight declared stay in sight — so declare an element's main settings first — and none is
+folded when ten or fewer are left. `InspectorSettingsTests` checks every type.
 Element-specific hooks: `DrawFlowExtra`, `DrawPlayExtra`, `CollectIssues(SElement, issues)` (it reads the element it is
 given, never `target`: the multi-object header calls it per element). The `SElementConnectionGizmo` component is
 hidden from the inspector (its switch is *Draw connections* in Visual).
@@ -5909,12 +6614,16 @@ header reads "N × <Type>" and lists each problem once with how many elements ha
 grouped fix fixes them all in one Undo step). What belongs to one element — connections (routing and admission stay
 editable), the location node, reactions, live statistics and Play controls, buttons that build or inspect one object —
 is summarised read-only; buttons that make sense per element (rebuild a rack, crane nodes, add properties) act on every
-target. Tool inspectors (teams, downtimes, lists, reactions…) stay single-object.
+target. *Copy settings from…* gives the others the parameters, labels, setup and teams of one (not connections, places or looks) in one Undo step.
+*Table…* opens `ElementTableWindow` (*SimuLean ▸ Element Table*): a row each, a column for each setting in sight or changed, a first row that sets all.
+A distribution whose parameters cannot be (a minimum above the maximum) is an error of its element, in its inspector and in *Model Check* (`ElementChecks.Distributions`).
+It edits through the same `SerializedObject`s and drawers; lists and groups stay in the inspector. `ElementTypes` offers, over a selection of several types, which one to keep
+(Unity shows no shared settings there), and *Select All of This Type* in the component's menu. Tool inspectors (teams, downtimes, lists, reactions…) stay single-object.
 
 Inspectors and editor tools of their own:
 - `UnityMultiServerEditor`, `UnityCombinerEditor` — conditional inspectors that hide irrelevant delay-strategy fields.
 - `UnitySourceEditor` — mode, edit-time data load / preview.
-- `UnityResourceTeamEditor` — members, *Add N*, live member state / utilisation / tasks. While editing,
+- `UnityResourceTeamEditor` — in sections (Members, Requests, Travel, Visual, Energy, Turnaround): *Add N*, live member state / utilisation / tasks. While editing,
   `Tools/TeamMemberPreviews` shows each member's prefab at its spawn point (else, with Network or Straight travel, its
   own home node, else the team's next parking node — given in order to the members without a home, as the build does —,
   else, for a team that travels, the team's home node, where the run starts it; members sharing a point stand side by
@@ -5943,14 +6652,14 @@ Other inspectors: `UnityQueueEditor` (with *Release on command* and the Play-mod
 `OperatorAppearanceEditor` (the look as a `PeopleLooks` list); `SElementPropertiesEditor`; `ElementInspectorEditor`
 (+ `ElementInspectorSync`); transport `UnityWalkGridEditor` (bake, free / blocked count), `UnityTravelMatrixEditor`
 (fill straight-line / network routes), `UnityTravelCalibrationEditor` (fit from the run, scene vs headless). Checks
-(*Tools ▸ SimuLean ▸ Checks*, also buttons in Settings): *Run EditMode Tests
+(*SimuLean ▸ Maintenance*, also buttons in Settings): *Run EditMode Tests
 (Safe)* (`SimuLeanTestRunner`), *Remove Missing Scripts* (`MissingScriptsCheck`), *Camera Controller Check*.
 `SimLogEditorBridge` routes `SimLog` to the console after every domain reload.
 
 **Connection editing — the SimuLean Connect tool** (`Editor/Connections/`). One place edits every
 connection of a model (`SElementConnectionGizmo` is only its *showConnections* switch, and
 `UnityTransportNetworkEditor` has no *Connect* mode):
-- `SceneConnections` (runtime, `Core/SceneConnections.cs`) — what exists, read-only (`All()`: flow `nextElements`,
+- `SceneConnections` (runtime, `Core/SceneConnections.cs`) — what exists, read-only (`All()`: flow `nextElements`, a timeout target in use (`ConnectionKind.Timeout`),
   push / pull lists, combiner list inputs, element locations, network edges, team home nodes, downtime targets and
   downtime team targets — group Downtimes —, every use of a team — group Resources: process (with its
   requirements' teams and an Assembly Station's task requirements), setup crew (`SetupCrew`), transport and a downtime's
@@ -5967,18 +6676,18 @@ connection of a model (`SElementConnectionGizmo` is only its *showConnections* s
   that owns the Scene view's clicks while active (`AddDefaultControl`): drag to connect (a menu when more than one kind
   fits, Shift = one-way track) or click-click (a click selects an object and arms it as the source, the next click
   connects; a click on the source again, on empty space or Esc disarms), click a line + Delete to remove, right-click
-  a line for delete / reverse / select. Leaving it (a second Esc, Shift+C, the overlay's *Done*) goes through
+  a line for delete / reverse / select. Leaving it (a second Esc, Shift+C, *Connect* again) goes through
   `SimuLeanPlaceTool.ReturnFromMode()`: the Place tool when the selection is SimuLean or empty, else the previous
   tool (the previous persistent tool alone is often Unity's Transform tool). Picking needs no colliders and is forgiving; its rules are pure functions in `ConnectAiming` (tested without a Scene view): at each
   Layout every endpoint is projected to a screen rect (a meshed element's own renderers' bounds, cached per element
   until the hierarchy changes; a 16 px square for a marker), picked within the rect plus 12 px (a marker before a mesh,
   then the nearest screen centre); while connecting, the line snaps to the nearest *valid* target within 40 px
   (invalid objects never attract, except one right under the cursor, shown red with the reason). Lines pick within
-  10 px. *Connect in order* (`ConnectInOrder`; overlay button, *Tools ▸ SimuLean ▸ Connect Selection in Order*)
+  10 px. *Connect in order* (`ConnectInOrder`; *Selection* in the scene bar)
   chains the selected elements with flow connections ordered along the line's main axis (`ConnectAiming.OrderAlongFlow`:
   X or Z, whichever the selection spreads over most, as *Distribute Evenly*; ties by the other) in one Undo group and
-  reports the pairs where no flow fits. `SimuLeanConnectOverlay` (transient, shown with the tool) holds the legend, group filters,
-  the hint line and *Done*.
+  reports the pairs where no flow fits. What it is doing is one line at the top of the view (`SceneHint`); the colours and the filters are
+  in *Links* of the scene bar (`ConnectionsPopup`).
 - `ConnectionDrawing` — the only drawer of connections (colour per group; dashed for resources / locations /
   downtimes; arrows for directed kinds); draws when the tool is off too, following the group filters, *Draw
   connections* and *Only of the selection* (EditorPrefs). The network group is off by default (the network draws its
@@ -6004,21 +6713,20 @@ connection of a model (`SElementConnectionGizmo` is only its *showConnections* s
   `PlaceToolGeometry`, tested by `PlaceToolTests`. *Auto* (on): when the settled selection (`ElementSelection.Settled`)
   is only SimuLean objects and Unity's Move / Rotate / Transform tool is active, the Place tool takes over, and Move
   comes back when the selection is something else. Library drops land on the grid too (`SimuLeanWindow.OnGrid`).
-- `SimuLeanSceneOverlay` (`[Overlay(SceneView, "SimuLean", true)]`, a `ToolbarOverlay`) — Place, Connect, Validate
-  (`SimuLeanCommands.Validate`: the answer as a notification, errors / warnings in the Console), Floor (Fit Floor to
-  Model), the switches Snap, Links (`ConnectionModel.ShowWhenIdle`) and Parts (`ElementSelection.EditParts`) — each
-  follows its setting however it is changed (`ToggleFollow`: read every 250 ms while shown, as a
-  menu can change it too) — and the ⋯ menu (Set Up Scene, Fit Floor, Organize Hierarchy,
-  Modelling Layout). Library maintenance (rebuilding the people animations and the example scenes, the example floor)
-  is under *Tools ▸ SimuLean ▸ Developer*.
-- `SimuLeanMainToolbar` (`Editor/Toolbar/`, `[MainToolbarElement]`, next to Play) — *Game / Scene* brings the other
+- `SimuLeanSceneOverlay` (a `ToolbarOverlay`, docked by default beside Unity's own bar along the bottom) — the only SimuLean panel of the Scene view, so none covers
+  another: Place, Connect, Frame, Validate (`ModelProblems.Collect`: a small `Notice` when all is well, the Model Check window when something is wrong) and four menus.
+  *Selection*: align, distribute, connect in order, the Element Table, and selecting all of a type. *Links*: which connections are drawn. *Layout*: the layout the scene
+  shows, saving it and going to another (only in a scene with layouts). *Options*: Snap and Edit Element Parts.
+  The bar is for what is done in the view with the mouse; windows and what is done to the whole model are in the *SimuLean* menu, and nothing is in both. Library maintenance (rebuilding the people animations and the example scenes, the example floor)
+  is under *SimuLean ▸ Maintenance ▸ Developer*.
+- `SimuLeanMainToolbar` (`Editor/Toolbar/`, `[MainToolbarElement]`, next to Play) — *SimuLean* opens its window; *Game / Scene* brings the other
   view to the front (un-maximizing a maximized Game view; the label follows `EditorWindow.windowFocusChanged`) and the
   *Maximize* toggle plays with the Game view maximized (set on `EnteredPlayMode`, restored on exit).
-- `SimuLeanLayout` — *Tools ▸ SimuLean ▸ Modelling Layout*: Unity's `Default.wlt` loaded (after a confirmation) and the
+- `SimuLeanLayout` — *SimuLean ▸ Modelling Layout*: Unity's `Default.wlt` loaded (after a confirmation) and the
   SimuLean window docked in front of the Project browser.
 - `HierarchyBadges` (`Editor/Hierarchy/`, `HierarchyWindow.BindViewItem` / `UnbindViewItem`) — each SimuLean object's
-  library name in grey at the right of its row and, in Play, a dot with the element's `CurrentState` (green working,
-  red blocked, orange stopped / down, blue waiting for a resource, grey idle), refreshed twice a second; *Tools ▸
+  library name in grey at the right of its row and, in Play, a mark with the element's `CurrentState` in the colour and symbol
+  of `ChartPalette` (§3.11; the Hierarchy had a table of its own, where blocked was another colour), refreshed twice a second; *
   SimuLean ▸ Hierarchy Badges* hides them. The Hierarchy window is UI Toolkit: a row is a `HierarchyViewItem` bound
   to a node and reused as the list scrolls, so the badge is an element added to the row's `RightCustomContainer` on
   bind and removed on unbind (the object comes from the row's `HierarchyGameObjectHandler`); the window never calls
@@ -6039,8 +6747,9 @@ function — `Data` (data tables, the block breakdown), `Flow` (every element), 
 library attributes (`[SimuLeanElement]` → Flow, `[SimuLeanTool]`'s category; `OnMainCamera` tools and cameras stay
 put), so a new type needs nothing. An
 `ObjectChangeEvents` hook places whatever is created at the scene root with such a component (library, *Set Up
-Scene*, a prefab dragged in…; *Tools ▸ SimuLean ▸ Auto Organize Hierarchy*, per user, default on); *Tools ▸ SimuLean ▸
-Organize Hierarchy* tidies the open scenes. Only scene-root objects move (what the user nests stays), with their world
+Scene*, a prefab dragged in…; *Put new objects in their hierarchy group* in Settings, per user, default on); *Organize
+Hierarchy* (the *SimuLean* menu, Settings) tidies the open scenes. What an undo or a cancelled edit gives back is left where it was (`ModelHierarchy.LeaveRestored`), so a
+`validateOnly` changes nothing in a scene that was never organised. Only scene-root objects move (what the user nests stays), with their world
 placement kept; groups sit at the origin. Nothing in the build path depends on the hierarchy — except the combiner's
 input order of connections not in `inputOrder` (hierarchy order); the sample scenes all set it, and connecting with the
 Connect tool or `simulean_connect` fills it in connection order.
@@ -6049,12 +6758,12 @@ Connect tool or `simulean_connect` fills it in connection order.
 `[SelectionBase]`, and a `Selection.selectionChanged` hook replaces any selected part of an element (its model, pads,
 work points, a rack's slot anchors…) — clicked in the Scene view or the Hierarchy — by its owner, the nearest object
 up the hierarchy with an element or a library tool (`[SimuLeanElement]` / `[SimuLeanTool]`); objects outside any
-element are left alone, and nothing is redirected in Play mode. *Tools ▸ SimuLean ▸ Edit Element Parts* (EditorPrefs,
+element are left alone, and nothing is redirected in Play mode. *Options ▸ Edit Element Parts* of the scene bar (EditorPrefs,
 per user, off) turns it off to edit the parts.
 
 #### 4.6.1 The SimuLean window and the element / tool registry
 
-*Tools ▸ SimuLean ▸ Open SimuLean* (`Editor/Window/SimuLeanWindow*.cs`, Ctrl+Shift+L) is the one entry point of the
+*SimuLean ▸ Open SimuLean* (`Editor/Window/SimuLeanWindow*.cs`, Ctrl+Shift+L) is the one entry point of the
 modelling interface. Its tab shows the brand icon and a header
 above the tabs the wordmark for the editor's skin, 24 px high (the logo rules' minimum), from the HUD's
 `Resources/SimuLean/Hud/Brand/` (`SimuLeanWindow.BrandFolder`, `Wordmark()`). It is generated from two metadata
@@ -6133,7 +6842,7 @@ Rooms (Consultation Room ▾ Triage, Diagnostic Test Room), Away (Home Test ▾ 
 Assembly Bay ▾ Sub-Block Welding), Yards (Block Yard ▾ Sub-Block Yard), Cranes (Goliath Cranes ▾ Level-Luffing Cranes),
 the Slipway and the Building Dock under the Erection Dock element. A preset of several elements of different types
 names no script and folds under nothing: it is a **template** (the role *Templates*: the workplaces, the hospital
-rooms and pathways, Block Process, Panel Line, Truck Gate). The Shipbuilding icons are rendered (each
+rooms and pathways, Panel Line, Block Shop, Paint Shop, Erection Berth, Truck Gate). The Shipbuilding icons are rendered (each
 station with the work it handles, front three-quarters, transparent: `Editor/Icons/Shipbuilding/`) instead of the bare model
 previews, which several presets would share. A variant folds only under a tile of its own pack and role that shares its script
 (`SimuLeanWindow.Fold`): a sector's variant of a Core element stays a tile of its sector, and a variant with another
@@ -6149,7 +6858,7 @@ then the paths. The variants come with sensible defaults (`LibraryPresets.Takes`
 transport, storage, the building kit and the model tools — is always shown; **Manufacturing**, **Intralogistics**
 (storage and picking systems, internal transport and line feeding: the milk run and its tugger train, the call-off
 point, the line-side unpacker and rack, the pick face, the base-stock replenisher), **Automotive**, **Healthcare**,
-**Shipbuilding** and **Ports** are sector libraries, and **Continuous** is a *module* pack — the Library of an optional
+**Shipbuilding**, **Ports**, **Roads** (transport by road; its code is `Assets/SimuLean.Gis`) and **Airport** are sector libraries, and **Continuous** is a *module* pack — the Library of an optional
 module (`SimuLeanPacks.Modules`, `IsModule`; listed first), where a sector pack is the content of an application
 field. A module pack is always shown, like Core — its elements are part of what SimuLean models, not a field one works
 in; the sector packs (`SimuLeanPacks.CanHide`) are shown or hidden by a row of switches at the top of the Library
@@ -6251,8 +6960,21 @@ off). Names are unique within a preset (copies are renamed by name): a truck lan
 `Delivery Bay` (`BaySuffix`). Wiring between presets is the scene's.
 Not shown by default. Tests: `PortsPresetsTests`.
 
+**The Airport pack** (`Editor/Airport/AirportPresets.cs`, menu `GameObject/SimuLean/Airport/`, `SimuLeanPacks.Airport`) has
+no element types of its own: *Check-In Desk* (a Multi-Server of one party, log-normal), *Baggage Screening Machine* (a
+Length-Limited Lane as long as the model's belt, whose `entryPitch` sets its bags per hour; the element stands at the
+machine's centre and its `laneOrigin` at the belt's exit; each bag gets the label `alarm` as it enters, and a view-only
+reaction shows `Lamp_Alarm` or `Lamp_Clear` by the last bag out), *Baggage Tractors* (the tugger team with the pack's tractor),
+*Baggage Trains* (the member kind `baggage train`: the prefab `BaggageTrain`, a tractor and three carts with hitches, a
+`Place_n` on each cart, `capacity` 3 with `rounds`), *Make-Up Carousel* (the cross-belt sorter with plates, two pick-up points and a
+left-over way out without chutes, no limit of rounds; its slide admits a bag while the loop has room to turn) and the template
+*Two-Level Screening* (the machine, a Separator whose copy is the bag's image, a decision belt the bag travels meanwhile, two operators, and
+two reactions: *Send Message* when a review clears a bag, *Wait For Signal* as the bag enters the belt). Its other models — four bag shapes in six colours (three of them also upright), the people, two parked aircraft — are placed as library models. Not shown by default.
+Tests: `AirportPresetsTests`, which also compares every imported model of the pack with its spec in `Tools/Blender/specs`.
+
 Tabs (Models, Library, Model, Data, Fit, Experiments, Results, Settings — callers name them, `TabIndex("Fit")`, and
-`OnGUI` dispatches by name), by what a thing is for:
+`OnGUI` dispatches by name), by what a thing is for. They are shown in six sections (`Sections`): *Build* holds Library and Model, *Data* holds Data (as *Tables*) and
+Fit, each other one its own; a section opens on the page it was left in. The tabs:
 - **Models** (`SimuLeanWindow.Models.cs`) — model management, all through the editor service
   `Editor/Models/SimuLeanModels.cs` (also the commands', §4.11, so people and agents behave the same). A **model** is a
   folder `<modelsFolder>/<Name>/` (project setting `modelsFolder`, default `Assets/SimuLeanModels`, under `Assets`;
@@ -6270,7 +6992,8 @@ Tabs (Models, Library, Model, Data, Fit, Experiments, Results, Settings — call
   listed); an example is never opened itself: *Open* copies it the first time into a new model
   `<modelsFolder>/<Example>/` — with the assets of its own folders beside it (`<Example>/`, `<Example>_*/`, e.g.
   `05_Workshop_Charts`), every GUID of an original replaced by its copy's in the copied text assets
-  (`RemapReferences`; the project serialises as text) — whose card's `copiedFrom` is the example; once a copy exists it
+  (`RemapReferences`; the project serialises as text) and every path inside those folders by the copy's (a table's file is named by its path:
+  `PathsInText`; a duplicated and a renamed model too) — whose card's `copiedFrom` is the example; once a copy exists it
   offers *Open my copy* / *New copy* (numbered, `Name_2`). **An example's card** is
   `<Example>/ModelCard.asset` in the example's own folder (`SimuLeanModels.ExampleCardPath`; the examples share their
   folder, so it cannot sit beside the scene): `CardOf(scene)` — the model's card beside the scene, else the example's —
@@ -6282,7 +7005,7 @@ Tabs (Models, Library, Model, Data, Fit, Experiments, Results, Settings — call
   assumptions). **The card's inspector** (`SimuLeanModelCardEditor`) draws the card's fields, then a read-only *Scripts / Logic* section: the
   card's `scripts` of `simulean_card` (`SimuLeanCommands.CardScripts` → `LogicReport.Scripts`, §3.25 — the summary, the
   decisions per rung, each choice rule with owner, setting, label, Why, reads, parameters with their catalog keys and
-  source hash) and *Open Model Logic*; computed only while the card's `scenePath` is the open scene (else a note: open the
+  source hash) and *Open Model Map*; computed only while the card's `scenePath` is the open scene (else a note: open the
   model), once per open scene and on *Refresh* (marked stale on a hierarchy change), never per repaint; drawing it
   dirties neither the card nor the scene (EditMode `ModelCardEditorTests`). Whatever opens a scene asks first with Unity's save prompt
   (`SaveCurrentModifiedScenesIfUserWantsTo`); the service never prompts. **On save** (`EditorSceneManager.sceneSaved`,
@@ -6392,12 +7115,15 @@ Tabs (Models, Library, Model, Data, Fit, Experiments, Results, Settings — call
   It cleans inside the `ObjectChangeEvents.changesPublished` callback (a `delayCall` alone never runs while
   the editor is in the background driven by the MCP), with the `delayCall` kept as a fallback; EditMode
   `ConnectionCleanerTests.AnUndoableDeleteIsCleanedByTheHook` goes through the real event.
-- **Model** — the open scenes' SimuLean objects by hierarchy group (counts, select, remove, a ⚠ count from
-  `ElementChecks` per element) and every connection (`ConnectionModel`, select / remove, the Connect tool button).
+- **Sections that fold** (`SimuLeanWindow.Fold`): the heading of a section, with its colour and count, folds it; the state is kept per computer (`EditorPrefs`, `SimuLean.Fold.<key>`),
+  a search opens what it found without changing that, and `DrawFoldAll` folds or opens all of the tab. Models, Library, Model and Data use it. A pack has one colour
+  (`SimuLeanPacks.ColorOf`), on its button, its section and its examples; a showcase's pack is the first of those it needs (`SimuLeanModels.FieldOf`), always with its name beside it.
+- **Model** — the scene's layouts (§4.11, `simulean_layout`), then the open scenes' SimuLean objects by hierarchy group (counts, select, remove, a ⚠ count from
+  `ElementChecks` per element, on the headings too; more than `RowsOfAKind` objects are listed by kind, folded) and every connection (`ConnectionModel`, select / remove, the Connect tool button).
 - **Data** — the project database as the hub of the model's data: its path (the project setting
   `databasePath`, default `SimuLeanData/simulean.db`; `ResultsOutput.DatabasePath` is the one place it is resolved —
   data tables, downtime timetables, Picking Station pick lists, the Fit tab and SQLite exports all use it), its tables
-  (`ProjectDatabase.ListTables`; preview; *Use in scene* adds a `UnityDataTable` reading it by SQL), **import** of a
+  (`ProjectDatabase.ListTables`; preview; *Use in scene* adds a `UnityDataTable` reading it by SQL; those of the results store, `rs_…`, and of an export apart and folded), **import** of a
   CSV / `.data` / Excel file into a table (`ProjectDatabase.ImportTable`: REAL columns when every non-empty cell is a
   number, else TEXT, empty = NULL; replace or append; safe identifiers only), an SQL console (`QueryTable`), and the
   scene's data tables (select, load, load all). EditMode `DataTableSceneTests`; `datatests`.
@@ -6410,20 +7136,36 @@ Tabs (Models, Library, Model, Data, Fit, Experiments, Results, Settings — call
   right-click *Fit from data…* (`FitFieldMenu`, `EditorApplication.contextualPropertyMenu`) —, **Copy spec** puts its
   `Type~p1~p2` on the clipboard.
 - **Experiments** — each Experimenter / Optimizer with ▶ Run / ■ Stop, status, a summary and the best result
-  (set-up stays in their inspectors), then the Analysis / Experiments tools (create / select).
-- **Results** — first a **Summary** (per element in, out, average content and stay,
-  utilisation — only what applies: a source's out, a sink's in, no utilisation for flow-only types, `ResultMetrics.IsFlowOnly`;
-  per team members, utilisation, waits; per list; mean ± CI with replications; times in the run's unit,
-  `RunInfo.TimeUnitSeconds` / metadata `time_unit_seconds`), then charts of a result set (saved charts with nothing to
+  (an experiment is set up in its window, an optimisation in its inspector), then the Analysis / Experiments tools (create / select).
+- **What a button answers** (`Told.cs`, the same everywhere in the editor): a `Notice` — a line at the edge of the window, gone by itself — when there is nothing to do about
+  it; a `ToldStrip` under the button, which stays, for what is to be read or went wrong (`SimuLeanWindow` has one for all its tabs; `Listen` shows what an action writes to the
+  console); Model Check for what a model lacks; a dialog only to ask before something is lost, or to refuse where no panel of its own is in sight. Never
+  Unity's own large notification of a window, nor the console alone. The Experimenter and the Optimizer share `SpecGUI.Answer` (*Validate*) and `SpecGUI.RunState` (progress and status).
+- **Results** — one scenario, and one to compare it with, chosen for the whole tab, and the blocks of a **view** (`ResultsView`,
+  `SimuLeanWindow.ResultViews.cs`): the figures at the top, the metrics by scenario, the search of an optimisation (its candidates, best first), a table by element, team and list, the chart of one of its columns, the time per
+  state, the series, the timeline, *Other measures* and the saved charts. A view is data: which blocks, in which order, the table's columns and the
+  figures kept at the top; it never changes a figure. *General*, *Manufacturing*, *Logistics* and *Service* come with it; *Auto* proposes one by the rule of the
+  HUD's panels (`SimHud.Detect`), read from the summary table. The user's changes are remembered for each model (EditorPrefs) and *Save as* keeps a view with the
+  project (in `ProjectSettings`). *Other measures* lists every statistic that the table does not show, so a module's own are there with
+  nothing to declare. The tab is drawn many times a second, so nothing is read from the tables while drawing: `ScenarioFigures.Once` keeps each list worked out of a
+  scenario, `DrawVisible` draws only the rows in sight, and a chart of many objects shows the first `ChartShown`. *Export ▸ Report of this view* (`SimuLeanWindow.Report.cs`) writes the view
+  shown as one HTML page that needs nothing else, from the same figures and chart queries. The table shows only what applies (a source's out, a sink's in, no utilisation for flow-only types, `ResultMetrics.IsFlowOnly`); mean ± CI
+  with replications, the difference from the scenario compared, and a warning when there is one run of either; times in the run's unit,
+  `RunInfo.TimeUnitSeconds` / metadata `time_unit_seconds`. A heading sorts the table and draws its column, a name shows the object over time. The
+  figures at the top say what a difference tells: nothing with one run of either or inside the two intervals, else better or worse, where the measure has a good
+  side (`Compared`). Each row ends with its time per state; *Manufacturing* opens with this table, the stations first (`stationsFirst`). With room, the scenarios are a list at the side. *Over time* draws the mean of the runs against that of the
+  scenario compared, with the values under the pointer; *Each run* gives the engine's chart, a line for each. The
+  charts are of a result set (saved charts with nothing to
   draw for the shown results are hidden, sources / queues / sinks left out of the time per state): the last one of the session (`ResultsOutput.Last`, followed while
   *Latest* is on; the Experimenter, the Optimizer, a headless run and a finished Play run publish theirs — also with
   no export format) or a `.json` export opened from disk. It reads only the set's long tables, so both draw the same:
   *Metrics by scenario* (bars, mean ± the t-based confidence interval), *Statistics by object* (one statistic of every
   object of a kind, per scenario), *Time per state* (stacked shares, the inspector's state colours) and *Over time*
-  (the series, one line per run; indexed once per set) and *Timeline* (states or items over time, one run) — each an
+  (the series, one line per run; indexed once per set) and *Timeline* (states, items or tasks over time, one run; zoomed with the wheel, a drag or a slider, `TimeZoom`) — each an
   engine chart (`ChartQuery` → `ChartRenderer`, §3.11) rendered at the screen's pixel size, cached until the results,
   the choice or the size change, with *PNG…* and *SVG…*; then
-  *Charts*: every `ChartDefinition` asset drawn for the shown results (or its stored sets), *Edit*, *PNG…*, *New chart*.
+  *Charts*: every `ChartDefinition` asset drawn for the shown results (or its stored sets), with its fields and its name under it (*Edit*; `RenameChart` renames the asset, never over another), *Delete*, *PNG…*, *SVG…*. *New chart* is a menu of
+  questions, and *Keep* under any chart of the tab saves that one.
   *Export* (the default formats), *Save* (keeps the shown set in
   the results store, §3.11 — *Saved #id* once stored), *Stored* (`SimuLeanWindow.Stored.cs`: the store's
   sets newest first with kind, model, date and counts — *Open*, *Rename*, *Delete* with a confirmation, tick several and
@@ -6433,13 +7175,28 @@ Tabs (Models, Library, Model, Data, Fit, Experiments, Results, Settings — call
   switches (singletons; added to the clock's object, the camera controller to the camera; HUD and panel wired), the
   floor plan (add / select), **Results** (project: the results folder — relative to the project or absolute —, the
   confidence level of the intervals, the formats of an export made by hand, *Store results* = `storeResults`, *Run outside the editor* =
-  `runOutsideEditor`, §4.4), *Reimport 3D Model Library* and every
-  `Tools/SimuLean/Checks/…` item. The project settings are one file, `ProjectSettings/SimuLeanSettings.json`
+  `runOutsideEditor`, §4.4), **Planners** (user, this computer: `SimuLeanWindow.Planners.cs`, §3.17), *Reimport 3D Model Library* and every
+  `SimuLean/Maintenance/…` item. The project settings are one file, `ProjectSettings/SimuLeanSettings.json`
   (`SimuLeanProjectSettings`, runtime assembly: also read by `ResultsOutput` at run time in the editor).
 
-The attributes are pure metadata (nothing happens at run time). The *Tools ▸ SimuLean* menu has *Open
-SimuLean*, *Set Up Scene*, *Fit Floor to Model*, *Modelling Layout*, *Model Logic*, *Experimenter Table*, *Reimport 3D
-Model Library* and the *Checks* and *Developer* submenus.
+The attributes are pure metadata (nothing happens at run time).
+
+**The *SimuLean* menu** is in Unity's menu bar. `SimuLeanMenu` (`Editor/Toolbar/`) holds its root and its sections' first priorities: the windows
+(*Open SimuLean*, *Model Check*, *Model Map*, *Experiments*, *Element Table*, *Results*), what is done to the scene (*New Model…*, *Set Up Scene*, *Organize
+Hierarchy*, *Fit Floor to Model*), what the views show (*Hierarchy Badges*, *Modelling Layout*), the submenu
+*Maintenance* (*Reimport 3D Model Library*, checks, *Developer*) and last the *Guided Tour* and the *User Guide*. What comes from a file is in the Library (*From a file*), what is done with the mouse in the bar of the Scene view. Nothing is left under *Tools* (`ModelProblemsTests`).
+
+**Model Check** (`ModelProblemsWindow`, UI Toolkit; `ModelProblems.Collect`, read-only) lists what is wrong in the open model, with its object and its
+fix. It judges nothing: it joins the checks of each element's inspector (`SElementInspector.AllIssues`), the answer of `simulean_validate` and the
+notes of the logic report (§3.24); a text points at the object it names in quotes, when only one has that name. It is read on opening, on
+*Check* and from *Validate*; a change of the scene marks the list as old instead of reading the model again, which takes long in a large one.
+When the scene has no element, the Model tab starts with the ways to begin (`DrawFirstSteps`: the guided tour, a new model, an example, the last model).
+
+**The guided tour** (`GuidedTour`, `TourCard`, `Editor/Tour/`; *SimuLean ▸ Guided Tour*) makes a first model with the person, from the windows to an experiment of two scenarios, in a model
+of its own (`SimuLeanModels.Create`). Its steps are data: a text, the parts it is made of (each a condition read from the scene four times a second), what does it for the person, and the names of the
+controls that have a frame. A step ends when its parts are done, never by a *Next*, and one already done is skipped. The card is an element of UI Toolkit in the window where the person looks (the Scene view,
+the Game view in Play): not a window of its own, which would have to follow the others between screens. A control has its frame because it draws it itself (`GuidedTour.Frame(rect, name)`), so nothing depends on where it is.
+Whether it is on lives in `SessionState` (it goes through the reload of Play) and the step it is at in `EditorPrefs` (another day). `GuidedTourTests` does each step with its own help: false before, true after.
 
 **Scene set-up** (`Editor/Tools/SimuLeanSceneSetup.cs`): a modelling scene comes ready — one `UnitySimClock` with its
 default runtime views on the same object (`SimHud`, `ElementInspector`, `SimVisualDetail`) and a
@@ -6447,8 +7204,8 @@ default runtime views on the same object (`SimHud`, `ElementInspector`, `SimVisu
 no ground (a `SimuLeanFloor`, a root called *Floor* / *Ground*, or a renderer `SceneFloor.IsFloor` takes for one — a flat renderer of 20 m or more at ground level that belongs to no SimuLean object, `ModelLayout.OwnerOf`: an element's pad, a floor zone, a floor plan or the building kit is no floor; the one floor test of the set-up, the layout check and the view check):
 a quad with no collider whose `SimuLeanFloor` (`Visuals/`, `[ExecuteAlways]`) sets the grid texture's tiling and
 offset per renderer (`MaterialPropertyBlock`) so the 1 m lines, heavier every `gridCell` = 5 m, sit on world metres
-at any size (material `Art/Floor/FloorGrid.mat`). *Tools ▸ SimuLean ▸ Fit Floor to Model* resizes it to everything
-drawn plus a 5 m margin, on whole cells, at least 20 m. It runs from *Tools ▸ SimuLean ▸ Set Up Scene*, when the clock
+at any size (material `Art/Floor/FloorGrid.mat`). *SimuLean ▸ Fit Floor to Model* resizes it to everything
+drawn plus a 5 m margin, on whole cells, at least 20 m. It runs from *SimuLean ▸ Set Up Scene*, when the clock
 is created from the library or added by hand (`ObjectFactory.componentWasAdded`), automatically in every new scene
 (`EditorSceneManager.newSceneCreated`) and once per project, on the first load, in the open scene; the automatic part
 is the project setting *Set up new scenes automatically* (SimuLean window ▸ Settings)
@@ -6519,6 +7276,9 @@ unknown, if a prefab path is missing, or if a tool is not a `Component` / is a m
   pusher towards the bin (0.72 m, `PusherStroke`; 0.8 s of screen time) each time an item leaves the element for any
   next element but the first — its exit, then that element's entry, from the link layer's `ItemExited` / `ItemEntered`
   (read-only subscriptions, renewed when the run's model changes).
+- **Cutting table's portal** (`MachineStateView`): a model with `Portal` and `PlatePoint` (the plasma cutting table) runs the
+  portal from its parked end over the bed and back (`PortalTravel`, 40 s of screen time) while the station works, and
+  drives it back to the park place when it stops. A `Portal` without a `PlatePoint` is a fixed frame.
 - **`StackerCraneView`** (`Visuals/StackerCraneView.cs`) — a stacker-crane member (a model with `Carriage` and `Forks`
   and no forklift `Mast`, `IsStackerCrane`; chosen by `UnityResourceTeam`): the aisle is the line the crane was placed
   on (its +Z); the point the member is at along its leg (`AxisLegPath`) is projected on it — the mast runs so the pallet
@@ -6578,7 +7338,7 @@ parameters and `Rebuild()`" contract as `UnityStorageRack`.
   rise)`; `Visuals/ConveyorShape.cs`) give the bed a centre line from its origin along +Z (a right turn towards +X);
   `surface` picks `Roller`, `Belt`, `GravityRoller` or `Slide`. A shaped bed (more than one straight) or a surface other
   than rollers is swept along the centre line by `ConveyorSweepMesh` (straights one `RollerConveyorMesh` section, an arc
-  a chain of ≤ 7.5° sections, an incline one pitched section on end legs; the slide a trough sheet with side walls; one
+  a chain of ≤ 7.5° sections, an incline one pitched section; the legs in pairs, the floor free between them; the slide a trough sheet with side walls; one
   detail level). An empty shape with rollers is the straight bed of `length`, fitted by `FitTo`.
   **The lane reads its shaped bed:** `UnityLengthLimitedQueue.ShapedBed(i)` (its i-th bed child with segments) gives lane i its model length
   (`GetLaneLengths`, so the extractor writes `laneLengths` from the shape; `FitLaneViews` copies it into the field) and
@@ -6634,7 +7394,8 @@ parameters and `Rebuild()`" contract as `UnityStorageRack`.
   the answer gives the model seconds a frame, the resolution of that figure), `lyingUnsupported` (drawn lying with no
   carrier, no lying place within 0.75 m and 0.4 m in height, no bay's own `Trolley` within 1 m), `headReversed` (lying
   at rest with the head against its lying place's or carrier place's head end, `ServiceRule.HeadOf`), `inFurniture`
-  (standing, no carrier, away from every place, its feet's cell and the four around it solid in a furniture map baked
+  (standing, no carrier, away from every place, or in a wheelchair away from every carrier place, its feet's — the
+  wheelchair's middle's — cell and the four around it solid in a furniture map baked
   once per check — a person at a table's edge is not in it: the scene's mesh
   renderers between 0.35 and 1.3 m above the floor that are not walls, kit pieces, floors, door leaves, people, items or
   carriers, nor passable — LOD0 only, 0.2 m cells), `floating` (not lying, no carrier, more than 0.25 m above its floor
@@ -6642,7 +7403,7 @@ parameters and `Rebuild()`" contract as `UnityStorageRack`.
   three) and `carriersOverlap` (the carriers drawn — ridden, parked, walked back empty, the bays' own
   trolleys shown — closer than 0.6 m centre to centre). Per object `byObject` (the first 15, `detail=full` all), and a
   `verdict`: `pass`, or `fail:` with each figure over its limit per sample (`PeopleViewCheck.Limits`; `stacked` and
-  `overflow` have none — layouts by design). Element places, the scene's places and obstacles are read at the first sample. Read-only (transforms, the views' own
+  `overflow` have none — layouts by design); never `pass` for people not looked at: `incomplete:` with those a label hides and the members at work farther than 1.5 m from the element, or from their node, when their team does not travel (`fail:` when it does), `nothing checked:` when nobody is drawn. Element places, the scene's places and obstacles are read at the first sample. Read-only (transforms, the views' own
   state, the snapshot). EditMode `PeopleViewCheckTests`.
 - **Places** (`Visuals/ServicePlaces.cs`): where people and items stand at an element, named in the models and read
   through one API — never by a name search in a view. A **place** is a node (an empty exported from Blender, or a scene
@@ -6659,8 +7420,9 @@ parameters and `Rebuild()`" contract as `UnityStorageRack`.
   `ServicePlaces.Of(model)` reads a subtree (inactive nodes too); `ServicePlaces.Of(element)` reads the element's own
   direct children first (a place the user put on it wins) and then its `StationModel` instance; `First(role, pose)` is the
   lowest order of a level, `Of(role, pose)` the places in hierarchy order, `WayIn` / `WayOut`; `ServicePlaces.Nearest`
-  searches the scene's places (a bay model standing at a work node, read once a frame). Read once per run while playing
-  (cached per model / element), fresh in edit mode. Who reads them: the service rule (below: every service element's
+  searches the scene's places (a bay model standing at a work node). Read once per run while playing
+  (cached per model / element, and the scene's list: one search visits every node of every item, so repeating it stops the picture of a large
+  model), fresh in edit mode; the scene's list holds the active places of each frame. Who reads them: the service rule (below: every service element's
   items and staff), `ItemCarrier` (default park: the own model's first carrier place,
   else another model's within 5 m; a bay's own `Trolley` beside a carrier place), the Multi-Server (a lying occupant
   place lays the person down, its way in is the door — through the rule), the visual stage (way out, first occupant place), the conveyor
@@ -6688,14 +7450,16 @@ parameters and `Rebuild()`" contract as `UnityStorageRack`.
   Lie: on the place, `LyingRotation`, the Multi-Server's drape over it; Stand / Work: on the floor under it); a part or
   box stands with its bottom on it, along the model's flow. An item on a carrier has the carrier parked on the place's
   nearest carrier place of its model (else under its lying place, else on the place) and rides it (lying on a bed,
-  seated in a wheelchair). Leaving, a person stands up — unless the element it went to posed it in the same frame
+  seated in a wheelchair); a wheelchair at a lying place whose model has no carrier place stops beside it, along the couch on the side
+  of the model's middle (`ServiceRule.Beside`), as a couch is no place for it. The waiting-room presets carry four carrier
+  places after their seats for the wheelchairs. Leaving, a person stands up — unless the element it went to posed it in the same frame
   (`PersonAnimator.PosedThisFrameByOther`: a theatre lays it on its table) — (with `animatePlaceMoves` its next walk
   starts by the way out, else the way in: `LeaveVia`). Items beyond the places stand in the **overflow** block in front
   of the element (its −Z), in rows across its width at least `OverflowSpacing` 0.6 m apart (its largest item's size + 15
   % when larger), facing it, on the floor — never stacked. An element with no occupant place keeps its own layout
   (slots, grid, line). **Facing**: the places convention (a place's −Z; Places, above) — never guessed from the places
-  around it. **Staff** (`ServiceRule.StaffPosition`, called by the member views with the member): a member takes the
-  first free staff place of the element and keeps it until it walks off (`ReleaseStaff`), members beyond the places (or
+  around it. **Staff** (`ServiceRule.StaffPosition`, called by the member views with the member; drawn on the ground, or on the element's own floor when a component beside it is an `IWorkFloor`, as a slipway): a member takes the
+  first free staff place of the element (at a Multi-Server or Combiner of several slots, the free one nearest the item it serves, `IServesByItem`) and keeps it until it walks off (`ReleaseStaff`), members beyond the places (or
   at an element with none) stand side by side in rows of 8 in front; a member at a seated staff place sits
   (`PersonAnimator`). **Idle members** (no task, nothing carried; `ServiceRule.RestPosition`, called by
   `UnityVehicleAnimator.WorkOffset`) wait at the free staff place nearest their node within `RestReach` 5 m — of the
@@ -6828,8 +7592,10 @@ quad at run time (shader `SimuLean/FloorPlanUnderlay`, built-in pipeline: colour
 alpha = R × opacity, no depth write, *Ignore Raycast* layer, no collider), placed by
 `drawingOrigin` (drawing point at the GameObject origin; drawing +X/+Y → local +X/+Z)
 and the GameObject transform; `toggleKey` (default P, `None` disables),
-`visibleAtStart`, `Visible`. No texture → it disables itself. Purely visual: no clock
-events. Drawings are often confidential — keep them and their outputs out of shared
+`visibleAtStart`, `Visible`. No texture → it disables itself. With `picture` the texture is
+drawn with its own colours (a map, a photo; shader `_Picture`), and with `showInEditor` the
+quad is there in the editor too, as an object that is not saved; both are off by default.
+`credit` names whose picture it is; `layer` draws it over those with a lower number. Purely visual: no clock events. Drawings are often confidential — keep them and their outputs out of shared
 repos (`Tools/FloorPlan/work/` is git-ignored).
 
 #### 4.7.3 Storage racks (`Visuals/Storage/`)
@@ -6940,10 +7706,10 @@ above / below one in plan). With `Options.viewpoints` (e.g. the camera presets) 
 from one of them: board centre unobstructed, facing the camera, text at least `minAngularSize`; failing that it takes the
 first free place and is listed in `SignLayout.unreadable`. View only.
 
-#### 4.7.5 Network floor views and heat maps (`Visuals/UnityNetworkMarkings.cs`, `UnityCongestionHeatMap.cs`, `UnityFootfallMap.cs`, `HeatMapLegend.cs`, `NetworkMarkingMesh.cs`)
+#### 4.7.5 Network floor views and heat maps (`Visuals/UnityNetworkMarkings.cs`, `UnityCongestionHeatMap.cs`, `UnityVehicleWays.cs`, `UnityFootfallMap.cs`, `HeatMapLegend.cs`, `NetworkMarkingMesh.cs`)
 
-The transport network's nodes and one-way arrows are editor gizmos; two Library tools (*Visualization*) draw it in a
-run. Both read the network's model data (`UnityTransportNetwork.ToConfig`) through the shared generator
+The transport network's nodes and one-way arrows are editor gizmos; three Library tools (*Visualization*) draw it in a
+run. All read the network's model data (`UnityTransportNetwork.ToConfig`) through the shared generator
 **`NetworkMarkingMesh`** (plain functions: `Tracks`, `ChevronPlaces`, `Stickers`, `Chevrons`, `Lanes`, the id pattern
 `Matches` — `*`, `?`, `|` — and a generated 2D-code-like sticker texture) into **batched meshes**: one renderer per part
 whatever the network's size (416 nodes = 3 renderers), under a child that is `HideAndDontSave` (never saved, not in the
@@ -6974,6 +7740,10 @@ hierarchy, not counted by the layout or view checks), with the sprite shader (ve
   HUD** the component is switched from *Customize ▸ Traffic heat map* (shown only while its network has a run's traffic;
   the component must be in the scene — the HUD creates none) and its legend joins the HUD's legend bar
   (`LegendShownElsewhere` then keeps the screen corner free: it would sit under the HUD's left rail).
+- **`UnityVehicleWays`** (*Vehicle Ways*, Play only, off by default — `visibleAtStart`, `toggleKey` Y): the way each vehicle
+  under traffic control has ahead (`PlanTraffic.VehiclesOf`, what a planner is told of them), a strip per track in the
+  vehicle's colour and a chevron the way it drives, ways on the same track side by side (`StripsOf`); `vehicleFilter`. Looked
+  at every `interval` s of screen time and rebuilt only when a way changed.
 - **`UnityFootfallMap`** (*Footfall Map*, Play only, off by default — `visibleAtStart`, `toggleKey` G): the floor of
   a walk grid (`grid`, empty = the scene's) coloured by where people walk — `statistic` *Passes* or *Occupancy*
   (`occupancy_avg`), for everybody on the grid or one `walker` (a team's name, or an element whose items walk), over
@@ -6998,19 +7768,6 @@ hierarchy, not counted by the layout or view checks), with the sprite shader (ve
 - **As text** (agents): the same numbers per track are the results' `segments` table — `simulean_results action=save`
   keeps the run's set in the project database (`rs_segments`), then `simulean_query sql="SELECT node_from, node_to,
   waits, wait_total, occupancy_avg FROM rs_segments WHERE set_id = <id> ORDER BY wait_total DESC LIMIT 10"`.
-
-#### 4.7.6 Carrier chain view (`Intralogistics/CarrierChainView.cs`, Intralogistics pack)
-
-**`CarrierChainView`** (Library tool, *Visualization*, Intralogistics): on one piece of a sorter loop it moves the node
-`Carriers` by the ring phase φ = (speed × (t − phase) − `ringPosition`) mod pitch (`Displacement`): along the piece's local
-+X on a straight, turned by −φ / `radius` about the vertical through `curveCentre` on a curve (`Pose`, from the node's
-rest pose). Speed, pitch and phase are the model's — those of its `ring` lane (a `UnityLengthLimitedQueue` with an entry
-pitch, §3.13, e.g. the sorter's induction lane) in a run (`Motion`); its own fields only without one. φ = 0 when the
-model has a carrier at that lane's entry, so the carriers drawn and the model's agree; a shift of one pitch looks the
-same, so the node never moves more than a pitch. Time = `UnitySimClock.ViewTime`. A view (reads the clock and the lane,
-schedules nothing). **Why a view and not a reaction:** the carriers move continuously with the clock, and a reaction's
-visual actions run on an element's signals (a clock signal would schedule events for the picture, `ReactionBuilder.Visual`).
-EditMode `CarrierChainViewTests`.
 
 ### 4.8 3D asset library (`Art/Models/`) and the Blender pipeline
 
@@ -7101,7 +7858,13 @@ lie in its content pack (`Assets/SimuLean.Packs/<Pack>/`, below); the paths in t
   `ScrubsBlue` / `ScrubsMaroon` (with a skull cap) and `Cleaner` (they share a Nurse / Patient body's atlas islands and
   add only their own suit, vest, bands and cap islands; registered in `PeopleLooks`), skinned on the operator's bone
   contract: the `Doctor` / `Nurse` member prefabs and the `Patient` item (`Prefabs/Items/Patient`, `OperatorAppearance`
-  Mixed alternating by instance). **Item looks** (`Prefabs/Items/`): `EuroPallet`, `Tote`, `RollCage` are containers —
+  Mixed alternating by instance). `HospitalPeopleAcuity/` (`assets/hospital_people_acuity.py`): five variants of their
+  material, `HospitalPeople_Acuity1..5`, with only the pyjamas in the triage colour (a tint would colour the face too), for
+  a scene's `ItemMaterials` and a reaction's look variant. `AirportPeople/` (Airport pack, `assets/airport_people.py`, the same
+  pipeline): `TravellerCasual` / `TravellerBusiness` / `TravellerSummer`, `CheckInAgent`, `SecurityOfficer` and `*_Female`, one
+  atlas, no helmet; the ground crew is the `Operator` without its hard hat; the item is the pack's `Prefabs/Items/Traveller`. A copy of a figure
+  (a scene object used as an item's or a member's model) adopts the models its original had built (`OperatorAppearance.Adopt`).
+  **Item looks** (`Prefabs/Items/`): `EuroPallet`, `Tote`, `RollCage` are containers —
   the Combiner's Attach lays the components on a container's `LoadSocket` (`ItemVisuals.LoadSocket`; a socket below the
   model's top is the floor of a walled container — tote, roll cage — and the parts are packed inside its walls, 86 % of
   the outer footprint; the parts are turned a quarter when that packs them lower) — and `Patient`. `LoadUnits/` (kit:
@@ -7114,37 +7877,44 @@ lie in its content pack (`Assets/SimuLean.Packs/<Pack>/`, below); the paths in t
   `Aisle_Rail` segment, `StackerCrane` with `Carriage` › `Forks` › `LoadSocket`; `Rack_Bay` is the *Profile Rack*
   station model and a preset icon; `StackerCrane` is the member of the *Stacker Cranes* team preset
   (`Prefabs/ResourceMembers/StackerCrane.prefab`, driven by `StackerCraneView`)). `ShipBlock/` (`assets/ship_block.py`):
-  two static hull blocks sharing one atlas, `ShipBlockCurved` (12 × 16 × 5 m bilge / side block) and `ShipBlockFlat` (12
-  × 16 × 1.6 m double-bottom panel); pivot at the base centre, nodes `Lug_1..4` (sling attach points) and `LiftPoint`
-  (crane hook); LOD0 ≈ 3.4 k / 2.6 k tris, one renderer. No number is painted (the block number is the item's label,
-  `ItemLabelView`); `ShipItems/` (`assets/ship_items.py`, a kit): `SteelPlate`, `PlateKit` (a sub-block's cut plates and
+  `Block_Side` (14.4 × 6 × 7.2 m: bilge, hopper, double side, deck), which goes on either side of `ShipStages/`'s double-bottom block and
+  shares its frames: the pack has one reference ship, and other ships are other sizes in the block table; base on the pivot, nodes
+  `Lug_1..4`; LOD0 ≈ 4 k tris, one renderer. No number is painted (it is the item's label, `ItemLabelView`); `ShipEnds/` (`assets/ship_ends.py`, a kit): what
+  makes those two a whole ship — bow and stern in halves, hatch, accommodation, bridge, funnel, stern gear — all kinds of the one *Block* item
+  (`ParametricBlockLook.variants`; a kind may have its own paint, `Variant.coats`); `ShipItems/` (`assets/ship_items.py`, a kit): `SteelPlate`, `PlateKit` (a sub-block's cut plates and
   profiles on dunnage), `ProfileBundle`, `LoadSocket` on top of each. `SPMT/` (`assets/spmt.py`: 14 × 5 m deck on 7 axle
   lines × 4 bogies, nodes `Body`, `Wheel_<line>_<bogie>` (twin tyres, r 0.36 m), `Lift` (deck, rods, power pack) ›
   `LoadSocket`; ≈ 63 k tris LOD0), `GoliathCrane/` and `WeldingGantry/` (`assets/goliath_crane.py --variant
   goliath|welding`: span 40 m / 12 m, nodes `Rail_W` / `Rail_E`, `Bridge` › `Leg_W` / `Leg_E` / `Girder` / `Trolley` ›
   `Ropes`, `Head` › `HookSocket`). `ShipyardPeople/` (`assets/shipyard_people.py`, on `operator.py`'s MPFB pipeline, one
-  atlas): `Fitter`, `Welder`, `Painter`, `Outfitter` and `*_Female` on the operator's bone contract, their head gear
-  (hat, welding visor, respirator) as `<Stem>Hat_LOD0/1` under the `Helmet` bone; looks of the `PeopleLooks` catalog,
-  the member prefabs of the same names are variants of `Operator` (the *Block Process* composite's crews use them,
+  atlas): `Fitter`, `Welder`, `Painter`, `Outfitter` and `*_Female` on the operator's bone contract. Fitter, welder and
+  outfitter wear one uniform (blue, reflective bands, gloves, *SimuLean* on the back) and are told apart by the hat's
+  colour (yellow, grey, orange) and the gear (visor, tool belt); the painter is in white. The bands are painted from per-vertex places
+  (`place_attrs`: metres along the arm, height, side) before the bake. Head gear: `<Stem>Hat_LOD0/1` (hat, respirator) under the
+  `Helmet` bone, `WelderVisor_LOD0/1` under its child bone `Visor`, which `PersonAnimator` turns down while the welder works; looks of the `PeopleLooks` catalog,
+  the member prefabs of the same names are variants of `Operator` (the crews of the Shipbuilding templates use them,
   members labelled with their `skill`). `operator.orient_outward` turns the faces of a garment lofted round the torso
   (vest, belt) outwards — an open loft cannot be recalculated, and engines cull back faces. Sample scene
   `Assets/SimuLean.Packs/Showcases/Scenes/Shipyard_Block_Workshop.unity`: one double-bottom block from plates to the painting
   hall, with the item looks of each stage. `ShipStages/` (`assets/ship_stages.py`): the steel of a block at each stage
-  (plate, panels, parts, sub-blocks, block, and the bracket / pipe kits), real sizes, base on the pivot; the `Stage…` item
-  prefabs (`StagePanel`, `StagePart`, `StageSubBlock`, `StageBlock`) pick one by the item's `kind` label through
-  `ParametricBlockLook`; `WorkOrder` carries the never drawn footprint of the piece it orders, on which its parts are
-  laid out. `ShipyardShop/` (`assets/shipyard_shop.py`): `PlasmaCuttingTable` (node `Portal`, plate place `PlatePoint`),
+  (plate, plain and stiffened panels and webs, parts, sub-blocks, the block bare and outfitted, and the bracket / pipe
+  kits), all cut from one set of frames, real sizes, base on the pivot; the item
+  prefabs `SteelPlate`, `Panel`, `SubBlock` and `Block` draw them through `ParametricBlockLook`: one prefab per kind of piece, its
+  model chosen by the item's `kind` label and its `stage` label (a panel `plain`, a sub-block's `part`, a block `outfitted`), which a
+  station sets with its entry / exit labels, so the look changes when the work is done; the pieces a crane lifts have the nodes `Lug_1..4` (a lug's hole, or the steel a clamp grips); `WorkOrder` carries the never drawn footprint of the piece it orders, on which its parts are
+  laid out. `ShipyardShop/` (`assets/shipyard_shop.py`): `PlasmaCuttingTable` (empty bed; node `Portal`, parked at −X, moved by `MachineStateView`; plate place `PlatePoint`),
   plate stack, profile and gas racks, welding set, screen, workbench, fume extractor, steel floor grid.
-  `BlockWorkspace/` (`assets/block_workspace.py`): `BlockWorkspace` (a 16 × 20 m floor pad with bay markings
-  and 8 block stools; node `BlockSocket` at the stool top, where a ShipBlock root goes; LOD0 ≈ 4.1 k tris) and
-  `BlockScaffold` (a 2.5 m scaffold bay with its deck at 2.0 m; ≈ 1.0 k tris), sharing one atlas. `LevelLuffingCrane/`
+  `BlockWorkspace/` (`assets/block_workspace.py`): `BlockScaffold` (a 2.5 m scaffold bay with its deck at 2.0 m; ≈ 1.0 k tris);
+  `CraneLoadGear/` (`assets/crane_load_gear.py`): `SpreaderBeam`, the hall crane's load gear (§3, Resource views);
+  `FlatBlockBays/` (same script, its own atlas): `BlockWorkspace_Panel` (16 × 9 m, five cross-trestles, for panels and parts), `BlockWorkspace_FlatBlock` (16 × 15 m, 12
+  stools, node `BlockSocket` at their top, for the blocks and sub-blocks), the stations of that scene and of the naval presets. `LevelLuffingCrane/`
   (`assets/level_luffing_crane.py`): a double-link level-luffing portal crane with travel on rails along local Z. Its
   nodes are `Slew` › `Boom` › `Jib`, `Slew` › `Tie`, and `Ropes` / `HookBlock` (also under `Slew`), plus the sockets
   `JibTip`, `TieEnd` and `HookSocket`. The four-bar linkage (`linkage(theta)` in the script; formulas in
   `Tools/Blender/README.md`) keeps the hook level over a 17–35 m reach. LOD0 ≈ 9.8 k tris on 7 renderers; member prefab
   `Prefabs/ResourceMembers/LevelLuffingCrane`, animated by `LevelLuffingCraneView` (§3, Resource views). The blocks are
-  the `Block` / `SubBlock` item looks (the Shipbuilding pack's `Prefabs/Items/`), the workspace is the station model of
-  the naval presets and erection docks; `BlockScaffold` and `RailShuttle/` are not used yet.
+  the `Block` / `SubBlock` item looks (the Shipbuilding pack's `Prefabs/Items/`), `BlockWorkspace_FlatBlock` is the station model of
+  the naval presets and erection docks; `BlockScaffold` is used in that scene, `RailShuttle/` nowhere yet.
   `WarehouseLoadUnits/` (`assets/load_units.py`, a kit for intralogistics / automotive supply, generic; its own atlas —
   the older `LoadUnits/` kit keeps the Euro pallet, roll cage and tote): `EuroPallet` (1200 × 800 × 144),
   `IndustrialPallet` (1200 × 1000), four KLT-type `SmallLoadCarrier_<L>x<W>x<H>` (300x200x147, 400x300x147, 400x300x280,
@@ -7208,7 +7978,7 @@ lie in its content pack (`Assets/SimuLean.Packs/<Pack>/`, below); the paths in t
   missing model gives null (`Load`) or null and one warning naming the pack that provides it (`LoadOrWarn`), never an
   exception.
 - **Content packs** (`Assets/SimuLean.Packs/<Pack>/`): the sector art and the heavy examples lie outside the core's
-  folders, one folder per pack — **Automotive**, **Shipbuilding**, **Ports**, **Healthcare**, **Continuous** (each `Art/Models/<Folder>/`,
+  folders, one folder per pack — **Automotive**, **Shipbuilding**, **Ports**, **Healthcare**, **Airport**, **Continuous** (each `Art/Models/<Folder>/`,
   its member and item prefabs under `Prefabs/`, its small example under `Scenes/`) and **Showcases** (`Scenes/`: the
   showcase scenes with their data folders). A
   pack holds content only: its code (presets, views, element types) is the core's, so the project compiles and a model
@@ -7310,7 +8080,7 @@ remove them if you prefer your own camera or UI. Not every sample scene has them
   Public operations `Orbit`, `ZoomAt`, `BeginPan`/`DragPan`/`EndPan`, `MoveKeys`, `Step`,
   `SnapToTarget`, `SyncFromTransform` (plus `CameraHeight`, `KeySpeed`, `Panning`,
   `Transitioning`) drive it without the Input Manager;
-  `Editor/Tools/SimCameraControllerCheck` (menu *Tools ▸ SimuLean ▸ Checks ▸ Camera Controller
+  `Editor/Tools/SimCameraControllerCheck` (menu *SimuLean ▸ Maintenance ▸ Camera Controller
   Check*, also a button in the SimuLean window ▸ Settings, or batch `-executeMethod SimuLean.Unity.Editor.SimCameraControllerCheck.Run`,
   exit code 0/1, log prefix `[CamCheck]`) measures pan anchoring, zoom ratio, key speed,
   frame-rate independence, orbit centre and preset reproduction with them. Also
@@ -7391,8 +8161,8 @@ remove them if you prefer your own camera or UI. Not every sample scene has them
   EditMode `SimHudTests` check the tree for a 5- and a 100-station model.
   **Teams and downtime** (shown when the model has them): a team per row — members by their state now (a segment
   each), utilisation, requests waiting (warned when at least one per member); a click on the row opens the **team's
-  statistics** in the drawer (`SimHud.OpenTeam` → `ElementInspector.ShowTeam`, `TeamInspectorReport`: busy, free,
-  requests waiting, utilisation, served, tasks, request wait, distance, each member's state — read through
+  statistics** in the drawer (`SimHud.OpenTeam` → `ElementInspector.ShowTeam`, `TeamInspectorReport`; the team looked up by name with `SimContext.FindTeam`, `Model.Teams` being keyed by id: busy, free,
+  requests waiting, utilisation, served, tasks, request wait, distance, each member's state, and with a planner its last plan, §3.17 — read through
   `TeamMetrics`), its caret lists its **members** under it (from the run's `ResourceDispatcher.Members`), each opening
   its own (`SimHud.OpenMember`); the stops in progress (element, state, how
   long — a click selects it) and the downtimes with the most time stopped (a generator on several machines: a row per
@@ -7443,7 +8213,7 @@ remove them if you prefer your own camera or UI. Not every sample scene has them
 - **`ElementInspector`** (`Inspector/`) — the inspector's model, no drawing: click an element (camera picking, or `SimCameraController.PickObject` from the main camera without a
   controller) and it keeps the element's `View` (`InspectorView`): **KPIs** (state, active stops, content, free capacity /
   occupied length, input / output and rates, time-weighted WIP avg / max, stay times, utilisation (the results'
-  definition, §4.5), stops, time per state), **Charts** (state split per period — per calendar day when the clock has a
+  definition, §4.5), stops, time per state; a Sink only what it received, its items' time in the system, its stops and the time stopped of each kind), **Charts** (state split per period — per calendar day when the clock has a
   calendar —, cumulative split, content mean / max over the run and recent buckets; built only while that tab is shown)
   and **Detail** (type, scene object, capacity / lane set-up, strategies, calendar). Built by `ElementInspectorReport`
   from the Link-layer `ElementStatsCollector`, the state tracker / log and `ElementLiveHistory` (content integral per
@@ -7453,7 +8223,9 @@ remove them if you prefer your own camera or UI. Not every sample scene has them
   (`Supports`, `AddKpis`, `AddDetail`, `AddCharts`; base class `ElementInspectorContributor`) — found as components on
   the selected object's hierarchy, in the inspector's optional `contributors` list, or via
   `ElementInspector.RegisterContributor`; contributors must stay read-only, and write data (rows, `ChartData`), never
-  UI, so the drawer draws them. Only the elements listed in `elements` (auto-collected, see §4.6.1 scene set-up) are
+  UI, so the drawer draws them. **Words:** the type is the Library's name (`SimuLeanElementAttribute.DisplayName`), a part of a
+  composite goes under its owner's name, a scene copy without "(Clone)"; the unit of times is the clock's (`ResultMetrics.TimeUnitName`),
+  never a setting of the panel. Only the elements listed in `elements` (auto-collected, see §4.6.1 scene set-up) are
   inspectable. `closeKey` (default Esc) calls `UnitySimClock.ConsumeEscape()` so closing does not quit;
   `[DefaultExecutionOrder(-100)]`. **What a click selects** (`ElementInspector.Resolve`, `SimCameraController.PickObject`
   preferring `ElementPicking.IsSelectable` objects): an **item's visual** (`ItemViews` keeps visual → item, weakly, for
@@ -7465,7 +8237,7 @@ remove them if you prefer your own camera or UI. Not every sample scene has them
   the lanes' spacing, `CellPickHeight` thick so loads and carriers on it win), so a click on an empty cell selects it.
   The storage's KPIs add its occupancy (positions used of all, lanes full / empty), put-aways, retrievals (pulls
   waiting) and relocations (`ElementInspectorReport.StorageRows`). An **item's view** (`ItemInspectorReport`): where it
-  is (a storage's lane and since when, on its way to a lane, the element its visual is under), who carries it (the
+  is (a storage's lane and since when, on its way to a lane, the element that holds it by the engine's record, `StatsCollector.ItemsInside` — the one it entered last, `EnteredAt`, since a Combiner's input keeps the record of a part that went on —, else the one its visual is under; of a sorter's part, the sorter; of a port, `Element.PortOf`, its element), who carries it (the
   `TaskExecutor` whose `Carried` has it), its age, its **stock** (`ItemInspectorReport.LabelRows`: the labels under a
   picking station's `StockLabelPrefix`, by SKU; a negative stock — the data's "not held here" — is left out, a held SKU
   at 0 shows 0) and its other labels (a pod's face); KPIs and Detail tabs
@@ -7547,9 +8319,10 @@ remove them if you prefer your own camera or UI. Not every sample scene has them
   builds the model with each scenario (`ExperimentCheck.BuildProblems`).
   **`simulean_hud_interact`** (`Editor/Pipeline/SimuLeanHudInteractCommands.cs`, Play only) drives the HUD as a user:
   a selection through `SimCameraController.Select` (what a click raises; the inspector resolves it), a top-bar menu by
-  name (`SimHud.OpenMenuNamed`, `MenuNames`, `OpenMenuName`), a workspace, close — and answers that state as text;
+  name (`SimHud.OpenMenuNamed`, `MenuNames`, `OpenMenuName`), a drawer tab, a workspace, close — and answers that state as
+  text, with the drawer's rows (`drawerShows`, from a view built then: `ElementInspector.Refresh`);
   **`simulean_capture screen=true`** is the Game view's own picture (the pipeline's screen capture, HUD and overlays
-  included), written where asked. Both read and open panels only; neither moves an item nor schedules an event.
+  included), at the width asked and the view's own proportions (`ScreenHeight`), written where asked. Both read and open panels only; neither moves an item nor schedules an event.
 - **State badges** (the names layer, `HudProfile.badges` None / Stations / All, default Stations): a pill over each
   element with a dot in the colour of its state now — from the last capture (`NowState`), read twice a second, never
   per frame from the elements —, its name when *Names* is on; a coral ring on the likely bottleneck, an accent ring on
@@ -7594,7 +8367,7 @@ remove them if you prefer your own camera or UI. Not every sample scene has them
   default renderer plus screen-space ambient occlusion; the cameras go back to the default renderer when the look goes
   off; a pipeline without such a renderer is left as it is), trilight ambient,
   soft shadows on the directional lights, a realtime reflection probe over the `SimuLeanFloor`s and an outside ground
-  under them; without it nothing changes. **`SimuLeanFloor.surface`** `Grid` (default) / `Concrete` (a tiling concrete
+  under them; without it nothing changes. **`FloorOpenings`** (`Visuals/`) holds the pits of the scene (a dock): a floor with one is drawn by a child that is never saved, cut round them. **`SimuLeanFloor.surface`** `Grid` (default) / `Concrete` (a tiling concrete
   tile made in code, by a pixel hash — no random stream — with saw-cut joints every `gridCell` m, through the floor's
   property block; `concreteTint` its colour, a mid grey by default — a darker tint sets the equipment off from a
   sunlit floor). **`UnityFloorZone.style`** `Fill` (default) / `Painted` (only a 10 cm line, `FloorMarker.Painted`)
@@ -7736,7 +8509,7 @@ element's pipe runs (`ModelLayout.OwnRenderers`, `IsHiddenView`; the layout's sc
   (`ChartFonts`, §4.5): the shot's title band bottom left (fading over 0.4 s where the title changes), the model clock
   top right (`clockFormat`, `culture`), the `liveValues` lines top left; placeholders (`FillTemplate`) `{time}`,
   `{shot}`, `{content:X}` / `{input:X}` / `{output:X}` (X = an element's GameObject name; the element's live counters,
-  read only). **The runtime HUD in the take** (`showHud`, default on; `hudPreset`, default *Presentation*): `Begin` makes a second `SimHud` (`SimHud.CreateForVideo`, `Hud/SimHud.Video.cs`) whose `PanelSettings` draw into a texture of the take's size — with a depth-stencil buffer, which the panels' rounded clipping needs (without one their content draws nothing) — and its badges are placed for the take's camera; no pointer, no keys. It refreshes on the take's own clock (`RefreshNow` every half second of video: capture, `NowState`, `LiveSummary`, bind, on the main thread), so a take shows the same interface whatever the machine's speed, and `CompositeHud` draws it over each rendered frame on the GPU (`Graphics.DrawTexture` into the frame's target) before the read-back. It carries the captions instead of the CPU burner: the shot's title band (`SetCaption`, kicker *Shot i of n*), the clock bottom left and the SimuLean icon bottom right; the burner remains for a take without the HUD (`showHud` off, or a shot's `hud=none`). **Per shot** (`Shot.hud`, `kpis`, `charts`, `focus`; `SimRecorder.Names` splits the lists, `TryShotHud` reads the preset): the preset or none, the KPIs shown first in the tiles (else the scene HUD's pins), trend charts bottom right (a card per KPI name or metric path: its label and value from the display record, its recorded series — `MetricPath.SeriesIn`, the last 240 points — drawn with the sparkline mark) and the elements the shot is about (their badges ringed and named, the others dimmed; also its pinned elements); `TakeShotHud` applies them when the shot changes (`SimHud.SetShot`, which refreshes at once). **Views per shot** (`Shot.views`, `Visuals/ShotViews.cs`): `'Congestion Heat Map;-Element Label'` — a scene component by its `[SimuLeanTool]` name or type, shown or hidden (`-Name`, `Name=off`) — switched by `TakeShotViews` when the shot changes (seen from the next frame) through `IShotSwitchableView.Visible` (the heat map) or else `Behaviour.enabled`, each view's previous state kept and put back when the shot ends, the take ends or fails, or the Recorder is disabled; `simulean_record_shot views=` refuses a name no scene component answers to; `simulean_capture shot=` (and each tile of `shot=all`) applies the shot's views for the picture and restores them after it, so a capture shows what the take shows. **End card** (`endCardSeconds`, 0 = none; `endCardTitle`, empty = the scene's name): over the take's last seconds a full panel fades in over 0.6 s with the wordmark, the title and the headline KPI tiles as they stand (`SetEndCard`). **Output** (`output`): `Mp4` — Unity's own H.264 encoder (`UnityEditor.Media.MediaEncoder` with
+  read only). **The runtime HUD in the take** (`showHud`, default on; `hudPreset`, default *Presentation*): `Begin` makes a second `SimHud` (`SimHud.CreateForVideo`, `Hud/SimHud.Video.cs`) whose `PanelSettings` draw into a texture of the take's size — with a depth-stencil buffer, which the panels' rounded clipping needs (without one their content draws nothing) — and its badges are placed for the take's camera; no pointer, no keys. It refreshes on the take's own clock (`RefreshNow` every half second of video: capture, `NowState`, `LiveSummary`, bind, on the main thread), so a take shows the same interface whatever the machine's speed, and `CompositeHud` draws it over each rendered frame on the GPU (`Graphics.DrawTexture` into the frame's target) before the read-back. It carries the captions instead of the CPU burner: the shot's title band (`SetCaption`, kicker *Shot i of n*), the clock bottom left and the SimuLean icon bottom right; the burner remains for a take without the HUD (`showHud` off, or a shot's `hud=none`). **Per shot** (`Shot.hud`, `kpis`, `charts`, `focus`; `SimRecorder.Names` splits the lists, `TryShotHud` reads the preset): the preset or none, the KPIs shown first in the tiles (else the scene HUD's pins), trend charts bottom right (a card per KPI name or metric path: its label and value from the display record, its recorded series — `MetricPath.SeriesIn`, the last 240 points — drawn with the sparkline mark; or a larger card per chart of the scene's `UnityDashboard` named, `UnityDashboard.ChartNamed`, drawn by `ChartRenderer` from a capture with the timeline) and the elements the shot is about (their badges ringed and named, the others dimmed; also its pinned elements); `TakeShotHud` applies them when the shot changes (`SimHud.SetShot`, which refreshes at once). **Views per shot** (`Shot.views`, `Visuals/ShotViews.cs`): `'Congestion Heat Map;-Element Label'` — a scene component by its `[SimuLeanTool]` name or type, shown or hidden (`-Name`, `Name=off`) — switched by `TakeShotViews` when the shot changes (seen from the next frame) through `IShotSwitchableView.Visible` (the heat map) or else `Behaviour.enabled`, each view's previous state kept and put back when the shot ends, the take ends or fails, or the Recorder is disabled; `simulean_record_shot views=` refuses a name no scene component answers to; `simulean_capture shot=` (and each tile of `shot=all`) applies the shot's views for the picture and restores them after it, so a capture shows what the take shows. **End card** (`endCardSeconds`, 0 = none; `endCardTitle`, empty = the scene's name): over the take's last seconds a full panel fades in over 0.6 s with the wordmark, the title and the headline KPI tiles as they stand (`SetEndCard`). **Output** (`output`): `Mp4` — Unity's own H.264 encoder (`UnityEditor.Media.MediaEncoder` with
   `VideoTrackEncoderAttributes`: High profile, a key frame per second, 2 B-frames, the take's `targetBitRate`; set by the
   editor as `SimRecorder.UnityVideoWriter`; nothing to install; a player build falls back to ffmpeg) — `Ffmpeg` (JPG
   frames + ffmpeg, H.264 yuv420p, `-preset slow`) or `Frames`. **Quality** (`quality`): `Standard` / `High` (default) /
@@ -7809,15 +8582,15 @@ metric of the set, one of its factor paths, else a statistic path `[scope:]OBJEC
 |---|---|
 | `simulean_types [type detail fields]` | A preset (a menu entry with `[SimuLeanVariantOf]`) answers the fields of the type it places, with `variantOf` and a note that it sets some of them. The Library's entries (`SimuLeanWindow.CollectEntries`: elements, model-group tools, presets) and the tools of the window's other tabs (Visualization, Analysis…: labels, pathway arrows, speed profile, recorder, dashboard); with a type, its serialized fields and its config (catalog) keys, from a hidden throwaway instance — of the entry's prefab when it has one, so the values are those the Library places. **Compact by default (`SimuLeanFieldsView.cs`):** the type's own fields; the groups declared by `SElement` (Next Elements, routing, admission, labels, lists, resources, transport, walking) counted under `shared`, not listed; a distribution as one entry, its text `Type~p1~p2`; `distributions` gives every distribution's keys once (one line per type, `SamplerSpec.Fields`), `listItems` the fields of each listed list's items from the item type (`actions[i]`, `flows[i]`, `processBy.requirements[i]`, nested `tourTypes[i].stops[j]`). `detail=full` lists every field (a distribution's active type only); `fields=processBy,…` the fields under those paths. `type` matches the Library name, the component type, the component type without `Unity` or the engine type (`ElementExtractorRegistry.EngineTypeOf`) in any case, without spaces / hyphens / underscores (`NormalisedEntry`, unambiguous only); a wrong name answers a short did-you-mean, not the whole Library; `type=A,B,C` answers `types` (each its own answer or `error`). A field marked `[SimuLeanHelp]` (`Core/SimuLeanHelpAttribute.cs`) is listed under `help` by its path (a list item's as `stops[i].emptiesOrigins`). Without a type the list is the **Core pack's entries without decoration** (`Entry.Visual`; hidden entries left out), the other packs and the Core decoration one line each (count and names) under `packs`; `pack=` a pack, a group or a module lists those (decoration included), `pack=all` every entry; a preset carries `variantOf` (the type it places, `[SimuLeanVariantOf]`: Pallet Rack → Storage Rack). In a `pack=` listing each preset that places one element or one team says `places` — its type and key defaults (`Multi-Server · capacity 2 · delayStrategy Constant~5`, `Resource Team · members 1 · travel Straight · speed 2.5 (Physical)`; `PresetSummaries`): the preset placed once per editor session in a temporary additive scene, closed unsaved (not in Play, nor beside an untitled scene); an empty object slot of a list reads `(none)`; `[SimuLeanHelp]` on the Combiner's `inputOrder` / `requirements` and the Source's `mode` / `ratePeriods`. With `detail=full` or `fields=` (`simulean_types` and `simulean_params`), `tips` gives the `[Tooltip]` of each field listed (and of the listed lists' item fields) that has no `[SimuLeanHelp]` — not a distribution's own keys (`TipOf`); not in a compact answer, which it would double. `[SimuLeanHelp]` on the Pick Face's `reorderPoint` / `reorderQuantity` / `startFull` / `emptiesDestination`. `type=A,B fields=X`: a type with no field under `X` answers `fields: []` and a `note`, not an error. A multi-type answer past ~40 KB (`MaxAnswer`, measured indented as the client shows it, `AnswerSize`; above ~50 KB an agent's tool spills it to a file) gives the first types in full and the rest by name and description, with a `note` naming them ("ask them one at a time or with fields="); a listing (`pack=all`, a pack, a group) past it gives its first rows whole and the others by name, pack and group, with a `note` (`Listing`: "pack=<pack> or pack=<group> lists them whole") and `next` — `simulean_types pack=<…> offset=<k>`, the page that lists whole from the first entry given by name (its own brief rows after it); walked to the end, every entry whole, each page within the limit. |
 | `simulean_params object [detail fields]` | `structural` lists apart the catalog keys a study can never vary (names, references, tables: `ModelParameterCatalog.IsStructural`). An object's fields (path, type, value) and its catalog keys / values (scene extraction); compact as `simulean_types`, the shared groups listed where they differ from a fresh component's. A list of records prints each item readably — a rule parameter `name = value`, a team member by its name (the generated `<Team>_<n>` when empty) and its properties, any other record as its fields set away from a fresh item's (`name` / `id` / `laneId` / `sku` / `kind` first, at most six, each value up to 40 characters; 20 items, then the count) — not its type name. That line keeps the answer small, so an item is read whole by its index: `fields=stations[3]` lists every field of item 3 by its path (`stations[3].vehicleSocket`; a nested group by its fields, a distribution as its text), `fields=stations[3].vehicleSocket` one field (`ItemFields` / `ReadItemPath`, read only; an index past the end or a field the item lacks fails naming what there is); a compact answer whose list was cut short says so under `items`. `FieldOf` follows an index to the item's type, so `tips` / `help` cover those fields. `fields` filters the catalog keys too (`CatalogUnder`: a key equal to a path or continuing it with `.` or `[`). A catalog value that is a team's, list's or element's internal id (`Setter_576743:2304`) is shown by its name (`CatalogOf`). |
-| `simulean_add_element type [name x y z parent itemView route laneWidth]` | `route='x,z;…'` with `type=Conveyor` lays one lane on a bed shaped by the centre line, an arc at each turn (`ConveyorRoute.LayRoute`, §3.13; a refused route places nothing). Places an entry exactly as the Library does (`SimuLeanWindow.Place`); a tool of another tab gets its own object with the component, in its hierarchy group (`ModelHierarchy.Place`; a singleton already in the scene is returned). The answer gives its `size` (the footprint [x, z] in metres, `ModelLayout.SizeOf` — the world bounds of its own renderers, not those of an element nested in it; none without a renderer). A List, Downtime or Reaction (`ModelLayout.IsMarkerTool`: no footprint, drawn as a marker) placed without a position (x, y, z all 0) goes beside the model — a row behind it (+Z, 3 m beyond the elements' far edge, from their left edge, `ToolSpacing` 2 m apart, skipping spots another such tool holds; `ModelLayout.FreeSpotForTool`) — and the answer says `placedAt` (`simulean_apply`: `placed`). Other tools keep the position given: a transport node, sign or floor zone mean their place; data, study and analysis tools are not drawn. |
-| `simulean_connect from to [piece laneWidth]` | Adds `to` to the Next Elements of `from`; between generated conveyors (lanes on their own bed, Transfers) `piece` (default `auto`) lays the joint they need — a hand-over, a corner Transfer (`curve`: an arc), a side Transfer splitting the run, a port (`ConveyorJoiner`, §3.13 *Joining generated conveyors*); other elements are connected only; `laneWidth` sets the lanes' width first, one undo step |
+| `simulean_add_element type [name x y z parent itemView route laneWidth]` | `route='x,z;…'` with `type=Conveyor` lays one lane on a bed shaped by the centre line, an arc at each turn (`ConveyorRoute.LayRoute`, §3.13; a refused route places nothing). Places an entry exactly as the Library does (`SimuLeanWindow.Place`); a tool of another tab gets its own object with the component, in its hierarchy group (`ModelHierarchy.Place`; a singleton already in the scene is returned). `name=` also names the parts of a preset (`NamePlaced`, below); one of their names taken places nothing. The answer gives its `size` (the footprint [x, z] in metres, `ModelLayout.SizeOf` — the world bounds of its own renderers, not those of an element nested in it; none without a renderer). A List, Downtime or Reaction (`ModelLayout.IsMarkerTool`: no footprint, drawn as a marker) placed without a position (x, y, z all 0) goes beside the model — a row behind it (+Z, 3 m beyond the elements' far edge, from their left edge, `ToolSpacing` 2 m apart, skipping spots another such tool holds; `ModelLayout.FreeSpotForTool`) — and the answer says `placedAt` (`simulean_apply`: `placed`). Other tools keep the position given: a transport node, sign or floor zone mean their place; data, study and analysis tools are not drawn. |
+| `simulean_connect from to [piece laneWidth oneWay]` | Two transport nodes: a track, both ways or `oneWay`. Adds `to` to the Next Elements of `from`; between generated conveyors (lanes on their own bed, Transfers) `piece` (default `auto`) lays the joint they need — a hand-over, a corner Transfer (`curve`: an arc), a side Transfer splitting the run, a port (`ConveyorJoiner`, §3.13 *Joining generated conveyors*); other elements are connected only; `laneWidth` sets the lanes' width first, one undo step |
 | `simulean_place_model [asset name x y z rotY scale parent near side gap align count step detail action object]` | `action=dress kits=building` takes `hall='X,Z'` / `origin='x,z'` (the hall's inside size and south-west inside corner, `SceneDress.HallPlan`; the size rounded up to 2 m cells) and `doors='wall:position[:type];…'` (each door centred at a world coordinate along its wall, `dock` / `sectional` 4 m or `personnel` 2 m, on the kit's cells, columns moved by `IndustrialHall.MakeRoom`; a door off the wall, on another or at a corner column refuses the call; `none` = no door) instead of the hall fitted round the model with a door per source and exit. The building kit's walls and columns that stand in an element or a member are one layout-check rule, `LayoutCheck.BuildingInElements` (`ProblemKind.BuildingInElement`, piece by piece; a model object's own pieces — a crane team's columns — left out), which the dressing's answer takes for its own hall instead of a check of its own, so both say the same sentence; the dressing still adds its pieces standing in a prop placed by hand or off the floor. `action=check` (`ModelCheck`, read-only) answers a model as text — a library asset (`asset=`) or a placed object (`object=`, its turn about the vertical taken out): size from the boxes of LOD0's and the non-LOD renderers' meshes turned into the model's frame, the pivot against it, renderers / triangles per LOD and the LODGroup's transition heights, each material's shader and assigned / empty maps, the sockets (child transforms with no renderer under them, a skinned mesh's bones left out; at most 40) with their offsets. A library 3D model as decoration: a model folder (`HospitalBed`), a kit file (`WaitingChairs/Seat_Table`) or an asset path, under a root `Decor` group by default, keeping the import's root rotation / scale; no model = the list of library models (`instantiate_prefab` refuses `.fbx`). **Relative placement** (`near=`, the rules of `simulean_move near=` below, the same `gap` default — `LayoutArrange.DefaultGap`, an aisle, 1 m; `gap=0` touches; `rotY` then counts from the near object's turn) and **rows**: `count=` copies (`' 1'`, `' 2'`… after the name; at most `MaxCopies` 200) along the near object's side — centred, or from the aligned end — else along the model's own X (`rotY`), `step=` m between centres (default: the copy's own size along the row, `LayoutArrange.SizeAlong`). x / z with `near`, `side` / `gap` / `align` without it and `step` with one copy are refused before anything is placed. One undo step. Answers `name` / `path` (one copy) or `count` and `placed` (`name: x, z` per copy, the first `LayoutArrange.MaxRows` 20 and how many more; `detail=full` all), `asset`, `at` and `where` (the placement in words) and the `problems` of `LayoutCheck` naming the placed objects (`LayoutArrange.ProblemsOf`: decoration inside an element, floating). **`action=dress`** (`Editor/Pipeline/SceneDress.cs`; no new command: dressing is placing the library's models, by kit instead of one, and one more tool would weigh on every agent's tool list though only the presentation stage uses it — as `simulean_move action=arrange`) dresses the active scene round the model by kits, from parameters: `kits=` `floor,building,cranes,markings,decor,lighting` (`all`; default `floor,cranes,markings,decor` — the walls hide the model from views outside the hall and a scene usually has its light; with `objects=` `markings,decor`, the only kits placed for elements: a whole-model kit with `objects=` is refused), `margin=` (m, default 3), `height=` (the hall's walls, 4–25 m), `objects=` (a part), `clear=true`, `preview=true`, `detail=full`; the placing arguments (asset, name, x / y / z, rotY, scale, parent, near…, count, step) are refused with it, and its own without it. Each call plans the whole dressing from the layout read (`LayoutCheck.Of`), on one ground — the top of the floor under the model (the highest under its centre not above its bottom), or the floor it is about to lay (`SceneFloor.Level`), so a second call reads the same: **decor** — each outermost element's roles, each rule of its pack for them (`SimuLeanDecorAttribute` above), the model's footprint planned from its LOD0 meshes (`ModularKit.LocalBounds`, the import's root rotation and scale kept) and placed by `LayoutArrange.Beside` on a planned footprint (the same rule as `near=`); **markings** — a `UnityFloorZone` per group (when the outermost elements sit in two or more parent groups) or per flow stage, round its footprints plus 0.3 m, and the walkway in front of the model and its teams (−Z, 2 m between two `AssemblyLineKit/FloorTape_1m` lines stretched along X); **cranes** — under the runways of a `UnityOverheadCrane` (a team's preview too) that has no columns of its own (`buildColumns` off) and that no building bracket carries (`LayoutCheck.FloatingStretch`), the crane's own column layout as `UnitySteelColumn`s with their brackets; a crane on its own columns or a gantry on its legs is only said; **building** — an `IndustrialHall` round the model and what is placed for it, `margin` (at least 1.5 m) to its walls on whole cells, its height from `height=` or the model's top plus 1.5 m (at least 8.18 m), a sectional door in the wall nearest each element of the Sources and Sinks modules, on its cells, clear of the corners and of each other; none when the scene has walls of its own; **floor** — the scene's `SimuLeanFloor` under the area (the highest under its centre not above the model's bottom, else the lowest under it, else the nearest) resized (`SceneFloor.Resize`: each of its own axes lying along X or Z scaled, so a quad and a plane alike) to the hall made now, else the model, any building standing (a hall dressed before, the user's walls) and what the dressing keeps of the other kits, plus `margin` on whole grid cells (`SceneFloor.Rounded`), laid (`SceneFloor.Create`) when the scene has no ground, left alone with a line when its ground is no SimuLean floor; **lighting** — a soft directional sun when the scene has none. Everything made stands under the root group `Dressing`, a group per kit, each object with a `SimuLeanDressing` marker (§4.7.1) and a name no other object of the scene carries (` (2)`… in plan order; the dressing's names never block a model object's name, `NamedLike`): an object is matched to the plan by its kit, key and anchors — not its name — and kept when its plan signature, name and place are the same, the rest of the kits' objects (of the part) is removed and the missing made — dressing twice changes nothing, after `simulean_move action=arrange` it rebuilds what moved; `clear=true` removes the marked objects of the kits (all without `kits=`) and puts every recorded floor back. Removing an object first moves what was placed by hand under it to the scene root (a note names it). One undo step (`Dress scene`): every object is registered for the undo as it is created, before it is built, so an error reverts it all (`TeamMemberPreviews.Revert`); the scene is dirtied only when something changed. `preview=true` answers the same plan and the planned decoration's and columns' overlaps with the elements' and members' footprints, and touches nothing. Answers `dressed` (one line: made / removed / kept, the kits, the problems' count), `kits` (one line per kit: the floor's size and what it was; the hall's size, its doors per element and wall, its columns and beams; each crane's support; the zones and the walkway; the decoration by role with its model and pack; the sun), `problems` (`LayoutCheck.Check` after it, only those about what it made — `Problem.Concerns`, by object —, objects outside its hall, off the fitted floor, floating runways; and the building pieces it made, its walls and columns and a crane's columns, standing in an element, a member or a prop placed by hand, or off the floor; the first 30), `notes` (the first 20), and with `detail=full` `objects` (one row per object: name, kit, role, where it stands); the doors and the cranes are named up to `MaxNamed` 4 and counted beyond (`detail=full` all). Refused in Play. EditMode `AgentDressTests`. |
-| `simulean_disconnect from to` / `simulean_remove object` / `simulean_rename object newName` | The inverse commands (`Editor/Pipeline/SimuLeanEditCommands.cs`): `to` leaves the Next Elements of `from` (a warning when later outputs move up one index; two transport nodes: their track); an element / team / list / table / tool deleted with its children, every object reference to them in the other SimuLean components cleared and listed (`referencesCleared`; list entries removed, fields set to none — a network's track with a removed node at an end is removed whole —; the referencing objects recorded whole first, so the one undo step brings the references back too); a rename checked as a new name (`EnsureFreeName`), the team / list / table name field updated when set. Both warn about texts (expressions, queries, labels) that still name the old object |
+| `simulean_disconnect from to` / `simulean_remove object` / `simulean_rename object newName` | The inverse commands (`Editor/Pipeline/SimuLeanEditCommands.cs`): `to` leaves the Next Elements of `from` (a warning when later outputs move up one index; two transport nodes: their track); an element / team / list / table / tool deleted with its children, every object reference to them in the other SimuLean components cleared and listed (`referencesCleared`; list entries removed, fields set to none — a network's track with a removed node at an end is removed whole —; the referencing objects recorded whole first, so the one undo step brings the references back too); a rename checked as a new name (`EnsureFreeName`), the team / list / table name field updated when set, and the names that functions of expressions read changed with it, only in the functions that name that kind of object (`list('A')` is not the element A; `NamePlan`, `RenameInTexts`, as `simulean_repeat`; `renamedInTexts`). Both warn about texts (expressions, queries, labels) that still name the old object. **A preset's group** (`PresetGroup`, the mark its builder puts on a plain root whose parts it names; never extracted, not a SimuLean object to the commands, `IsSimuLean`) is taken whole by `simulean_move` / `_rename` / `_remove` / `_repeat` (`FindWhole`: of a group and a part of the same name, the group; `FindObject` takes the part). One plan renames in all of them and in `simulean_add_element name=` (`NamePlan`, texts by `Renames`): the parts that carry the group's name (`partsName`, so also after the root was renamed by hand), their team / list / table / member / node names and the names a sorter derives (`ICompositeElement.PartNames`) change prefix; in the group's own texts the parts' names follow wherever they are said, elsewhere only where a function reads them and no other object has the name; the group's bare name follows in a text only when a part has exactly that name, since it may be the value of a label written outside (left, and warned). A plan that would give two differently named parts one name is refused (`EnsureFree`). A turned group is told the rails and axis speeds that stay along the world's axes (`TurnOf`). Placed with a name, parts without the preset's name get the given one before theirs; renamed later, they keep it and are listed. A parent object without the mark is refused, never guessed from its names; a room (`IsRoom`) has no mark and is taken as before. A rename that changes the random streams is told, once for a whole list of edits: `RandomUse.Owners` of the object's own part of the model (`SceneExtractor.ExtractObject`: no other object is read and no grid baked), before the first rename and at the end |
 | `simulean_reorder object next` | The Next Elements of an element in a new order (`SimuLeanEditCommands.Reorder`; the order routing by index reads): `next` lists every one of them once, `;`-separated; undoable; also a `simulean_apply` op (`reorder`) |
-| `simulean_move object x z near rotY side gap align action style origin aisle objects keep rotate preview detail` | `rotY=` turns the object to a world heading first (alone: in place; its tilt kept; the answer gives `rotY`). Moves an element, a team or a tool (a SimuLean object) to world x / z, its height kept, with its children (a rack's lanes, a team's member previews; `SimuLeanEditCommands.MoveOf`, one undo step; also a `simulean_apply` op, `move`, with both coordinates or with `near` / `side` / `gap` / `align` — `MoveNearOf` —, never both). The arguments are texts (empty = not given; `SimuLeanCommands.IsGiven`), checked together (`MoveCommand`): one object with x and z, or with `near=` (not both), or `action=arrange` (no object / x / z / near); the arrangement's arguments without it, and `side` / `gap` / `align` without `near`, are refused, naming them. What a move changes in a run is said by **`TravelEffects`**, shared with the arrangement: `TrackLengths` (the tracks of automatic length — of some nodes, of a scene, or at planned places) and `Describe` (the warning "travel distances changed" for an element without a location node when the model has a Straight or Grid team — its auto point is its place, `SceneExtractor.AddAutoTravelPoints` —, such a team without a home node — its members start there — and tracks whose length changes, before → after; a note when a location node or a home node does not move with it; for one object also when its place does not enter a run — a tool, a team that does not travel Straight —; for an arrangement the networks whose nodes stayed beside moved ones, with how to re-lay them by `near=`, singly or in one `simulean_apply`). **Relative placement** (`MoveNearOf` → `LayoutArrange.Beside`): the object's footprint (`LayoutArrange.PlanOf`: an element's or decoration's own renderers, a team's members standing at its own place) is put on `side` of the near object's footprint in that object's own frame — front = its −Z (where its front faces), back = +Z, upstream = left = −X, downstream = right = +X (left / right as seen from the front) — `gap` m clear (one default for moves and placed models, `LayoutArrange.DefaultGap` = `LayoutCheck.DefaultAisle`, 1 m; 0 = touching; negative = into it), lined up by `align` along that side: `center`, `upstream` / `downstream` in front or behind, `front` / `back` beside an end (the other pairs refused); its own turn is kept, and a turned near object turns its sides. Adds `near` (the placement in words) and `problems` (the layout's other problems naming it). **`action=arrange`** (`LayoutArrange.Arrange`): lays out the active scene's model, or the part `objects=` names (objects, or groups whose objects are arranged), from its graph. Outermost elements only (a rack's lanes, a cell's stations move with their holder; the connections of nested elements count as their holder's); the stages of `ModelLayout.FlowStages` over the elements and lists, ranked into columns along +X; in a column, rows along Z — each element wants the mean row of what feeds it (through a list too), a start, on a second pass, the mean of what it feeds; in that order (then its feeder's output index, then the hierarchy) rows that would come closer than the aisle are joined into blocks centred on what their members want, so a branch keeps its row and a merge stands between its branches. Columns are as wide as their widest footprint, rows and columns `aisle` apart (default 1 m); `origin` 'x,z' = the first column's upstream edge on the main row's axis; without it, where the main row (leg 0's elements, measured as the arrangement measures them) starts now — its leftmost edge and the mean of each element's place less its planned row —, so arranging twice moves nothing the second time. `style=u` folds the line after half its stages into a return leg behind (+Z) — stage k of the return leg in the column of stage n−1−k, its rows mirrored —, `style=grid` wraps every ⌈√stages⌉ columns into a band behind; their steps against +X are meant and only counted in a note. `rotate=true` turns each element and team so the flow runs along its own +X (a return leg 180°), else turns are kept; footprints are measured at the final turn. What stays is an obstacle: kept objects (`keep=`: elements — without renderers as a point —, teams, lists, downtimes, reactions) and the elements and teams outside `objects=`; a column closer than the aisle to one moves downstream past it, with every column after it. The model's extent (where a team serving nothing and the row of tools go) is the arranged and kept objects', never what lies outside `objects=`. Teams (not crane teams: they run on their runway) stand on the open side of the leg of the elements they serve (`ProcessTeam` / `TransportTeam` / `SetupCrew` connections; the leg most of them are on): in front (−Z) of the main row and of a grid's bands — a later band keeps a lane of its own in front of it, so no team stands in the aisle between bands —, behind (+Z, its outer side) a U's return leg; centred on them, an aisle away, further out past an element and along +X past another team; a team serving none at the model's front-left. A member's own spawn point (a free marker) moves with the served element nearest it and a home node without tracks with its team, unless kept, held by an element or shared with a team that does not move alike; a transport node moves with the elements whose `location` it is when all of them move alike — one kept, held by an element that stays, shared with an element that stays or with elements that move apart stays, and a note says why. Lists, downtimes and reactions go to a row `ToolDistance` 3 m behind the model and its teams (+Z, as `FreeSpotForTool`), each at the mean x of what it connects, `ToolSpacing` apart; signs and floor zones, decoration and the building keep their places (a note names the signs and zones; decoration now inside an element is counted, not moved; the dressing — its marked objects, `SceneDress.Marked`, by the problems' objects (`Problem.Concerns`), not their names — is left out of both and, when the scene has one, a note says to dress again: it rebuilds what moved). The location → elements and point → teams maps are read once per arrangement. Applied in one undo step (`Arrange layout`, parents before children); an error after the first move reverts the group (`TeamMemberPreviews.Revert`) and is rethrown. `preview=true` never touches the scene: the planned moves (`LayoutCheck.Pose`, from → to and a turn about the vertical) carry every box, footprint, member and place under the moved objects in the layout read before (`LayoutCheck.Move`; `Item.Planned` / `Body.Planned` for the places), the checks run on those boxes and the track lengths on the planned places — the scene stays clean and its local transforms untouched. Answers `arranged` (one summary line: how many moved by kind, the style, origin, stages, aisle, kept, the problems' count), `moved` (the count), `moves` (one row per object moved: `name (kind): x, z → x, z[, rotY a → b]`, to the cm; the first `MaxRows` 20 and how many more, `detail=full` all), `problems` (`LayoutCheck.Check` after the arrangement — those naming the arranged part when `objects=` is given —, decoration inside elements left out, the first 30), `notes`, and the travel `warnings` (`TravelEffects.Describe`). Refused in Play. EditMode `AgentArrangeTests`. A single move answers `from`, `at`, `size`, the footprints it now `overlaps` (`ModelLayout.Overlaps`) and what the place changes in a run (`TravelEffects.Describe`, above: `warnings`, and a `note`). `simulean_set x` points to it (`FieldHint`). In `simulean_apply`, an `add_team` without a position is placed after the whole list (`ModelLayout.FreeSpotForTeam(except)`, answered under `teamsPlaced`), so it does not stand where the list adds an element later; the `overlaps` cover the objects moved too. |
+| `simulean_move object x y z near rotY side gap align action style origin aisle objects keep rotate preview detail` | `rotY=` turns the object to a world heading first (alone: in place; its tilt kept; the answer gives `rotY`). Moves an element, a team or a tool (a SimuLean object) to world x / z, its height kept unless `y=` is given (alone: straight up or down), with its children (a rack's lanes, a team's member previews; `SimuLeanEditCommands.MoveOf`, one undo step; also a `simulean_apply` op, `move`, with both coordinates or with `near` / `side` / `gap` / `align` — `MoveNearOf` —, never both). The arguments are texts (empty = not given; `SimuLeanCommands.IsGiven`), checked together (`MoveCommand`): one object with x and z, or with `near=` (not both), or `action=arrange` (no object / x / z / near); the arrangement's arguments without it, and `side` / `gap` / `align` without `near`, are refused, naming them. What a move changes in a run is said by **`TravelEffects`**, shared with the arrangement: `TrackLengths` (the tracks of automatic length — of some nodes, of a scene, or at planned places) and `Describe` (the warning "travel distances changed" for an element without a location node where a Straight or Grid team goes (`ReachOf`, by the settings that send it: `WorkersOf` — process, setup, assembly tasks, a paced line's operators —, `transportBy` with where its items go, repairs, the stops of a milk run, and where the teams it repairs or turns round are; a study's metric or a reaction sends nobody), or between which items walk by themselves on a grid (`walkBy`); "travel distances may change" where only a setting unknown to it, or a node used now and then, names both — `ValidateChecksTests` fails on an element's setting with a team that `Knows` does not list — its auto point is its place, `SceneExtractor.AddAutoTravelPoints` —, such a team without a home node — its members start there — and tracks whose length changes, before → after; a note when a location node or a home node does not move with it; for one object also when its place does not enter a run — a tool, a team that does not travel Straight —; for an arrangement the networks whose nodes stayed beside moved ones, with how to re-lay them by `near=`, singly or in one `simulean_apply`). **Relative placement** (`MoveNearOf` → `LayoutArrange.Beside`): the object's footprint (`LayoutArrange.PlanOf`: an element's or decoration's own renderers, a team's members standing at its own place) is put on `side` of the near object's footprint in that object's own frame — front = its −Z (where its front faces), back = +Z, upstream = left = −X, downstream = right = +X (left / right as seen from the front) — `gap` m clear (one default for moves and placed models, `LayoutArrange.DefaultGap` = `LayoutCheck.DefaultAisle`, 1 m; 0 = touching; negative = into it), lined up by `align` along that side: `center`, `upstream` / `downstream` in front or behind, `front` / `back` beside an end (the other pairs refused); its own turn is kept, and a turned near object turns its sides. Adds `near` (the placement in words) and `problems` (the layout's other problems naming it). **`action=arrange`** (`LayoutArrange.Arrange`): lays out the active scene's model, or the part `objects=` names (objects, or groups whose objects are arranged), from its graph. Outermost elements only (a rack's lanes, a cell's stations move with their holder; the connections of nested elements count as their holder's); the stages of `ModelLayout.FlowStages` over the elements and lists, ranked into columns along +X; in a column, rows along Z — each element wants the mean row of what feeds it (through a list too), a start, on a second pass, the mean of what it feeds; in that order (then its feeder's output index, then the hierarchy) rows that would come closer than the aisle are joined into blocks centred on what their members want, so a branch keeps its row and a merge stands between its branches. Columns are as wide as their widest footprint, rows and columns `aisle` apart (default 1 m); `origin` 'x,z' = the first column's upstream edge on the main row's axis; without it, where the main row (leg 0's elements, measured as the arrangement measures them) starts now — its leftmost edge and the mean of each element's place less its planned row —, so arranging twice moves nothing the second time. `style=u` folds the line after half its stages into a return leg behind (+Z) — stage k of the return leg in the column of stage n−1−k, its rows mirrored —, `style=grid` wraps every ⌈√stages⌉ columns into a band behind; their steps against +X are meant and only counted in a note. `rotate=true` turns each element and team so the flow runs along its own +X (a return leg 180°), else turns are kept; footprints are measured at the final turn. What stays is an obstacle: kept objects (`keep=`: elements — without renderers as a point —, teams, lists, downtimes, reactions) and the elements and teams outside `objects=`; a column closer than the aisle to one moves downstream past it, with every column after it. The model's extent (where a team serving nothing and the row of tools go) is the arranged and kept objects', never what lies outside `objects=`. Teams (not crane teams: they run on their runway) stand on the open side of the leg of the elements they serve (`ProcessTeam` / `TransportTeam` / `SetupCrew` connections; the leg most of them are on): in front (−Z) of the main row and of a grid's bands — a later band keeps a lane of its own in front of it, so no team stands in the aisle between bands —, behind (+Z, its outer side) a U's return leg; centred on them, an aisle away, further out past an element and along +X past another team; a team serving none at the model's front-left. A member's own spawn point (a free marker) moves with the served element nearest it and a home node without tracks with its team, unless kept, held by an element or shared with a team that does not move alike; a transport node moves with the elements whose `location` it is when all of them move alike — one kept, held by an element that stays, shared with an element that stays or with elements that move apart stays, and a note says why. Lists, downtimes and reactions go to a row `ToolDistance` 3 m behind the model and its teams (+Z, as `FreeSpotForTool`), each at the mean x of what it connects, `ToolSpacing` apart; signs and floor zones, decoration and the building keep their places (a note names the signs and zones; decoration now inside an element is counted, not moved; the dressing — its marked objects, `SceneDress.Marked`, by the problems' objects (`Problem.Concerns`), not their names — is left out of both and, when the scene has one, a note says to dress again: it rebuilds what moved). The location → elements and point → teams maps are read once per arrangement. Applied in one undo step (`Arrange layout`, parents before children); an error after the first move reverts the group (`TeamMemberPreviews.Revert`) and is rethrown. `preview=true` never touches the scene: the planned moves (`LayoutCheck.Pose`, from → to and a turn about the vertical) carry every box, footprint, member and place under the moved objects in the layout read before (`LayoutCheck.Move`; `Item.Planned` / `Body.Planned` for the places), the checks run on those boxes and the track lengths on the planned places — the scene stays clean and its local transforms untouched. Answers `arranged` (one summary line: how many moved by kind, the style, origin, stages, aisle, kept, the problems' count), `moved` (the count), `moves` (one row per object moved: `name (kind): x, z → x, z[, rotY a → b]`, to the cm; the first `MaxRows` 20 and how many more, `detail=full` all), `problems` (`LayoutCheck.Check` after the arrangement — those naming the arranged part when `objects=` is given —, decoration inside elements left out, the first 30), `notes`, and the travel `warnings` (`TravelEffects.Describe`). Refused in Play. EditMode `AgentArrangeTests`. A single move answers `from`, `at`, `size`, the footprints it now `overlaps` (`ModelLayout.Overlaps`) and what the place changes in a run (`TravelEffects.Describe`, above: `warnings`, and a `note`). `simulean_set x` points to it (`FieldHint`). In `simulean_apply`, an `add_team` without a position is placed after the whole list (`ModelLayout.FreeSpotForTeam(except)`, answered under `teamsPlaced`), so it does not stand where the list adds an element later; the `overlaps` cover the objects moved too. |
 | `simulean_set object key value` | A serialized field by name / path (`SerializedObject`: numbers, bools, strings, enums by name, object fields by GameObject name or by asset path — `Assets/…/Doctor.prefab`, the asset or its prefab's component of the field's type —, lists comma-separated, vectors (`x,y,z`, `x,y`), colours) — undoable; a field of an inactive distribution answers a `warning`; `properties.NAME` (the key a study varies) is the element's user property (`SElementProperties`, added when missing; the property created when missing; a number, or else a text with a warning; quotes around the name dropped). A distribution field takes its text (`delayStrategy = Triangular~0.6~1~1.6`, `ExponentialMean~5` stored as `Exponential` with rate 1 / mean, a number = a constant; `SimuLeanDistributionText.cs`, `SamplerSpec.Parse`) and a wrong text's error lists every type's keys; setting a rule (`outputStrategy.rule`, `offerRule`, a team's `requestOrderName = rule:X`) fills its `ruleParameters` with the `[RuleParameter]` fields missing there at their initial values and lists them (`ruleParameters` in the answer), and `ruleParameters` takes `Name = value, …` text (an unknown name warns with "did you mean"; `SimuLeanRuleParameters.cs`); errors name list items as `actions[0]`, never `.Array.data[0]`; an expression field whose owner reads an item label nothing sets warns (`ModelLogic.UnsetLabelReads`, §3.24). A list query field (`pullQuery`, a team's `requestOrder`) takes its text `sku == 'A'; qty > 0 | due desc` (`ListQuerySpec.Decode`); a field declared by `UnityStorageRack` itself (its layout) rebuilds the rack's lanes at once with an undo record (`RebuildRack`; the answer's `rebuilt`), inside `simulean_apply` once after its last edit. A rule parameter list that changes nothing warns — set while its rule is empty (the extractor drops it), or naming a parameter its rule lacks, with "did you mean `outputStrategy.ruleParameters`" when the name is the Queue's other rule's (a Queue has `ruleParameters` for `offerRule` and `outputStrategy.ruleParameters` for its routing rule); `RuleParameterChecks.Problems` (`Config/RuleParameterValue.cs`), after a set of a list or a rule key, in `simulean_apply` once after its last edit (a rule set after its parameters is fine); the scene extraction logs the same for elements (`simulean_validate`; a team's list without a dispatch rule is already a build error). Setting a value turns on the switch that says it is used (`SwitchOn`: `useX` beside `X` — `usePieceTime`, `useChangeTime`, `useLeadTime` —, `overrideLoadTimes` for a use's `loadTime` / `unloadTime`, `overrideEmptiesTimes` for a milk run's empties times), reported as `alsoSet`: an explicit `transportBy.loadTime = 0` is then exported and silences the storage's zero-handling warning. In place of a list index, an item id or a pattern (`lanes[B0_S0_L0].node`, `lanes[B0_*].node`, `lanes[B0_*\|B1_*]`, `lanes[*]`; `*` any text, `?` one character): `SetSelected` matches each item by its `laneId` / `id` / `name` / `sku` (`ItemIdFields`) and sets each as by its index; the answer gives `matched` and `items`; no match is an error listing the ids. A term `field=pattern` matches an item's field instead (`ItemMatches`: an object field by its name, an enum by its name, a number as written; `&` between terms that must all hold, `|` between alternatives: `edges[nodeA=In 1a.*|nodeB=In 1a.*]`); an item without an id is named by its first two object / text fields (`ItemLabel`: a track `In 1a.3 – In 1a.2`). `remove=true` (`RemoveItemsOf`; `simulean_apply`'s `set` with `"remove": true`) takes the items the key's last index chooses — a number, an id / pattern or a field match; an outer list's item by its index — out of the list in one undo step (deleted from the last; the component recorded whole), runs the post-set hooks on the list and answers `removed`, `items` (the first 40) and `left`; an index past the end or a match of nothing is refused and changes nothing; a value given with it is refused, and so are a rack's `lanes` (built from its layout, a rebuild would put them back). An alternative without `=` is one id pattern and a term naming no field of items that have ids reads as an id pattern, so ids holding `&` or `=` still match. A rack's `rebuilt` lists its 0-based lane ids (`IdRange`). `value=""` clears the field (an empty text or list, no object reference, as `apply`'s `set` with `""`): the MCP server refuses an empty *required* argument, so `value` is optional with the default `SimuLeanCommands.NoValue`, which the command refuses as missing ("value is required"); a JSON `null` reads as missing too. |
 | `simulean_add_team name [members travel … parent]` | A resource team with n members. Without a position (x, y, z all 0) it stands in front of the model (`ModelLayout.FreeSpotForTeam`: 3 m before the nearest footprint, towards −Z) and says so (`placedAt`); the answer gives `at` and the `overlaps` of its members; an unknown `kind` gets a did-you-mean (walking roles such as setters / mechanics: `operator`). The answer's `speedFrom` says where `speed` / `units` came from — the `kind`, the team's name read as a kind, or the default (1 distance unit per model time unit, Model units). |
-| `simulean_load_table object file [sheet readAtRun]` | A table with `Start` and `Rate` and no `Time` (or a source already in RateTable mode) puts the Source in **RateTable** mode (its inline periods cleared) and answers one line per period and what happens after the last; a schedule's `arrivals` are counted from `Q`. Puts a Source in Schedule mode with a `UnityDataTable` (named after the source, created or reused, in its hierarchy group) reading the file (CSV / `.data` / Excel; absolute or relative to the project or `Assets/`), loaded into the project database; `readAtRun` = read the file at each run start (§4.2); one undo group, reverted when the table cannot be loaded. The answer says how the rows were read — a setup matrix one line per row (`SetupMatrix.Describe`: `(first setup) → any: 10`, the first 12) with the `lookup` rule (`SetupMatrix.LookupText`); a schedule its arrivals, first / last `Time`, `Q` and label columns, and `notes` for a column that differs from `Time` / `Name` / `Q` only by case (those names are case-sensitive). |
+| `simulean_load_table object file [sheet readAtRun]` | On a Data Table: its rows, any columns. On a Source: a table with `Start` and `Rate` and no `Time` (or a source already in RateTable mode) puts the Source in **RateTable** mode (its inline periods cleared) and answers one line per period and what happens after the last; a schedule's `arrivals` are counted from `Q`. Puts a Source in Schedule mode with a `UnityDataTable` (named after the source, created or reused, in its hierarchy group) reading the file (CSV / `.data` / Excel; absolute or relative to the project or `Assets/`), loaded into the project database; `readAtRun` = read the file at each run start (§4.2); one undo group, reverted when the table cannot be loaded. The answer says how the rows were read — a setup matrix one line per row (`SetupMatrix.Describe`: `(first setup) → any: 10`, the first 12) with the `lookup` rule (`SetupMatrix.LookupText`); a schedule its arrivals, first / last `Time`, `Q` and label columns, and `notes` for a column that differs from `Time` / `Name` / `Q` only by case (those names are case-sensitive). |
 | `simulean_model [object parameters root section detail offset objects fields problems aisle]` | An answer over `MaxAnswer` comes a page at a time (`AnswerPages.Parts`, §3.5 *Answer size*). The `clock` block also with `object` (an object's numbers are in its time unit). The scene's model in one answer: `ModelDescription.Of` (engine, `Optimization/ModelDescription.cs`) over the extracted `SimulationConfig` — the clock (time unit, horizon, warm-up, start, end condition, seed), every element (type without the `Unity` prefix, `next` in connection order, parameters under the catalog keys a study varies), the other connections (lists, ports), teams (members with labels, catalog parameters; members by their built names, an unnamed one `<Team>_<n>`,
 `ResourceBuild.MemberName`), lists, downtimes, reactions, data tables — all by name; each team and downtime with its
 `metrics` (`path` — `team:T.<statistic>` / `downtime:Id.<statistic>` —, `statistics` once —
@@ -7826,7 +8599,7 @@ repair crew —, a team's `eachMember` (`ResultMetrics.Resource`: a run's `resou
 downtime with several generators, `eachTarget` `downtime:Id@<target>.<statistic>` with its `targets` — a team target's
 members —, as `RunResults` names them); each element also `at` [x, z] and `size` [x, z]
 (`ModelLayout.AddFootprints`, after its name and type: where it stands and its footprint, so an agent spaces neighbours by
-their real size — a Queue's pad is 3 m wide); `object` = one object, `parameters=false` = the structure only; `section=logic` answers instead the logic report of §3.24 (`ModelLogic.Of(...).ToData(object)`: every decision as one sentence with its raw settings, what it reads / writes; a setting its strategy does not use left out, a default decision one short line; the wake-ups and notes; in Play each decision's run-time counters `live`, `ModelLogic.Live` over `UnitySimClock.Model`). Read-only. Every id in a value is a name (a team, a list, an element; the scene's automatic points `pos:` / `work:` / `home:` as `X (its position)`); a team shows `travel`, `homeNode`, `requestOrder`, `resourceOrder`, `namedOrders`; a downtime its `repairBy.*` texts (the crew's team), its `stateName` and, a Timetable, its `rows` (`start+duration [target] [state] [mode] [code ...]`, the first `LongList` and "… n more" unless `full`; `TimetableRows`); `object` = a team, downtime, list… answers no empty `elements` list; `detail=compact` (the default: empty texts and automatic points left out, a list of `ModelDescription.LongList` items or more — a storage's `lanes` always — summarised as `lanes` = "N items" and one `lanes[*].field` line each) or `full`. `network` — `ModelDescription.NetworkOf`: the nodes `id (x, z)` with the elements located there, the tracks `A – B: length` (`→` one-way; the straight distance when no length), the teams on it (Network, Straight; home, speed, units); compact leaves out the scene's automatic points (counted) and caps each list at `NetworkShown` (40); `object=network`, the network GameObject's name or one of its nodes answers it alone. `section=layout` answers instead the layout as data (`SimuLeanLayoutSection.cs` over **`LayoutCheck`**, `Editor/Pipeline/LayoutCheck.cs`), read from the scene as edited, not the built model (a model that does not build still has one); refused in Play, where the views add objects of their own with nothing marking them as the run's — the items, the member views, a milk run's own tractors under its element, fitted parts, carriers — (they would read as decoration and grow the footprints; the refusal, `PlayLayoutRefusal`, says so and points to `section=view` and to leaving Play). `LayoutCheck.Of(root)` collects the active scene's (or `root`'s) elements (`ModelLayout.BoundsOf` for their box, `ModelLayout.FootprintOf` for their footprint — each own renderer's local box turned into the object's frame: a rectangle turned with it, so a conveyor at 45° covers its strip, not the square around it —, their 3D model — the `StationModel`'s choice, else the first library model under them that is not a nested element's —, their `stage` from `ModelLayout.FlowStages`, which the tour's areas use too), teams (their members' previews, `home`; a team of cranes — `UnityResourceTeam.IsCraneMember` or a luffing jib crane — is `Carried`), lists, downtimes, reactions, floor zones, signs, transport nodes, the flow steps between elements (`SceneConnections.All` read once), the floors (`SceneFloor.IsFloor`), the building (the `UnityModularWall`s' box) and the decoration (every renderer of no SimuLean object, `ModelLayout.OwnerOf` — one walk up the parents —, grouped by its outermost prefab instance; never the building kit, the floor plan or anything larger than 90 m); every renderer box but the floors is kept as a solid that may hold something up, the building kit's too. `LayoutCheck.Check(layout, aisle)` runs each check — a function of the layout answering `Problem`s (kind, `Severity` Error / Warning / Info, sentence, the objects named, an amount in m) for the automatic arrangement to reuse: `Overlaps` (turned rectangles by separating axes; two elements: error; a team member: warning; cranes not compared), `Floating` (a bottom more than `FloatHeight` 0.2 m above the floor below it — `Layout.GroundBelow`, the highest floor not above it: a mezzanine counts — with no solid touching it on the floor whose top is near its bottom, that spans its bottom or whose bottom is near its top — hung from a beam; cranes not checked), `OffFloor` and `OutsideBuilding` (the footprint's corners), `ReversedFlows` (a forward flow step — to a later stage — whose target stands `BackwardDistance` 1 m or more behind its source along X), `CrossingConnections` (the straight line between two footprints' centres through another element's turned footprint), `DecorInElements` (a decoration entering an element on the floor and in height, not one enclosing it nor a crane), `NarrowGaps` (two elements the flow does not link, separated along the axis that parts them most by less than `aisle` — to the centimetre, so an aisle laid exactly far from the origin passes —, default `DefaultAisle` 1 m, their sides facing over `MinFacing` 0.5 m), `DecorOverlaps` (two decorations whose turned footprints and heights meet — not flat ones such as floor tapes, cranes, one enclosing the other, nested ones, nor two loose parts of one hand-built object: siblings that are no placed model), each problem also carries the objects it is about (`Problem.Sources`, `About`, `Concerns`: a check reads who is concerned, whatever the names), `UnsupportedRunways` (an overhead crane without columns of its own whose rail has a stretch longer than `MaxColumnSpacing` plus 1 m, or fewer than two, with no building bracket within `RunwayReach` 0.3 m of its axis at its height — `FloatingStretch`, shared with the dressing). The answer by default: `layout` (one summary line: counts per kind, the model's extent and height, the floor, the building, the problems by severity, and how to ask for the rows) and `problems` (errors first, the first 30 unless `problems=only`, `objects` or `detail=full`; `detail=full` with `kind` / `severity` / `objects`). The rows only with `fields=` (`all` = every field), `objects=` (`network` = every transport node, as the other sections name the network), `detail=full` or `problems=none`: `objects` (one row per object: `type`, `at` [x, z], `y` and `rotY` when not 0, `footprint` [length along its own X, depth along its own Z, height], `model`, `stage`, a team's `members` / `home`, a storage's `lanes` / `laneEnds` — `lanePlaces` with `detail=full`; metres to the cm, angles to 0.1°), `nodes` (`name [x, z]`, the first 40) and `decor` rows only with `detail=full` or named; paged like the other sections. `objects` / `fields` / `problems` / `aisle` with another section are refused, naming the argument. Read-only. EditMode `AgentLayoutTests`. `section=conveyors` answers the conveyor joint check (`ConveyorLayout.Answer`, §3.13 *Laying conveyors*: a summary line, the problems with their fixes — the first 30 unless `problems=only` / `objects` / `detail=full` — and a row per conveyor, `objects=` to name some); read-only. `section=view` (in Play, also paused; refused outside it, and with `root=` or `parameters=false`; `object=network` = the teams travelling on the network) answers what the run's views show now, read by **`ViewStateCheck`** (`Editor/Pipeline/ViewStateCheck.cs`): per element the items the link layer has inside it (`ElementStatsCollector.ItemsInside`; a member's load is the member's) with their visuals (`Item.vItem`: shown = active with a renderer on; a part with no visual of its own whose carrier is shown — `Item.subItems` — is drawn by it), the element's own footprint without its items, its view's state (`IViewState`, §4.2); per team its members (`UnityResourceTeam.DescribeView`: view, place, state, node or way — the leg's route or path —, task, load; the scene's automatic points named by their element or team); every other renderer box as what may hold an item up, and the floors. The checks (`Problem`: kind, severity, sentence, objects, size): `NotDrawn` / `Hidden` (not when a label hides them; a model with no item visual says so once, info), `Outside` (an item's centre more than `OutsideMargin` 0.25 m outside the footprint and off the view's places), `Floating` (the layout's rule: more than 0.2 m above the floor below with no box under, spanning or just over it, nor on a hanging carrier of its own — `ItemCarrier.HangSocket` —, nor an item its element's label hides (`LabelHides`: drawn nowhere on purpose); error), `Intersecting` (boxes entering by more than `IntersectDepth` 0.05 m on every axis over `IntersectShare` 20 % of the smaller; nested visuals and parts of each other not compared), `TallStack` (items more than `TallStack` 2 m above the element's top, or above the highest place its view draws
+their real size — a Queue's pad is 3 m wide); `object` = one object, `parameters=false` = the structure only; `section=logic` answers instead the logic report of §3.24 (`ModelLogic.Of(...).ToData(object)`: every decision as one sentence with its raw settings, what it reads / writes; a setting its strategy does not use left out, a default decision one short line; the wake-ups and notes; in Play each decision's run-time counters `live`, `ModelLogic.Live` over `UnitySimClock.Model`). Read-only. Every id in a value is a name (a team, a list, an element; the scene's automatic points `pos:` / `work:` / `home:` as `X (its position)`); a team shows `travel`, `homeNode`, `requestOrder`, `resourceOrder`, `namedOrders`; a downtime its `repairBy.*` texts (the crew's team), its `stateName` and, a Timetable, its `rows` (`start+duration [target] [state] [mode] [code ...]`, the first `LongList` and "… n more" unless `full`; `TimetableRows`); `object` = a team, downtime, list… answers no empty `elements` list; `detail=compact` (the default: empty texts and automatic points left out, a list of `ModelDescription.LongList` items or more — a storage's `lanes` always — summarised as `lanes` = "N items" and one `lanes[*].field` line each) or `full`. `network` — `ModelDescription.NetworkOf`: the nodes `id (x, z)` with the elements located there, the tracks `A – B: length` (`→` one-way; the straight distance when no length), the teams on it (Network, Straight; home, speed, units); compact leaves out the scene's automatic points (counted) and caps each list at `NetworkShown` (40); `object=network` or the network GameObject's name answers it alone; one of its nodes, that node with its tracks, who is located there and the count of the `rest`. `section=layout` answers instead the layout as data (`SimuLeanLayoutSection.cs` over **`LayoutCheck`**, `Editor/Pipeline/LayoutCheck.cs`), read from the scene as edited, not the built model (a model that does not build still has one); refused in Play, where the views add objects of their own with nothing marking them as the run's — the items, the member views, a milk run's own tractors under its element, fitted parts, carriers — (they would read as decoration and grow the footprints; the refusal, `PlayLayoutRefusal`, says so and points to `section=view` and to leaving Play). `LayoutCheck.Of(root)` collects the active scene's (or `root`'s) elements (`ModelLayout.BoundsOf` for their box, `ModelLayout.FootprintOf` for their footprint — each own renderer's local box turned into the object's frame: a rectangle turned with it, so a conveyor at 45° covers its strip, not the square around it —, their 3D model — the `StationModel`'s choice, else the first library model under them that is not a nested element's —, their `stage` from `ModelLayout.FlowStages`, which the tour's areas use too), teams (their members' previews, `home`; a team of cranes — `UnityResourceTeam.IsCraneMember` or a luffing jib crane — is `Carried`), lists, downtimes, reactions, floor zones, signs, transport nodes, the flow steps between elements (`SceneConnections.All` read once), the floors (`SceneFloor.IsFloor`), the building (the `UnityModularWall`s' box) and the decoration (every renderer of no SimuLean object, `ModelLayout.OwnerOf` — one walk up the parents —, grouped by its outermost prefab instance; never the building kit, the floor plan or anything larger than 90 m); every renderer box but the floors is kept as a solid that may hold something up, the building kit's too. `LayoutCheck.Check(layout, aisle)` runs each check — a function of the layout answering `Problem`s (kind, `Severity` Error / Warning / Info, sentence, the objects named, an amount in m) for the automatic arrangement to reuse: `Overlaps` (turned rectangles by separating axes; two elements: error; a team member: warning; cranes not compared), `Floating` (a bottom more than `FloatHeight` 0.2 m above the floor below it — `Layout.GroundBelow`, the highest floor not above it: a mezzanine counts — with no solid touching it on the floor whose top is near its bottom, that spans its bottom or whose bottom is near its top — hung from a beam; cranes not checked), `OffFloor` and `OutsideBuilding` (the footprint's corners), `ReversedFlows` (a forward flow step — to a later stage — whose target stands `BackwardDistance` 1 m or more behind its source along X), `CrossingConnections` (the straight line between two footprints' centres through another element's turned footprint), `DecorInElements` (a decoration entering an element on the floor and in height, not one enclosing it nor a crane), `NarrowGaps` (two elements the flow does not link, separated along the axis that parts them most by less than `aisle` — to the centimetre, so an aisle laid exactly far from the origin passes —, default `DefaultAisle` 1 m, their sides facing over `MinFacing` 0.5 m), `DecorOverlaps` (two decorations whose turned footprints and heights meet — not flat ones such as floor tapes, cranes, one enclosing the other, nested ones, nor two loose parts of one hand-built object: siblings that are no placed model), each problem also carries the objects it is about (`Problem.Sources`, `About`, `Concerns`: a check reads who is concerned, whatever the names), `UnsupportedRunways` (an overhead crane without columns of its own whose rail has a stretch longer than `MaxColumnSpacing` plus 1 m, or fewer than two, with no building bracket within `RunwayReach` 0.3 m of its axis at its height — `FloatingStretch`, shared with the dressing). The answer by default: `layout` (one summary line: counts per kind, the model's extent and height, the floor, the building, the problems by severity, and how to ask for the rows) and `problems` (errors first, the first 30 unless `problems=only`, `objects` or `detail=full`; `detail=full` with `kind` / `severity` / `objects`). The rows only with `fields=` (`all` = every field), `objects=` (names or hierarchy paths; `network` = every transport node, as the other sections name the network; a wall or a column of the building kit only so, a wall with `runs`: its place is its start), `detail=full` or `problems=none`: `objects` (one row per object: `type`, `at` [x, z], `y` and `rotY` when not 0, `footprint` [length along its own X, depth along its own Z, height], `model`, `stage`, a team's `members` / `home`, a storage's `lanes` / `laneEnds` — `lanePlaces` with `detail=full`; metres to the cm, angles to 0.1°), `nodes` (`name [x, z]`, the first 40) and `decor` rows only with `detail=full` or named; paged like the other sections. `objects` / `fields` / `problems` / `aisle` with another section are refused, naming the argument. Read-only. EditMode `AgentLayoutTests`. `section=conveyors` answers the conveyor joint check (`ConveyorLayout.Answer`, §3.13 *Laying conveyors*: a summary line, the problems with their fixes — the first 30 unless `problems=only` / `objects` / `detail=full` — and a row per conveyor, `objects=` to name some); read-only. `section=view` (in Play, also paused; refused outside it, and with `root=` or `parameters=false`; `object=network` = the teams travelling on the network) answers what the run's views show now, read by **`ViewStateCheck`** (`Editor/Pipeline/ViewStateCheck.cs`): per element the items the link layer has inside it (`ElementStatsCollector.ItemsInside`; a member's load is the member's) with their visuals (`Item.vItem`: shown = active with a renderer on; a part with no visual of its own whose carrier is shown — `Item.subItems` — is drawn by it), the element's own footprint without its items, its view's state (`IViewState`, §4.2); per team its members (`UnityResourceTeam.DescribeView`: view, place, state, node or way — the leg's route or path —, task, load; the scene's automatic points named by their element or team); every other renderer box as what may hold an item up, and the floors. The checks (`Problem`: kind, severity, sentence, objects, size): `NotDrawn` / `Hidden` (not when a label hides them; a model with no item visual says so once, info), `Outside` (an item's centre more than `OutsideMargin` 0.25 m outside the footprint and off the view's places), `Floating` (the layout's rule: more than 0.2 m above the floor below with no box under, spanning or just over it, nor on a hanging carrier of its own — `ItemCarrier.HangSocket` —, nor an item its element's label hides (`LabelHides`: drawn nowhere on purpose); error), `Intersecting` (boxes entering by more than `IntersectDepth` 0.05 m on every axis over `IntersectShare` 20 % of the smaller; nested visuals and parts of each other not compared), `TallStack` (items more than `TallStack` 2 m above the element's top, or above the highest place its view draws
 items at — a store's upper compartments), `PartPokesOut` (a part fitted to an item — `ItemVisuals.FittedPart` under its
 visual — whose box reaches past a side of the item's own body — its visual's renderers without its `Carrier`, its
 fitted parts and the visuals of the items it holds: `Dress` — by more than `PokeOut` 0.3 m and `PokeShare` a quarter of
@@ -7834,34 +8607,35 @@ the part's size along that axis, so wheels just below the sills pass; a load lai
 holder, warning), `OffPath` (a spatial member — not Abstract, Unity Physics, arms, cranes, stacker cranes — more than `OffPath` 2 m from its route, or standing from its node and the station there), `InsideElement` (a member `InsideInset` 0.3 m inside an element's footprint it does not work at, come from or go to — an element whose fields name its team, a line station's operators or a repair crew, is its post too), `LoadDetached` (a load more than `LoadGap` 0.5 m from its carrier's box; error — loads a view couples behind the
 member, `ViewState.Coupled` wired to the member whose view is the carrier (`MemberView.Trailers`), are a chain: each
 within `LoadGap` plus the coupling gap of the unit before it, the member for the first, so a tugger train's last
-trailer metres behind the tractor is carried) / `LoadHidden`, `Askew` (a container with a heading of its own — `ItemHeading` — whose heading, or whose drawn rotation outside a face turn, is more than `AskewTolerance` 1° off a square heading: one showing a face squarely to a station's operator, `ViewState.Squares` from each source-container Picking Station's presentation direction and `faces`; the world axes and 4 faces without one), `WrongFace` (a container presented at a station, not turning, whose drawn heading shows the operator another face than the model's face label; `UnityPickingStation.DescribeView` lists each presented container in `ViewState.Presented` and as a value `presented <item>`: the face towards the operator, the model's face, turning, off square), and what the visual stage noticed in the run (`Snapshot.Stage` ← `VisualStage.Log`, `StageProblems`: one problem per kind and element, the first moment, how many more, the largest size): `PoseJump` (an element took an item more than 0.25 m from where the stage left it; warning), `Late` (an item left before its chain ended, taken over where drawn; info), `PartShared` (two items on one exclusive part; warning), `Compressed` (a chain longer than its stay; info) — the span check (`until=`) reports them through the same check. The answer: `view` (one line: the time and date, elements holding items, items drawn, teams, members, loads, the problems by severity) and `problems` (errors first, the first 30; `problems=only` / `none`); rows with `objects=` (elements and teams) or `detail=full`: per element `content`, `drawn`, `inContainers`, `hiddenByLabel`, `top`, `view`, `at` (the first 40 items, one line each — `ItemLine`: its place, then when drawn `heading` (its visual's yaw, °), `look` (`ItemLooks.ModelOf`, the material of its body's largest renderer, its tint `ItemLooks.TintOf` as #RRGGBB, the look variant asked), `on` its carrier (`ItemCarrier.CarrierSource`'s source), `fitted` the parts fitted to it; or `(in <container>)` / `(not drawn)`); per team `travel` and a line per member (with `detail=full` its view's values). Read-only. |
+trailer metres behind the tractor is carried) / `LoadHidden`, `LoadSticksOut` (on a train in one model, `TrailerChain.CartsOf`: a part of a load more than `CartOverhang` 0.1 m past a side of the cart it rides on, not while it is taken or set down; other carriers are not looked at), `Askew` (a container with a heading of its own — `ItemHeading` — whose heading, or whose drawn rotation outside a face turn, is more than `AskewTolerance` 1° off a square heading: one showing a face squarely to a station's operator, `ViewState.Squares` from each source-container Picking Station's presentation direction and `faces`; the world axes and 4 faces without one), `WrongFace` (a container presented at a station, not turning, whose drawn heading shows the operator another face than the model's face label; `UnityPickingStation.DescribeView` lists each presented container in `ViewState.Presented` and as a value `presented <item>`: the face towards the operator, the model's face, turning, off square), and what the visual stage noticed in the run (`Snapshot.Stage` ← `VisualStage.Log`, `StageProblems`: one problem per kind and element, the first moment, how many more, the largest size): `PoseJump` (an element took an item more than 0.25 m from where the stage left it; warning), `Late` (an item left before its chain ended, taken over where drawn; info), `PartShared` (two items on one exclusive part; warning), `Compressed` (a chain longer than its stay; info) — the span check (`until=`) reports them through the same check. The answer: `view` (one line: the time and date, elements holding items, items drawn, teams, members, loads, the problems by severity) and `problems` (errors first, the first 30; `problems=only` / `none`); rows with `objects=` (elements and teams) or `detail=full`: per element `content`, `drawn`, `inContainers`, `hiddenByLabel`, `top`, `view`, `at` (the first 40 items, one line each — `ItemLine`: its place, then when drawn `heading` (its visual's yaw, °), `look` (`ItemLooks.ModelOf`, the material of its body's largest renderer, its tint `ItemLooks.TintOf` as #RRGGBB, the look variant asked), `on` its carrier (`ItemCarrier.CarrierSource`'s source), `fitted` the parts fitted to it; or `(in <container>)` / `(not drawn)`); per team `travel` and a line per member (with `detail=full` its view's values). Read-only. |
 | `simulean_vocabulary [root section]` | The one key vocabulary as data (`Editor/Pipeline/SimuLeanVocabularyCommands.cs` → engine `Optimization/Vocabulary.cs`, which the runner and the tests can read). The whole (~80 KB) is over what an agent's tool reads: by default an index (`Vocabulary.Index`: each section's name, what it holds — `Vocabulary.Sections` —, its size, the parts of one over `MaxAnswer`, and how to ask), `section=` one or several sections, a part (`arguments.study`, `expressions.functions`) or `all` (`Vocabulary.Section`: the answer keeps the vocabulary's shape, so the sections together are the whole — `runnertests` `TestVocabularySections`, EditMode `TheVocabularyAnswersAnIndexAndItsSectionsTogetherAreTheWhole`). The sections: every command argument under its concept with the commands that take it (reflection over `[CliCommand]` / `[CliArg]`; EditMode `EveryCommandArgumentHasOneConceptOfTheVocabulary` fails on an argument no concept covers, or a retired name), the retired names, the factor / metric / result scopes (from `ParameterScope`, `MetricScope`, `ResultScope`), the path grammar with one example per form, the statistics per scope (`Vocabulary.Statistics`: `ResultMetrics.Of`, the team's and traffic's as `MetricCatalog` reads them, a member's fleet and energy, storage, picking, `Repair`, `Preemption`, `TallyStatistics`, and under `more` every other name `ResultMetrics` declares — by reflection, so a new statistic is never missing; `conformancetests` checks it), the state names (every public static `ElementState` field of the engine, plus those the scene's built model registers), the expression roots / built-ins / functions with arities (`Expression.Roots`, `EntityScope.ItemBuiltIns` / `ElementBuiltIns`, `Expression.FunctionArities`), the option enums and the catalog keys of the common / team / downtime / reaction schemas with their rule (`ParameterSchema.Declarations`) |
-| `simulean_validate [factors metrics root horizon replications seed maxScenarios maxRuns]` | **Size first:** `scenarios` and `runs` are counted (`Study.ScenarioCount` / `RunCount`), never enumerated; a study past its limits (`maxScenarios` / `maxRuns`, else the project settings, else 10 000 / 100 000) is one error with its count, the factors that multiply it and how to reduce or raise it (§3.19 *Study size limits*); `simulean_run_headless`, `simulean_run_start` and `simulean_optimize_start` take the same two arguments. Extract + build without running: `Study.Check` (§3.5) on the scene's model with the optional factors / metrics (`horizon` / `replications` / `seed` only shape the echoed `settings`); `ok`, the counts (elements, connections, teams, scenarios, metrics) and the errors / warnings a run would meet (logged by the extractor and the build too; a choice rule without a `Why` or used where its declared primitive would do, §3.25; an item label read that nothing sets — "did you mean the text 'A'?", §3.24). Its `warnings` also carry what the model warned while it was built and started (`SimContext.ModelWarnings`, read from the check's `RunResults`: a flow network's seal, an output strategy), each once. The answer opens with the effective run `settings` (`StudySpec.Settings`: time unit, horizon, warm-up, end condition, seeds; the calendar `start` when the model has one) and carries `info` (`StudyCheck.Info`: defaults the build chose — a spatial team's home node; a station that uses a team whose members a downtime stops, with `processBy.preemption = None` — the breakdown will not interrupt its job, `Study.MemberStopsNotInterrupting`; each LogNormal / Gamma / Weibull distribution by its mean, `Study.ShapeScaleMeans`, beside the exponentials'). `info`
+| `simulean_validate [factors metrics root horizon replications seed maxScenarios maxRuns]` | **Size first:** `scenarios` and `runs` are counted (`Study.ScenarioCount` / `RunCount`), never enumerated; a study past its limits (`maxScenarios` / `maxRuns`, else the project settings, else 10 000 / 100 000) is one error with its count, the factors that multiply it and how to reduce or raise it (§3.19 *Study size limits*); `simulean_run_headless`, `simulean_run_start` and `simulean_optimize_start` take the same two arguments. Extract + build without running: `Study.Check` (§3.5) on the scene's model with the optional factors / metrics (`horizon` / `replications` / `seed` only shape the echoed `settings`); `ok`, the counts (elements, connections, teams, scenarios, metrics) and the errors / warnings a run would meet (logged by the extractor and the build too; a choice rule without a `Why` or used where its declared primitive would do, §3.25; an item label read that nothing sets — "did you mean the text 'A'?", §3.24). Its `warnings` also carry what the model warned while it was built and started (`SimContext.ModelWarnings`, read from the check's `RunResults`: a flow network's seal, an output strategy), each once. The answer opens with the effective run `settings` (`StudySpec.Settings`: time unit, horizon, warm-up, end condition, seeds; the calendar `start` when the model has one) and carries `info` (`StudyCheck.Info`: defaults the build chose — a spatial team's home node; a station that uses a team whose members a downtime stops, with `processBy.preemption = None` — the breakdown will not interrupt its job, `Study.MemberStopsNotInterrupting`; each LogNormal / Gamma / Weibull distribution by its mean, `Study.ShapeScaleMeans`, beside the exponentials'; each Transfer with an output whose admission reads the state of the model, `Study.TransfersToClosingOutputs`: it chooses once, so an output that closes afterwards holds the item). Of the scene as drawn, the warnings add `ItemLookCheck` (a source whose prefab has no mesh gives its items no length; a combiner that destroys its parts' look before a station that takes them out; a reaction whose visual actions name a part its element's model lacks, or a target, which they do not use; the way of an item is followed as itself or packed in another, and where a station takes it out) and `PinCheck` (what a HUD pins and the model lacks, or has twice by that name; an element or a list; the model is built only when something is pinned). Its `info` adds `PlacesCheck` (a station that serves more people at once than its model has places). A storage with a next element and nothing that retrieves (`StorageSystem.NeverReleases`) is a warning of `Study.Check`. `info`
 also names every two elements whose footprints overlap on the floor by more than `ModelLayout.OverlapTolerance` (0.1 m)
-— `ModelLayout.Overlaps`, which is `LayoutCheck.Overlaps` (the check, sentence and scope of `simulean_model section=layout`; `simulean_move`, `simulean_add_team` and `simulean_apply` answer the same): turned footprints, the active scene's (or `root`'s), the teams' members (their previews) included, two of one team and a crane team's members not compared — information, not an error: a run does not care, a picture does (an element nested in another is not
+— `ModelLayout.Overlaps`, which is `LayoutCheck.Overlaps` (the check, sentence and scope of `simulean_model section=layout`; `simulean_move`, `simulean_add_team` and `simulean_apply` answer the same): turned footprints (a conveyor whose bed turns: one strip along each straight and round each corner, `Item.Parts`), the active scene's (or `root`'s), the teams' members (their previews) included, two of one team, a crane team's members, a member with an element its team works at (`TravelEffects.WorkersOf`; who carries from it does not stand in it) and a conveyor with what it feeds or is fed by at the end that joins them (`LayoutCheck.MeetAtAJoint`: its exit or its entry is in the other, and neither lies along the other; a Transfer's or a sorter's rectangle is met anywhere) not compared; validate gives a line per cause (`ModelLayout.OverlapsByCause`: three or more elements on one another, then pairs of owners), a layout's what its base has not — information, not an error: a run does not care, a picture does (an element nested in another is not
 compared). `info` lists each exponential distribution of the elements, teams and downtimes by its mean (`Study.ExponentialMeans`: `Src.interArrivalDistribution mean 5 (rate 0.2)`; `Exponential~x` is a rate, `ExponentialMean~x` a mean, and a scene stores the mean as a rate). |
 | `simulean_run_headless [horizon replications seed factors metrics root detail file timeline compare top sort offset]` | A `SceneStudy` (§3.19): `factors` = catalog overrides `Owner.key=v1|v2;…` (one scenario per level combination), `metrics` = `name=path;…` — both also as JSON (`StudyInputs.FactorsOf` / `MetricsOf`, in the engine; `{"Buffer.capacity": [2, 4]}` or `[{"path": …, "values": […]}]`, `{"out": "Sink.input"}` or `[{"name": …, "path": …}]`; levels as numbers, texts or booleans, so a value may hold `;` `=` `|`; string arguments, as the client schema of object arguments is broken upstream); returns per scenario the named metrics and the model's statistics, plus the elements' KPIs that mean something for their type (a sink its `input` and `tis_avg`, a source its `output`, an element that only holds items no utilisation: `StudySpec.ElementKpisOf`) and the statistics their type reports of its own (picks, putaways, setups…), the resources' (`Vocabulary.MemberStatistics`: fleet distances and energy too), the traffic's when the model has it — and the teams' and lists' statistics when the model has them (an answer without them keeps its shape) — with `detail=full` — the default without `metrics`; with `metrics` the default is `detail=metrics`; an answer over `MaxAnswer` is a table and its pages (`top` / `sort` / `offset`: `AnswerPages.Study`, §3.5 *Answer size*), read from the last set by `simulean_results action=read` without a second run (`lastStudy`: the set with its warnings, settings, model and reference scenario, so the pages are the run's own answer). The answer opens with the effective `settings` (time unit, horizon run, warm-up, end condition, replications, seeds, confidence; explicit scenarios with their own `replications` are echoed as they run: one count when they agree, else the largest plus `replicationsPerScenario`); each named metric is `{mean, halfWidth, n}` over the completed runs (the half-width of the `ResultSet.Confidence` interval, null with one value; NaN values — a time not reached — left out of n); with `detail=full` also `min` / `max` over two runs or more; `compareTo` = a scenario (name or 1-based position) the others are compared with on common random numbers — each other scenario's `paired` gives per metric `{diff, halfWidth, n}` of its runs minus the reference's of the same seed (`StudySpec.PairedOf`); a Queue left at the default capacity 100 that a run filled is a `warnings` note (`StudySpec.DefaultCapacityNotes`), as are the model's own run-time warnings (`StudySpec.ModelWarningNotes`, §3.18), the model block and KPIs are means (seeds `seed`, `seed + 1`, …; one thread, deterministic); NaN → null. **Run files:** `file` = a project-relative CSV the runs' job trace is written to (`ResultSet.JobsTable`: every item's stay in each element), `timeline` = one for their state intervals (`ResultSet.TimelineTable`: every element's and resource's states, §3.11 *Timeline and Gantt*); either switches `Study.RecordTimeline` on for the study's runs (also through the out-of-editor runner, which returns both). The paths are checked before any run (inside the project, not the same file: `RunFiles.Of`); the answer gives `files` (their paths) and on each scenario `trace` / `timeline` = `{file, rows}`, never the rows, so it stays within `MaxAnswer` however long the runs. The scene is not changed; the result set is published to the Results tab, never stored (*Save* there keeps it). **Studies (`SimuLean.Net/Optimization/StudyOptions.cs`; also `simulean_run_start`, `simulean_validate`):** `scenarios` = explicit scenarios as JSON (their paths become the factors, own `replications`; every scenario gives every factor any of them gives — the error names each one missing with the model's value, `Study.CurrentLevel`); `where` = a condition over the factors (each path with every character that is not a letter or digit as `_`: `Buf1_capacity`) keeping the combinations that meet it, as explicit scenarios (`Study.FactorLabels`); `derived` = `name=expression;…` computed per completed run from the metrics before it and the study's factors at the run's scenario levels (named as in `where`; a metric may not share a factor's name) (the expression language, §3.18), reported like them; `confidence`; `warmup`; `noProgress` (the end condition `StopWhenNoProgressFor` for the study's runs, −1 = the
 model's, 0 = off; `StudyOptions.NoProgress`, `StudySpec.NoProgress` in a runner study file); a metric path with `[*]` (`Exit.tally:tis[*]:mean`) is checked unsplit and expanded after the runs into one metric per label value (`name[value]`); `experimenter` = a scene Experimenter's study (`Experimenter.PrepareStudy`: its factors, scenarios, metrics and settings; `horizon`, `replications` ≠ 1, `seed` ≠ 1 and `metrics` override / add) |
 | `simulean_run_start …` / `simulean_run_status [cancel wait top sort offset]` | The same study in the background: the scene is read on the main thread, the runs go on a worker (all cores) and the call returns at once; the status gives runs done / in all, then the same answer as `simulean_run_headless` (or the error; the worker keeps the answer whole and each status call pages it with its own `top` / `sort` / `offset`); one run at a time; `cancel` keeps the runs done; status `none` / `running` / `completed` / `failed`. A long study neither blocks the editor nor times the MCP out. `wait`: see below |
 | `simulean_optimize_start [factors metrics fitness optimizer algorithm algorithmSettings maxEvaluations maxSeconds replications horizon seed threads root file timeline]` / `simulean_optimize_status [cancel wait]` | An optimisation in the background (`Editor/Pipeline/SimuLeanOptimizeCommands.cs`): the search given in the call — `parameters` in the factor grammar with a range (`Buffer.capacity=1..10`, `team:Welders.members=1..4`; `Study.ParameterOf`; JSON `[lo, hi]` too) or options (`a|b|c`: `Study.OptionsOf` → `OptionsParameter`, searched over those values only — numbers too), a whole-number range of a real key answering a warning that suggests the options (`Study.RangeNote`), `metrics` as `simulean_run_headless` (`Study.MetricOf`; checked on the built model, `Study.Check`), `fitness` maximised (the only metric when omitted) — or a scene `Optimizer`'s setup (`Optimizer.Prepare`, the same `Optimizer.Setup` its inspector button runs), the other arguments overriding its settings; `algorithm` by name (`genetic`, `random` or any `AlgorithmSettings` type, `TypeCache`) with `algorithmSettings` `name=value;…` into its fields. Runs on a worker (`Optimizer.Setup.Run`: the search, then the best re-run for every replication); the status gives the iteration, candidates and best so far, then the best candidate (fitness, values, each metric `{mean, halfWidth, n}`), the stop reason and the failed candidates, and on every poll `page` as a cut study answer gives it (`OptimizePageOf`: `truncated`, `note`, `next` = `simulean_results action=read resultSet=last detail=full` while the search's set is still the last one, else the note points to `action=list`): the best's KPIs with every element, resource, team and list, the best candidates and the history are read there, paged, never in the status. `file` / `timeline` (as `simulean_run_headless`) record the best candidate's re-run only (`Optimizer.Setup.RecordTimeline`; the search's candidates record nothing) and the status answers `files` = `{trace, timeline}` each `{file, rows}`. The scene is not changed; the result set is published, never stored. One search at a time |
-| `simulean_diagnose [until seed factors all root noProgress]` | One replication of the scene's model run headless (`Editor/Pipeline/SimuLeanDiagnoseCommands.cs` → `Study.Diagnose`) to `until` — or, omitted (-1), with `StopWhenEmpty` until nothing can happen (stall, deadlock, empty; at most the horizon) — and its state (`ModelDiagnosis.Of`, engine): the run monitor's verdict and `waiting` list, each element holding items, stopped or not idle (state, items, what it waits for — `RunMonitor.WaitsFor`; sinks and idle empty elements only with `all`), each team's pending requests (requester, task, count, label, time waiting) and members (state, task, for whom, step, `taskSince`, carried), each list's entries; `progress` (the last item entry / exit of any element, `noMovementFor`, the items in the model, the oldest pending request, the longest task in progress) and `notes` (`ModelDiagnosis.Notes`: facts, no verdict — no item moved, a request waited or a task lasted for a quarter of the run or more while the run monitor sees no stall because events such as shifts or reactions are still scheduled; whether the blocking is the design's or the logic's is the modeller's call; and, verdict or not, each **circular wait** — `RunMonitor.CircularWaits`: a strongly connected set of the "waits for" graph `BlockedBy` (an element holding items ready to leave — BLOCKED, or a buffer with outputs — → each element downstream that holds items with no room left), one cycle each, named "Circular wait: Lathe Buffer → Lathe → Check Buffer → Check → Lathe Buffer" (`ModelDiagnosis.CircularWaitNote`); diagnose only, the run monitor's warning is unchanged); `factors` = one level per factor (a what-if); `noProgress` = the end condition `StopWhenNoProgressFor` for this run (a stall beside a periodic signal or reaction ends with `endReason` NoProgress — the answer also carries `noProgress` / `noProgressTime`); each element holding items carries `decisions` (`ModelLogic.Mark`, §3.24: the decision sites where its items wait); an unpacking Separator (a Line-Side Unpacker) also `carriers` (`Separator.PlacesUsed`, against `capacity`) and `pieces` apart (its `items`, the content, counts both). Read-only, synchronous. A decision's item labels leave out the size labels of the item's 3D model (`LogicLive.SizeLabels`: width, height, length, loadFloor; also in `simulean_model section=logic`); the data form gives them apart as `size`. |
+| `simulean_diagnose [until seed factors all root noProgress]` | One replication of the scene's model run headless (`Editor/Pipeline/SimuLeanDiagnoseCommands.cs` → `Study.Diagnose`) to `until` — or, omitted (-1), with `StopWhenEmpty` until nothing can happen (stall, deadlock, empty; at most the horizon) — and its state (`ModelDiagnosis.Of`, engine; a run that an error stops answers it in `errors`, with `endReason` Error and the state it left): the run monitor's verdict and `waiting` list, each element holding items, stopped or not idle (state, items, what it waits for — `RunMonitor.WaitsFor`; sinks and idle empty elements only with `all`), each team's pending requests (requester, task, count, label, time waiting) and members (state, task, for whom, step, `taskSince`, carried), each list's entries; `progress` (the last item entry / exit of any element, `noMovementFor`, the items in the model, the oldest pending request, the longest task in progress) and `notes` (`ModelDiagnosis.Notes`: facts, no verdict — no item moved, a request waited or a task lasted for a quarter of the run or more while the run monitor sees no stall because events such as shifts or reactions are still scheduled; whether the blocking is the design's or the logic's is the modeller's call; and, verdict or not, each **circular wait** — `RunMonitor.CircularWaits`: a strongly connected set of the "waits for" graph `BlockedBy` (an element holding items ready to leave — BLOCKED, or a buffer with outputs — → each element downstream that holds items with no room left), one cycle each, named "Circular wait: Lathe Buffer → Lathe → Check Buffer → Check → Lathe Buffer" (`ModelDiagnosis.CircularWaitNote`); diagnose only, the run monitor's warning is unchanged); `factors` = one level per factor (a what-if); `noProgress` = the end condition `StopWhenNoProgressFor` for this run (a stall beside a periodic signal or reaction ends with `endReason` NoProgress — the answer also carries `noProgress` / `noProgressTime`); each element holding items carries `decisions` (`ModelLogic.Mark`, §3.24: the decision sites where its items wait); an unpacking Separator (a Line-Side Unpacker) also `carriers` (`Separator.PlacesUsed`, against `capacity`) and `pieces` apart (its `items`, the content, counts both). Read-only, synchronous. A decision's item labels leave out the size labels of the item's 3D model (`LogicLive.SizeLabels`: width, height, length, loadFloor; also in `simulean_model section=logic`); the data form gives them apart as `size`. |
 | `simulean_record_shot [shot framing object distance elevation azimuth orbit lookHeight position rotation pose fromView seconds glide glideSeconds fov title subtitle hud kpis charts index remove recorder shots replace auto focus objects check detail fit]` | Adds or changes shots of the scene's `SimRecorder` (placed when there is none; §4.9): by name, empty arguments keep the shot's values (a single space clears a text); a target makes an element shot; `objects=` with a shot (`objects` in a record, a list or 'A;B') frames several objects in one shot (`all` = every element, `ModelLayout.Elements`) — `Shot.target` the first, `Shot.moreTargets` the rest; the camera looks at their middle (`Shot.Anchor`, the mean of their positions, followed when the layout changes) raised to their joint box's centre, at the distance at which every corner fits from the shot's angles (`FitObjects` over `RecorderTour.Fit`; an orbit at each angle it turns through) unless given; the check (`ViewCheck.ShotTargets`) and the row's `object` name all of them; `object=` frames one again; `fit=true` (after an edit, with `shots`, or alone on the list) runs `RecorderShotCheck.FitSpeeds`: each glide or orbit too fast is lengthened to the time it needs plus 3 % — the glide within its shot when it fits, else the shot — and the list checked again until clean (at most 8 passes: a change moves the glides beside it), answered as `fitted`, one line per shot changed; `fromView` takes the Scene view's camera (a fixed pose, or with a target its angle and distance); `index` inserts / moves; `seconds` > 0. `shots` = a JSON array of records with the same fields (`shot` is the name; vectors as "x,y,z" or [x, y, z]), applied in order to a copy of the list — all valid or nothing changed, every bad record named —, `replace=true` makes them the whole list — a record naming a shot of the list before starts from a copy of that shot (`Edit`'s `before`), so a name with a few fields keeps the rest (`replaced` says how many were named again); `orbit=` other than 0 given with an object makes an orbit shot (an element shot would stay still and its turn go unchecked). Listing with no Recorder in the scene answers an empty `shots` list and a `note` on how to place one. `auto=tour` replaces the shots with `RecorderTour.Build` (`Editor/Recorder/RecorderTour.cs`): a fixed overview (`Frame` of the model or of `objects`), the areas in the order of the material flow — `TourStages`: the scene's forward connections (`ModelLayout.IsForwardFlow`) plus the material the extractors write between elements (`ExtractConnections` of `ElementExtractorRegistry.CreateDefault`: `StockInput`, `PortInput`, a `PortOutput` other than the empties'; never the empties or returns), the longest paths of `ModelLayout.LongestPaths` (shared with `FlowStages`) counted as late as the flow allows, so a feeding branch (a body source, a picking station's tote source) stands just before what it feeds; the elements this flow does not reach (returns, sinks of empties) are side elements that join the area of the flow element nearest them, never lead one; no flow at all = `FlowStages` (+X) —, each stage split into the groups lying within the span, consecutive groups merged while their footprint stays within half the model, 4–15 m, widened until each area gets ≥ 3 s, an area under 4 m joining its nearest neighbour — each an element shot of a sizeable flow element near the area's centre (not one under 15 % of the area: it would be a tiny target) at the distance that fits the whole area (`Fit`), gliding, captioned by its main element (`Caption`: the kind doing the area's work by library module — processors / assembly / sector stations, then storage, transport, buffers, sources, sinks —, the kind with most elements there, then the busiest; several of that kind = the role, "Picking Station: PickA, PickB" — plain characters any caption font draws); an extractor that fails on a half-set-up element leaves its material inputs out and the answer's `note` names it (`Plan.UnknownInputs`); an orbit of `focus` (default `ChooseFocus`: the most connections of any kind, ties to the furthest along the flow before the exit) sweeping ≤ 90° across the front view; a glide back to the overview; time 14 / 50 / 24 / 12 % of `seconds` (default 30, ≥ 8); glides the check finds too fast are lengthened (`Smooth`). One undo step (`Commit`). Every answer leads with the shot check (`RecorderShotCheck`, `Editor/Recorder/RecorderShotCheck.cs`): `problems` (blocking) and `warnings`, then `recorder`, `format` (the Recorder's output: Mp4, Ffmpeg or Frames, `FormatOf`), `seconds`, after an edit `captions` (`RecorderShotCheck.CaptionsLine`: "placeholders ok (n)", how many do not resolve, or captions off), one row per shot (`shot`, `framing`, `object`, `start`, `seconds`; `glide`, `orbit`, `title` when set; `detail=full` the camera, angles, frames and speeds); `check=true` answers only the check (and `format`). The check: `ViewCheck.OfShot` at each shot's start for the take's aspect and near plane (0.2 m), its problems split by `ViewCheck.Problem.Blocking` (`Report.Issues`) — blocking: the camera's problems, a target cut by the near plane, out of the frame or hidden, no element in a fixed view; warnings: partly out, half hidden, tiny, the hidden elements of a fixed view —; one `Occluders.Collect` per command; the fly-path of each moving shot (a glide in, an orbit) sampled every 0.1 s (`PoseAt`) against `MaxTurnDegreesPerSecond` = 30 and `MaxMoveDistancesPerSecond` = 0.5 (metres per second over the distance to the floor along the view: the same apparent speed, ≈ 29°/s; a glide out — into a framing larger than the one it leaves — over at least the framing it goes to, so a glide out to an overview is measured against the overview, while a glide in keeps its own framing and a fast arrival at a close shot is still flagged) — warnings naming the seconds that bring the shot within the limit (`Remedy`: a glide `over` times too fast needs that many times its length; an orbit its turn over more of the shot, or fewer degrees); a Recorder whose output is Frames (no video; Ffmpeg makes its MP4 after the take) — a warning of the Recorder (`NotMp4`, with the `simulean_set` that makes it one); caption placeholders (titles, subtitles, live values when captions are on) resolved by `SimRecorder.FillTemplate` against the scene's element names — `{time}`, `{shot}`, `{content|input|output:Element}` — blocking; an empty shot or one of 0 s, blocking; the shot's HUD (`CheckShotHud`): a `hud` that is neither a preset nor none, a `kpis` / `charts` name that does not resolve in the scene's model (built once per check as a run builds it, `KpiDisplayCheck.Problem`) or a `focus` naming no element — blocking; more than 3 charts, charts with the clock recording no series, or kpis / charts / focus on a shot without a HUD — warnings. `hud`, `kpis`, `charts` and, with `shot=`, `focus` set the shot's HUD (`auto=tour` gives each area shot its elements and the orbit its element as focus). EditMode `AgentRecordShotsTests` |
 | `simulean_record_start [scene startAt seconds fps width height exitPlay recorder quality bitrateMbps force]` / `simulean_record_status [cancel]` | Records a take in Play (`RecorderSession`, §4.9): opens the scene (modified scenes must be saved), runs the shot check first (`RecorderShotCheck` with the take's size and its `seconds` stretch) and refuses Play while a shot has a blocking problem, naming them and putting back the scenes open before when it opened another (`RestoreSceneManagerSetup`; `force=true` records anyway, answered as `forced`; warnings answered); answers `status`, `scene`, `recorder`, `format` (the output, and a warning before Play when it is Frames: no video), the take's `seconds` / `fps` / `width` × `height` (even) / `frames` / `startAt` and `output` (where the take's folder is made; the folder and the MP4 come with the status), the take's settings apply to it only (`seconds` stretches the shots), Play ends with the take; status `starting` / `approaching` / `recording` (frames / in all, percent) / `completed` (the MP4's path, seconds, ms per frame and its split) / `failed` / `stopped`, only the fields of the state (`RecorderSession.Compact`); `cancel` ends Play keeping the video so far |
-| `simulean_apply operations` | A JSON list of edits in one call (`Editor/Pipeline/SimuLeanBulkCommands.cs`): `add`, `set`, `connect`, `disconnect`, `remove`, `rename`, `add_team`, `invoke`, `repeat`, each run by its command; all or nothing — **every operation is tried**, then on any error every edit is undone (`Undo.RevertAllDownToGroup`) and the error names every bad operation (a later one may fail because of an earlier one) —, one undo step (`Undo.CollapseUndoOperations`); a short result per operation; `validateOnly=true` checks the list the same way and undoes it (an `invoke` is not run, only its object checked); the label check of `simulean_set` runs once after the last operation, over the objects set. The answer is a summary — `applied`, `operations` (count per kind), `created` (the names placed), `rebuilt` (racks whose layout changed — rebuilt once at the end of the list, or before the first `lanes[...]` set of that rack in it, `EditSession.TakeRebuild`, so a layout and its lanes go in one list —: their layout summary and their built extent
+| `simulean_apply operations` | A JSON list of edits in one call (`Editor/Pipeline/SimuLeanBulkCommands.cs`): `add`, `set`, `connect`, `disconnect`, `remove`, `rename`, `add_team`, `place_model`, `load_table`, `invoke`, `repeat`, each run by its command, and **`each`** (a template: a table of rows and one row's operations with holes `${…}`), written out as plain operations before any runs, as are `set` on an `add` and a list given whole (`EditTemplates`; holes are expressions of the context `template`, over the row only; counted first, at most 20 000 operations; a name that cannot be filled refuses the list). `save` keeps the template beside the model card as a record (`TemplateRecords`), never applied by itself. Names are looked up in one index of the scene (`SceneNameIndex`), read again after an operation that may change it; all or nothing — **every operation is tried**, then on any error every edit is undone (`Undo.RevertAllDownToGroup`) and the error names every bad operation (a later one may fail because of an earlier one) —, one undo step (`Undo.CollapseUndoOperations`); a short result per operation; `validateOnly=true` checks the list the same way and undoes it (an `invoke` is not run, only its object checked); the label check of `simulean_set` runs once after the last operation, over the objects set. An element moved away from a location node that stayed is a warning when a team travels (`TravelEffects.LeftBehind`, compared before and after the whole list; a layout's replay does the same, its edits by hand included; the distances that the moved nodes keep are told then too, those corrected in the list left out). The answer is a summary — `applied`, `operations` (count per kind), `created` (the names placed), `rebuilt` (racks whose layout changed — rebuilt once at the end of the list, or before the first `lanes[...]` set of that rack in it, `EditSession.TakeRebuild`, so a layout and its lanes go in one list —: their layout summary and their built extent
 `Built extent W × D m`), every warning — and `detail=full` gives `results`, one per operation. It also gives
 `sizes` (the footprint of each object created) and `overlaps` (the footprints that overlap one of them, as in
 `simulean_validate`'s `info`). |
-| `simulean_repeat group [count offset names connectFrom connectTo]` | Copies a group of objects (with their children) N times, each moved by `offset` and its model objects (elements, teams, lists, tables) renamed by `names` (`{name}_{i}`, checked unique); every object reference inside the group is remapped to the copy's own members (`SerializedObject`, the hierarchies paired object by object), references outside it kept; `connectFrom 'Outside>Member;…'` / `connectTo 'Member>Outside;…'` connect each copy. One undo step |
+| `simulean_repeat group [count offset names connectFrom connectTo]` | Copies a group of objects (with their children) N times, each moved by `offset` and its model objects (elements, teams, lists, tables) renamed by `names` (`{name}_{i}`, checked unique); every object reference inside the group is remapped to the copy's own members (`SerializedObject`, the hierarchies paired object by object), references outside it kept; a member that a function of a copy's expression reads becomes the copy's (`renamedInTexts`), other texts that name one are warned; `connectFrom 'Outside>Member;…'` / `connectTo 'Member>Outside;…'` connect each copy; a preset's group gives its copy's name to the parts that carry its own (`L9_1 Machine`); the others take the pattern, or, when it has no `{name}`, the copy's name before theirs, so that they stay apart. The copies join the downtimes outside the group that stop their original (`JoinDowntimes`: a timetable's rows too, by the original's key, written on the original as well so that renaming it leaves them together), told downtime by downtime; in a list of edits and in a layout after the last edit (`EditSession.Joined`), with the names things have then. One undo step |
 | `simulean_invoke object [action]` | Runs a parameterless action of the object's components — marked `[SimuLeanAction("…")]` (`Core/SimuLeanLibraryAttributes.cs`: `UnityTravelMatrix.FillStraightLine`, `UnityFloorZone.Rebuild`, `UnityPathwayArrows.Rebuild`, `StationModel.Rebuild`, `UnityWalkGrid.Bake`) or `[ContextMenu]` —, by method name or menu label; no action = the list with descriptions. Undoable |
 | `simulean_capture [objects elevation azimuth distance fov shot width height path connections size check detail at until every exitPlay wait cancel view screen views]` | A PNG of the scene (`Editor/Pipeline/SimuLeanCaptureCommands.cs`): the named objects — or the whole model — framed from an elevation and azimuth (`SimRecorder.Around`), a Recorder shot's framing (`SimRecorder.Framing`) or a camera view's (`view=`: the `simulean_view` preset's pose, `PoseOf`, checked for the view's own objects, `CameraPreset.targets`, else as a view of the model); with `shot=` or `view=`, `objects=` names the objects the check reports on from that framing; `objects=all` = the whole model with every element a named target (each one out of the frame is a problem); the `framed` line counts each team's members and says how many are framed by their edit-mode preview (`Content.TeamsText`; in Play none: the run's member views take over, the team's place is framed); rendered by a temporary hidden camera with the main camera's settings into `Recordings/Captures/` (git-ignored) or `path`; returns the problems of the visibility check when there are any (`ViewCheck`, below), the path, what was framed and drawn, and the camera. The scene is not changed. **A fitted framing that is obstructed is reframed:** with no `distance`, named objects or the whole model framed by `Frame` are checked first (`Obstruction`: the camera below the floor or inside an object, a problem that spoils the picture, a target hidden or half hidden — for a view of the model only by something that is not one of its elements: walls, columns, decoration); when that is above 0, `Reframe` tries the same azimuth from higher up (+15° steps to 85°) and wider (fov 55°, 70°: the camera closer, inside a hall), the nearest change first, with the occluders collected once (box tests and mesh triangles, no physics), and takes the first clean one, else the least obstructed better than the original; the answer's `reframed` says what was in the way and the angle taken, and `check=true` checks the framing it would render. A framing that works, a shot, a view and a `distance` given are kept as they are. Small by default (an agent reads a picture as tokens): 960 × 540, `size` = `thumb` / `small` / `full` (320 × 180, 960 × 540, 1920 × 1080; `PictureSize`) instead of `width` / `height`; `shot=all` renders **one contact sheet** — a thumbnail of every Recorder shot at its start (`size`, default thumb), row by row in an about-square grid 4 px apart, each labelled with the shot's name on a dark band, red when the shot's check finds a problem (the label drawn by a temporary orthographic camera far below the scene into a mask, `TextMask`) — and answers the shots in order and every shot's problems; `check=true` renders nothing and answers the check of the framing (named objects, the whole model, a shot or `shot=all`), `detail=full` every target. `RenderImage` renders into a texture (`RenderPng` writes it), `Frame` also gives the centre and distance it fitted (a camera view's pivot). The whole model is `ModelLayout.OfModel` — every element's own renderers (else its position), the transport nodes, each team's members (their edit-mode previews, `TeamMemberPreviews.EnsureAll` first: a scene opened in the same tick has none yet) and home node, the lists, downtimes and reactions; never the floor (`SimuLeanFloor`), the decoration of `simulean_place_model` or the analysis tools (they show results, not the layout). `Frame` puts the camera at the closest distance at which every box corner and point fits both the vertical and the horizontal field of view with an 8 % margin, and centres the picture on what it shows (four passes); the whole model is framed at least 8 m across when it is smaller in both directions (named objects 2 m, or twice their largest side when that is less — and the fitted camera then keeps them as far in front of it as their half-diagonal, at least four near planes, instead of 0.5 m — so a small part fills the picture instead of standing in 2 m of floor; that span is taken at their mid-height, the whole model's on its floor). Over the render, `ConnectionOverlay` (GL, no depth test) draws the connections of the `connections` groups (default `flow,lists,network`; `all`, `none`) and a disc for each object without a mesh, its name as a temporary `TextMesh` (`HideAndDontSave`, destroyed after the render). The model thumbnails use the same framing and drawing. EditMode `CaptureFramesTheModelWithItsNodesAndTeamsNotTheFloor`. A Network team's preview stands at its `homeNode` in every order of the edits; `TeamMemberPreviews` also rebuilds a preview that is not the one it built (restored by an undo / redo or a reload) and when the travel changes. Tools placed without a position skip transport nodes and teams too (`FreeSpotForTool`). **At a model time (`at=`, `Editor/Pipeline/PlayViewJob.cs`):** a picture or a check of what the run's views show at a moment, as a job: `at=` a model time or a calendar date (checked against the clock's horizon before anything; every status answers the model's time `unit`, which `at`, `until` and `now` count in), then Play entered when the editor is not in it (refused while compiling or with compile errors, as `simulean_record_start`), the call returning at once; `PlayViewJob` ([InitializeOnLoad], its request, its status and what it changed for its Play in `SessionState` across the domain reloads; the status kept in memory and written on a change of state or every 0.25 s) turns, for a Play it enters and in memory only (the scene not marked modified, given back when Play ends), the clock's auto start off and the enabled Recorders off — no take starts with it —, starts the run itself with its speed held (paced, 10⁻⁶) so the first frame does not pass a small `at`, drives it there by `ClockApproach` (a ramp from the editor tick; a moment reached later than asked is said in a `note`), pauses it, gives the views 3 frames and 0.3 s, then renders the capture (`CaptureOf`, the view problems after the framing's) or, with `check=true`, answers the view check (`ViewStateCheck`, below). `until=` checks the views over a span instead: after the first sample the run goes on at `every` per 0.25 s and is sampled each time it passes the next step (`every` default the span in 20 steps, at most `MaxSamples` 200 samples); each sample is also judged against the one before (`ViewStateCheck.Motion`, items known by name and ordered by the first sample they were seen in): `OutOfOrder` — an item gone while one seen before it came is still there, for elements whose view says its order (`Sequence`: warning, the line was jumped; `Parallel`: info, slots overtake); the answer `checked` (samples, from, to) and `problems` one per kind and object (`Problem.Key`) with the moment first seen, the samples it was seen in and its largest size (`PlayViewJob.Span`), and `frames`, the frame rate over the span as text (`PlayViewJob.FrameStats`: the frames counted once each by `Time.frameCount`, their real (unscaled) average and worst time, the frame after a sample left out — the check's own cost —, the most members and shown items a sample saw, the Game view's size); a run that ends or stops advancing ends it with a note. `wait=` (−1 = none: a capture now) reads the job's status — `starting`, `approaching`, `running` (samples done), then `completed` with the answer or `failed` with the error (`JobWait`); with `at=` the call waits that long after starting it (entering Play reloads the scripts and ends the wait). Play is left when the job is done if it entered it (a new job is refused while it is being left); `exitPlay=false` leaves the run paused at the moment for `simulean_model section=view`, and `cancel=true` stops the job, gives the clock its speed back and leaves Play the job entered — cancelled before Play was on, as soon as it is. The editor's Pause button holds a job (`paused` in the status) and fails it after 30 s. `objects=` is checked before Play (any object for a picture, the scene's elements and teams for a check); a span samples before it tests its end, so one ending at the run's end keeps its last sample. In Play already, a moment before the run's time is refused. With people drawn, the moment and the span also answer `people` (§4.7, *People-view check*; jumps measured every frame of the span). Only the clock's speed and pause change; the model is not touched. EditMode `AgentViewStateTests` (arguments; the job itself needs Play). |
-| `simulean_view [view objects elevation azimuth distance fov index initial apply remove detail]` | The scene camera's views (`Editor/Pipeline/SimuLeanViewCommands.cs`): the `SimCameraController`'s `presets` (keys 1–9; the active scene's controller only) and its reset view (key R = the camera's transform in the scene, which `EnsureInit` reads when Play starts). A view named is set when it is new or framing arguments are given — framed by `Frame` as `simulean_capture` frames (16:9, `ViewAspect`: pivot = the centre framed, distance = the fitted one, pitch = `elevation` clamped to the controller's `minPitch`–`maxPitch`, yaw = `azimuth`), — and shown otherwise; a view keeps the objects it frames (`CameraPreset.targets`; a new view without them, or `objects=all`, frames the whole model and is marked so, `CameraPreset.wholeModel`) and is checked for them, and an existing view given only angles or a distance is framed again on them — or on the whole model — at those angles; when the camera's transform (the reset view) stood at that view, it moves with it (`initial` says so) (its pivot and distance were fitted for the old angle); a preset with neither (written by hand on the controller) turns about its own pivot at its own distance, said in `notes`; `fov` is the camera's field of view (one for every view); `index` moves it (0–8 = keys 1–9); `initial` also puts the camera's transform at it (the reset view; with no name it sets only the reset view); `apply=main` puts the main camera there (outside Play the same as `initial`, in Play `GoTo`); `remove`. Where the controller would put the camera (`PoseOf`: raised to `groundHeight + minHeight` as its `FromCamera` does — said in `notes`) is what is checked and listed. Without a controller only one is added, on the main camera, through the scene set-up's own `SimuLeanSceneSetup.EnsureCameraController` (which `AddDefaultViews` also uses; with a clock in the scene `AddDefaultViews` runs, wiring its views to the new controller) — no clock, views or floor — in the view's undo step (`Undo.CollapseUndoOperations`), said in `notes`; no camera in the scene = an error naming *Tools ▸ SimuLean ▸ Set Up Scene*; listing adds nothing. Answer: the check of the view set or shown (`problems`, or one `check` line; `frames`), `notes` (controller added, angle clamped, camera raised, fov changed), then `views`, one row each — `view`, `key`, `camera` (cm), `look` [elevation, azimuth] (0.1°), `frames` (what it holds of the model's elements, without rays), a camera problem; `detail=full` adds `pivot` / `distance` and the check's targets. Undoable as one step (`Undo.RecordObjects` on the controller, the camera and its transform), the scene marked dirty; in Play only showing and `apply=main`. **`ViewCheck`** (`Editor/Pipeline/ViewCheck.cs`, also `simulean_capture`'s; the Recorder commands reuse `OfShot`): for a `SimRecorder.CameraPose`, an aspect and targets — named objects, or the model's elements a view frames — each target's frame (whole / part / out: its box's corners against the frustum), the share of the picture its projected box covers, and its occlusion: rays from the camera to the box's centre and its corners pulled 60 % towards it, inside the frame, against the bounds of every other visible renderer — a ray through a box confirmed on that
+| `simulean_view [view objects elevation azimuth distance fov index initial apply remove detail]` | The scene camera's views (`Editor/Pipeline/SimuLeanViewCommands.cs`): the `SimCameraController`'s `presets` (keys 1–9; the active scene's controller only) and its reset view (key R = the camera's transform in the scene, which `EnsureInit` reads when Play starts). A view named is set when it is new or framing arguments are given — framed by `Frame` as `simulean_capture` frames (16:9, `ViewAspect`: pivot = the centre framed, distance = the fitted one, pitch = `elevation` clamped to the controller's `minPitch`–`maxPitch`, yaw = `azimuth`), — and shown otherwise; a view keeps the objects it frames (`CameraPreset.targets`; a new view without them, or `objects=all`, frames the whole model and is marked so, `CameraPreset.wholeModel`) and is checked for them, and an existing view given only angles or a distance is framed again on them — or on the whole model — at those angles; when the camera's transform (the reset view) stood at that view, it moves with it (`initial` says so) (its pivot and distance were fitted for the old angle); a preset with neither (written by hand on the controller) turns about its own pivot at its own distance, said in `notes`; `fov` is the camera's field of view (one for every view); `index` moves it (0–8 = keys 1–9); `initial` also puts the camera's transform at it (the reset view; with no name it sets only the reset view); `apply=main` puts the main camera there (outside Play the same as `initial`, in Play `GoTo`); `remove`. Where the controller would put the camera (`PoseOf`: raised to `groundHeight + minHeight` as its `FromCamera` does — said in `notes`) is what is checked and listed. Without a controller only one is added, on the main camera, through the scene set-up's own `SimuLeanSceneSetup.EnsureCameraController` (which `AddDefaultViews` also uses; with a clock in the scene `AddDefaultViews` runs, wiring its views to the new controller) — no clock, views or floor — in the view's undo step (`Undo.CollapseUndoOperations`), said in `notes`; no camera in the scene = an error naming *SimuLean ▸ Set Up Scene*; listing adds nothing. Answer: the check of the view set or shown (`problems`, or one `check` line; `frames`), `notes` (controller added, angle clamped, camera raised, fov changed), then `views`, one row each — `view`, `key`, `camera` (cm), `look` [elevation, azimuth] (0.1°), `frames` (what it holds of the model's elements, without rays), a camera problem; `detail=full` adds `pivot` / `distance` and the check's targets. Undoable as one step (`Undo.RecordObjects` on the controller, the camera and its transform), the scene marked dirty; in Play only showing and `apply=main`. **`ViewCheck`** (`Editor/Pipeline/ViewCheck.cs`, also `simulean_capture`'s; the Recorder commands reuse `OfShot`): for a `SimRecorder.CameraPose`, an aspect and targets — named objects, or the model's elements a view frames — each target's frame (whole / part / out: its box's corners against the frustum), the share of the picture its projected box covers, and its occlusion: rays from the camera to the box's centre and its corners pulled 60 % towards it, inside the frame, against the bounds of every other visible renderer — a ray through a box confirmed on that
 renderer's mesh triangles (`Occluders.Hit`, the mesh read once per command; a skinned or very large mesh, or one not
 readable in Play, stays a box), so an open rack or frame hides only where its bars are (`Occluders.Collect`, once per command: not lines, trails, particles, text, temporary objects, the target's own, nor renderers wider or deeper than 90 m, as the controller's picking; a box that holds the sample point or the camera — a hall, a rack — does not count), each blocking ray charged to the nearest box's owner (its element, team, outermost prefab instance or object). Problems, the camera's first: below the floor (the lowest floor under it — `SceneFloor.IsFloor`, the layout's floor test —, else the controller's `groundHeight`), inside an object's box (not a box that also holds a target), a target closer than the near plane; then hidden (≥ 2/3 of its rays) — and for named targets out of the frame, partly out, half hidden (≥ 1/3), tiny (< 0.1 % of the picture); for a view of the model, no element in the frame. Each problem is a `Problem` (`Report.Issues`: kind, sentence, target, `Blocking`; `Report.Blocking` = the blocking sentences, `Problems` all of them) — blocking: the camera's, a target cut by the near plane, an empty view, a named target out of the frame or hidden. No colliders. EditMode `AgentViewCommandsTests`. |
-| `simulean_results [action resultSet formats kind yAxis xAxis groupBy title path name detail top sort offset compareTo]` | Result sets (`Editor/Pipeline/SimuLeanResultsCommands.cs`): `list` (the last published set, `ResultsOutput.Last`, and the stored ones), `read` (the run answer's scenarios and metrics, plus the metadata; `compareTo` = a scenario the others are compared with after the run, on common seeds, as a study's — the page links keep it; the last study's as its command answered it; `detail` metrics / full — empty = as the study answered, a stored set: metrics —, paged by `top` / `sort` / `offset`; a set whose source is `optimization` also gives, beside its scenarios, its best distinct `candidates` — `top` of them, 10 by default, each with its values, fitness and metrics; a sequence variable's order by row id when the set's metadata names the rows, `rows.<variable>` — and the convergence `history`, a point where it changed: `StudySpec.OptimizationExtras`), `save` (`ResultsOutput.Save`, optionally renamed), `export` (`ResultsOutput.Export`: csv / excel / sqlite / json), `chart` (`ChartBuilder.Build` + `ChartRenderer.Save`, PNG or SVG by the extension, `Recordings/Charts/` by default; `yAxis` / `xAxis` written as in a study (a named metric, a factor, a statistic path `[scope:]OBJECTS.statistic`: `ChartValue.Parse`); an empty chart is an error naming the set's metrics), `delete` (`DeleteResults`: `path=` a file or folder that `export`, `chart`, `simulean_capture` or a `simulean_record_start` take wrote in this editor session — noted by `AgentWrote` in a `SessionState` list, kept across domain reloads like `AgentScenes`; one inside a folder noted is one too — and that lies inside the results folder or `Recordings/`, never the project database, moved to the OS trash with no dialog (`Trash`: Windows `SHFileOperation` with undo, macOS `~/.Trash`; elsewhere, or when it fails, nothing is deleted; called through the replaceable `MoveToTrash`, which the EditMode test swaps for a temporary folder); or `resultSet=` a stored set that `save` stored in this session (`AgentSaved`), removed from the store (`ResultStore.Delete`); anything else is refused, naming why). `resultSet` = `last`, a stored id or name |
-| `simulean_query [sql import table sheet append maxRows]` | The project database (`Editor/Pipeline/SimuLeanDataCommands.cs`): no argument = its tables and row counts; `sql` = a statement's rows (at most `maxRows`, 200 in all, with the count); `import` = a CSV / Excel file into a table (`TableFiles.Read` + `ProjectDatabase.ImportTable`, replacing it unless `append`) |
+| `simulean_results [action resultSet formats kind yAxis xAxis groupBy title path name detail top sort offset compareTo changedSince]` | Result sets (`Editor/Pipeline/SimuLeanResultsCommands.cs`): `list` (the last published set, `ResultsOutput.Last`, and the stored ones), `read` (the run answer's scenarios and metrics, plus the metadata; `compareTo` = a scenario — its name, its position, or a layout's name when one scenario runs it (`StudySpec.ScenarioNamed`; a number that is both a position and another scenario's layout is refused) — the others are compared with after the run, on common seeds, as a study's — the page links keep it; the last study's as its command answered it; `detail` metrics / full — empty = as the study answered, a stored set: metrics —, paged by `top` / `sort` / `offset`; a set whose source is `optimization` also gives, beside its scenarios, its best distinct `candidates` — `top` of them, 10 by default, each with its values, fitness and metrics; a sequence variable's order by row id when the set's metadata names the rows, `rows.<variable>` — and the convergence `history`, a point where it changed: `StudySpec.OptimizationExtras`), `save` (`ResultsOutput.Save`, optionally renamed), `export` (`ResultsOutput.Export`: csv / excel / sqlite / json), `chart` (`ChartBuilder.Build` + `ChartRenderer.Save`, PNG or SVG by the extension, `Recordings/Charts/` by default; `yAxis` / `xAxis` written as in a study (a named metric, a factor, a statistic path `[scope:]OBJECTS.statistic`: `ChartValue.Parse`); an empty chart is an error naming the set's metrics), `delete` (`DeleteResults`: `path=` a file or folder that `export`, `chart`, `simulean_capture` or a `simulean_record_start` take wrote in this editor session — noted by `AgentWrote` in a `SessionState` list, kept across domain reloads like `AgentScenes`; one inside a folder noted is one too — and that lies inside the results folder, `Recordings/` or `Temp/`, or, anywhere else in the project, a run's file or a chart that was new and that nobody changed since; never the project database; moved to the OS trash with no dialog (`Trash`: Windows `SHFileOperation` with undo, macOS `~/.Trash`; elsewhere, or when it fails, nothing is deleted; called through the replaceable `MoveToTrash`, which the EditMode test swaps for a temporary folder); or `resultSet=` a stored set that `save` stored in this session (`AgentSaved`), removed from the store (`ResultStore.Delete`), or by its name the rows that an `export` with `sqlite` left in the project database: one of the two in a call — the rows first, which another export writes again — and the answer's `note` names how to remove the other; a set or file that is exported outside the commands afterwards, `ResultsOutput.Exported`, stops being theirs; anything else is refused, naming why). `resultSet` = `last`, a stored id or name |
+| `simulean_query [sql import table sheet append maxRows]` | The project database (`Editor/Pipeline/SimuLeanDataCommands.cs`): no argument = its tables and row counts; `sql` = a statement's rows (at most `maxRows`, 200 in all, with the count); `import` = a CSV / Excel file into a table (`TableFiles.Read` + `ProjectDatabase.ImportTable`, replacing it unless `append`; any column name, quoted, but not two that differ only in case) |
 | `simulean_fit [values sql file column sheet criterion top into pick]` | Distribution fitting: the data from `values`, a query's or a file's column; `DistributionFitter.FitAll` (AD or KS) ranked, each with its parameters, its `mean` and `std` (`FittedDistribution.Mean` / `StdDev`: what the parameters mean in the data's units — a LogNormal's mu / sigma are of ln x), sampler spec, p-values, AIC and verdict; `into = Element.field` writes the `pick`-th fit into a distribution field as the Fit tab's *Insert* does (undoable) |
 | `simulean_packs [action pack path]` | Content packs (`Editor/Pipeline/SimuLeanPackCommands.cs` → `PackInstaller`, §4.8): `list` (default: each pack's state — installed / not installed / update available —, version, archive size and example scenes), `install` (downloads the archive of this version of the pack, or reads it from `path` — a folder, a file or a `file://` address —, verifies it and imports it; it answers at once — `PackInstaller.StartInstall` runs the download, the check and the unpacking beside the editor's thread and replaces the folder on it — and the list then gives the state under `install`: running, installed, or failed and why), `remove` (moves the pack's folder to the trash). An install is always this explicit command. |
-| `simulean_models [action model newName example open maintain]` | Model management (`Editor/Pipeline/SimuLeanModelCommands.cs` → `SimuLeanModels`, §4.6.1): `list` (the models folder, the open scene, the models recent first, the examples with their copies), `new`, `open`, `duplicate`, `rename`, `copy_example` (an example copied into a new model, warned when copies exist), `neutral` (the project's neutral scene, alone — `SimuLeanTestRunner.OpenNeutral`, refused while a scene has unsaved changes — so an agent leaves the editor clean without `eval`). What would replace the open scene refuses while a scene has unsaved changes (no save prompt for an agent; `open=false` makes the model without opening it). `action=new` takes `timeUnit` (`s`, `min`, `h`, `d` or seconds per unit; `TimeUnitSeconds`) and `horizon`, set on the new scene's clock before it is saved (`SimuLeanModels.Create(configure)`, `SetClock`); the answer echoes them as `settings` (the defaults in words: `warmup` "none (0: statistics from t = 0)", `seed` "a new one each run in Play …; headless runs and studies use seeds 1..N"). `action=save` saves the open scene only when it is one of the project's models (`SimuLeanModels.ModelOfScene`: never an example, the neutral scene or another scene) **and** these commands created, copied or opened it in this editor session (`AgentScenes`, a `SessionState` list kept across domain reloads: the folder alone does not tell whose the changes are — a user's own model edited by hand lives there too); otherwise it refuses and says to ask the user. A clean scene answers `saved = false`. `copy_example` gives the copy its own copies of the example folder's assets (`<Example>/`, `<Example>_*/`, new GUIDs,
+| `simulean_models [action model newName example open maintain detail]` | Model management (`Editor/Pipeline/SimuLeanModelCommands.cs` → `SimuLeanModels`, §4.6.1): `list` (the models folder, the open scene, the examples and the models recent first, each with its name and the first sentence of its description; `detail=full`: all of it, with the scenes and the copies), `new`, `open`, `duplicate`, `rename`, `copy_example` (an example copied into a new model, warned when copies exist), `neutral` (the project's neutral scene, alone — `SimuLeanTestRunner.OpenNeutral`, refused while a scene has unsaved changes — so an agent leaves the editor clean without `eval`), `delete` (to the system's trash, only a model that these commands made in this editor session: `AgentModels` keeps, in `SessionState`, the GUIDs of its scene and folder and the time and size of each file as the commands left it — `AgentReply.Of` notes what each command writes —, and refuses one made by others or in another session, replaced, moved or renamed outside, open, with a file or a change that is not a command's, or used by another model. **Work not saved** is known by a tally: of each open scene of the model, its saved objects with the changes counted in each (`EditorUtility.GetDirtyCount`, and those of `Undo.RecordObject`, which Unity leaves out of it, by `Undo.postprocessModifications`) and every transform by its values; of its folder, the assets with changes not saved. It is noted after each command and compared before the next one, before Play and before a script reload: a difference is a person's work, for good, also when a command saves it later. What a command leaves for later (`EditorApplication.delayCall`, run all at once, with the editor in the background only when somebody comes back to it) is compared just before and noted just after. In Play only the assets are compared, since the scene goes back; what a person keeps from Play (the seed, the HUD's profile) is said to be theirs (`AgentModels.ByHand`). In doubt it refuses, and a person deletes the model in the Models tab). What would replace the open scene refuses while a scene has unsaved changes (no save prompt for an agent; `open=false` makes the model without opening it). `action=new` takes `timeUnit` (`s`, `min`, `h`, `d` or seconds per unit; `TimeUnitSeconds`) and `horizon`, set on the new scene's clock before it is saved (`SimuLeanModels.Create(configure)`, `SetClock`); the answer echoes them as `settings` (the defaults in words: `warmup` "none (0: statistics from t = 0)", `seed` "a new one each run in Play …; headless runs and studies use seeds 1..N"). `action=save` saves the open scene only when it is one of the project's models (`SimuLeanModels.ModelOfScene`: never an example, the neutral scene or another scene) **and** these commands created, copied or opened it in this editor session (`AgentScenes`, a `SessionState` list kept across domain reloads: the folder alone does not tell whose the changes are — a user's own model edited by hand lives there too); otherwise it refuses and says to ask the user. A clean scene answers `saved = false`. `copy_example` gives the copy its own copies of the example folder's assets (`<Example>/`, `<Example>_*/`, new GUIDs,
+| `simulean_layout [action name operations append compareTo value validateOnly force detail]` | Several layouts of the open scene's model (`Editor/Pipeline/SimuLeanLayoutCommands.cs`, `LayoutReplay.cs`, `Editor/Models/LayoutFiles.cs`). The scene as saved is the **base**; a layout is `Layouts/<scene>/<layout>.json` beside it: a note, the fingerprint of the base and `simulean_apply` operations, templates written out, places absolute, each with `expects` (the type of the object it was written for). **Replay** (`LayoutReplay.Replay`): an edit whose object is gone or of another type refuses the whole layout, by name; then `ApplyOf`; then every walk grid whose floor changed is baked and every filled matrix that is old is filled again (§3.9) — a grid whose floor did not change keeps the base's rows. `save` and `diff` run inside `OnBase`, which opens the scene from disk again whatever happens: the scene file is never written and nothing is left to undo. They answer the objects moved (decoration and walls too, those moved alike in one line; objects of one path are told apart by their order in the hierarchy), `save` also the decoration that stood within 1 m of an element that moved and stayed, with the element beside it now (`LayoutReplay.LeftBeside`), the differences of the extracted models and the problems that validation or the layout check (`LayoutCheck`) finds and the base does not have, compared by kind and objects; `save` of an open layout answers the same. `list` says which layouts no longer fit the base and why (`LayoutReplay.Conflicts`, nothing changed); `fits` is null when only opening it tells (an edit made by hand on what the layout's own operations may make). `open` leaves the layout on the scene (`SessionState`, kept through Play and script reloads) and clears the scene's modified mark, so a modified scene means work the layout has not; `base` refuses without `force` when there is some, and so does `open` of another layout, which otherwise takes its place. Meanwhile the scene's file is never written: `LayoutGuard` (an `AssetModificationProcessor`) takes it out of what Unity saves, follows the scene when it is moved, and `simulean_models action=save` refuses. **Changes made by hand** (`LayoutReplay.SaveOpen`, `SceneEdits.cs`): `save` without operations, the window and the scene view's bar write a working copy of the scene, open the base, replay the operations and turn the result into the copy: objects are matched by their number in the scene file, then by name; what was removed, added, put elsewhere, its components and every serialized field that differs go to `byHand` in the layout's file, the added objects to `<layout>.prefab` beside it, with their links to their own prefabs. Then both are compared: a difference left, or a canvas object changed, refuses the save by name and the scene is put back as it was. They are replayed after the operations and worked out whole at each save. The scene's lighting is not kept (warned). Interface: `Editor/Models/LayoutActions.cs`, `Window/SimuLeanWindow.Layouts.cs`, `SceneTools/SimuLeanSceneOverlay.cs`; it asks before work is lost. Models are compared by `ModelComparison` (`SimuLean.Net/Serialization`): `Fingerprint` and `Changes` leave out the editor's object numbers in the ids, the seed, the database's path, the levers and the scenarios, so they mean the same in every session. **Studies**: `layouts=` of the run and validation commands (`LayoutStudy`) makes each layout inside `OnBase`, extracts it and gives it to the study (§3.19); `experimenter=` runs the layouts its scenarios name (§4.4). EditMode `SceneLayoutsTests`, `LayoutsByHandTests`; standalone `extractiontests` |
 the scene remapped to them: a model is self-contained) and warns, naming the ones its scene uses
 (`CopyExample(…, out ownAssets)`), that its scene must never be written back over the example — the example would point
 at GUIDs it does not have. An **example** (a scene under `Assets/Scenes`) is protected the same way: `action=open example=…` refuses and points to `copy_example`; its maintainer opens it in place with `maintain=true` (`OpenExample`, recorded in `MaintainedExamples`, another `SessionState` list), and `save` then saves that example — only one opened so in this editor session. `action=new` also takes `seed` (the clock's Fixed seed mode with it, `UseFixedSeed`) and `warmup` (`SetClockRun`), echoed in `settings`. `action=new` uses an existing folder of that name that holds no model (a scene or a card) — data put there first — and imports it if Unity has not yet; a folder that holds one is a taken name (`SimuLeanModels.CheckNewName` / `MakeModelFolder`). `simulean_set` / `apply` set a team's size by a number (`members = 3`: `SimuLeanCommands.ResizeMembers`, the new members copies of the last, numbered on). |
@@ -7907,12 +8681,18 @@ and `errors` names each scenario with failed runs. The background run captures t
 distribution's `value` as its text `Triangular~3~4~6`, `DistributionText`; a refused `sendTo` / `receiveFrom` naming a list
 says the mode is `List` and the list goes in `pushToList` / `pullFromList`, `ListModeHint`; a `rule.X` key points to the
 site's `ruleParameters`, `FieldHint`), then
-runs the post-set hooks of the edited component (`SimuLeanPostSetHooks`: a rack's layout field rebuilds its lanes,
+runs the post-set hooks of the edited component (`SimuLeanPostSetHooks`: a rack's layout field rebuilds its lanes, a piece of the building kit is built again at once — a walk grid may be baked next —, and refused a size outside its fields' `[Min]` / `[Range]`,
 `RebuildRack`; a lane's `laneLengths` / `laneSpacing` refits its rollers or floor marking,
-`UnityLengthLimitedQueue.FitLaneViews` — what the inspector's `OnValidate` calls; a rule site checks its parameter lists, `RuleParameterChecks.Problems`; an element adds its flow warnings;
+`UnityLengthLimitedQueue.FitLaneViews` — what the inspector's `OnValidate` calls, and, since the drawn parts are not in the undo, what
+`LaneViewsAfterUndo` and a cancelled `simulean_apply` call again; a conveyor's bed is drawn again and gives its lane its length, `AfterBedEdit` —
+the first piece made an incline takes the straight's length; a station's `look` hides or shows its stand-in; a sign is
+built again; a rule site checks its parameter lists, `RuleParameterChecks.Problems`; an element adds its flow warnings;
 an expression field checks the labels it reads, `LabelWarnings`) — a new follow-up of an edit is a hook, not a type test.
+A list value keeps its places (`ListItems`): an empty text stays empty where it is, an empty number or object is refused.
+The first change of an example not opened with `maintain=true` is warned (`AgentReply.Of`, `UnsavedExampleWarning`): the save refuses it.
 `simulean_apply` passes an explicit `EditSession` to its `set` operations: the rebuilds and the rule / label checks wait
-for its last edit (the rebuilds only when the list is kept). Each operation answers as its command does
+for its last edit (the rebuilds only when the list is kept; a conveyor's bed is drawn at once, for the edits after it, and
+again when the list is undone). Each operation answers as its command does
 (`AgentReply.Run`, the typed form of `AgentReply.Of`) and `simulean_apply` reads those answers as JSON objects, without a
 round-trip through text.
 `simulean_connect` checks what Next Elements allows: `from` must have an output, `to` an input **or be a Combiner**
@@ -7937,6 +8717,8 @@ builds a model through the commands and runs it. MCP usage notes: `CLAUDE.md` (*
 `InspectorCapture.Capture(go, path)` (`Editor/Pipeline/InspectorCapture.cs`) renders an object's SimuLean
 inspectors in an off-screen window and saves a PNG (through `eval`): documentation screenshots, where the docked Inspector cannot
 be captured. Read-only.
+`InterfaceCapture.Run` (`-executeMethod`, an editor with windows opened only for it) takes the SimuLean window's tabs, the logic and
+experiment windows, the Scene view and an inspector per type for a list of scenes: the pictures before and after a change of the interface.
 
 ## 5. Optimisation in Unity (`Assets/SimuLean.Optimization/`)
 
@@ -7953,25 +8735,28 @@ engine (§3.19); this module only turns the scene's choices into that problem an
   the scene extraction does (its extractor, user properties, routing, admission, use of resources) for the editor.
   `name` labels it in the results (empty = `owner.key`). A **text setting** (§3.19, `IsText(config)`: the catalog's text
   kind) has no range: its `texts` are the texts to try — the Optimizer's choice among them (`ToTextParameter`; none is
-  an error) —, the inspector shows its current text ("text, now …") and the list; a structural key is never offered.
+  an error, but for the `taskOrder` of an assembly station: without texts the best order is looked for, `TaskOrderParameter`) —, the inspector shows its current text ("text, now …") and the list; a structural key is never offered.
 - **`MetricSpec`** — a statistic (`MetricCatalog`) of the model, an element, a team or a list, under a name that is a variable
   of the fitness; `ToModelMetric()`.
 - **`AlgorithmSettings`** (abstract, `[SerializeReference]`) — **the Unity plug-in point**: the inspector lists
   every subclass (`TypeCache`), each creates its `IOptimizationAlgorithm` (`Create()`) and describes itself for the
-  report (`Describe()`, its public fields). Built in: `GeneticAlgorithmSettings`, `RandomSearchSettings`. A new
+  report (`Describe()`, its public fields). Built in: `GeneticAlgorithmSettings`, `RandomSearchSettings`, `SimulatedAnnealingSettings`, `TabuSearchSettings`, `DifferentialEvolutionSettings`,
+  `BayesianOptimizationSettings`, `EveryCombinationSettings`; `GoodFor` is the line that says when to choose each. A new
   metaheuristic — own or a library adapter — is an `IOptimizationAlgorithm` in the engine plus a settings subclass
   here; nothing to register.
 
 ### 5.2 `Optimizer` component (`Evaluator/Optimizer.cs`)
 
-Fields: `modelRoot`, `parameters`, `metrics`, `fitness` (expression, maximised; metric names and the numeric
-parameters' names are its variables, e.g. `throughput - 60 * servers`), `algorithm`, `replications` (common random
+Fields: `modelRoot`, `parameters`, `metrics`, `fitness` (expression; metric names and the numeric
+parameters' names are its variables, e.g. `throughput - 60 * servers`), `minimise` (the lowest is the best: the objective holds it negated, since the algorithms
+maximise, and what is shown, published and answered has it as written, with `goal` in the metadata, `StudySpec.GoalKey`), `algorithm`, `compareWith` and `searchesOfEach` (with others, `Setup.Run` is an `AlgorithmComparison`: the set
+is of the best search, with the two tables), `replications` (common random
 numbers), `runTime`, `seed`, `maxEvaluations`, `maxSeconds`, `threads`, `exportFormats`, `seriesInterval`, `recordTimeline` (the best's re-run keeps every state
 interval, for the Gantt charts); results `status`,
 `bestFitness`, `bestValues`, `bestMetrics` — in memory only (`[NonSerialized]`, shown by the inspector, kept by the
 report, never saved with the scene). Result sets are named
 `<Algorithm>_Report_<time>` with the algorithm's name in PascalCase (`GeneticAlgorithm_Report_…`). `Validate()` builds the problem without running it (error text or null).
-`StartOptimization()` extracts the scene once on the main thread (`SceneExtractor.Extract(modelRoot).Config`), builds
+`StartOptimization()` extracts the scene once on the main thread (`SceneExtractor.ExtractForRun(modelRoot).Config`), builds
 the `SimulationObjective` and runs `OptimizationEngine.Run`, then builds the result set (re-running the best), in one
 `Task.Run` — in Edit or Play mode; `OnDisable` (leaving Play, deleting the component) cancels; worker threads only
 touch cloned configs and headless models. The progress callback writes `status`; `CancelOptimization()` cancels. The
@@ -7983,7 +8768,7 @@ t-based intervals —, the history per iteration (`history`: iteration, evaluati
 algorithm, fitness, stop reason, evaluations and hyperparameters (`algorithm.<name>`) in the metadata, and the
 evaluated candidates (`CopyCandidatesTo`). A best that failed (error or −∞) is not re-run.
 
-Editor: `OptimizerEditor` + `SpecGUI` (shared parameter / metric lists with catalog pop-ups and a *Suggest* range
+Editor: the *Optimizer* side of the Experiments window (`ExperimenterWindow.Search`), `OptimizerEditor` + `SpecGUI` (shared parameter / metric lists with catalog pop-ups and a *Suggest* range
 button, algorithm type pop-up with its settings); the SimuLean window's *Experiments* tab runs / stops it and shows its
 status and best result. Test: `OptimizerSceneTests` (scene specs → objective → the
 optimiser finds the exhaustive optimum; validation).
@@ -8120,8 +8905,7 @@ Open limitations to keep in mind (resolve or document as the code evolves).
     assigns visuals off the main thread would need a per-model hook instead.
 11. **Naval library (§3.20, §4.2, §4.8) — open items**: the block workspace and
     the 4.6 m paint booth stand in for the station models (a paint hall at block scale: resize the booth or a dedicated
-    model later); the decor kits and
-    sample scene and the naval results — item trace, KPIs, block Gantt — are not built; the `sample_hull` table is
+    model later); the `sample_hull` table is
     written into the project database when it is missing (by the preset and when a scene that reads it is opened).
 13. **Resources under stops — design limitations.**
     - *Downtimes use resources.* A downtime's *Repair by* requests a team's members for each
@@ -8185,7 +8969,7 @@ Open limitations to keep in mind (resolve or document as the code evolves).
 | Optional runtime tools (paced clock, camera, HUD, inspector, dashboard) | `Core/UnitySimClock.cs`, `Core/Camera/`, `Core/Hud/`, `SimuLean.Unity/Inspector/`, `SimuLean.Unity/Charts/UnityDashboard.cs`, guide `Assets/Docs/Optional_Runtime_Tools.md` |
 | SimuLean window tabs, Library presets | `SimuLean.Unity/Editor/Window/SimuLeanWindow.*.cs`, `Editor/LibraryPresets.cs`, `Editor/Naval/NavalPresets.cs`, §4.6.1 |
 | Inspector standard, Connect tool, hierarchy | `Editor/Inspectors/Framework/` (`SElementInspector`, `SimuLeanGUI`, `ElementChecks`), `Editor/Connections/`, `Core/SceneConnections.cs`, `Editor/Hierarchy/ModelHierarchy.cs` |
-| Logic viewer (decision sites) | `Assets/SimuLean.Net/Logic/ModelLogic.cs`, `SimuLean.Unity/Editor/Window/ModelLogicWindow.cs`, §3.24 |
+| Logic viewer (decision sites) | `Assets/SimuLean.Net/Logic/ModelLogic.cs`, `SimuLean.Unity/Editor/Map/`, §3.24 |
 | MCP commands (agents) | `SimuLean.Unity/Editor/Pipeline/SimuLeanCommands.cs`, `SimuLeanTestRunner`, §4.11 |
 | Results, charts, results store | `Assets/SimuLean.Net/Results/` (`Charts/ChartQuery.cs`, `ChartRenderer.cs`, `SvgCanvas.cs`), `SimuLean.Unity/Core/ResultsOutput.cs`, `Charts/ChartDefinition.cs` |
 | Studies, distribution fitting | `Assets/SimuLean.Net/Optimization/Study.cs`, `SimuLean.Unity/Core/SceneStudy.cs`, `Assets/SimuLean.Net/Stochastics/Fitting/` |

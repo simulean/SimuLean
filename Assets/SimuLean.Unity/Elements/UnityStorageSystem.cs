@@ -844,8 +844,8 @@ namespace SimuLean.Unity
             {
                 Pattern = string.IsNullOrWhiteSpace(g.pattern) ? "{x}_{z}" : g.pattern.Trim(),
                 X = first.x, Y = first.y, Z = first.z,
-                CountX = Mathf.Max(1, g.countX), CountZ = Mathf.Max(1, g.countZ), PitchX = g.pitchX, PitchZ = g.pitchZ,
-                CountY = Mathf.Max(1, g.countY), PitchY = g.pitchY, Level = Mathf.Max(0, g.level),
+                CountX = Mathf.Max(1, g.countX), CountZ = Mathf.Max(1, g.countZ), PitchX = g.pitchX.AsTyped(), PitchZ = g.pitchZ.AsTyped(),
+                CountY = Mathf.Max(1, g.countY), PitchY = g.pitchY.AsTyped(), Level = Mathf.Max(0, g.level),
                 Properties = string.IsNullOrWhiteSpace(g.properties) ? null : g.properties.Trim(),
                 Yaw = transform.eulerAngles.y + g.yaw, Capacity = Mathf.Max(1, g.capacity), Access = g.access, Sku = g.sku,
             };

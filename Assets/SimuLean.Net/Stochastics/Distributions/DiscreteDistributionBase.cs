@@ -7,7 +7,7 @@ namespace SimuLean.Stochastics.Distributions
     /// Abstract base class for discrete probability distributions: an integer provider and, for the elements'
     /// delays and other numeric uses, an <see cref="IRandomSampler"/> (the integer as a double) — no wrapper needed.
     /// </summary>
-    public abstract class DiscreteDistributionBase : IIntegerProvider, IRandomSampler, IRandomStreamUser
+    public abstract class DiscreteDistributionBase : IIntegerProvider, IRandomSampler, IRandomStreamUser, IExpectedValue
     {
         protected IRandomEngine randomEngine;
 
@@ -41,6 +41,9 @@ namespace SimuLean.Stochastics.Distributions
         /// Subclasses must implement the sampling logic.
         /// </summary>
         public abstract int Sample();
+
+        /// <summary>Its mean (NaN: none, or not known).</summary>
+        public virtual double Mean => double.NaN;
 
         /// <summary>
         /// Validates distribution parameters. Called by constructors.

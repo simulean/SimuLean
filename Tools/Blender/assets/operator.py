@@ -596,7 +596,37 @@ def build_preview(look='M', helmet=True):
     return [rig, hat] + list(parts.values())
 
 
-def bake(meshes, args, out_dir=OUT_DIR, name='Operator', own=('Helmet', '_vest')):
+def to_cell(meshes, k, n):
+    """Moves the active UVs of `meshes` (packed in 0-1) into cell `k` of a square grid with room for `n`."""
+    side = next(s for s in range(1, 99) if s * s >= n)
+    for o in meshes:
+        for d in o.data.uv_layers.active.data:
+            d.uv = ((k % side + d.uv[0]) / side, (k // side + d.uv[1]) / side)
+
+
+def joined_copy(meshes):
+    copies = []
+    for o in meshes:
+        c = o.copy()
+        c.data = o.data.copy()
+        mw = o.matrix_world.copy()
+        c.modifiers.clear()
+        c.parent = None
+        c.matrix_world = mw
+        bpy.context.scene.collection.objects.link(c)
+        c.data.uv_layers.active = c.data.uv_layers['Atlas']
+        copies.append(c)
+    one = K.join(copies, 'BakeAll')
+    one.data.uv_layers.active = one.data.uv_layers['Atlas']
+    for o in meshes:
+        o.hide_render = True                  # the copy alone casts the occlusion
+    return one
+
+
+def bake(meshes, args, out_dir=OUT_DIR, name='Operator', own=('Helmet', '_vest'), groups=None):
+    """`groups` (lists of meshes, one per person): each is packed alone, in its own cell of the atlas, and all are baked as
+    one joined copy. Packed together and baked part by part, eight people take tens of minutes; so, a few."""
+    many = groups is not None
     for o in meshes:
         src = o.data.uv_layers.active.name if o.data.uv_layers else 'UVMap'
         for s in o.material_slots:
@@ -606,11 +636,17 @@ def bake(meshes, args, out_dir=OUT_DIR, name='Operator', own=('Helmet', '_vest')
     # MakeHuman's own UV islands (face, torso, limbs) are kept and only packed: a projection would shatter
     # the face into small islands; our own parts (names containing one of `own`: the hat, the vest) are
     # projected first, on their own.
-    ours = [o for o in meshes if any(m in o.name for m in own)]
-    K.atlas_unwrap(ours, margin=0.003)
-    K.atlas_unwrap(meshes, margin=0.003, project=False,
-                   weights={o.name: w for o in meshes for k, w in TEXEL if k in o.name})
-    paths = K.bake_texture_set(meshes, out_dir, name, args.bake, args.save, alpha=True)
+    groups = groups or [meshes]
+    for i, group in enumerate(groups):
+        ours = [o for o in group if any(m in o.name for m in own)]
+        K.atlas_unwrap(ours, margin=0.003)
+        K.atlas_unwrap(group, margin=0.003, project=False,
+                       weights={o.name: w for o in group for k, w in TEXEL if k in o.name})
+        to_cell(group, i, len(groups))
+    baked = [joined_copy(meshes)] if many else meshes
+    paths = K.bake_texture_set(baked, out_dir, name, args.bake, args.save, alpha=True)
+    if many:
+        bpy.data.objects.remove(baked[0], do_unlink=True)
     for o in meshes:                                  # keep only the atlas UV
         for uv in [u for u in o.data.uv_layers if u.name != 'Atlas']:
             o.data.uv_layers.remove(uv)

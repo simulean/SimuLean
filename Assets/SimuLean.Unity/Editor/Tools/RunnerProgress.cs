@@ -40,8 +40,7 @@ namespace SimuLean.Unity.Editor
                 return;
             }
             Close(good ? Progress.Status.Succeeded : Progress.Status.Failed);
-            var view = SceneView.lastActiveSceneView;
-            if (view != null) view.ShowNotification(new GUIContent("SimuLean — " + message), 6);
+            Notice.InScene("SimuLean — " + message);
         }
 
         static void Close(Progress.Status status)

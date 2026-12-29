@@ -63,7 +63,7 @@ Constraints that shape the design (all verified on the tree):
 
 ## 2. Decisions
 
-1. **The core ships Core, Manufacturing and Intralogistics content**; **Automotive, Shipbuilding, Ports and Healthcare**
+1. **The core ships Core, Manufacturing and Intralogistics content**; **Automotive, Shipbuilding, Ports, Healthcare and Airport**
    are content packs, and a **Showcases** pack carries the heavy example scenes. Manufacturing stays in the core because
    the general stations (CNC, assembly bench, paint booth, palletizer…), the people (`Operator`), the vehicles (`AGV`,
    `Forklift`, `PalletTruck`), the building and crane kits and the load units are what the Core and Manufacturing

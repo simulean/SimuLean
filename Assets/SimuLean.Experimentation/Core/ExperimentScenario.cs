@@ -18,6 +18,12 @@ namespace SimuLean.Experimentation.Core
         [Min(1)]
         public int replications = 1;
 
+        [Tooltip("The layout of the model the scenario runs (kept beside the scene; the SimuLean window's Model tab). Empty = the scene as saved.")]
+        public string layout = "";
+
+        /// <summary>The name of its layout, <see cref="SimuLean.Optimization.Study.BaseLayout"/> without one.</summary>
+        public string LayoutName => string.IsNullOrWhiteSpace(layout) ? SimuLean.Optimization.Study.BaseLayout : layout.Trim();
+
         [Tooltip("One value per parameter, in order, as text: a number, an option, true / false, or numbers separated by commas.")]
         public List<string> parameterValues = new List<string>();
     }

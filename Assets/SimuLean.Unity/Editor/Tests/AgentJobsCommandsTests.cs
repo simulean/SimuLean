@@ -75,6 +75,21 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [UnityTest]
+        public IEnumerator ARangeGivenFromHighToLowIsToldAsItIsSearched()
+        {
+            Line("H", 1.5);
+            foreach (var (range, told) in new[] { ("3..1", true), ("1..3", false) })
+            {
+                var start = J(SimuLeanCommands.OptimizeStart("HSrv.capacity=" + range, "out=HSink.input", "out", "", "random",
+                                                             "samples=1;batchSize=1", -1, -1, 1, 5, 1, 1, Root));
+                Assert.AreEqual(told, start["warnings"].Any(w => ((string)w).Contains("searched as 1..3")), start.ToString());
+                double t0 = UnityEditor.EditorApplication.timeSinceStartup;
+                while ((string)J(SimuLeanCommands.OptimizeStatus(false, 0).Result)["status"] == "running"
+                       && UnityEditor.EditorApplication.timeSinceStartup - t0 < 60) yield return null;
+            }
+        }
+
+        [UnityTest]
         public IEnumerator AnOptimisationRunsFromTheCommandsAlone()
         {
             Line("O", 1.5);   // one server is a bottleneck: capacity 2 or 3 serves every arrival
@@ -242,12 +257,64 @@ namespace SimuLean.Unity.Editor.Tests
             var e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.OptimizeStart("VSrv.capacity=1..3", "out=VSnk.input", "", "", "", "",
                                                                                          -1, -1, -1, 10, -1, 1, Root));
             StringAssert.Contains("VSnk", e.Message, "the unknown element of a metric, before anything runs");
-            e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.OptimizeStart("VSrv.capacity=1..3", "out=VSink.input", "", "", "annealing",
+            e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.OptimizeStart("VSrv.capacity=1..3", "out=VSink.input", "", "", "ants",
                                                                                      "", -1, -1, -1, 10, -1, 1, Root));
             StringAssert.Contains("Genetic", e.Message, "the algorithms there are");
             e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.OptimizeStart("VSrv.capacity=1..3", "out=VSink.input", "", "", "genetic",
                                                                                      "population=4", -1, -1, -1, 10, -1, 1, Root));
             StringAssert.Contains("populationSize", e.Message, "the settings there are");
+        }
+
+        [Test]
+        public void AnOptimisationWhoseRunsEndBeforeTheWarmUpIsTold()
+        {
+            Line("W", 1);
+            var clock = Test.Make<UnitySimClock>("WClock");   // the only one of the scene
+            try
+            {
+                void Warmup(double warmup, double end) { SimuLeanCommands.Set("WClock", "warmupTime", warmup.ToString(System.Globalization.CultureInfo.InvariantCulture)); SimuLeanCommands.Set("WClock", "maxTime", end.ToString(System.Globalization.CultureInfo.InvariantCulture)); }
+                SimuLeanCommands.AddElement("Optimizer", "WOpt", 0, 0, 0, Root);
+                var opt = GameObject.Find("WOpt").GetComponent<SimuLean.Optimization.Evaluator.Optimizer>();
+                SimuLeanCommands.Set("WOpt", "algorithm", "RandomSearch");
+                SimuLeanCommands.Set("WOpt", "algorithm.samples", "2");
+                SimuLeanCommands.Set("WOpt", "runTime", "0");
+                SimuLeanCommands.Set("WOpt", "fitness", "out");
+                opt.Parameters.Add(new SimuLean.Optimization.ParameterSpec { name = "n", target = SimuLean.Optimization.ParameterTarget.Element, element = GameObject.Find("WSrv").GetComponent<SElement>(), key = "capacity", min = 1, max = 2 });
+                opt.Metrics.Add(new SimuLean.Optimization.MetricSpec { name = "out", scope = SimuLean.Optimization.MetricScope.Element, element = GameObject.Find("WSink").GetComponent<SElement>(), statistic = "input" });
+
+                foreach (bool own in new[] { false, true })   // the search given in the call, and that of an Optimizer
+                {
+                    string finished = null, read = null;
+                    object warmup = null;
+                    string Told(double horizon)
+                    {
+                        var start = J(own ? SimuLeanCommands.OptimizeStart("", "", "", "WOpt", "", "", -1, -1, 1, horizon, 1, 1, "")
+                                          : SimuLeanCommands.OptimizeStart("WSrv.capacity=1..2", "out=WSink.input", "out", "", "random", "samples=2", -1, -1, 1, horizon, 1, 1, Root));
+                        JObject done = null;
+                        for (int k = 0; k < 600 && (string)(done = J(SimuLeanCommands.OptimizeStatus(false, 0).Result))["status"] == "running"; k++) System.Threading.Thread.Sleep(50);
+                        Assert.AreEqual("completed", (string)done["status"], done.ToString());
+                        finished = done["warnings"].ToString();
+                        var set = J(SimuLeanCommands.Results(action: "read"));
+                        read = set["warnings"].ToString();
+                        warmup = (double)set["settings"]["warmup"];
+                        return start["warnings"]?.ToString() ?? "";
+                    }
+                    Warmup(18, 36);
+                    StringAssert.Contains("warm-up (18)", Told(12), $"shorter than the warm-up, own {own}");
+                    StringAssert.Contains("warm-up (18)", finished, $"and with its figures, own {own}");
+                    StringAssert.Contains("warm-up (18)", read, $"and in its result set, own {own}");
+                    Assert.AreEqual(18.0, warmup, $"which names the model's warm-up, own {own}");
+                    StringAssert.DoesNotContain("warm-up", Told(30), $"longer, own {own}");
+                    StringAssert.DoesNotContain("warm-up", finished + read, $"nor afterwards, own {own}");
+                    Assert.AreEqual(18.0, warmup, $"the warm-up it took out, own {own}");
+                    StringAssert.DoesNotContain("warm-up", Told(-1), $"the model's, own {own}");
+                    Warmup(50, 36);
+                    StringAssert.Contains("warm-up (50)", Assert.Catch(() => Told(-1), $"the model never gets there, own {own}").Message);
+                    StringAssert.DoesNotContain("warm-up", Told(60), $"it does with a horizon of its own, own {own}");
+                }
+                StringAssert.Contains("warm-up (50)", opt.Validate());
+            }
+            finally { Object.DestroyImmediate(clock.gameObject); }
         }
 
         [Test]

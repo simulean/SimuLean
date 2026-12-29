@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using UnityEngine;
+using SimuLean.Planning;
 using SimuLean.Serialization;
 
 namespace SimuLean.Unity
@@ -74,8 +75,17 @@ namespace SimuLean.Unity
             if (c is UnityResourceTeam team)
             {
                 if (includeTeams)
-                    Site(w, team.name, "ruleParameters", "requestOrderName (rule:<Rule>)", SimuLean.Rules.ChoiceRules.OrderRule(team.requestOrderName) ?? "",
-                         team.ruleParameters, null, null);
+                {
+                    // one list for its two rules: the parameters of its assignment rule are not strangers in it
+                    string assignment = team.assignment == SimuLean.Resources.AssignmentMode.Batch ? (team.assignmentRule ?? "").Trim() : "";
+                    string order = SimuLean.Rules.ChoiceRules.OrderRule(team.requestOrderName) ?? "";
+                    // (nor are they while the team is in another mode)
+                    var theirs = SimuLean.Rules.ChoiceRules.Parameters(SimuLean.Rules.ChoiceRules.Find(team.assignmentRule)).Select(p => p.Name).ToList();
+                    if (order.Length == 0 && assignment.Length > 0) Site(w, team.name, "ruleParameters", "assignmentRule", assignment, team.ruleParameters, null, null);
+                    else Site(w, team.name, "ruleParameters", "requestOrderName (rule:<Rule>)", order,
+                              team.ruleParameters?.Where(v => v != null && !theirs.Contains((v.name ?? "").Trim())).ToList(), null, null);
+                }
+                Planner(w, team);
                 return w;
             }
             if (!(c is SElement e)) return w;
@@ -87,6 +97,34 @@ namespace SimuLean.Unity
                 Site(w, e.name, RoutingList, RoutingRule, routing, os.ruleParameters,
                      e is UnityQueue ? "ruleParameters" : null, e is UnityQueue q2 ? (q2.offerRule ?? "").Trim() : null);
             return w;
+        }
+
+        // a team's planner: what the build will refuse, said at the edit
+        private static void Planner(List<string> w, UnityResourceTeam team)
+        {
+            string name = (team.planner ?? "").Trim();
+            if (name.Length == 0) return;   // its parameters and longest wait are kept: a study compares it with none
+            var missing = new List<string>();
+            if (team.assignment != SimuLean.Resources.AssignmentMode.Batch) missing.Add("assignment = Batch");
+            if (!(team.longestWait > 0)) missing.Add("longestWait above 0");
+            if (missing.Count > 0) w.Add($"'{team.name}'.planner = {name} still needs {string.Join(", ", missing)}.");
+            if (!string.IsNullOrWhiteSpace(team.assignmentRule)) w.Add($"'{team.name}' has a planner ({name}) and an assignmentRule ({team.assignmentRule.Trim()}): leave one empty.");
+            var type = FleetPlanners.Find(name);
+            if (type == null)
+            {
+                var programs = new List<string>();
+                try { programs.AddRange(PlannerRegistry.Load().Select(p => p.Name)); }
+                catch (Exception e) { w.Add($"'{team.name}'.planner: {e.Message}"); return; }
+                if (!programs.Contains(name))
+                    w.Add($"'{team.name}'.planner: this computer has no planner '{name}', so the model does not run here (it has " +
+                          $"{string.Join(", ", FleetPlanners.Names().Concat(programs))}). A program is registered by its user (Tools/Planner/README.md)." +
+                          NameSuggestions.DidYouMean(name, FleetPlanners.Names().Concat(programs)));
+                return;   // a program says its parameters when it starts
+            }
+            var own = SimuLean.Rules.ChoiceRules.Parameters(type).Select(p => p.Name).ToList();
+            var others = team.plannerParameters.Where(v => v != null && !string.IsNullOrWhiteSpace(v.name) && !own.Contains(v.name.Trim())).Select(v => v.name.Trim()).ToList();
+            if (others.Count > 0)
+                w.Add($"'{team.name}'.plannerParameters: {name} has no {string.Join(", ", others)} ({(own.Count == 0 ? "it has none" : string.Join(", ", own))}): the build refuses it.");
         }
 
         private static void Site(List<string> w, string owner, string listKey, string ruleKey, string rule, List<RuleParameterValue> values,

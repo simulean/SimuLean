@@ -192,8 +192,10 @@ namespace SimuLean.Resources
         }
 
         // A replacement for slot k: the requirement it met, the move's priority and mode, measured to the pick-up.
+        private object[] works;   // what slot k asks for: the same when its replacement is taken too
         private void Ask(int k)
         {
+            if (works == null) works = new object[members.Length];
             ResourceRequirement need = null;
             int n = 0;
             var reqs = request.Requirements;
@@ -205,8 +207,9 @@ namespace SimuLean.Resources
             var take = new Replacement(this, k);
             var r = new ResourceRequest(requester, TaskType.Transport, take.OnAssigned, ResourceRequirement.OneOf(need))
             {
-                Priority = request.Priority, Preempt = request.Preempt, Location = pickup ?? request.Location,
+                Priority = request.Priority, Preempt = request.Preempt, DueTime = request.DueTime, Location = pickup ?? request.Location,
                 Item = request.Item, Destination = request.Destination, Lane = request.Lane,
+                Work = works[k] ?? (works[k] = new object()),
             };
             dispatcher.Request(r);
         }

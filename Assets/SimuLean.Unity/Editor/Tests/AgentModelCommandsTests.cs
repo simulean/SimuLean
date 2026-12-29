@@ -108,6 +108,17 @@ namespace SimuLean.Unity.Editor.Tests
             var a = J(SimuLeanCommands.LoadTable("TSrc", sched));
             Assert.AreEqual(5, (int)a["arrivals"], "the arrivals counted from Q: " + a);
             StringAssert.Contains("3 rows, 5 arrivals", (string)a["read"]);
+
+            // a data table the expressions read: any columns
+            string plan = System.IO.Path.Combine(dir, "plan.csv");
+            System.IO.File.WriteAllText(plan, "flight,gate\nF1,12\nF2,14\n");
+            SimuLeanCommands.AddElement("Data Table", "TPlan", 0, 0, 0, Root);
+            var data = J(SimuLeanCommands.LoadTable("TPlan", plan));
+            Assert.AreEqual(2, (int)data["rows"], data.ToString());
+            CollectionAssert.AreEqual(new[] { "flight", "gate" }, data["columns"].Select(x => (string)x));
+            StringAssert.Contains("'flight'", (string)data["read"]);
+            Assert.AreEqual(SimuLean.Serialization.DataSourceKind.File, C<UnityDataTable>("TPlan").source);
+            Assert.AreEqual("14", C<UnityDataTable>("TPlan").Rows["gate"][1]);
         }
 
         [Test]

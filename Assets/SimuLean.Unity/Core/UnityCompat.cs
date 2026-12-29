@@ -29,8 +29,12 @@ namespace SimuLean.Unity
         /// and reloads (sibling order is serialized), so a model built from it builds the same way every time.
         /// </summary>
         public static T[] FindAllInHierarchyOrder<T>() where T : Component
+            => InHierarchyOrder(FindAll<T>());
+
+        /// <summary><paramref name="objects"/> in the order of <see cref="FindAllInHierarchyOrder{T}"/>.</summary>
+        public static T[] InHierarchyOrder<T>(System.Collections.Generic.IEnumerable<T> objects) where T : Component
         {
-            T[] all = FindAll<T>();
+            T[] all = System.Linq.Enumerable.ToArray(objects);
             var keys = new System.Collections.Generic.Dictionary<T, (int scene, int[] path, int component)>(all.Length);
             foreach (T c in all) keys[c] = HierarchyKey(c);
             System.Array.Sort(all, (a, b) => CompareKeys(keys[a], keys[b]));

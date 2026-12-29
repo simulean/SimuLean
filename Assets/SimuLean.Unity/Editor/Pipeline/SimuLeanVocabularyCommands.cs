@@ -35,7 +35,7 @@ namespace SimuLean.Unity.Editor
         internal static Dictionary<string, object> WholeVocabulary(string root)
         {
             SimuLean.Serialization.SimulationConfig model = null;
-            try { model = SceneStudy.Of(string.IsNullOrEmpty(root) ? null : FindObject(root)).Model; }
+            try { model = SceneStudy.ModelOf(string.IsNullOrEmpty(root) ? null : FindObject(root)); }
             catch (Exception) when (string.IsNullOrEmpty(root)) { }   // no model in the scene: the declared states only
             var d = Vocabulary.Describe(model != null && model.Elements.Count > 0 ? model : null);
             var commands = CommandArguments();

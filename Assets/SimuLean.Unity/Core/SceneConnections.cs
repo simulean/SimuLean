@@ -23,6 +23,7 @@ namespace SimuLean.Unity
         MilkRunFlow,        // a flow's origin → milk run → its destination
         MilkRunEmpties,     // a stop's empties origin → milk run → the empties' destination
         SetupCrew,          // element ↔ team that sets it up (setup.setupBy)
+        Timeout,            // element → where an item goes that waited too long (index 0 = the queue's, 1 = its process's)
     }
 
     /// <summary>The groups the tool shows and filters (one colour each).</summary>
@@ -59,7 +60,7 @@ namespace SimuLean.Unity
         {
             switch (k)
             {
-                case ConnectionKind.Flow: case ConnectionKind.MilkRunFlow: case ConnectionKind.MilkRunEmpties: return ConnectionGroup.Flow;
+                case ConnectionKind.Flow: case ConnectionKind.MilkRunFlow: case ConnectionKind.MilkRunEmpties: case ConnectionKind.Timeout: return ConnectionGroup.Flow;
                 case ConnectionKind.PushList: case ConnectionKind.PullList: case ConnectionKind.CombinerListInput: return ConnectionGroup.Lists;
                 // every use of a team: process, setup crew, transport and a downtime's repair crew
                 case ConnectionKind.ProcessTeam: case ConnectionKind.TransportTeam:
@@ -105,6 +106,7 @@ namespace SimuLean.Unity
                 case ConnectionKind.SetupCrew: return "Set up by";
                 case ConnectionKind.MilkRunFlow: return "Milk-run flow";
                 case ConnectionKind.MilkRunEmpties: return "Milk-run empties";
+                case ConnectionKind.Timeout: return "After waiting too long";
                 default: return "Downtime target";
             }
         }
@@ -119,6 +121,13 @@ namespace SimuLean.Unity
                 if (e.nextElements != null)
                     for (int i = 0; i < e.nextElements.Count; i++)
                         if (e.nextElements[i] != null) all.Add(new Connection(ConnectionKind.Flow, e, e.nextElements[i], e, i));
+                if (e is UnityCrossBeltSorter sorter && sorter.rejectTo != null)   // not one of its Next Elements: no index
+                    all.Add(new Connection(ConnectionKind.Flow, e, sorter.rejectTo, e));
+                if (e is UnityQueue q && !string.IsNullOrWhiteSpace(q.maxWait) && q.onTimeout != TimeoutAction.KeepWaiting && q.timeoutTarget != null)
+                    all.Add(new Connection(ConnectionKind.Timeout, e, q.timeoutTarget, e, 0));
+                if (e is IProcessResourceUser && e.processBy != null && !string.IsNullOrWhiteSpace(e.processBy.maxWait)
+                    && e.processBy.onTimeout == TimeoutAction.Reroute && e.processBy.timeoutTarget != null)
+                    all.Add(new Connection(ConnectionKind.Timeout, e, e.processBy.timeoutTarget, e, 1));
                 if (e.PushList != null) all.Add(new Connection(ConnectionKind.PushList, e, e.PushList, e));
                 if (e.PullList != null) all.Add(new Connection(ConnectionKind.PullList, e.PullList, e, e));
                 if (e is UnityCombiner comb && comb.listInputs != null)
@@ -130,13 +139,16 @@ namespace SimuLean.Unity
                     for (int t = 0; t < asy.tasks.Count; t++)
                     {
                         var reqs = asy.tasks[t]?.requirements;
-                        if (reqs == null) continue;
-                        for (int r = 0; r < reqs.Count && r < UseRequirements; r++)
+                        for (int r = 0; r < (reqs?.Count ?? 0) && r < TaskLoads; r++)
                             AddTeam(all, ConnectionKind.ProcessTeam, e, reqs[r]?.team, UseRequirements * (t + 1) + r);
+                        var loads = asy.tasks[t]?.loads;
+                        for (int l = 0; l < (loads?.Count ?? 0) && TaskLoads + l < UseRequirements; l++)
+                            AddTeam(all, ConnectionKind.ProcessTeam, e, loads[l]?.team, UseRequirements * (t + 1) + TaskLoads + l);
                     }
                 if (e is ISetupUser su && su.Setup != null && su.Setup.IsUsed) AddUse(all, ConnectionKind.SetupCrew, e, su.Setup.setupBy);
                 AddUse(all, ConnectionKind.TransportTeam, e, e.transportBy);
                 if (e.location != null) all.Add(new Connection(ConnectionKind.Location, e, e.location, e));
+                if (e.pickupLocation != null) all.Add(new Connection(ConnectionKind.Location, e, e.pickupLocation, e, PickupLocation));
             }
             foreach (var t in UnityCompat.FindAll<UnityResourceTeam>())
                 if (t.homeNode != null) all.Add(new Connection(ConnectionKind.HomeNode, t, t.homeNode, t));
@@ -177,8 +189,10 @@ namespace SimuLean.Unity
         /// <summary>The index of a resource connection (<see cref="ConnectionKind.ProcessTeam"/>, <see cref="ConnectionKind.SetupCrew"/>,
         /// <see cref="ConnectionKind.TransportTeam"/>, <see cref="ConnectionKind.RepairCrew"/>): -1 = the use's own team,
         /// <c>i</c> &lt; <see cref="UseRequirements"/> = the team of the use's requirement <c>i</c>, <c>UseRequirements × (t + 1) + i</c>
-        /// = the team of requirement <c>i</c> of an Assembly Station's task <c>t</c>.</summary>
+        /// = the team of requirement <c>i</c> of an Assembly Station's task <c>t</c>, or from <see cref="TaskLoads"/> on that of its loads.</summary>
         public const int UseRequirements = 1000;
+        /// <summary>From this <c>i</c> on, the index of a task's team is one of its loads (<see cref="UseRequirements"/>).</summary>
+        public const int TaskLoads = 900;
 
         // one connection per team a use takes members from (a setup crew and a requirement-only use are drawn too):
         // its own team, then the teams its requirements name that are not drawn yet for this object and kind
@@ -197,6 +211,9 @@ namespace SimuLean.Unity
             foreach (var c in all) if (c.Kind == kind && c.From == owner && c.To == team) return;
             all.Add(new Connection(kind, owner, team, owner, index));
         }
+
+        /// <summary>Index of an element's pick-up location in <see cref="ConnectionKind.Location"/> (its location has none).</summary>
+        public const int PickupLocation = 1;
 
         /// <summary>Index of a milk run's own empties destination in <see cref="ConnectionKind.MilkRunEmpties"/> (a stop's own is
         /// <c>stop * 1000 + 999</c>, its j-th empties origin <c>stop * 1000 + j</c>); a flow's origin end is <c>2 i</c>, its destination end <c>2 i + 1</c>.</summary>
@@ -234,7 +251,7 @@ namespace SimuLean.Unity
             {
                 case ConnectionKind.Flow: case ConnectionKind.PushList: case ConnectionKind.PullList: case ConnectionKind.CombinerListInput: return true;
                 case ConnectionKind.ReactionSource: case ConnectionKind.ReactionTarget: return true;
-                case ConnectionKind.MilkRunFlow: case ConnectionKind.MilkRunEmpties: return true;
+                case ConnectionKind.MilkRunFlow: case ConnectionKind.MilkRunEmpties: case ConnectionKind.Timeout: return true;
                 case ConnectionKind.NetworkEdge: return c.Owner is UnityTransportNetwork n && c.Index < n.edges.Count && !n.edges[c.Index].bidirectional;
                 default: return false;
             }

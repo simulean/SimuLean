@@ -9,6 +9,7 @@ namespace SimuLean.Unity.Editor
     {
         private UnityTransportNetwork network;
         private UnityWalkGrid walkGrid;
+        private SceneLook older;
 
         public override void OnInspectorGUI()
         {
@@ -21,6 +22,7 @@ namespace SimuLean.Unity.Editor
                 Undo.RecordObject(m, "Fill travel matrix");
                 m.FillStraightLine();
                 EditorUtility.SetDirty(m);
+                older?.Again();
             }
             using (new EditorGUILayout.HorizontalScope())
             {
@@ -32,6 +34,7 @@ namespace SimuLean.Unity.Editor
                         Undo.RecordObject(m, "Fill travel matrix");
                         m.FillFromNetwork(network);
                         EditorUtility.SetDirty(m);
+                        older?.Again();
                     }
             }
             using (new EditorGUILayout.HorizontalScope())
@@ -44,8 +47,11 @@ namespace SimuLean.Unity.Editor
                         Undo.RecordObject(m, "Fill travel matrix");
                         m.FillFromWalkGrid(walkGrid);
                         EditorUtility.SetDirty(m);
+                        older?.Again();
                     }
             }
+            older ??= new SceneLook(m.OlderThanScene);
+            if (older.Answer) EditorGUILayout.HelpBox(OldGeometry.TextOf(m), MessageType.Warning);
             EditorGUILayout.HelpBox($"{m.entries.Count} distances. Nodes need a position only (no tracks).", MessageType.None);
         }
     }

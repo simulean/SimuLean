@@ -92,14 +92,13 @@ namespace SimuLean.Unity
         }
 
         /// <summary>Where <see cref="Arrange"/> draws <paramref name="item"/>'s pivot: its own place when it is among
-        /// <paramref name="items"/>, else the place after them (where it goes when it is added). Grid and Stack layouts only
-        /// (false for Line); the item's own size gives the spacing when it is the first.</summary>
+        /// <paramref name="items"/>, else the place after them (where it goes when it is added). The item's own size gives the
+        /// spacing when it is the first.</summary>
         public static bool PivotOf(SElement owner, IEnumerable<Item> items, Item item, QueueLayoutMode mode, float separation,
-                                   Vector2 gridArea, Transform itemPosition, out Vector3 pivot)
+                                   Vector2 gridArea, Transform itemPosition, out Vector3 pivot, float lineLength = 0f)
         {
             pivot = default;
             if (owner == null || !(item?.vItem is GameObject view) || view == null) return false;
-            if (mode != QueueLayoutMode.Grid && mode != QueueLayoutMode.Stack) return false;
             // the first item's size and pivot height set the layout, as Arrange takes them
             GameObject first = null;
             int index = 0, count = 0;
@@ -113,6 +112,12 @@ namespace SimuLean.Unity
             if (!found) index = count;
             if (first == null) first = view;
             var grid = new Grid(owner, mode, separation, gridArea, itemPosition, ItemVisuals.SizeOf(first), ItemVisuals.PivotHeight(first));
+            if (mode == QueueLayoutMode.Line)
+            {
+                Vector2 o = LineOffset(index, grid.Step, lineLength, out _);
+                pivot = grid.Origin - owner.transform.forward * o.x + owner.transform.right * o.y + owner.transform.up * ItemVisuals.PivotHeight(view);
+                return true;
+            }
             pivot = grid.Position(index) + owner.transform.up * (ItemVisuals.PivotHeight(view) - ItemVisuals.PivotHeight(first));
             return true;
         }

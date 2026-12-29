@@ -41,13 +41,23 @@ namespace SimuLean
                 outputs.Add(output);
         }
 
+        /// <summary>True when some destination gives turns to the origins that wait for it (a merge priority with a limit).</summary>
+        internal bool GivesTurns
+        {
+            get
+            {
+                foreach (var d in outputs) if (d.InputPriorityLimit > 0) return true;
+                return false;
+            }
+        }
+
         /// <summary>True if some destination could take <paramref name="item"/> from <paramref name="source"/> now (its
-        /// <see cref="Element.CanAccept"/>), without sending it or running the routing (no side effects): a queue shows
+        /// <see cref="Element.CouldAccept"/>), without sending it or running the routing (no side effects): a queue shows
         /// BLOCKED while none could.</summary>
         public bool CouldTake(Item item, Element source)
         {
             if (source.IsOutputBlocked) return false;
-            foreach (var d in outputs) if (d.CanAccept(item, source)) return true;
+            foreach (var d in outputs) if (d.CouldAccept(item, source)) return true;
             return false;
         }
 
@@ -60,6 +70,10 @@ namespace SimuLean
         {
             sendAttempts++;
             bool sent = TrySend(theItem, source);
+            // refused where the free room is all kept for items on their way (slots): it is offered again when a promise is released
+            if (!sent)
+                foreach (var d in outputs)
+                    if (d.RoomPromised > 0 && !d.CheckAvailability(theItem)) d.WaitForKeptRoom(source);
             if (origins.Count > 1)
             {
                 if (sent) waitingTurn.Remove(source);
@@ -96,6 +110,13 @@ namespace SimuLean
                 if (target.IsInputBlocked || !target.ValidateInput(theItem, source) || target.RoomReservedForOthers(theItem))
                     return false;
 
+                // a place reserved there does not bring its resources: a station that secures them first is asked for them now
+                if (reserved != null && target.PreparesForEntry && !target.CheckAvailability(theItem))
+                {
+                    target.PrepareForEntry(theItem, source);
+                    return false;
+                }
+
                 // Attempt to receive the item. While the destination's Receive runs, the
                 // source is "sending": a notification back to it is deferred, not re-entered
                 // (see Element.NotifyUnblock).
@@ -112,6 +133,7 @@ namespace SimuLean
                     // Statistics tracking
                     source.StatsCollector.OnExit(theItem);
                     target.StatsCollector.OnEntry(theItem);
+                    if (reserved != null) target.OfferRoomLeft(source);
                     return true;
                 }
             }

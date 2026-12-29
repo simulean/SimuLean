@@ -65,15 +65,25 @@ namespace SimuLean.Resources
         public string Claim(TaskExecutor member)
         {
             Release(member);
+            string best = Nearest(member);
+            if (best != null) Hold(member, best);
+            return best;
+        }
+
+        /// <summary>The nearest free parking node for <paramref name="member"/>, not taken (null: none is free).</summary>
+        public string Nearest(TaskExecutor member) => Nearest(member, member.Location);
+
+        /// <summary>The same, once it is at <paramref name="from"/>.</summary>
+        internal string Nearest(TaskExecutor member, string from)
+        {
             string best = null;
             double bestDistance = double.PositiveInfinity;
             foreach (var n in nodes)
             {
                 if (holderOf.ContainsKey(n)) continue;
-                double d = member.DistanceTo(n);
+                double d = from == n ? 0 : member.TravelModel?.Distance(from, n) ?? 0;
                 if (d < bestDistance) { best = n; bestDistance = d; }
             }
-            if (best != null) Hold(member, best);
             return best;
         }
 

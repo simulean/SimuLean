@@ -186,6 +186,8 @@ namespace SimuLean.Unity
         protected override void OnBound(Element built)
         {
             theQueue = (ItemsQueue)built;
+            StopKeeping();
+            theQueue.ItemExited += KeepUntilPutAway;
             rideLayout.Reset();
             ServiceRule.Reset(this);
             // riding on sockets: a crane setting a load down here is told where on its platform the load will rest; with an item
@@ -211,7 +213,7 @@ namespace SimuLean.Unity
             bool held = false;
             foreach (var it in theQueue.GetItems()) if (ReferenceEquals(it, item)) { held = true; break; }
             if (!held && !ItemRestPlaces.DeliversInto(carrier, theQueue)) return false;
-            return ItemLayout.PivotOf(this, theQueue.GetItems(), item, layoutMode, separation, gridArea, itemPosition, out pivot);
+            return ItemLayout.PivotOf(this, Standing(), item, layoutMode, separation, gridArea, itemPosition, out pivot, lineLength);
         }
 
         // an item position other than the queue itself: the scene put its items somewhere (a rack's Place socket)
@@ -235,12 +237,53 @@ namespace SimuLean.Unity
         void IVElement.LoadItem(Item vItem)         => RepositionAllItems();
         void IVElement.UnloadItem(Item vItem)       => RepositionAllItems();
 
+        // ── loads handed to a storage that still stand here ─────────────────
+
+        // A storage whose put-aways a team carries out takes the next load while that load still stands in this buffer (at
+        // once, when it has room at its inbound point): it is drawn here, ahead of the held ones, until a member loads it.
+        private readonly List<Item> awaitingPutAway = new List<Item>();
+        private readonly HashSet<SimuLean.Storage.StorageSystem> storages = new HashSet<SimuLean.Storage.StorageSystem>();
+
+        private void KeepUntilPutAway(Element queue, Item item)
+        {
+            if (!(theQueue?.GetOutput() is GeneralLink link)) return;
+            foreach (Element output in link.Outputs)
+            {
+                if (!(output is SimuLean.Storage.StorageSystem storage) || !storage.AwaitsPutAway(item)) continue;
+                if (storages.Add(storage)) storage.PutAwayLoaded += PutAwayLoaded;
+                awaitingPutAway.Add(item);
+                RepositionAllItems();
+                return;
+            }
+        }
+
+        private void PutAwayLoaded(Item item)
+        {
+            if (awaitingPutAway.Remove(item)) RepositionAllItems();
+        }
+
+        private void StopKeeping()
+        {
+            foreach (var storage in storages) storage.PutAwayLoaded -= PutAwayLoaded;
+            storages.Clear();
+            awaitingPutAway.Clear();
+        }
+
+        // the items drawn here, in order: those waiting to be put away, then the held ones
+        private IEnumerable<Item> Standing()
+        {
+            if (awaitingPutAway.Count == 0) return theQueue.GetItems();
+            var all = new List<Item>(awaitingPutAway);
+            all.AddRange(theQueue.GetItems());
+            return all;
+        }
+
         // ── Layout (shared with the other holding elements: ItemLayout) ─────
 
         private void RepositionAllItems()
         {
             if (rideSockets.Count > 0 && rideLayout.Place(this, theQueue, rideSockets, search: true)) return;
-            ItemLayout.Arrange(this, theQueue.GetItems(), layoutMode, separation, gridArea, itemPosition, lineLength);
+            ItemLayout.Arrange(this, Standing(), layoutMode, separation, gridArea, itemPosition, lineLength);
         }
 
         /// <summary>The queue's seats: the sitting occupant places of its models, in the order the service rule takes them.</summary>
@@ -296,6 +339,8 @@ namespace SimuLean.Unity
         public override void ClearViews()
         {
             ItemRestPlaces.Unregister(this);   // the run is over (bound again by the next run)
+            theQueue.ItemExited -= KeepUntilPutAway;
+            StopKeeping();   // the storage clears the views of the loads it has taken in
             var items = new List<Item>(theQueue.GetItems());
             int i = 0;
 

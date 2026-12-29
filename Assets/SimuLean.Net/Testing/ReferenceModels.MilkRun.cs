@@ -1,11 +1,12 @@
 using System.Collections.Generic;
+using SimuLean.Resources;
 using SimuLean.Serialization;
 
 namespace SimuLean.Testing
 {
-    // Reference models of the milk run: a fixed-route tugger train with tour
-    // types, and a dynamic rail shuttle (free access to the queues, requests assigned before the trip, fill-then-deliver
-    // with a delivery order, kinematic travel on axes, random type labels).
+    // Reference models of vehicles with several loads per trip: a tugger train on fixed tours of several types (a milk run),
+    // and a rail shuttle in a production line that takes loads where they wait (a team with rounds: free access to the queues,
+    // kinematic travel on axes, random type labels).
     public static partial class ReferenceModels
     {
         /// <summary>
@@ -83,11 +84,11 @@ namespace SimuLean.Testing
         /// unload 1) serves two inputs (U(20, 28) → queue Q1 at node Q1, U(20, 40) → queue Q2 at node S2, capacity 5, the sources block when
         /// full), a machine (feed queue at S2, capacity 5; exponential 25; output queue at QS, capacity 5) and two deliveries
         /// (sinks E1 and E2). Type 1 / 2 / 3 = 30 / 50 / 20 % at the sources (<c>pick(…)</c> exit labels): type 1 goes to the machine,
-        /// whose output becomes type 2 / 3 (40 / 60 %); type 2 to E1, type 3 to E2. The shuttle (capacity 2) fills up taking
-        /// the nearest request (<c>|distance</c>), each assigned before its trip (a type 1 only if the feed queue has room
-        /// counting the ones assigned), and delivers in loading order. One hour after a 10-minute warm-up.
+        /// whose output becomes type 2 / 3 (40 / 60 %); type 2 to E1, type 3 to E2. The shuttle makes rounds of two loads
+        /// (<c>capacity</c>, <c>rounds = AnyPickUp</c>): the nearest first (<c>|distance</c>), a type 1 only if the feed queue has
+        /// room counting the ones on their way, and put down in the order they were loaded. One hour after a 10-minute warm-up.
         /// </summary>
-        public static SimulationConfig MilkRunShuttleLine()
+        public static SimulationConfig ShuttleLine()
         {
             var c = New(1201, 4200);
             c.WarmupTime = 600;
@@ -107,38 +108,25 @@ namespace SimuLean.Testing
                 Add(c, d);
             }
             Connect(c, "In1", "Q1"); Connect(c, "In2", "Q2"); Connect(c, "Feed", "Machine"); Connect(c, "Machine", "Out");
-            var team = new ResourceTeamConfig { Id = "shuttle", Name = "shuttle", Travel = TravelKind.Axes, HomeNode = "Q1", AxisSpeed = new double[] { 2, 2, 2 }, AxisAccel = new double[] { 1, 1, 1 } };
+            // the nearest load to the shuttle, wherever it is; with room for another it looks again from there
+            var team = new ResourceTeamConfig
+            {
+                Id = "shuttle", Name = "shuttle", Travel = TravelKind.Axes, HomeNode = "Q1", AxisSpeed = new double[] { 2, 2, 2 }, AxisAccel = new double[] { 1, 1, 1 },
+                Capacity = 2, Rounds = RoundRule.AnyPickUp, FillWait = 600, DropOrder = DropOrder.AsLoaded, Assignment = AssignmentMode.ResourceFirst, RequestOrder = "|distance",
+            };
             team.Members.Add(new ResourceMemberConfig { Name = "Shuttle", LoadTime = 1, UnloadTime = 1 });
             c.ResourceTeams.Add(team);
-            var mr = El("rail", "MilkRun");
-            mr.Set("transportBy.team", "shuttle");
-            mr.Set("tourMode", "Dynamic");
-            mr.Set("policy", "FillThenDeliver");
-            mr.Set("assignment", "BeforeTrip");
-            mr.Set("originAccess", "Any");
-            mr.Set("fillTimeout", -1.0);
-            mr.Set("capacity", 2);
-            mr.Set("depotName", "Q1");
-            mr.Set("depotNode", "Q1");
-            mr.Set("stops", new List<MilkRunStopSettings>
+            foreach (var (id, node) in new[] { ("Q1", "Q1"), ("Q2", "S2"), ("Feed", "S2"), ("Out", "QS"), ("D1", "E1"), ("D2", "E2") }) Placed(El(c, id), node);
+            // each load goes where its type says, or waits for room there (the others go before it)
+            foreach (var (id, first) in new[] { ("Q1", 1), ("Q2", 1), ("Out", 2) })
             {
-                MilkRunStopSettings.Of("E1", "E1", null), MilkRunStopSettings.Of("S2", "S2", null), MilkRunStopSettings.Of("QS", "QS", null), MilkRunStopSettings.Of("E2", "E2", null),
-            });
-            mr.Set("pickups", new List<MilkRunPickupSettings> { MilkRunPickupSettings.Of("Q1", "Q1"), MilkRunPickupSettings.Of("S2", "Q2"), MilkRunPickupSettings.Of("QS", "Out") });
-            var flows = new List<MilkRunFlowSettings>();
-            foreach (var o in new[] { "Q1", "Q2" })
-            {
-                flows.Add(MilkRunFlowSettings.Of(o + "_feed", o, "S2", "Feed", 0, null, null, "item.Type == 1"));
-                flows.Add(MilkRunFlowSettings.Of(o + "_d1", o, "E1", "D1", 0, null, null, "item.Type == 2"));
-                flows.Add(MilkRunFlowSettings.Of(o + "_d2", o, "E2", "D2", 0, null, null, "item.Type == 3"));
+                var q = El(c, id);
+                q.Set("offerOrder", "AnyAccepted");
+                q.Set("outputStrategy.strategyType", "Expression");
+                q.Set("outputStrategy.routingExpression", "item.Type - " + first);
+                q.Set("transportBy.team", "shuttle");
+                foreach (string to in first == 1 ? new[] { "Feed", "D1", "D2" } : new[] { "D1", "D2" }) Connect(c, id, to);
             }
-            flows.Add(MilkRunFlowSettings.Of("Out_d1", "Out", "E1", "D1", 0, null, null, "item.Type == 2"));
-            flows.Add(MilkRunFlowSettings.Of("Out_d2", "Out", "E2", "D2", 0, null, null, "item.Type == 3"));
-            mr.Set("flows", flows);
-            mr.Set("namedOrders", new List<NamedOrderSettings> { NamedOrderSettings.Of("Nearest", "|distance"), NamedOrderSettings.Of("LoadingOrder", "|pushTime") });
-            mr.Set("requestOrder", "Nearest");
-            mr.Set("deliveryOrder", "LoadingOrder");
-            Add(c, mr);
             return c;
         }
 

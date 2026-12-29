@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace SimuLean.Unity
@@ -45,6 +46,17 @@ namespace SimuLean.Unity
             text = text.Trim();
             if (!char.IsLetter(text[0])) return false;   // a number is no mobility (the enum would read it as an index)
             return Enum.TryParse(text, true, out kind) && Enum.IsDefined(typeof(MobilityKind), kind);
+        }
+
+        /// <summary>One warning per word <paramref name="model"/> gives the label that is no mobility: the view draws that person
+        /// on foot, so a misspelt wheelchair is missing without a sign.</summary>
+        public static List<string> Problems(SimuLean.Serialization.SimulationConfig model)
+        {
+            var warnings = new List<string>();
+            foreach (var (value, by) in SimuLean.Logic.ModelLogic.KnownLabelValues(model, Label))
+                if (!TryParse(value, out _))
+                    warnings.Add($"Label {Label} = '{value}' (set by {by}) is no mobility the views know ({string.Join(", ", Values)}): that person is drawn on foot.");
+            return warnings;
         }
 
         /// <summary>The item's mobility, or null when it has no (valid) <see cref="Label"/>.</summary>

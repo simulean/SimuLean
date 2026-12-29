@@ -11,7 +11,7 @@ namespace SimuLean.Unity.Editor
     {
         /// <summary>Serialized fields drawn by <see cref="DrawConnections"/> (exclude them from default drawing).</summary>
         public static readonly string[] ConnectionFields =
-            { "m_Script", "nextElements", "sendTo", "receiveFrom", "pushToList", "pullFromList", "pullQuery", "pullMaxWait", "pullsInTransit", "processBy", "transportBy", "location", "placeModels",
+            { "m_Script", "nextElements", "sendTo", "receiveFrom", "pushToList", "pullFromList", "pullQuery", "pullMaxWait", "pullsInTransit", "processBy", "transportBy", "location", "pickupLocation", "placeModels",
               "outputStrategy", "inputStrategy", "entryLabels", "exitLabels", "tallies", "tallySplit", "setup" };
 
         /// <summary>The Setup section (stations with a setup, <see cref="ISetupUser"/>): when, the label and first item (on a
@@ -102,6 +102,9 @@ namespace SimuLean.Unity.Editor
         {
             EditorGUILayout.PropertyField(so.FindProperty("location"), new GUIContent("Location (node)",
                 "Network node where the element stands: vehicles and walking operators carry its items from / to it."));
+            var pickup = so.FindProperty("pickupLocation");
+            if (so.targetObject is SElement placed && placed.HasOutput && ((placed.transportBy != null && placed.transportBy.IsUsed) || placed.pickupLocation != null))
+                EditorGUILayout.PropertyField(pickup, new GUIContent("Pick-Up Location (node)", pickup.tooltip));
             if (so.targetObject is IProcessResourceUser)
                 EditorGUILayout.PropertyField(so.FindProperty("processBy"), new GUIContent("Process"));
             EditorGUILayout.PropertyField(so.FindProperty("transportBy"), new GUIContent("Transport"));

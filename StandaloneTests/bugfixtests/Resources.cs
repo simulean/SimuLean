@@ -333,7 +333,8 @@ static partial class Program
     // The home-monitor model of #66 with a cancellation: the delivery desk sends every other patient (round robin) to a
     // 'cancelled' sink instead of home. A device lent to a cancelled patient comes back when the patient leaves the model —
     // it used to stay HELD for good, and the desk ran out of devices after two cancellations.
-    static SimuLean.Serialization.SimulationConfig CancelModel(bool cancel)
+    // With 'through', a cancelled patient passes that element before the sink, still with the device.
+    static SimuLean.Serialization.SimulationConfig CancelModel(bool cancel, string through = null)
     {
         var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 200 };
         var src = new SimuLean.Serialization.ElementConfig("src", "Source", "src");
@@ -356,7 +357,14 @@ static partial class Program
         c.Elements.Add(new SimuLean.Serialization.ElementConfig("sink", "Sink", "sink"));
         c.Elements.Add(new SimuLean.Serialization.ElementConfig("cancelled", "Sink", "cancelled"));
         var links = new List<(string, string)> { ("src", "waiting"), ("waiting", "delivery"), ("delivery", "home") };
-        if (cancel) links.Add(("delivery", "cancelled"));
+        if (cancel) links.Add(("delivery", through ?? "cancelled"));
+        if (through != null)
+        {
+            var on = SimuLean.Serialization.ConfigCloner.DeepClone(home);
+            on.Id = on.Name = through;
+            c.Elements.Add(on);
+            links.Add((through, "cancelled"));
+        }
         links.AddRange(new[] { ("home", "return"), ("return", "sink") });
         foreach (var (f, t) in links) c.Connections.Add(new SimuLean.Serialization.ConnectionConfig(f, t, "General"));
         var team = new SimuLean.Serialization.ResourceTeamConfig { Id = "devices", Name = "devices" };
@@ -389,13 +397,109 @@ static partial class Program
         Check(!r.Info.Deadlocked, "no deadlock");
 
         // validate: the cancellation is a way out of the desk that does not pass the release element
-        var lines = SimuLean.Optimization.Study.ReleasesOffSomePath(CancelModel(true));
-        Check(lines.Count == 1 && lines[0].Contains("'delivery'") && lines[0].Contains("'return'") && lines[0].Contains("cancelled"),
+        var lines = SimuLean.Optimization.Study.ReleasesOffSomePath(CancelModel(true, "leaving"));
+        Check(lines.Count == 1 && lines[0].Contains("'delivery'") && lines[0].Contains("'return'") && lines[0].Contains("(delivery → leaving → cancelled)"),
               $"validate warns of the way that skips the release element ({string.Join(" | ", lines)})");
         Check(SimuLean.Optimization.Study.ReleasesOffSomePath(CancelModel(false)).Count == 0, "every way passes the release element: no warning");
-        var check = new SimuLean.Optimization.Study(CancelModel(true)) { Threads = 1 }.Check();
+        // several stations with one way out that skips it: one warning, with how many and one of the ways
+        SimuLean.Serialization.SimulationConfig Desks(int n, bool ownReturn, bool ownEnd)
+        {
+            var c = CancelModel(true, "leaving");
+            for (int i = 2; i <= n; i++)
+            {
+                var desk = SimuLean.Serialization.ConfigCloner.DeepClone(c.Elements.Find(e => e.Id == "delivery"));
+                desk.Id = desk.Name = "delivery" + i;
+                string back = ownReturn ? "return" + i : "return", end = ownEnd ? "lost" + i : "leaving";
+                desk.Set("processBy.releaseAt", back);
+                c.Elements.Add(desk);
+                if (ownReturn) { c.Elements.Add(new SimuLean.Serialization.ElementConfig(back, "Queue", back)); c.Connections.Add(new SimuLean.Serialization.ConnectionConfig(back, "sink", "General")); }
+                if (ownEnd) c.Elements.Add(new SimuLean.Serialization.ElementConfig(end, "Queue", end));   // and there they stay
+                foreach (var (f, t) in new[] { ("waiting", desk.Id), (desk.Id, back), (desk.Id, end) }) c.Connections.Add(new SimuLean.Serialization.ConnectionConfig(f, t, "General"));
+            }
+            return c;
+        }
+        foreach (var (ownReturn, ownEnd) in new[] { (false, false), (true, false), (false, true) })
+        {
+            lines = SimuLean.Optimization.Study.ReleasesOffSomePath(Desks(7, ownReturn, ownEnd));
+            Check(lines.Count == 1 && lines[0].StartsWith("7 stations ('delivery', 'delivery2'") && lines[0].Contains("and 2 more") && lines[0].Contains("'return'") && lines[0].Contains("→ cancelled"),
+                  $"seven stations, one cause, one warning ({string.Join(" | ", lines)})");
+        }
+        lines = SimuLean.Optimization.Study.ReleasesOffSomePath(Desks(2, true, true));
+        Check(lines.Count == 2 && lines.All(l => l.Contains("releases its processBy members at")), $"two causes: one warning each ({string.Join(" | ", lines)})");
+        var check = new SimuLean.Optimization.Study(CancelModel(true, "leaving")) { Threads = 1 }.Check();
         Check(check.Ok && check.Warnings.Exists(w => w.Contains("releases its processBy members at 'return'")),
               $"simulean_validate lists it as a warning ({string.Join(" | ", check.Warnings)})");
+    }
+
+    static void TestASinkRightAfterTheStationHoldsNobody()
+    {
+        List<string> Told(SimuLean.Serialization.SimulationConfig c) => SimuLean.Optimization.Study.ReleasesOffSomePath(c);
+        Check(Told(CancelModel(true)).Count == 0, "the device is free as the cancelled patient leaves the desk: " + string.Join(" | ", Told(CancelModel(true))));
+        // beside such a sink, a way that does hold them is still found, and it is the example
+        var both = CancelModel(true, "leaving");
+        both.Elements.Add(new SimuLean.Serialization.ElementConfig("gone", "Sink", "gone"));
+        both.Connections.Insert(0, new SimuLean.Serialization.ConnectionConfig("delivery", "gone", "General"));
+        var lines = Told(both);
+        Check(lines.Count == 1 && lines[0].Contains("(delivery → leaving → cancelled)"), "the example is a way that holds them: " + string.Join(" | ", lines));
+        // walking to the sink, the patient keeps the device on the way
+        var walks = CancelModel(true);
+        walks.Elements.Find(e => e.Id == "delivery").Set("walkBy.speed", 1.0);
+        lines = Told(walks);
+        Check(lines.Count == 1 && lines[0].Contains("(delivery → cancelled)"), "held while it walks there: " + string.Join(" | ", lines));
+    }
+
+    // A station asking for more members at a time than its team has took its first item and never served it, in silence.
+    static void TestWorkAskingForMoreMembersThanTheTeamHas()
+    {
+        SimuLean.Serialization.SimulationConfig Model((int count, string query)[] asks, bool ownTeam = false)
+        {
+            var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 50 };
+            var src = new SimuLean.Serialization.ElementConfig("src", "Source", "src");
+            src.Set("mode", "InterArrival");
+            src.Set("interArrivalDistribution.strategyType", "Constant");
+            src.Set("interArrivalDistribution.constantValue", 5.0);
+            var st = new SimuLean.Serialization.ElementConfig("draw", "MultiServer", "draw");
+            st.Set("delayStrategy.strategyType", "Constant"); st.Set("delayStrategy.constantValue", 1.0);
+            st.Set("processBy.team", "nurses");
+            st.Set("processBy.requirements", asks.Select(a => SimuLean.Serialization.RequirementSettings.Of(a.count, a.query)).ToList());
+            c.Elements.Add(src); c.Elements.Add(st);
+            c.Elements.Add(new SimuLean.Serialization.ElementConfig("sink", "Sink", "sink"));
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("src", "draw"));
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("draw", "sink"));
+            var team = new SimuLean.Serialization.ResourceTeamConfig { Id = "nurses", Name = "nurses" };
+            team.Members.Add(new SimuLean.Serialization.ResourceMemberConfig { Name = "n1", Properties = new List<string> { "skill = 'a'" } });
+            team.Members.Add(new SimuLean.Serialization.ResourceMemberConfig { Name = "n2", Properties = new List<string> { "skill = 'b'" } });
+            c.ResourceTeams.Add(team);
+            if (ownTeam) st.Set("processBy.requirements[0].team", "nurses");   // named by the requirement, not taken from the use
+            return c;
+        }
+        (List<string> warnings, double served) RunOf(SimuLean.Serialization.SimulationConfig c)
+        {
+            var clock = new SimClock(1);
+            var model = new SimuLean.Headless.HeadlessModelFactory(clock);
+            model.BuildModel(c); model.StartModel(); clock.AdvanceClock(50);
+            var r = SimuLean.Results.RunResults.Capture(model);
+            return (r.Info.Warnings.Select(w => w.Text).Where(w => w.Contains("its work never starts")).ToList(), model.Find("sink").GetStatsInputCount());
+        }
+        foreach (var (asks, what) in new[]
+        {
+            (new[] { (3, "") }, "needs 3 members of team 'nurses' at a time and the team has 2"),
+            (new[] { (2, ""), (1, "") }, "needs 3 members of team 'nurses' at a time and the team has 2"),
+            (new[] { (2, "skill == 'a'") }, "needs 2 members of team 'nurses' with 'skill == 'a'' at a time and the team has 1"),
+        })
+        {
+            var (warnings, served) = RunOf(Model(asks));
+            Check(served == 0 && warnings.Count == 1 && warnings[0].Contains("'draw'") && warnings[0].Contains(what), $"the run says '{what}' ({string.Join(" | ", warnings)}; served {served})");
+            var check = new SimuLean.Optimization.Study(Model(asks)) { Threads = 1 }.Check();
+            Check(check.Ok && check.Warnings.Exists(w => w.Contains(what)), $"validate too, as a warning ({string.Join(" | ", check.Warnings)})");
+        }
+        var named = RunOf(Model(new[] { (2, "skill == 'a'") }, ownTeam: true));
+        Check(named.served == 0 && named.warnings.Count == 1 && named.warnings[0].Contains("with 'skill == 'a''"), $"a requirement that names its team too ({string.Join(" | ", named.warnings)})");
+        foreach (var asks in new[] { new[] { (2, "") }, new[] { (1, "skill == 'a'"), (1, "skill == 'b'") }, new[] { (1, "tasks >= 0") } })
+        {
+            var (warnings, served) = RunOf(Model(asks));
+            Check(warnings.Count == 0 && served >= 9, $"enough members: no warning ({string.Join(" | ", warnings)}; served {served})");
+        }
     }
 
     // A requirement query with '||' was read as 'field == value' and compared the member's field with the literal text

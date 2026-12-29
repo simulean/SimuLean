@@ -27,8 +27,11 @@ namespace SimuLean.Unity.Editor
         /// <summary>Two headings within this (degrees) run on.</summary>
         public const float HeadingTolerance = 2f;
 
-        /// <summary>A connection whose ends are farther apart than this (m) is not a joint (something else carries the items).</summary>
+        /// <summary>A connection whose ends are farther apart than this (m) is no joint to close: a jump (<see cref="Jump"/>).</summary>
         public const float JointReach = 3f;
+
+        /// <summary>A lane's end this near (m) to a sorter's outlet, or to its infeed point, is at it: beds and decks have a width.</summary>
+        public const float SorterReach = 1f;
 
         /// <summary>Crossing centre lines this far apart in height (m) pass over each other (an incline, a bridge).</summary>
         public const float CrossingClearance = 0.5f;
@@ -46,10 +49,11 @@ namespace SimuLean.Unity.Editor
         /// <summary>An end this far (m) beyond another conveyor's side frame still lands on that side.</summary>
         public const float SideReach = 0.1f;
 
-        /// <summary>Lane: a lane drawn by its own bed; Module: a Transfer (its ports).</summary>
-        public enum BodyKind { Lane, Module }
+        /// <summary>Lane: a lane drawn by its own bed; Module: a Transfer (its ports); Machine: a lane that moves its items along a
+        /// station's model (a screening machine), judged only where a conveyor meets it.</summary>
+        public enum BodyKind { Lane, Module, Machine }
 
-        public enum ProblemKind { MissingCorner, SideJoint, Gap, Overlap, SideOffset, HeightStep, RunsThrough, LengthMismatch, WidthChange, PortMisfit }
+        public enum ProblemKind { MissingCorner, SideJoint, Gap, Overlap, SideOffset, HeightStep, RunsThrough, LengthMismatch, WidthChange, PortMisfit, EmptyPiece, Jump }
 
         public sealed class Body
         {
@@ -76,10 +80,19 @@ namespace SimuLean.Unity.Editor
             public readonly float Amount;
             /// <summary>The command that clears it, or null.</summary>
             public readonly string Fix;
+            /// <summary>A step at a machine that no command clears: the machine, and how much higher than the belt it stands (m;
+            /// below 0 = lower). The joints of machines as high share it, so they are warned of once.</summary>
+            public readonly (string name, float higher)? Machine;
 
             public Problem(ProblemKind kind, bool warning, string text, float amount, string fix, params string[] objects)
             {
-                Kind = kind; Warning = warning; Text = text; Amount = amount; Fix = fix; Objects = objects;
+                Kind = kind; Warning = warning; Text = text; Amount = amount; Fix = fix; Objects = objects; Machine = null;
+            }
+
+            internal Problem(Problem p, string machine, float higher)
+            {
+                this = p;
+                Machine = (machine, higher);
             }
 
             public override string ToString() => Fix != null ? Text + " Fix: " + Fix + "." : Text;
@@ -142,6 +155,47 @@ namespace SimuLean.Unity.Editor
             };
         }
 
+        /// <summary>A lane that moves its items through a station's model as a body: from where it takes them to where it
+        /// releases them; null for any other lane.</summary>
+        public static Body MachineBody(UnityLengthLimitedQueue lane)
+        {
+            if (lane == null || lane.laneLengths == null || lane.laneLengths.Count != 1 || lane.speed <= 0f || lane.slotLane
+                || StraightOf(lane) != null || lane.GetComponent<StationModel>() == null) return null;
+            float length = lane.LaneLength(0);
+            lane.PoseOnLane(0, length, out Vector3 entry, out _);
+            lane.PoseOnLane(0, 0f, out Vector3 exit, out _);
+            var body = new Body { Object = lane.gameObject, Name = lane.name, Kind = BodyKind.Machine, Element = lane, Entry = entry, Exit = exit, ModelLength = length, DrawnLength = length };
+            body.Line.Add(entry);
+            body.Line.Add(exit);
+            body.EntryDir = body.ExitDir = Flat(exit - entry);
+            return body;
+        }
+
+        /// <summary>The machines that a conveyor feeds, or that feed one.</summary>
+        internal static List<Body> Machines(GameObject root, List<Body> bodies)
+        {
+            var conveyors = new HashSet<SElement>(bodies.Select(b => b.Element));
+            var fed = new HashSet<SElement>(bodies.SelectMany(b => b.Element.nextElements).Where(n => n != null));
+            return UnityCompat.FindAll<UnityLengthLimitedQueue>(true)
+                .Where(l => InScope(l, root) && !conveyors.Contains(l) && (fed.Contains(l) || l.nextElements.Any(n => n != null && conveyors.Contains(n))))
+                .OrderBy(l => l.name, StringComparer.Ordinal).Select(MachineBody).Where(b => b != null).ToList();
+        }
+
+        /// <summary>The connections of a conveyor whose other end is no body of the check (a station, a rack): 'A' → 'B', those a
+        /// team carries over left out.</summary>
+        internal static List<string> NotChecked(GameObject root, List<Body> bodies, List<Body> machines, List<UnityCrossBeltSorter> sorters)
+        {
+            var conveyors = new HashSet<SElement>(bodies.Select(b => b.Element));
+            var known = new HashSet<SElement>(conveyors.Concat(machines.Select(m => m.Element)).Concat(sorters));
+            var list = new List<string>();
+            foreach (var a in UnityCompat.FindAll<SElement>(true).Where(e => InScope(e, root)).OrderBy(e => e.name, StringComparer.Ordinal))
+                foreach (var b in a.nextElements.Where(n => n != null).Distinct())
+                    if ((conveyors.Contains(a) || conveyors.Contains(b)) && !(known.Contains(a) && known.Contains(b))
+                        && !(b.transportBy != null && b.transportBy.IsUsed) && !(a.transportBy != null && a.transportBy.IsUsed))
+                        list.Add($"'{a.name}' → '{b.name}'");
+            return list;
+        }
+
         // in the active scene (or under root), not an asset
         private static bool InScope(Component c, GameObject root)
             => c != null && c.gameObject.scene.IsValid() && !EditorUtility.IsPersistent(c)
@@ -165,17 +219,19 @@ namespace SimuLean.Unity.Editor
         private static string Q(string name) => name.Any(char.IsWhiteSpace) ? $"'{name}'" : name;
 
         /// <summary>Every problem, warnings first, each kind in the order of the conveyors.</summary>
-        public static List<Problem> Check(List<Body> bodies)
+        public static List<Problem> Check(List<Body> bodies, List<UnityCrossBeltSorter> sorters = null, List<Body> machines = null)
         {
             var list = new List<Problem>();
-            var byElement = bodies.Where(b => b.Element != null).GroupBy(b => b.Element).ToDictionary(g => g.Key, g => g.First());
-            foreach (var a in bodies)
+            var joined = machines == null ? bodies : bodies.Concat(machines).ToList();
+            var byElement = joined.Where(b => b.Element != null).GroupBy(b => b.Element).ToDictionary(g => g.Key, g => g.First());
+            foreach (var a in joined)
                 foreach (var next in a.Element.nextElements.Where(n => n != null).Distinct())
                 {
-                    if (!byElement.TryGetValue(next, out var b)) continue;
+                    if (!byElement.TryGetValue(next, out var b) || (a.Kind == BodyKind.Machine && b.Kind == BodyKind.Machine)) continue;
                     if (a.Kind == BodyKind.Module || b.Kind == BodyKind.Module) list.AddRange(PortJoint(a, b));
                     else list.AddRange(Joint(a, b));
                 }
+            foreach (var sorter in sorters ?? new List<UnityCrossBeltSorter>()) list.AddRange(SorterJoints(sorter, byElement, bodies));
             list.AddRange(EndsOnSides(bodies));
             list.AddRange(Crossings(bodies));
             foreach (var lane in bodies.Where(b => b.Kind == BodyKind.Lane))
@@ -184,8 +240,40 @@ namespace SimuLean.Unity.Editor
                         $"'{lane.Name}' is {F(lane.ModelLength)} m long in the model but drawn {F(lane.DrawnLength)} m (its bed): " +
                         "its transit time and room follow the model.", Mathf.Abs(lane.ModelLength - lane.DrawnLength),
                         $"simulean_set object={Q(lane.Name)} key=laneLengths value={F(lane.DrawnLength)}", lane.Name));
+            foreach (var lane in bodies.Where(b => b.Kind == BodyKind.Lane && b.Bed.IsShaped)) list.AddRange(EmptyPieces(lane));
             return list.OrderByDescending(p => p.Warning).ToList();   // stable: each kind keeps its order
         }
+
+        // a piece of a shaped bed without a length: an incline is then a vertical drop, a straight or an arc is not there
+        private static IEnumerable<Problem> EmptyPieces(Body lane)
+        {
+            for (int i = 0; i < lane.Bed.segments.Count; i++)
+            {
+                var s = lane.Bed.segments[i];
+                bool arc = s.kind == ConveyorSegmentKind.Arc;
+                if (arc ? s.radius > 0f && s.angle > 0f : s.length > 0f) continue;
+                string field = !arc ? "length" : s.radius > 0f ? "angle" : "radius";
+                string what = s.kind == ConveyorSegmentKind.Incline ? $"rises {F(s.rise)} m over no length (a vertical drop)" : "is not there";
+                yield return new Problem(ProblemKind.EmptyPiece, true, $"'{lane.Name}': segments[{i}] ({s.kind}) has {field} 0 and {what}.", 0f,
+                                         $"simulean_set object={Q(PathOf(lane.Bed.transform))} key=segments[{i}].{field} value=<{(field == "angle" ? "degrees" : "m")}>", lane.Name);
+            }
+        }
+
+        private static string PathOf(Transform t) => SimuLeanCommands.PathOf(t);
+
+        /// <summary>The conveyors standing above the floor whose legs end at their own base: one line for
+        /// <c>simulean_validate</c>'s information (right on a platform, legs in the air over an open floor).</summary>
+        public static IEnumerable<string> RaisedLegs(GameObject root)
+        {
+            var raised = Bodies(root).Where(b => b.Kind == BodyKind.Lane && b.Bed.generateLegs && b.Bed.transform.position.y > RaisedBase).ToList();
+            if (raised.Count == 0) yield break;
+            string names = string.Join(", ", raised.Take(5).Select(b => $"'{b.Name}' ({F(b.Bed.transform.position.y)} m)")) + (raised.Count > 5 ? $" and {raised.Count - 5} more" : "");
+            yield return $"conveyors: the legs of {names} end at the conveyor's own base, not at the floor: right on a platform. Over an open " +
+                         "floor place it at y 0 and raise bedHeight (its bed) and itemHeight (the conveyor) instead, or set generateLegs=false.";
+        }
+
+        /// <summary>A conveyor's base above this (m) stands on something, or in the air.</summary>
+        public const float RaisedBase = 0.3f;
 
         /// <summary>The problem of a lane's joint with a Transfer (<paramref name="a"/> feeds <paramref name="b"/>; one of them
         /// the module): the lane's exit must meet its input port's edge — or its start an output port's — end to end, heading
@@ -200,7 +288,11 @@ namespace SimuLean.Unity.Editor
             if (port == null) yield break;
             Vector3 socket = t.Socket(port), dir = Flat(t.transform.rotation * UnityTransfer.Direction(port.heading));
             var d = input ? socket - lane.Exit : lane.Entry - socket;
-            if (new Vector2(d.x, d.z).magnitude > JointReach) yield break;   // not a joint: something else carries the items
+            if (new Vector2(d.x, d.z).magnitude > JointReach)
+            {
+                if (Jump(a, b, new Vector2(d.x, d.z).magnitude) is Problem jump) yield return jump;
+                yield break;
+            }
             float amount;
             string why = input ? Misfit(lane.Exit, lane.ExitDir, socket, dir, out amount) : Misfit(socket, dir, lane.Entry, lane.EntryDir, out amount);
             if (why == null) yield break;
@@ -214,14 +306,20 @@ namespace SimuLean.Unity.Editor
         {
             var d = b.Entry - a.Exit;
             float flat = new Vector2(d.x, d.z).magnitude;
-            if (flat > JointReach) yield break;   // not a joint: something else carries the items between them
+            if (flat > JointReach)
+            {
+                // an end on the other's side is a side joint (EndsOnSides), however far its start is
+                float near = Mathf.Min(Nearest(b, a.Exit).dist, Nearest(a, b.Entry).dist);
+                if (near > Mathf.Max(a.Width, b.Width) / 2f + SideReach && Jump(a, b, flat) is Problem jump) yield return jump;
+                yield break;
+            }
             string pair = $"'{a.Name}' → '{b.Name}'";
             float angle = Vector3.SignedAngle(a.ExitDir, b.EntryDir, Vector3.up);
             if (Mathf.Abs(angle) > HeadingTolerance)
             {
                 yield return new Problem(ProblemKind.MissingCorner, true,
                     $"{pair} meet with a heading change of {angle:0}° without a Transfer between them (ends {F(flat)} m apart): a corner " +
-                    "Transfer joins them, or an arc at the start of the lane after (simulean_connect piece=curve).", Mathf.Abs(angle),
+                    "Transfer joins them (the way through both keeps its length), or an arc at the start of the lane after (simulean_connect piece=curve).", Mathf.Abs(angle),
                     ConveyorJoiner.FixFor(a.Element, b.Element), a.Name, b.Name);
                 yield break;
             }
@@ -239,12 +337,86 @@ namespace SimuLean.Unity.Editor
                     $"{pair}: offset {F(Mathf.Abs(side))} m sideways ({SideOf(side)} of the flow).", Mathf.Abs(side),
                     fix, a.Name, b.Name);
             if (Mathf.Abs(d.y) > Tolerance)
-                yield return new Problem(ProblemKind.HeightStep, true,
+            {
+                var step = new Problem(ProblemKind.HeightStep, true,
                     $"{pair}: a step of {F(d.y)} m between the roller tops (a lane's bed height to match, or an incline missing).", Mathf.Abs(d.y),
-                    null, a.Name, b.Name);
+                    ToTheMachine(a, b, d.y), a.Name, b.Name);
+                bool from = a.Kind == BodyKind.Machine, to = b.Kind == BodyKind.Machine;
+                yield return step.Fix != null || from == to ? step : new Problem(step, from ? a.Name : b.Name, from ? -d.y : d.y);
+            }
             if (a.Width > 0f && b.Width > 0f && Mathf.Abs(a.Width - b.Width) > 2f * Tolerance)
                 yield return new Problem(ProblemKind.WidthChange, false, $"{pair}: the width changes from {F(a.Width)} to {F(b.Width)} m.",
                     Mathf.Abs(a.Width - b.Width), null, a.Name, b.Name);
+        }
+
+        // what takes a step at a machine off: the belt's height, which is free, never the machine's; none when the belt's other end meets a
+        // conveyor too, where the step would only go. A belt that stands on the floor stays on it: its rollers go up or down on their legs
+        // and its items with them. It is moved when it is off the floor already, or by so little that it still counts as standing on it.
+        private static string ToTheMachine(Body a, Body b, float step)
+        {
+            if ((a.Kind == BodyKind.Machine) == (b.Kind == BodyKind.Machine)) return null;
+            bool before = b.Kind == BodyKind.Machine;
+            var belt = before ? a : b;
+            bool Conveyor(SElement e) => e is UnityLengthLimitedQueue || e is UnityTransfer || e is UnityCrossBeltSorter;
+            if (before ? UnityCompat.FindAll<SElement>().Any(e => Conveyor(e) && !Carried(e) && e.nextElements.Contains(belt.Element))
+                       : !Carried(belt.Element) && belt.Element.nextElements.Any(Conveyor)) return null;
+            float up = before ? step : -step, y = belt.Object.transform.position.y;
+            string N(float v) => v.ToString("0.###", CultureInfo.InvariantCulture);
+            if (belt.Bed == null || y > RaisedBase || Mathf.Abs(y + up) <= LayoutCheck.FloatHeight) return $"simulean_move object={Q(belt.Name)} y={N(y + up)}";
+            if (belt.Bed.bedHeight + up < 0.05f) return null;   // no bed is that low
+            string Set(GameObject go, string key, float value) => $"{{\"op\": \"set\", \"object\": {Newtonsoft.Json.JsonConvert.ToString(PathOf(go.transform))}, \"key\": \"{key}\", \"value\": {N(value)}}}";
+            return $"simulean_apply operations=[{Set(belt.Bed.gameObject, "bedHeight", belt.Bed.bedHeight + up)}, " +
+                   $"{Set(belt.Object, "itemHeight", ((UnityLengthLimitedQueue)belt.Element).itemHeight + up)}]";
+        }
+
+        // what leaves it is carried by a team, to its next elements
+        private static bool Carried(SElement from) => from.transportBy != null && from.transportBy.IsUsed;
+
+        /// <summary>A connection between two conveyors that do not meet: the items are at the second one the moment they leave
+        /// the first, so the way between them is missing from their time as well as from the picture. Null when a team carries
+        /// them (<c>transportBy</c> of the first: the one that sends).</summary>
+        private static Problem? Jump(Body from, Body to, float distance)
+        {
+            if (Carried(from.Element)) return null;
+            return new Problem(ProblemKind.Jump, true,
+                $"'{from.Name}' → '{to.Name}': {F(distance)} m apart, with nothing between them: the items jump there in no time. Lay the conveyor " +
+                "that is missing (simulean_add_element type=Conveyor route=), move one to the other, or let a team carry them (transportBy of the first).",
+                distance, null, from.Name, to.Name);
+        }
+
+        /// <summary>The sorters of the scene (or under <paramref name="root"/>).</summary>
+        public static List<UnityCrossBeltSorter> Sorters(GameObject root)
+            => UnityCompat.FindAll<UnityCrossBeltSorter>(true).Where(s => InScope(s, root)).OrderBy(s => s.name, StringComparer.Ordinal).ToList();
+
+        /// <summary>The conveyors a sorter feeds, each at its outlet, and those that feed it, at its infeed point: the ones that
+        /// stand farther than <see cref="SorterReach"/> from it.</summary>
+        private static IEnumerable<Problem> SorterJoints(UnityCrossBeltSorter sorter, Dictionary<SElement, Body> byElement, List<Body> bodies)
+        {
+            var ends = sorter.OutletsWorld();
+            if (ends == null) yield break;   // it cannot be built: its own error says why
+            for (int k = 0; k < ends.Count; k++)
+            {
+                bool reject = k == ends.Count - 1;
+                var next = reject ? sorter.rejectTo : k < sorter.nextElements.Count ? sorter.nextElements[k] : null;
+                if (next == null || !byElement.TryGetValue(next, out var lane) || lane.Kind != BodyKind.Lane) continue;
+                var d = lane.Entry - ends[k];
+                float apart = new Vector2(d.x, d.z).magnitude;
+                string outlet = reject ? $"{sorter.name}' (its reject) → '{lane.Name}" : $"{sorter.name}' (outlet {k + 1}) → '{lane.Name}";
+                if (apart > SorterReach && !Carried(sorter))
+                    yield return new Problem(ProblemKind.Jump, true,
+                        $"'{outlet}': the conveyor starts {F(apart)} m from the outlet, at {F(ends[k].x)}, {F(ends[k].z)}: the items jump there in no time. " +
+                        "Start it at the outlet, or move the outlet (chutePositions).", apart, null, sorter.name, lane.Name);
+            }
+            foreach (var lane in bodies.Where(b => b.Kind == BodyKind.Lane && b.Element.nextElements.Contains(sorter)))
+            {
+                var at = sorter.InfeedWorld();
+                var d = at - lane.Exit;
+                float apart = new Vector2(d.x, d.z).magnitude - sorter.beltWidth / 2f;
+                if (apart > SorterReach && !Carried(lane.Element))
+                    yield return new Problem(ProblemKind.Jump, true,
+                        $"'{lane.Name}' → '{sorter.name}': the conveyor ends {F(apart)} m from the sorter's infeed point, at {F(at.x)}, {F(at.z)}: the items " +
+                        "jump there in no time. End it there, or move the point (inductionPosition).", apart, null, lane.Name, sorter.name);
+            }
         }
 
         private static string SideOf(float side) => side > 0f ? "right" : "left";   // Cross(up, heading) points to the flow's right
@@ -432,12 +604,18 @@ namespace SimuLean.Unity.Editor
                                                     SimuLean.Serialization.NameSuggestions.DidYouMean(n, names));
                 only = new HashSet<string>(named);
             }
-            var found = Check(bodies).Where(p => only == null || p.Objects.Any(only.Contains)).ToList();
-            int joints = bodies.Sum(a => a.Element.nextElements.Count(n => n != null && bodies.Any(b => b.Element == n)));
+            var sorters = Sorters(root);
+            var machines = Machines(root, bodies);
+            var notChecked = NotChecked(root, bodies, machines, sorters);
+            var found = Check(bodies, sorters, machines).Where(p => only == null || p.Objects.Any(only.Contains)).ToList();
+            var ends = bodies.Concat(machines).ToList();
+            int joints = ends.Sum(a => a.Element.nextElements.Count(n => n != null && ends.Any(b => b.Element == n && (a.Kind != BodyKind.Machine || b.Kind != BodyKind.Machine))));
             int warnings = found.Count(p => p.Warning);
             string summary = $"{bodies.Count(b => b.Kind == BodyKind.Lane)} conveyor lanes, {bodies.Count(b => b.Kind == BodyKind.Module)} Transfer modules; " +
-                             $"{joints} joints; {(warnings == 0 ? "no problems" : warnings + " problems")}" +
-                             (found.Count > warnings ? $" (+{found.Count - warnings} notes)" : "");
+                             $"{joints} joints; {(warnings > 0 ? warnings + " problems" : notChecked.Count > 0 ? "no problems in them" : "no problems")}" +
+                             (found.Count > warnings ? $" (+{found.Count - warnings} notes)" : "") +
+                             (notChecked.Count == 0 ? "" : $"; {notChecked.Count} connection{(notChecked.Count == 1 ? "" : "s")} not checked, with what is no conveyor: " +
+                                                           string.Join(", ", notChecked.Take(5)) + (notChecked.Count > 5 ? $" and {notChecked.Count - 5} more" : ""));
             bool rows = mode != "only" && (only != null || full || mode == "none");
             var answer = new Dictionary<string, object> { ["conveyors"] = summary + (rows || mode == "only" ? "" : "; rows: objects='A;B' or detail=full") };
             if (mode != "none" && found.Count > 0)
@@ -477,8 +655,23 @@ namespace SimuLean.Unity.Editor
             return answer;
         }
 
-        /// <summary>The conveyor problems as <c>simulean_validate</c> warns them (warnings only, each with its fix).</summary>
+        /// <summary>The conveyor problems as <c>simulean_validate</c> warns them (warnings only, each with its fix; the joints of
+        /// machines that stand as much higher or lower than their belts, once).</summary>
         public static IEnumerable<string> Warnings(GameObject root)
-            => Check(Bodies(root)).Where(p => p.Warning).Select(p => "conveyors: " + p);
+        {
+            var bodies = Bodies(root);
+            return Check(bodies, Sorters(root), Machines(root, bodies)).Where(p => p.Warning).Select((p, i) => (p, i))
+                .GroupBy(x => x.p.Machine.HasValue ? F(x.p.Machine.Value.higher) : "#" + x.i).Select(g => "conveyors: " + Told(g.Select(x => x.p).ToList()));
+        }
+
+        private static string Told(List<Problem> same)
+        {
+            if (same.Count == 1) return same[0].ToString();
+            var machines = same.Select(p => p.Machine.Value.name).Distinct().ToList();
+            float higher = same[0].Machine.Value.higher;
+            return $"{same.Count} joints with the same step: {string.Join(", ", machines.Take(5).Select(n => $"'{n}'"))}{(machines.Count > 5 ? $" and {machines.Count - 5} more" : "")} " +
+                   $"{(machines.Count == 1 ? "carries its" : "carry their")} items {F(Mathf.Abs(higher))} m {(higher > 0f ? "higher" : "lower")} than the roller tops of the conveyors that meet {(machines.Count == 1 ? "it" : "them")} " +
+                   $"(for example '{same[0].Objects[0]}' → '{same[0].Objects[1]}'; a lane's bed height to match, or an incline missing).";
+        }
     }
 }

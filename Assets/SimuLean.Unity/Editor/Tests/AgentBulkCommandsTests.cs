@@ -148,6 +148,301 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void AListThatNobodyPullsFromAndOneThatNobodyFillsAreTold()
+        {
+            SimuLeanCommands.Apply("[{\"op\":\"add\",\"parent\":\"" + Root + "\",\"type\":\"List\",\"name\":\"LStock\"},{\"op\":\"add\",\"parent\":\"" + Root + "\",\"type\":\"List\",\"name\":\"LStok\"}," +
+                "{\"op\":\"add\",\"parent\":\"" + Root + "\",\"type\":\"Source\",\"name\":\"LSrc\",\"set\":{\"mode\":\"InterArrival\",\"interArrivalDistribution\":\"1\"}},{\"op\":\"add\",\"parent\":\"" + Root + "\",\"type\":\"Queue\",\"name\":\"LStore\",\"x\":5,\"set\":{\"capacity\":1000,\"sendTo\":\"List\",\"pushToList\":\"LStock\"}}," +
+                "{\"op\":\"add\",\"parent\":\"" + Root + "\",\"type\":\"Multi-Server\",\"name\":\"LPack\",\"x\":12,\"set\":{\"receiveFrom\":\"List\",\"pullFromList\":\"LStok\"}},{\"op\":\"add\",\"parent\":\"" + Root + "\",\"type\":\"Sink\",\"name\":\"LOut\",\"x\":18}," +
+                "{\"op\":\"connect\",\"from\":\"LSrc\",\"to\":\"LStore\"},{\"op\":\"connect\",\"from\":\"LPack\",\"to\":\"LOut\"}]");
+            string Told() => string.Join("\n", (J(SimuLeanCommands.RunHeadless(20, 1, 1, "", "out=LOut.input", Root, "metrics"))["warnings"] ?? new JArray()).Select(w => (string)w));
+            string told = Told();
+            StringAssert.Contains("'LStore' (Queue) puts its items in the list 'LStock', and nothing takes them", told);
+            StringAssert.Contains("'LPack' takes items from the list 'LStok', and nothing puts any in it", told);
+            SimuLeanCommands.Apply("[{\"op\":\"set\",\"object\":\"LPack\",\"key\":\"pullFromList\",\"value\":\"LStock\"}]");
+            StringAssert.DoesNotContain("the list", Told());
+        }
+
+        [Test]
+        public void RepeatSaysWhatTheCopiesLackAndWhatTheyShare()
+        {
+            SimuLeanCommands.Apply(LineOps("N"));
+            string Notes(JObject a) => string.Join("\n", a["notes"].Select(n => (string)n));
+            string notes = Notes(J(SimuLeanCommands.Repeat("NBuf;NSrv", 1, "0,0,5", "{name}_a{i}", "", "NSrv>NSink")));
+            StringAssert.Contains("'NBuf' is fed by 'NSrc', its copies are not", notes);
+            StringAssert.DoesNotContain("'NSrv'", notes, "fed inside the group and connected as the original");
+            Assert.AreEqual("", Notes(J(SimuLeanCommands.Repeat("NBuf;NSrv", 1, "0,0,10", "{name}_b{i}", "NSrc>NBuf", "NSrv>NSink"))), "all said: nothing to add");
+            var listed = J(SimuLeanCommands.Apply("[{\"op\":\"repeat\",\"group\":\"NBuf;NSrv\",\"offset\":\"0,0,20\",\"names\":\"{name}_d{i}\",\"connectTo\":\"NSrv>NSink\"}]"));
+            StringAssert.Contains("'NBuf' is fed by 'NSrc', its copies are not", string.Join("\n", listed["warnings"].Select(n => (string)n)), "told in a list of edits too");
+            SimuLeanEditCommands.Disconnect("NSrc", "NBuf");
+            SimuLeanEditCommands.Disconnect("NSrv", "NSink");
+            notes = Notes(J(SimuLeanCommands.Repeat("NBuf;NSrv", 1, "0,0,15", "{name}_c{i}", "NSrc>NBuf", "NSrv>NSink")));
+            StringAssert.Contains("nothing feeds the original 'NBuf'", notes);
+            StringAssert.Contains("the original 'NSrv' leads nowhere", notes);
+        }
+
+        [Test]
+        public void TheCopiesOfAStationJoinItsDowntimesAndTheAnswerSaysSo()
+        {
+            SimuLeanCommands.Apply(LineOps("J"));
+            UnityDowntime Stops(string name, UnityDowntime.DowntimeKind kind, string target)
+            {
+                var d = new GameObject(name).AddComponent<UnityDowntime>();
+                d.transform.SetParent(Test.Root.transform, false);
+                d.kind = kind;
+                d.targets.Add(El(target));
+                return d;
+            }
+            var failures = Stops("JFailures", UnityDowntime.DowntimeKind.MtbfMttr, "JSrv");
+            var other = Stops("JOther", UnityDowntime.DowntimeKind.MtbfMttr, "JSink");
+            var table = Stops("JStops", UnityDowntime.DowntimeKind.Timetable, "JSrv");
+            table.targets.Insert(0, El("JSink"));
+            string[] Targets(UnityDowntime d) => d.targets.Select(t => t == null ? "<none>" : t.name).ToArray();
+            var a = J(SimuLeanCommands.Repeat("JBuf;JSrv", 2, "0,0,5", "", "JSrc>JBuf", "JSrv>JSink"));
+            string notes = string.Join("\n", a["notes"].Select(n => (string)n));
+            CollectionAssert.AreEqual(new[] { "JSrv", "JSrv_1", "JSrv_2" }, Targets(failures));
+            CollectionAssert.AreEqual(new[] { "JSink" }, Targets(other), "it stops nothing of the group");
+            CollectionAssert.AreEqual(new[] { "JSink", "JSrv", "JSrv_1", "JSrv_2" }, Targets(table));
+            StringAssert.Contains("The copies 'JSrv_1', 'JSrv_2' joined the downtime 'JFailures', which stops the original 'JSrv'", notes);
+            StringAssert.Contains("remove=true", notes);
+            StringAssert.DoesNotContain("JOther", notes);
+            // the rows of a timetable name the original: its copies stop with it, and it still does
+            table.rows.Add(new UnityDowntime.TimetableRow { target = "JSrv", start = "5", duration = 2 });
+            var stops = SceneExtractor.Extract(Test.Root).Config.Downtimes.Single(d => d.Id == "JStops");
+            Assert.AreEqual(3, stops.Settings.Rows.Count, "one for each");
+            Assert.AreEqual(3, stops.Settings.Rows.Select(r => r.Target).Distinct().Count());
+            // the way out it gives is a command that works
+            var keysOf = table.targetKeys.ToArray();
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(notes, @"object='(?<o>[^']+)' key='(?<k>[^']+)' remove=true(?:, and its key: key='(?<t>[^']+)')?"))
+                foreach (string key in new[] { m.Groups["k"].Value, m.Groups["t"].Value }.Where(k => k.Length > 0))
+                {
+                    SimuLeanCommands.Set(m.Groups["o"].Value, key, remove: true);
+                    UnityEditor.Undo.IncrementCurrentGroup();
+                }
+            CollectionAssert.AreEqual(new[] { "JSrv", "JSrv_2" }, Targets(failures));
+            CollectionAssert.AreEqual(new[] { "JSink", "JSrv", "JSrv_2" }, Targets(table));
+            Assert.AreEqual(keysOf.Length - 1, table.targetKeys.Count);
+            for (int i = 0; i < 3; i++) UnityEditor.Undo.PerformUndo();
+            CollectionAssert.AreEqual(new[] { "JSrv", "JSrv_1", "JSrv_2" }, Targets(failures));
+            UnityEditor.Undo.PerformUndo();
+            CollectionAssert.AreEqual(new[] { "JSrv" }, Targets(failures), "undone with the copies");
+
+            // a downtime copied with its station stops the copy itself: not a second time
+            var inside = Stops("JOwn", UnityDowntime.DowntimeKind.MtbfMttr, "JSrv");
+            inside.transform.SetParent(Go("JSrv").transform, false);
+            SimuLeanCommands.Repeat("JSrv", 1, "0,0,5", "{name}_c{i}");
+            CollectionAssert.AreEqual(new[] { "JSrv" }, Targets(inside));
+            CollectionAssert.AreEqual(new[] { "JSrv_c1" }, Targets(Go("JSrv_c1").GetComponentInChildren<UnityDowntime>()));
+            var listed = J(SimuLeanCommands.Apply("[{\"op\":\"repeat\",\"group\":\"JSrv\",\"offset\":\"0,0,20\",\"names\":\"{name}_d{i}\"}]"));
+            StringAssert.Contains("joined the downtime 'JFailures'", string.Join("\n", listed["warnings"].Select(n => (string)n)), "told in a list of edits too");
+        }
+
+        [Test]
+        public void TheCopiesOfAListOfEditsAreToldByTheNamesTheyEndWith()
+        {
+            SimuLeanCommands.Apply(LineOps("K"));
+            var d = new GameObject("KFailures").AddComponent<UnityDowntime>();
+            d.transform.SetParent(Test.Root.transform, false);
+            d.targets.Add(El("KSrv"));
+            const string Edits = "[{\"op\":\"repeat\",\"group\":\"KSrv\",\"count\":2,\"offset\":\"0,0,5\"},{\"op\":\"rename\",\"object\":\"KSrv_1\",\"newName\":\"KMill\"}," +
+                                 "{\"op\":\"rename\",\"object\":\"KSrv\",\"newName\":\"KLathe\"},{\"op\":\"rename\",\"object\":\"KFailures\",\"newName\":\"KStops\"}]";
+            string Told(string edits, bool validateOnly = false, string detail = "summary")
+                => string.Join("\n", J(SimuLeanCommands.Apply(edits, validateOnly, detail))["warnings"].Select(w => (string)w).Where(w => w.Contains("joined the downtime")));
+            string tried = Told(Edits, true), told = Told(Edits);
+            StringAssert.StartsWith("The copies 'KMill', 'KSrv_2' joined the downtime 'KStops', which stops the original 'KLathe'", told);
+            Assert.AreEqual(told, tried, "as the list tried without keeping it");
+            var way = System.Text.RegularExpressions.Regex.Match(told, @"object='(?<o>[^']+)' key='(?<k>[^']+)' remove=true");
+            SimuLeanCommands.Set(way.Groups["o"].Value, way.Groups["k"].Value, remove: true);
+            CollectionAssert.AreEqual(new[] { "KLathe", "KSrv_2" }, d.targets.Select(t => t.name).ToArray());
+            // what the list itself takes out again is not told
+            const string Again = "[{\"op\":\"repeat\",\"group\":\"KLathe\",\"offset\":\"0,0,20\"},";
+            Assert.AreEqual("", Told(Again + "{\"op\":\"set\",\"object\":\"KStops\",\"key\":\"targets[KLathe_1]\",\"remove\":true}]"));
+            Assert.AreEqual("", Told("[{\"op\":\"repeat\",\"group\":\"KMill;KSrv_2\",\"offset\":\"0,0,30\",\"names\":\"{name}_e{i}\"},{\"op\":\"remove\",\"object\":\"KSrv_2_e1\"}]"), "KMill was taken out");
+            StringAssert.Contains("The copies 'KSrv_2_f1' joined", Told("[{\"op\":\"repeat\",\"group\":\"KSrv_2\",\"offset\":\"0,0,40\",\"names\":\"{name}_f{i}\"}]", detail: "full"));
+        }
+
+        [Test]
+        public void CopiesOfWhatNoDowntimeStopsSayNothingOfThem()
+        {
+            SimuLeanCommands.Apply(LineOps("Q"));
+            StringAssert.DoesNotContain("downtime", J(SimuLeanCommands.Repeat("QBuf;QSrv", 1, "0,0,5"))["notes"].ToString());
+        }
+
+        [Test]
+        public void RenamingWhatDrawsRandomNumbersSaysThatTheyChange()
+        {
+            SimuLeanCommands.Apply(LineOps("D"));
+            string Told(string was, string now) => string.Join("\n", J(SimuLeanEditCommands.Rename(was, now))["warnings"].Select(w => (string)w));
+            const string Said = "its random numbers change";
+            StringAssert.DoesNotContain(Said, Told("DSrv", "DMill"), "a constant time draws nothing");
+            SimuLeanCommands.Apply("[{\"op\":\"set\",\"object\":\"DMill\",\"key\":\"delayStrategy\",\"value\":\"Triangular~2~3~7\"}]");
+            StringAssert.Contains(Said, Told("DMill", "DLathe"));
+            StringAssert.DoesNotContain(Said, Told("DBuf", "DStore"), "the buffer beside it draws nothing");
+            Go("DSink").GetComponent<SElement>().entryLabels = new System.Collections.Generic.List<string> { "size = uniform(1, 3)" };
+            StringAssert.Contains(Said, Told("DSink", "DExit"), "an expression that draws");
+            Assert.IsTrue(SimuLean.Serialization.RandomUse.DrawsText("a: Uniform~1~3") && !SimuLean.Serialization.RandomUse.DrawsText("Constant~3"), "a distribution written as text");
+            // a random downtime draws the stops of each target by its name
+            var d = new GameObject("DFailures").AddComponent<UnityDowntime>();
+            d.transform.SetParent(Test.Root.transform, false);
+            d.timeToFailure = new RandomProcessConfig { strategyType = RandomProcessType.Exponential, exponentialRate = 0.01f };
+            d.targets.Add(El("DStore"));
+            StringAssert.Contains(Said, Told("DStore", "DBuf"));
+            StringAssert.Contains(Said, Told("DFailures", "DBreakdowns"));
+            d.id = "Breakdowns";
+            StringAssert.DoesNotContain(Said, Told("DBreakdowns", "DFailures"), "its id stays, and so do its numbers");
+        }
+
+        [Test]
+        public void RenamingWhatDrawsWithoutADistributionInItsSettingsSaysSoToo()
+        {
+            SimuLeanCommands.Apply(LineOps("E"));
+            string Told(string was, string now) => string.Join("\n", J(SimuLeanEditCommands.Rename(was, now))["warnings"].Select(w => (string)w));
+            const string Said = "its random numbers change";
+            // the gaps of a rate table are drawn; those of a constant time beside it are not, whatever the source keeps of its other modes
+            var source = Go("ESrc").GetComponent<UnitySource>();
+            StringAssert.DoesNotContain(Said, Told("ESrc", "EDoor"));
+            source.mode = SourceMode.RateTable;
+            source.ratePeriods.Add(new RatePeriodSpec { start = 0, rate = 0.5 });
+            StringAssert.Contains(Said, Told("EDoor", "ESrc"));
+            source.mode = SourceMode.InterArrival;
+            source.interArrivalDistribution = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 1 };
+            StringAssert.DoesNotContain(Said, Told("ESrc", "EDoor"));
+            // the times of a setup matrix, a cell each
+            var matrix = new GameObject("EChanges").AddComponent<UnityDataTable>();
+            matrix.transform.SetParent(Test.Root.transform, false);
+            void Times(string time) => matrix.Rows = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<string>>
+                { ["from"] = new System.Collections.Generic.List<string> { "*" }, ["to"] = new System.Collections.Generic.List<string> { "*" }, ["time"] = new System.Collections.Generic.List<string> { time } };
+            var setup = ((ISetupUser)El("ESrv")).Setup;
+            setup.matrix = matrix;
+            setup.when = SetupWhen.EachItem;
+            Times("3");
+            StringAssert.DoesNotContain(Said, Told("ESrv", "EMill"), "a number is not drawn");
+            Times("Uniform~1~3");
+            StringAssert.Contains(Said, Told("EMill", "ESrv"));
+            StringAssert.DoesNotContain(Said, Told("EChanges", "ETimes"), "the station draws them, not the table");
+            setup.when = SetupWhen.None;
+            StringAssert.DoesNotContain(Said, Told("ESrv", "EMill"), "it does not set up");
+            // cranes placed at random in their zones: those without a name of their own have the team's
+            var team = new GameObject("ECranes").AddComponent<UnityResourceTeam>();
+            team.transform.SetParent(Test.Root.transform, false);
+            team.members.Add(new ResourceMemberSpec { name = "", zoneFrom = 0, zoneTo = 5 });
+            team.useRail = true;
+            StringAssert.DoesNotContain(Said, Told("ECranes", "EHoists"), "they start at their homes");
+            team.rail.startInZone = true;
+            StringAssert.Contains(Said, Told("EHoists", "ECranes"));
+            team.members[0].name = "North crane";
+            StringAssert.DoesNotContain(Said, Told("ECranes", "EHoists"), "the member keeps its name, and its place");
+            team.useTurnaround = true;
+            team.turnaround.time = new RandomProcessConfig { strategyType = RandomProcessType.Exponential, exponentialRate = 1f };
+            var stops = new GameObject("EFailures").AddComponent<UnityDowntime>();
+            stops.transform.SetParent(Test.Root.transform, false);
+            stops.teamTargets.Add(team);
+            StringAssert.DoesNotContain(Said, Told("EHoists", "ECranes"), "its turnarounds and its breakdowns are drawn by the member's name");
+            team.members[0].name = "";
+            StringAssert.Contains(Said, Told("ECranes", "EHoists"));
+        }
+
+        [Test]
+        public void RenamesBakeNoGridSayNothingOfOtherObjectsAndTellTheirRandomNumbersOnce()
+        {
+            SimuLeanCommands.Apply(LineOps("G"));
+            SimuLeanCommands.Apply("[{\"op\":\"set\",\"object\":\"GSrv\",\"key\":\"delayStrategy\",\"value\":\"Triangular~2~3~7\"}," +
+                                   "{\"op\":\"set\",\"object\":\"GSrc\",\"key\":\"interArrivalDistribution\",\"value\":\"Uniform~1~3\"}]");
+            var grid = new GameObject("GFloor").AddComponent<UnityWalkGrid>();
+            grid.transform.SetParent(Test.Root.transform, false);
+            grid.size = new Vector2(30f, 30f);
+            var team = new GameObject("GCrew").AddComponent<UnityResourceTeam>();
+            team.transform.SetParent(Test.Root.transform, false);
+            team.transform.localPosition = new Vector3(0f, 0f, -4f);
+            team.members.Add(new ResourceMemberSpec { name = "GCrew_1" });
+            team.travel = TeamTravel.Grid;
+            team.walkGrid = grid;
+            var wall = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            wall.name = "GWall";
+            wall.transform.SetParent(Test.Root.transform, false);
+            wall.transform.localPosition = new Vector3(3f, 1f, 5f);
+            wall.transform.localScale = new Vector3(6f, 2f, 0.4f);
+            var a = J(SimuLeanCommands.Apply("[{\"op\":\"rename\",\"object\":\"GBuf\",\"newName\":\"GStore\"},{\"op\":\"rename\",\"object\":\"GSrv\",\"newName\":\"GMill\"}," +
+                                             "{\"op\":\"rename\",\"object\":\"GSrc\",\"newName\":\"GDoor\"},{\"op\":\"rename\",\"object\":\"GMill\",\"newName\":\"GPress\"}," +
+                                             "{\"op\":\"move\",\"object\":\"GPress\",\"x\":9,\"z\":3}]"));
+            Assert.IsTrue(grid.NeedsBake, "a grid never baked is baked when the model is made, as it stands then");
+            StringAssert.DoesNotContain("Walk grid", J(SimuLeanCommands.Validate(root: Root))["warnings"].ToString());
+            var said = a["warnings"].Select(w => (string)w).Where(w => w.Contains("random numbers change")).ToList();
+            Assert.AreEqual(1, said.Count, a.ToString());
+            StringAssert.Contains("'GDoor'", said[0]);
+            StringAssert.Contains("'GPress'", said[0], "by the name it ends with");
+            StringAssert.DoesNotContain("GStore", said[0]);
+            StringAssert.DoesNotContain("GMill", said[0]);
+            // named back within the list: the same numbers
+            StringAssert.DoesNotContain("random numbers change", J(SimuLeanCommands.Apply("[{\"op\":\"rename\",\"object\":\"GPress\",\"newName\":\"GX\"},{\"op\":\"rename\",\"object\":\"GX\",\"newName\":\"GPress\"}]"))["warnings"].ToString());
+
+            // a source without its periods is not what a rename is about
+            var rates = new GameObject("GRates").AddComponent<UnitySource>();
+            rates.transform.SetParent(Test.Root.transform, false);
+            rates.mode = SourceMode.RateTable;
+            UnityEngine.TestTools.LogAssert.ignoreFailingMessages = true;
+            var renamed = J(SimuLeanEditCommands.Rename("GPress", "GLathe"));
+            Assert.AreEqual(0, renamed["errors"]?.Count() ?? 0, renamed.ToString());
+            StringAssert.DoesNotContain("GRates", renamed.ToString());
+            StringAssert.Contains("'GLathe'", renamed["warnings"].ToString());
+            // nor what it says of itself: its check does
+            StringAssert.DoesNotContain("without periods", J(SimuLeanEditCommands.Rename("GRates", "GTimes")).ToString());
+        }
+
+        [Test]
+        public void RenamingTheOriginalOfARepeatLeavesItsTimetableRowsToItAndToItsCopies()
+        {
+            SimuLeanCommands.Apply(LineOps("N"));
+            var stops = new GameObject("NStops").AddComponent<UnityDowntime>();
+            stops.transform.SetParent(Test.Root.transform, false);
+            stops.kind = UnityDowntime.DowntimeKind.Timetable;
+            stops.targets.Add(El("NSrv"));
+            stops.rows.Add(new UnityDowntime.TimetableRow { target = "NSrv", start = "5", duration = 2 });
+            SimuLeanCommands.Repeat("NBuf;NSrv", 1, "0,0,5", "", "NSrc>NBuf", "NSrv>NSink");
+            SimuLeanEditCommands.Rename("NSrv", "NMill");
+            var settings = SceneExtractor.Extract(Test.Root).Config.Downtimes.Single(d => d.Id == "NStops").Settings;
+            Assert.AreEqual(2, settings.Rows.Select(r => r.Target).Distinct().Count(), "one for the original, one for its copy");
+        }
+
+        [Test]
+        public void MovingALocationOrAHomeNodeOnItsOwnSaysWhoseTravelChanges()
+        {
+            SimuLeanCommands.Apply(LineOps("L"));
+            SimuLeanCommands.Apply("[{\"op\":\"add\",\"parent\":\"" + Root + "\",\"type\":\"Transport Node\",\"name\":\"LNode\",\"x\":8,\"z\":2},{\"op\":\"add\",\"parent\":\"" + Root + "\",\"type\":\"Transport Node\",\"name\":\"LHome\",\"x\":0,\"z\":-4}," +
+                                   "{\"op\":\"add\",\"parent\":\"" + Root + "\",\"type\":\"Transport Node\",\"name\":\"LFree\",\"x\":0,\"z\":-8},{\"op\":\"set\",\"object\":\"LSrv\",\"key\":\"location\",\"value\":\"LNode\"}," +
+                                   "{\"op\":\"add_team\",\"name\":\"LCrew\",\"members\":1,\"travel\":\"Straight\",\"x\":0,\"z\":-4},{\"op\":\"set\",\"object\":\"LCrew\",\"key\":\"homeNode\",\"value\":\"LHome\"}," +
+                                   "{\"op\":\"set\",\"object\":\"LSrv\",\"key\":\"processBy.team\",\"value\":\"LCrew\"}]");
+            string Told(string node) => J(SimuLeanCommands.Apply("[{\"op\":\"move\",\"object\":\"" + node + "\",\"x\":3,\"z\":9}]"))["warnings"]?.ToString() ?? "";
+            string at = Told("LNode");
+            StringAssert.Contains("travel distances changed", at);
+            StringAssert.Contains("'LSrv'", at);
+            StringAssert.Contains("'LCrew'", at);
+            StringAssert.Contains("'LCrew'", Told("LHome"));
+            Go("LSrv").GetComponent<SElement>().workNodes = new System.Collections.Generic.List<UnityTransportNode> { null, Go("LFree").GetComponent<UnityTransportNode>() };
+            at = Told("LFree");
+            StringAssert.Contains("travel distances changed: 'LFree' is a work node of 'LSrv'", at);
+            StringAssert.Contains("'LCrew'", at);
+            Go("LSrv").GetComponent<SElement>().workNodes.Clear();
+            StringAssert.DoesNotContain("travel distances changed", Told("LFree"), "nobody goes there");
+            Go("LCrew").GetComponent<UnityResourceTeam>().travel = TeamTravel.Abstract;
+            StringAssert.DoesNotContain("travel distances changed", Told("LNode"), "nobody travels");
+        }
+
+        [Test]
+        public void RenamingAnObjectLeavesAloneTheTextsOfOneWhoseNameHoldsIt()
+        {
+            SimuLeanCommands.Apply(LineOps("M"));
+            SimuLeanEditCommands.Rename("MSrv", "MSrv 2");
+            SimuLeanEditCommands.Rename("MBuf", "MSrv");
+            var sink = Go("MSink").GetComponent<SElement>();
+            sink.entryLabels = new System.Collections.Generic.List<string> { "a = 'MSrv 2 Cleared'" };
+            var warnings = J(SimuLeanEditCommands.Rename("MSrv", "MFirst"))["warnings"];
+            Assert.AreEqual(0, warnings.Count(), warnings.ToString());
+            sink.entryLabels = new System.Collections.Generic.List<string> { "a = 'MSrv 2 Cleared'", "b = 'MFirst Cleared'" };
+            warnings = J(SimuLeanEditCommands.Rename("MFirst", "MOther"))["warnings"];
+            Assert.AreEqual(1, warnings.Count(), "a text of its own is still told: " + warnings);
+        }
+
+        [Test]
         public void RepeatChecksItsArguments()
         {
             SimuLeanCommands.Apply(LineOps("C"));
@@ -156,6 +451,11 @@ namespace SimuLean.Unity.Editor.Tests
             StringAssert.Contains("not in the group", e.Message);
             e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Repeat("CBuf", 1, "", "{name}"));
             StringAssert.Contains("{i}", e.Message, "a pattern without the copy's number would repeat names");
+            e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Repeat("CBuf", 1, "", "Mill 3"));
+            StringAssert.Contains("'Mill 3' has none: write 'Mill 3 {i}'", e.Message);
+            StringAssert.Contains("simulean_rename", e.Message, "a single copy gets a name of its own there");
+            e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Repeat("CBuf", 2, "", "Mill"));
+            StringAssert.DoesNotContain("simulean_rename", e.Message);
             e = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Repeat("CBuf", 1, "0,5"));
             StringAssert.Contains("x,y,z", e.Message);
             SimuLeanCommands.Repeat("CBuf", 1);
@@ -330,6 +630,31 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void AnOperationThatGivesTheOriginPlacesThere()
+        {
+            SimuLeanCommands.Apply(LineOps("O"));
+            string At(string at) => at + @", ""parent"": """ + Root + @"""}";
+            SimuLeanCommands.Apply("[" + At(@"{""op"": ""add"", ""type"": ""List"", ""name"": ""OList"", ""x"": 0, ""z"": 0") + "," +
+                                         At(@"{""op"": ""add_team"", ""name"": ""OCrew"", ""x"": 0, ""z"": 0") + "," +
+                                         At(@"{""op"": ""add_team"", ""name"": ""OFree""") + "]");
+            Assert.AreEqual(Vector3.zero, Go("OList").transform.position, "0, 0 given: the origin");
+            Assert.AreEqual(Vector3.zero, Go("OCrew").transform.position);
+            Assert.Less(Go("OFree").transform.position.z, -1f, "none given: in front of the model");
+            var single = J(SimuLeanCommands.AddTeam("OSingle", 1, "", 0, 0, 0, Root));
+            StringAssert.Contains("simulean_move x=0 z=0", (string)single["placedAt"], "the single command cannot tell: it says how");
+        }
+
+        [Test]
+        public void ATeamsCatalogKeysAreGivenWithTheirValues()
+        {
+            SimuLeanCommands.AddTeam("KCrew", 2, "", 3, 0, -6, Root, "operator");
+            var answer = J(SimuLeanCommands.Params("KCrew"));
+            Assert.AreEqual("1.2", (string)answer["catalog"]["speed"], answer.ToString());
+            var some = (JObject)J(SimuLeanCommands.Params("KCrew", fields: "speed"))["catalog"];
+            Assert.IsTrue(some.Count > 0 && some.Properties().All(p => p.Name.StartsWith("speed")), some.ToString());
+        }
+
+        [Test]
         public void ParamsFieldsFilterTheCatalogToo()
         {
             // fields=lanes still returned every catalog key
@@ -466,6 +791,7 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsFalse(m["warnings"].Any(w => ((string)w).Contains("travel distances changed")), m.ToString());
             // with a Straight team, an element without a location node and the team itself are walked between
             SimuLeanCommands.AddTeam("MCrew", 1, "", 0, 0, 0, Root, "operator");
+            SimuLeanCommands.Set("MSrv", "processBy.team", "MCrew");
             var e = J(SimuLeanEditCommands.Move("MSrv", "4", "12"));
             Assert.IsTrue(e["warnings"].Any(w => ((string)w).StartsWith("travel distances changed") && ((string)w).Contains("'MSrv'")), e.ToString());
             var t = J(SimuLeanEditCommands.Move("MCrew", "-3", "-6"));

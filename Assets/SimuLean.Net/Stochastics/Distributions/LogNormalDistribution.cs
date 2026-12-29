@@ -69,7 +69,7 @@ namespace SimuLean.Stochastics.Distributions
         /// <summary>
         /// Mean of the log-normal distribution (not the underlying normal).
         /// </summary>
-        public double Mean => Math.Exp(mu + sigma * sigma / 2.0);
+        public override double Mean => Math.Exp(mu + sigma * sigma / 2.0);
 
         /// <summary>
         /// Variance of the log-normal distribution.

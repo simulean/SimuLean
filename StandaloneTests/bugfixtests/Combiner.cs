@@ -172,6 +172,25 @@ static partial class Program
         }
     }
 
+    static void TestAssemblyForAnItem()
+    {
+        var clock = new SimClock(1);
+        var comb = new Combiner(new[] { 2 }, new SimuLean.ConstantRandomProcess(1), "C", clock,
+                                pullMode: new SingleLabelStrategy("block"), capacity: 2);
+        var sink = new Sink("K", clock);
+        GeneralLink.CreateLink(comb, new List<Element> { sink });
+        var main = new ReleaseSource("Main", clock); GeneralLink.CreateLink(main, new List<Element> { comb });
+        var comp = new ReleaseSource("Comp", clock); GeneralLink.CreateLink(comp, new List<Element> { comb });
+        foreach (var e in new Element[] { comb, sink, main, comp }) e.Start();
+        main.Enqueue(Labelled("block", 1));
+        main.Enqueue(Labelled("block", 2));
+        var part = Labelled("block", 2);
+        Check(comb.AssemblyFor(part) is Combiner.Assembly a && a.Main.GetLabelValue("block").Equals(2.0), "the part of block 2 goes to the assembly of block 2, not to the first");
+        Check(comb.AssemblyFor(Labelled("block", 3)) == null, "no assembly for a part of another block");
+        comp.Enqueue(part);
+        Check(comb.AssemblyFor(part)?.Main.GetLabelValue("block").Equals(2.0) == true, "once there it is still that assembly's");
+    }
+
     // ── #91 ──────────────────────────────────────────────────────────────────
 
     static Item Texted(string label, string text) { var i = new Item(0); i.SetLabelText(label, text); return i; }

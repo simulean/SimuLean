@@ -31,5 +31,12 @@ namespace SimuLean
         /// <param name="vItem"></param>
         void UnloadItem(Item vItem);
     }
+
+    /// <summary>A view of a source whose items may come on a carrier (<see cref="ScheduleSource.CarrierColumn"/>).</summary>
+    public interface IVCarriers
+    {
+        /// <summary>The visual of a carrier that has just come, with its load on it (<see cref="Item.subItems"/>, whose visuals are made); null = none.</summary>
+        object GenerateCarrier(Item carrier);
+    }
 }
 

@@ -1,0 +1,173 @@
+{
+ "name": "PanelLine",
+ "description": "The equipment of a shipyard's flat panel line in pieces that tile, one shared atlas (PanelLine.mat). Unity axes: X the flow, Z across the line, Y up, floor y 0. Girder, FloorRail and ClampBeam tile along Z over [0, 2]; PortalLeg stands on the axis of its rail; the heads hang on the girder's front face (+X) at z 0, the torches over the seam at x 0 (SeamHead) or in front of the girder.",
+ "turn": 180,
+ "values": {
+  "bed_top": 0.8,
+  "girder_underside": 3.0,
+  "girder_height": 0.9,
+  "girder_width": 0.7
+ },
+ "pieces": {
+  "PortalLeg": {
+   "size": [
+    3.28,
+    3.488,
+    0.87
+   ],
+   "base": 0.012,
+   "budget": {
+    "tris": [
+     2300
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "Girder": {
+   "size": [
+    1.011,
+    0.91,
+    2.0
+   ],
+   "base": 3.0,
+   "budget": {
+    "tris": [
+     100
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "GirderEnd": {
+   "size": [
+    0.92,
+    0.98,
+    0.44
+   ],
+   "base": 2.96,
+   "budget": {
+    "tris": [
+     140
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "FloorRail": {
+   "size": [
+    0.26,
+    0.026,
+    2.0
+   ],
+   "base": 0,
+   "budget": {
+    "tris": [
+     130
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "ClampBeam": {
+   "size": [
+    0.82,
+    1.39,
+    2.0
+   ],
+   "base": 0,
+   "budget": {
+    "tris": [
+     450
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "ClampHanger": {
+   "size": [
+    0.78,
+    1.65,
+    0.18
+   ],
+   "base": 1.35,
+   "budget": {
+    "tris": [
+     480
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "SeamHead": {
+   "size": [
+    1.21,
+    3.418,
+    1.343
+   ],
+   "base": 0.83,
+   "budget": {
+    "tris": [
+     2600
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "MarkHead": {
+   "size": [
+    0.628,
+    3.05,
+    0.6
+   ],
+   "base": 0.84,
+   "budget": {
+    "tris": [
+     1000
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "PressHead": {
+   "size": [
+    0.558,
+    3.292,
+    0.56
+   ],
+   "base": 0.858,
+   "budget": {
+    "tris": [
+     1300
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "FilletHead": {
+   "size": [
+    0.719,
+    3.246,
+    0.5
+   ],
+   "base": 0.833,
+   "budget": {
+    "tris": [
+     1900
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  }
+ }
+}

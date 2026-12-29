@@ -29,7 +29,7 @@ namespace SimuLean.Unity
         private readonly Stopwatch comparisonWatch = new Stopwatch();
         private bool pausedForComparison;
         private int compareReplications;   // 0 = the model's (its record, else the default)
-        private string comparisonFailure = "", comparisonExportedTo = "";
+        private string comparisonFailure = "", comparisonExportedTo = "", comparisonNotExported = "";
         private ComparisonRun comparisonRun, pendingRun;   // the last one ended (its table stays until the next ends), the one running
 
         // what a comparison was run with, for the table's header
@@ -165,7 +165,7 @@ namespace SimuLean.Unity
             {
                 var names = ComparedScenarios(s, out bool withCurrent);
                 if (names.Count == 0 && !withCurrent) throw new ArgumentException("Tick a scenario, or change a parameter, to compare it with the base.");
-                var model = HeadlessSceneRun.Extract();
+                var model = HeadlessSceneRun.Extract(oneRun: false);
                 int baseSeed = simClock.SeedMode == SeedMode.Fixed ? simClock.Seed : SimContext.NewRandomSeed();
                 var study = ScenarioComparison.StudyFor(model, names, CompareReplications, baseSeed, withCurrent ? s.Draft.Clone() : null);
                 study.Threads = ComparisonThreads > 0 ? ComparisonThreads : Study.DefaultThreads;
@@ -250,7 +250,7 @@ namespace SimuLean.Unity
             string baseName = (run.Model.Scenarios ?? new List<ScenarioConfig>()).FirstOrDefault(x => x != null && x.Base)?.Name ?? ScenarioComparison.AsBuilt;
             run.Table = ScenarioComparison.Of(run.Set, baseName, displays, titles);
             comparisonRun = run;
-            comparisonExportedTo = "";
+            comparisonExportedTo = comparisonNotExported = "";
         }
 
         /// <summary>Blocks until the comparison's runs end (tests and batch use; the interface polls instead).</summary>
@@ -366,6 +366,7 @@ namespace SimuLean.Unity
             actions.Add(ButtonLabel("Open results folder", () => OpenFolder(ResultsOutput.Folder(ResultsOutput.ProjectRoot)), "sl-ghost"));
             actions.Add(ButtonLabel("Back to Experiment", () => ShowWorkspace(HudWorkspace.Experiment), "sl-ghost"));
             resultsBox.Add(actions);
+            if (comparisonNotExported.Length > 0) resultsBox.Add(Text("Not exported: " + comparisonNotExported, "sl-dim"));
             if (comparisonExportedTo.Length > 0) resultsBox.Add(Text("Exported to " + comparisonExportedTo, "sl-dim"));
         }
 
@@ -381,8 +382,9 @@ namespace SimuLean.Unity
             {
                 var files = ResultsOutput.Export(set, format, ResultsOutput.ProjectRoot);
                 comparisonExportedTo = files.Count > 0 ? files[0] : "";
+                comparisonNotExported = "";
             }
-            catch (Exception e) { comparisonExportedTo = ""; Debug.LogWarning("[SimuLean HUD] Export failed: " + e.Message); }
+            catch (Exception e) { comparisonExportedTo = ""; comparisonNotExported = e.Message; Debug.LogWarning("[SimuLean HUD] Export failed: " + e.Message); }
             BindResults();
         }
     }

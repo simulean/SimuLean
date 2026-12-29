@@ -18,8 +18,9 @@ namespace SimuLean.Unity.Editor.Tests
         // the names expression fields go by; any serialized text field of a SimuLean type with one of them must be marked
         private static readonly HashSet<string> ExpressionNames = new HashSet<string>
         {
-            "expression", "routingExpression", "condition", "priority", "maxWait", "pullMaxWait", "entryLabels", "exitLabels",
+            "expression", "routingExpression", "condition", "priority", "dueTime", "maxWait", "pullMaxWait", "entryLabels", "exitLabels",
             "tallies", "createLabels", "noShow", "cancel", "applies", "filter", "emptiesFilter", "onlyIf", "fitness",
+            "loadSize", "notBefore",
         };
 
         private static IEnumerable<FieldInfo> SerializedTextFields()

@@ -4,7 +4,7 @@ using UnityEngine;
 namespace SimuLean.Unity
 {
     /// <summary>
-    /// <b>Optional</b> floor-plan underlay: a CAD drawing rendered to a single-channel line texture by
+    /// <b>Optional</b> floor-plan underlay, or a picture with its own colours (<see cref="picture"/>: a map, an aerial photo): a CAD drawing rendered to a single-channel line texture by
     /// <c>Tools/FloorPlan/make_floor_texture.py</c>, laid on the floor under the model as one unlit, alpha-blended
     /// quad (shader <c>SimuLean/FloorPlanUnderlay</c>: line colour with alpha = texture R × opacity).
     ///
@@ -13,10 +13,11 @@ namespace SimuLean.Unity
     /// this GameObject's origin; drawing +X maps to local +X and drawing +Y to local +Z, so move / rotate the
     /// GameObject to align the plan with the model.</para>
     ///
-    /// <para>Purely visual: built at run time, no collider (layer <i>Ignore Raycast</i>), no simulation events.
+    /// <para>Purely visual: built at run time (in the editor too with <see cref="showInEditor"/>), no collider (layer <i>Ignore Raycast</i>), no simulation events.
     /// <see cref="toggleKey"/> (default P) shows / hides it. Without a texture it disables itself.
     /// See Tools/FloorPlan/README.md and docs/architecture.md §4.7.2.</para>
     /// </summary>
+    [ExecuteAlways]
     [AddComponentMenu("SimuLean/Visuals/Floor Plan Underlay")]
     [SimuLean.Unity.SimuLeanTool(SimuLean.Unity.SimuLeanToolCategories.Visualization, "Floor Plan Underlay", Description = "A CAD drawing / image under the model", Order = 1)]
     public class FloorPlanUnderlay : MonoBehaviour
@@ -30,14 +31,27 @@ namespace SimuLean.Unity
         [Tooltip("Drawing point (metres) placed at this GameObject's origin.")]
         public Vector2 drawingOrigin = Vector2.zero;
 
+        private const string QuadChild = "FloorPlanQuad";
+
         [Header("Look")]
+        [Tooltip("The texture is a picture with colours of its own (a map, an aerial photo), not a line drawing (default off).")]
+        public bool picture;
         [Tooltip("Shader SimuLean/FloorPlanUnderlay (serialized so player builds include it).")]
         public Shader shader;
-        [Tooltip("Colour of the plan's lines (default a dark blue-grey).")]
+        [Tooltip("Colour of the plan's lines (default a dark blue-grey); a picture keeps its own.")]
         public Color lineColor = new Color(0.13f, 0.16f, 0.22f, 1f);
         [Range(0, 1)] public float opacity = 0.6f;
         [Tooltip("Height above the GameObject origin (avoids z-fighting with the floor).")]
         public float height = 0.004f;
+
+        [Tooltip("Drawn over those with a lower number where they lie one on another (a finer map of a part; default 0).")]
+        [Range(0, 50)] public int layer;
+        [Tooltip("Show it in the editor too, not only in Play (default off).")]
+        public bool showInEditor;
+        [Tooltip("Whose picture it is, to name with it (empty = nobody's).")]
+        public string credit = "";
+        [Tooltip("The rectangle of the Earth it covers, west,south,east,north in degrees: roads imported from a map place it by this (empty = not a map).")]
+        public string covers = "";
 
         [Header("Runtime")]
         [Tooltip("Show the plan when Play starts (off = hidden until the toggle key is pressed; default on).")]
@@ -68,20 +82,50 @@ namespace SimuLean.Unity
 
         private void Awake()
         {
+            if (!Application.isPlaying) return;
             visible = visibleAtStart;
             Build();
         }
 
+        private void OnEnable()
+        {
+            if (!Application.isPlaying) Rebuild();
+            else if (!Available) { visible = visibleAtStart; Build(); }     // (entering Play without loading the scene again calls no Awake)
+        }
+
+        private void OnDisable()
+        {
+            if (!Application.isPlaying) Clear();
+        }
+
+        /// <summary>Builds it again with the texture, the rectangle and the look it has now.</summary>
+        [SimuLeanAction("Draw the picture again after its texture, rectangle or look changed")]
+        public void Rebuild()
+        {
+            Clear();
+            if (Application.isPlaying) Build();
+            else if (showInEditor && texture != null) { visible = true; Build(); }
+        }
+
+        private void Clear()
+        {
+            if (quad != null) UnityCompat.DestroyObject(quad.gameObject, true);
+            FloorMarker.Remove(transform, QuadChild);       // (that of the object this one is a copy of)
+            if (material != null) UnityCompat.DestroyObject(material);
+            if (mesh != null) UnityCompat.DestroyObject(mesh);
+            quad = null;
+            material = null;
+            mesh = null;
+            Available = false;
+        }
+
         private void Update()
         {
+            if (!Application.isPlaying) return;
             if (Available && toggleKey != KeyCode.None && SimInput.GetKeyDown(toggleKey)) Visible = !visible;
         }
 
-        private void OnDestroy()
-        {
-            if (material != null) UnityCompat.DestroyObject(material);
-            if (mesh != null) UnityCompat.DestroyObject(mesh);
-        }
+        private void OnDestroy() => Clear();
 
         /// <summary>Drawing rectangle (metres) covered by the texture: from the JSON when valid, else <see cref="drawingRect"/>.</summary>
         public Rect GetDrawingRect()
@@ -120,15 +164,15 @@ namespace SimuLean.Unity
             mesh.triangles = new[] { 0, 2, 1, 0, 3, 2 };
             mesh.RecalculateBounds();
 
-            var go = new GameObject("FloorPlanQuad") { layer = 2 };   // Ignore Raycast; no collider (picking unaffected)
+            var go = new GameObject(QuadChild) { layer = 2, hideFlags = Application.isPlaying ? HideFlags.None : HideFlags.HideAndDontSave };   // Ignore Raycast; no collider (picking unaffected)
             go.transform.SetParent(transform, false);
             go.transform.localPosition = new Vector3(0, height, 0);
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             quad = go.AddComponent<MeshRenderer>();
             material = new Material(shader) { name = "FloorPlanUnderlay (runtime)", hideFlags = HideFlags.DontSave };
             material.mainTexture = texture;
-            material.color = lineColor;
-            material.SetFloat("_Opacity", opacity);
+            material.renderQueue = shader.renderQueue + layer;
+            RefreshLook();
             quad.sharedMaterial = material;
             quad.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             quad.receiveShadows = false;
@@ -140,11 +184,18 @@ namespace SimuLean.Unity
         public void RefreshLook()
         {
             if (material == null) return;
-            material.color = lineColor;
+            material.color = picture ? Color.white : lineColor;
             material.SetFloat("_Opacity", opacity);
+            material.SetFloat("_Picture", picture ? 1 : 0);
         }
 
-        private void OnValidate() => RefreshLook();
+        private void OnValidate()
+        {
+            RefreshLook();
+#if UNITY_EDITOR
+            if (!Application.isPlaying) UnityEditor.EditorApplication.delayCall += () => { if (this != null && isActiveAndEnabled && !Application.isPlaying) Rebuild(); };
+#endif
+        }
 
         private void OnDrawGizmosSelected()
         {

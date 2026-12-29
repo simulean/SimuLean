@@ -1,6 +1,7 @@
 """Generates docs/agents/commands.md, the reference of the SimuLean MCP commands, from the code.
 
-Reads every [CliCommand("simulean_…", "description", …)] in Assets/SimuLean.Unity/Editor/Pipeline/*.cs and the
+Reads every [CliCommand("simulean_…", "description", …)] in Assets/SimuLean.Unity/Editor/Pipeline/*.cs and in the
+modules' editor folders (MODULES), and the
 [CliArg("name", "description")] parameters of its method (type and default from the C# signature), so the reference
 never drifts from what the agent's tool list says.
 
@@ -14,13 +15,14 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 SOURCES = os.path.join(ROOT, 'Assets', 'SimuLean.Unity', 'Editor', 'Pipeline')
+MODULES = [os.path.join(ROOT, 'Assets', 'SimuLean.Gis', 'Unity', 'Editor')]
 OUT = os.path.join(ROOT, 'docs', 'agents', 'commands.md')
 
 # the order of the reference: by area, then as listed
 AREAS = [
     ('Describing the model', ['simulean_types', 'simulean_params', 'simulean_model', 'simulean_validate', 'simulean_vocabulary']),
     ('Building', ['simulean_add_element', 'simulean_set', 'simulean_connect', 'simulean_disconnect', 'simulean_add_team',
-                  'simulean_load_table', 'simulean_place_model', 'simulean_remove', 'simulean_rename', 'simulean_move']),
+                  'simulean_load_table', 'simulean_import_roads', 'simulean_place_model', 'simulean_remove', 'simulean_rename', 'simulean_move']),
     ('Building in bulk', ['simulean_apply', 'simulean_repeat', 'simulean_invoke']),
     ('Running and studying', ['simulean_run_headless', 'simulean_run_start', 'simulean_run_status', 'simulean_diagnose']),
     ('Optimising', ['simulean_optimize_start', 'simulean_optimize_status']),
@@ -112,12 +114,16 @@ def balanced(text, start):
     raise ValueError('unbalanced')
 
 
+def sources():
+    """The C# files that may declare a command: (name, path)."""
+    return [(name, os.path.join(folder, name)) for folder in [SOURCES] + MODULES for name in sorted(os.listdir(folder)) if name.endswith('.cs')]
+
+
 def constants():
     """The string constants of the command sources (an argument's text may name one: DetailHelp)."""
     found = {}
-    for name in sorted(os.listdir(SOURCES)):
-        if not name.endswith('.cs'): continue
-        text = io.open(os.path.join(SOURCES, name), encoding='utf-8-sig').read()
+    for name, path in sources():
+        text = io.open(path, encoding='utf-8-sig').read()
         for m in re.finditer(r'\bconst\s+string\s+(\w+)\s*=\s*((?:"(?:\\.|[^"\\])*"\s*\+?\s*)+);', text):
             found[m.group(1)] = strings(m.group(2))
     return found
@@ -132,9 +138,9 @@ def text_of(expr, consts):
 def commands():
     found = {}
     consts = constants()
-    for name in sorted(os.listdir(SOURCES)):
-        if not name.endswith('.cs'): continue
-        text = io.open(os.path.join(SOURCES, name), encoding='utf-8-sig').read()
+    for name, path in sources():
+        text = io.open(path, encoding='utf-8-sig').read()
+        text = re.sub(r'(?m)^[ \t]*//.*$', '', text)     # a comment line may stand among the arguments of a command
         for m in re.finditer(r'\[CliCommand\(', text):
             attr_end = balanced(text, m.start() + len('[CliCommand'))
             args = split_top(text[m.start() + len('[CliCommand('):attr_end - 1])

@@ -41,6 +41,10 @@ namespace SimuLean.Serialization
             ["Discrete"] = new[] { "discreteValues", "discreteWeights" },
         };
 
+        /// <summary>The fields a distribution may go without (<see cref="Parse"/>): Beta runs from 0 to 1, a Student t gives no
+        /// negative values, and the values of a Discrete weigh the same.</summary>
+        public static readonly HashSet<string> Optional = new HashSet<string> { "betaMin", "betaMax", "studentTClamp", "discreteWeights" };
+
         /// <summary>A distribution as text <c>Type~p1~p2…</c> (its fields in order, an absent one ends the list; numbers in
         /// their round-trip form).</summary>
         public static string Format(SamplerSettings s)

@@ -203,9 +203,10 @@
 .sl-menu__row--stacked > .sl-segment { align-self: flex-start; }
 .sl-segment__line { flex-direction: row; }
 .sl-help { position: absolute; top: 60px; right: 16px; width: 360px; padding-left: 14px; padding-right: 14px; padding-top: 12px; padding-bottom: 12px; }
-.sl-help__line { flex-direction: row; height: 20px; }
-.sl-help__key { width: 150px; color: var(--sl-text); -unity-font: resource("SimuLean/Hud/Fonts/Inter-SemiBold"); }
-.sl-help__what { color: var(--sl-text-2); }
+/* a row grows with its text: a long key or explanation wraps beside the other, never over the next row */
+.sl-help__line { flex-direction: row; min-height: 20px; margin-bottom: 2px; }
+.sl-help__key { width: 150px; flex-shrink: 0; margin-right: 8px; white-space: normal; color: var(--sl-text); -unity-font: resource("SimuLean/Hud/Fonts/Inter-SemiBold"); }
+.sl-help__what { flex-grow: 1; flex-shrink: 1; min-width: 0; white-space: normal; color: var(--sl-text-2); }
 .sl-field { width: 110px; margin-right: 6px; }
 .sl-field > .unity-base-text-field__input {
     background-color: var(--sl-panel-2); color: var(--sl-text);
@@ -384,6 +385,8 @@
 .sl-videoclock { position: absolute; left: 40px; bottom: 36px; padding-left: 16px; padding-right: 16px; padding-top: 10px; padding-bottom: 10px; }
 .sl-videoclock__time { font-size: 20px; -unity-font: resource("SimuLean/Hud/Fonts/Inter-SemiBold"); }
 .sl-shotcharts { position: absolute; right: 40px; bottom: 100px; width: 360px; flex-direction: column; }
+.sl-shotcharts--wide { width: 620px; }
+.sl-shotchart__image { margin-top: var(--sl-s3); border-radius: 10px; }
 .sl-shotchart { padding-left: 14px; padding-right: 14px; padding-top: 10px; padding-bottom: 10px; margin-top: var(--sl-s3); }
 .sl-shotchart__value { font-size: var(--sl-font-body); -unity-font: resource("SimuLean/Hud/Fonts/Inter-SemiBold"); flex-shrink: 0; }
 .sl-shotchart__line { width: auto; height: 72px; margin-top: 6px; }

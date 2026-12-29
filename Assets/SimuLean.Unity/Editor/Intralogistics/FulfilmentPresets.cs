@@ -33,10 +33,10 @@ namespace SimuLean.Unity.Editor.Intralogistics
         public const string ToteModel = "WarehouseLoadUnits/SmallLoadCarrier_600x400x280.fbx";
         public const string AsrsKit = "ToteShuttleAsrs/";
         public const string ConveyorKit = "ConveyorKit/";
-        public const string SorterKit = "CrossBeltSorter/";
         public const string G2PModel = "G2PStation/G2PStation.fbx", PutWallModel = "PutWall/PutWall.fbx";
         public const string BenchModel = "PackingBench/PackingBench.fbx", SingleBenchModel = "PackingBenchSingle/PackingBenchSingle.fbx";
         public const string DecantModel = "DecantStation/DecantStation.fbx", LiftTableModel = "PalletLiftTable/PalletLiftTable.fbx";
+        public const string SorterInductionModel = "CrossBeltSorter/CrossBeltSorter_Induction.fbx";
         public const string LevellerModel = "DockLeveller/DockLeveller.fbx", TrailerModel = "TruckTrailer/SemiTrailer_DoorsOpen.fbx";
         public const string CageModel = "LoadUnits/RollCage.fbx", PusherModel = "Operator/CagePusher.fbx";
         public const string CartonModel = "WarehouseLoadUnits/CardboardCarton_400x300x250.fbx";
@@ -131,8 +131,8 @@ namespace SimuLean.Unity.Editor.Intralogistics
         [MenuItem(Menu + SimuLeanRoles.Stations + "/Decant Station", false, 55)]
         private static void DecantMenu(MenuCommand cmd) => DecantStation(cmd, "Decant Station");
 
-        [SimuLeanPresetIcon(SorterKit + "CrossBeltSorter_Straight.fbx")]
-        [SimuLeanPresetDescription("Cross-belt sorter: a 57.4 m loop of 82 carriers at 1.5 m/s, an induction, 22 chutes by the " +
+        [SimuLeanPresetIcon(SorterInductionModel)]
+        [SimuLeanPresetDescription("Cross-belt sorter: a 57.4 m loop of 82 carriers at 1.5 m/s with its infeed, 22 chutes by the " +
                                    "parcels' route and a reject chute after 3 rounds; the carriers drawn moving.")]
         [MenuItem(Menu + SimuLeanRoles.Queues + "/Cross-Belt Sorter", false, 56)]
         private static void SorterMenu(MenuCommand cmd) => CrossBeltSorterPreset(cmd, "Cross-Belt Sorter");
@@ -157,8 +157,8 @@ namespace SimuLean.Unity.Editor.Intralogistics
         /// <see cref="LevelPitch"/> apart; lanes <c>A|B L&lt;level&gt;P&lt;position&gt;</c>, each lane's point where its
         /// shuttle stops), a shuttle per level (one Resource Team on Axes, members with <c>level = k</c>, the storage's
         /// requirement <c>level == lane.level</c>), per level an in-buffer (its I/O node: <c>inboundPerIoNode</c>) and an
-        /// out-buffer (<c>reserveExit</c>, routing <c>item.level - 1</c>), and two double-load lifts (Dynamic Milk Runs,
-        /// <c>oneStopPerTrip</c>) between the spurs and the buffers. A tote arriving on the in-spur without a level gets one in
+        /// out-buffer (<c>reserveExit</c>, routing <c>item.level - 1</c>), and two double-load lifts (teams of one on Axes that
+        /// take the totes waiting at one place for one other: <c>rounds</c>, <c>oneDrop</c>) between the spurs and the buffers. A tote arriving on the in-spur without a level gets one in
         /// rotation; placed, it keeps the lane's level (<c>laneLabels</c>, <c>placementFilter</c>). The stored totes are
         /// published to the aisle's stock list (<c>publishTo</c>): a station that calls one (or a lane that pulls one)
         /// gets it through the out-buffer, the out-lift and the out-spur with its caller's name in <c>dest</c>.
@@ -228,35 +228,40 @@ namespace SimuLean.Unity.Editor.Intralogistics
             store.outputStrategy.routingExpression = "item.level - 1";
             store.publishTo = list;
 
-            // the level buffers
+            // the lifts and the level buffers between them and the shuttles
+            var inLift = Lift(root.transform, points, names, name + " In Lift", levels, new Vector3(LiftX, 0f, BufferSide));
+            var outLift = Lift(root.transform, points, names, name + " Out Lift", levels, new Vector3(LiftX, 0f, -BufferSide));
             var inBuffers = new UnityQueue[levels];
             var outBuffers = new UnityQueue[levels];
             for (int k = 0; k < levels; k++)
             {
                 float y = LevelHeight(k + 1);
-                inBuffers[k] = Buffer(root.transform, names.Of($"{name} In Buffer L{k + 1:00}"), new Vector3(BufferX, y, BufferSide), 0f, inNodes[k]);
+                inBuffers[k] = Buffer(root.transform, names.Of($"{name} In Buffer L{k + 1:00}"), new Vector3(BufferX, y, BufferSide), 0f, inLift.levels[k]);
                 inBuffers[k].nextElements.Add(store);
                 outBuffers[k] = Buffer(root.transform, names.Of($"{name} Out Buffer L{k + 1:00}"), new Vector3(BufferX - PositionPitch * 1.5f, y, -BufferSide), 180f, outNodes[k]);
+                outBuffers[k].pickupLocation = outLift.levels[k];   // filled by the shuttle at one end, emptied by the lift at the other
+                outBuffers[k].transportBy.team = outLift.team;
+                outBuffers[k].offerOrder = OfferOrder.AnyAccepted;
                 store.nextElements.Add(outBuffers[k]);
             }
 
-            // the spurs and the lifts
+            // the spurs
             var inSpur = NewElement<UnityQueue>(root.transform, names.Of(name + " In Spur"), new Vector3(LiftX - 1.0f, 0f, BufferSide));
             inSpur.capacity = (int)(SpurLength / (ToteLength + ToteGap));
             inSpur.entryLabels = new List<string>
                 { $"level = (item.level ?? 0) > 0 ? item.level : stat('{inSpur.name}', 'input') % {levels} + 1" };
             var outSpur = NewElement<UnityQueue>(root.transform, names.Of(name + " Out Spur"), new Vector3(LiftX - 1.0f, 0f, -BufferSide));
             outSpur.capacity = inSpur.capacity;
-            var inLift = Lift(root.transform, names, name + " In Lift", levels, new Vector3(LiftX, 0f, BufferSide));
-            inLift.depotPickups.Add(inSpur);
-            var outLift = Lift(root.transform, names, name + " Out Lift", levels, new Vector3(LiftX, 0f, -BufferSide));
+            inSpur.location = inLift.io;
+            inSpur.transportBy.team = inLift.team;
+            inSpur.offerOrder = OfferOrder.AnyAccepted;
+            inSpur.outputStrategy.strategyType = OutputStrategyType.Expression;
+            inSpur.outputStrategy.routingExpression = "item.level - 1";
+            outSpur.location = outLift.io;
             for (int k = 0; k < levels; k++)
             {
-                string stop = LevelStop(k + 1);
-                inLift.flows.Add(new UnityMilkRun.FlowSpec
-                    { name = "Up " + stop, origin = inSpur, stop = stop, destination = inBuffers[k], filter = $"item.level == {k + 1}" });
-                outLift.stops[k].pickups.Add(outBuffers[k]);
-                outLift.flows.Add(new UnityMilkRun.FlowSpec { name = "Down " + stop, origin = outBuffers[k], stop = outLift.depotName, destination = outSpur });
+                inSpur.nextElements.Add(inBuffers[k]);
+                outBuffers[k].nextElements.Add(outSpur);
             }
 
             AsrsStructure(Child(root.transform, "Structure"), levels, positions);
@@ -267,44 +272,31 @@ namespace SimuLean.Unity.Editor.Intralogistics
         /// <summary>The height of a level's tote base (and its shuttle's deck).</summary>
         public static float LevelHeight(int level) => FirstLevel + LevelPitch * (level - 1);
 
-        /// <summary>A lift stop's name: the level it serves.</summary>
-        public static string LevelStop(int level) => "L" + level.ToString("00", CultureInfo.InvariantCulture);
-
-        // a double-load lift: a Dynamic Milk Run of capacity 2, one level per trip, its I/O at the spur (the depot) and a stop per
-        // level, its legs the vertical travel; its carriage a team of one
-        private static UnityMilkRun Lift(Transform root, Names names, string name, int levels, Vector3 at)
+        // a double-load lift: a team of one that moves only up and down, takes up to two totes waiting at one place for one other
+        // and moves the carriage of its model, the totes on its places; its I/O and a node per level at its shaft
+        private static (UnityResourceTeam team, UnityTransportNode io, UnityTransportNode[] levels) Lift(Transform root, Transform points,
+            Names names, string name, int levels, Vector3 at)
         {
-            var team = NewTeam(root, names.Of(name + " Carriage"), TeamTravel.Abstract, null);
-            team.members.Add(new ResourceMemberSpec { name = team.TeamName + "_1", loadTime = LiftTransfer, unloadTime = LiftTransfer });
-            var lift = NewElement<UnityMilkRun>(root, names.Of(name), at);
-            lift.transportBy.team = team;
-            lift.tourMode = MilkRunTourMode.Dynamic;
-            lift.capacity = 2;
-            lift.policy = MilkRunDynamicPolicy.FillThenDeliver;
-            lift.fillTimeout = 0f;
-            lift.originAccess = MilkRunOriginAccess.Any;
-            lift.oneStopPerTrip = true;
-            lift.carrierView = MilkRunCarrierView.OnBoard;
-            lift.vehicleView = MilkRunVehicleView.ModelPart;   // the model's Carriage rises and falls; the totes on its places
-            lift.vehiclePart = "Carriage";
-            lift.vehicleVerticalOnly = true;
-            lift.depotName = "IO";
-            lift.symmetricLegs = true;
-            var heights = new List<(string stop, float h)> { (lift.depotName, RollerTop) };
-            for (int k = 1; k <= levels; k++)
+            var team = NewTeam(root, names.Of(name), TeamTravel.Axes, null);
+            team.transform.localPosition = at;
+            var model = Model(team.transform, AsrsKit + "ToteLift.fbx", Vector3.zero, 0f);
+            var io = Node(points, names.Of(name + " IO"), new Vector3(at.x, RollerTop, at.z));
+            var nodes = new UnityTransportNode[levels];
+            for (int k = 0; k < levels; k++)
+                nodes[k] = Node(points, names.Of($"{name} L{k + 1:00}"), new Vector3(at.x, LevelHeight(k + 1), at.z));
+            team.homeNode = io;
+            team.axisSpeed = new Vector3(0f, LiftSpeed, 0f);
+            team.axisAccel = new Vector3(0f, LiftSpeed / LiftSettle, 0f);
+            team.capacity = 2;
+            team.rounds = SimuLean.Resources.RoundRule.SamePickUp;
+            team.oneDrop = true;
+            team.loadKeepsHeading = true;
+            team.members.Add(new ResourceMemberSpec
             {
-                lift.stops.Add(new UnityMilkRun.StopSpec { name = LevelStop(k) });
-                heights.Add((LevelStop(k), LevelHeight(k)));
-            }
-            for (int i = 0; i < heights.Count; i++)
-                for (int j = i + 1; j < heights.Count; j++)
-                    lift.legs.Add(new UnityMilkRun.LegSpec
-                    {
-                        from = heights[i].stop, to = heights[j].stop,
-                        time = Constant(Mathf.Abs(heights[i].h - heights[j].h) / LiftSpeed + LiftSettle),
-                    });
-            Model(lift.transform, AsrsKit + "ToteLift.fbx", Vector3.zero, 0f);
-            return lift;
+                name = team.TeamName + "_1", loadTime = LiftTransfer, unloadTime = LiftTransfer,
+                view = model != null ? FindDeep(model.transform, "Carriage") : null,
+            });
+            return (team, io, nodes);
         }
 
         // a level buffer of two totes on its roller conveyor (the LevelBuffer model; its downstream place at the element)
@@ -315,6 +307,8 @@ namespace SimuLean.Unity.Editor.Intralogistics
             q.location = node;
             var model = Model(q.transform, AsrsKit + "LevelBuffer.fbx", Vector3.zero, 0f);
             if (model != null) q.itemPosition = FindDeep(model.transform, "Place_2");
+            q.layoutMode = QueueLayoutMode.Line;   // the first tote on the downstream place, the second behind it
+            q.separation = ToteLength + ToteGap;   // the pitch of the model's two places
             return q;
         }
 
@@ -342,8 +336,8 @@ namespace SimuLean.Unity.Editor.Intralogistics
         /// A tote lane with a spur: the lane in (1 m/s) ends at a pop-up divert — a Transfer (0.80 × 0.56 m, one tote at a
         /// time, a lift for the side move) — onto the in-spur (0.6 m/s, +Z) for a tote whose <c>dest</c> names it while it
         /// has room (its count, never <c>free</c>); the out-spur comes back through a pop-up merge Transfer that takes the lane
-        /// first (its input priority). Each lane ends on its Transfer's port. Routing reads the in-spur's name: renamed, update
-        /// the divert's expression.
+        /// first (its input priority). Each lane ends on its Transfer's port. Routing reads the in-spur's name, which
+        /// the divert's expression follows when the group is renamed (the spur renamed alone, its value <c>dest</c> is to be corrected).
         /// </summary>
         public static GameObject ToteSpurModule(MenuCommand cmd, string name)
         {
@@ -674,186 +668,49 @@ namespace SimuLean.Unity.Editor.Intralogistics
         // ================================================================== Cross-belt sorter
 
         /// <summary>
-        /// A cross-belt sorter built by <see cref="CrossBeltSorter.AddTo"/> (one build path): its ring lanes (Length-Limited
-        /// Lanes with carriers: pitch 0.70 m, 1.5 m/s, cut at the induction and the chutes), its 22 chutes (Delays of 3, 2.5 s,
-        /// admitting <c>item.route == k</c>) and the reject chute (after 3 rounds or no destination), laid on the kit's loop —
-        /// two straights of 7 + 1 pieces and two curves, 57.4 m, 82 carriers — with the induction on the first straight. Each
-        /// piece's carriers move with the ring (<see cref="CarrierChainView"/> bound to the induction lane); a parcel rides
-        /// the straights with its carrier (the lanes over a curve do not draw theirs: a lane is drawn straight) and slides down
-        /// its chute's path. Feed the induction; connect each chute on (its roll cage).
+        /// A cross-belt sorter as one element (<see cref="UnityCrossBeltSorter"/>) and the belt that feeds it: a loop of 57.4 m
+        /// with 82 carriers 0.70 m apart at 1.5 m/s, 11 chutes on each straight, chute <c>k</c> for the items whose <c>route</c> is
+        /// <c>k</c>, and the reject chute (after 3 rounds or no destination). Feed the infeed belt; the sorter's Next Elements are
+        /// its chutes' in order, <c>rejectTo</c> the reject chute's. Every size is a setting of the element.
         /// </summary>
         public static GameObject CrossBeltSorterPreset(MenuCommand cmd, string name)
         {
             var root = Root(cmd, name);
             var names = new Names();
-            float loop = SorterLoop, halfTurn = Mathf.PI * CurveRadius;
-            // ring positions from the induction (0); the loop's own coordinate s from the first straight's start
-            float RingAt(float s) => Mod(s - InductionAt, loop);
-            var spec = new CrossBeltSorterSpec
-            {
-                Name = names.OfGroup(name + " Ring", p => Enumerable.Range(0, 100).Select(i => $"{p}_Ring{i:00}")), RingLength = loop, CarrierPitch = CarrierPitch, Speed = Speed(SorterSpeed), Phase = 0,
-                ChuteTime = Seconds(2.5), RejectTime = Seconds(2.5),
-            };
-            var chuteAt = new List<float>();
-            for (int k = 0; k < ChutesPerStraight; k++) chuteAt.Add(FirstChuteAt + ChutePitch * k);
-            for (int k = 0; k < ChutesPerStraight; k++) chuteAt.Add(StraightLength + halfTurn + FirstChuteAt - InductionAt + ChutePitch * k);
-            for (int k = 0; k < chuteAt.Count; k++)
-                spec.Chutes.Add(new SorterOutlet(RingAt(chuteAt[k]), names.Of($"{name} Chute {k + 1:00}"), (k + 1).ToString(CultureInfo.InvariantCulture)));
-            float rejectAt = 2f * StraightLength + halfTurn - 1.0f;
-            spec.RejectPosition = RingAt(rejectAt);
-            spec.RejectName = names.Of(name + " Reject");
-            var cfg = new SimulationConfig();
-            var layout = CrossBeltSorter.AddTo(cfg, spec);
+            string sorterName = names.OfGroup(name + " Loop", p => Enumerable.Range(0, 100).SelectMany(i => new[] { $"{p}_Ring{i:00}", $"{p}_Chute{i:00}" })
+                                                                             .Append($"{p}_Reject"));
+            var sorter = NewElement<UnityCrossBeltSorter>(root.transform, sorterName, Vector3.zero);
+            sorter.straightLength = StraightLength;
+            sorter.curveRadius = CurveRadius;
+            sorter.carrierPitch = CarrierPitch;
+            sorter.speed = Speed(SorterSpeed);
+            sorter.inductionPosition = InductionAt;
+            sorter.chutesPerStraight = ChutesPerStraight;
+            sorter.firstChute = FirstChuteAt;
+            sorter.chuteSpacing = ChutePitch;
+            sorter.chuteSpeed = Speed(1.2);
+            sorter.deckHeight = DeckHeight;
+            sorter.Rebuild();
 
-            // the elements as the engine built them, each where its exit (a lane) or its point (a chute) is on the loop
-            var built = new Dictionary<string, SElement>();
-            foreach (var e in cfg.Elements)
-            {
-                if (e.Type == "LengthLimitedQueue")
-                {
-                    var s = e.SettingsAs<LengthLimitedQueueSettings>();
-                    int i = layout.Ring.IndexOf(e.Id);
-                    float start = i == 0 ? 0f : (float)SortedPoints(layout, cfg)[i - 1];
-                    float length = (float)s.LaneLengths[0];
-                    var (exit, heading) = OnLoop(InductionAt + start + length, loop);
-                    var lane = NewElement<UnityLengthLimitedQueue>(root.transform, e.Id, exit, heading);
-                    lane.laneLengths = new List<float> { length };
-                    lane.speed = (float)s.Speed;
-                    lane.entryPitch = (float)s.EntryPitch;
-                    lane.entryPhase = (float)s.EntryPhase;
-                    lane.gap = (float)s.Gap;
-                    lane.defaultItemLength = CarrierPitch;
-                    lane.itemHeight = DeckHeight;
-                    lane.entryLabels = e.Get<List<string>>("entryLabels", null) ?? new List<string>();
-                    // a lane over a curve would be drawn as a straight line off the loop: its parcels are not drawn
-                    if (CrossesCurve(InductionAt + start, length, loop))
-                    {
-                        var label = lane.gameObject.AddComponent<UnityElementLabel>();
-                        label.text = "";
-                        label.hideItems = true;
-                    }
-                    built[e.Id] = lane;
-                }
-                else if (e.Type == "Delay")
-                {
-                    var s = e.SettingsAs<DelaySettings>();
-                    float at = e.Id == layout.RejectChute ? rejectAt : chuteAt[layout.Chutes.IndexOf(e.Id)];
-                    var (point, heading) = OnLoop(at, loop);
-                    // the chute out of the loop: on its right, the kit's chute leaving along its own +X
-                    var chute = NewElement<UnityDelay>(root.transform, e.Id, point, heading + 90f);
-                    chute.capacity = s.Capacity;
-                    chute.delayStrategy = Constant(0);
-                    chute.delayStrategy.constantValue = s.DelayStrategy?.ConstantValue ?? Seconds(2.5);
-                    chute.inputStrategy.strategyType = InputStrategyType.Condition;
-                    chute.inputStrategy.condition = e.Get<string>("inputStrategy.condition", "");
-                    chute.itemView = DelayItemView.Conveyor;
-                    Model(chute.transform, SorterKit + "CrossBeltSorter_Chute.fbx", Vector3.zero, 0f);
-                    built[e.Id] = chute;
-                }
-            }
-            foreach (var e in cfg.Elements)
-                if (built.TryGetValue(e.Id, out var se))
-                    foreach (string p in e.Get<List<string>>("inputStrategy.priority", null) ?? new List<string>())
-                        if (built.TryGetValue(p, out var first)) se.inputStrategy.priority.Add(first);
-            foreach (var c in cfg.Connections)
-                if (built.TryGetValue(c.SourceId, out var from) && built.TryGetValue(c.TargetId, out var to)) from.nextElements.Add(to);
-
-            // the induction: the parcels ride its scan arch, curve and synchronising belt onto a free carrier
-            var induction = NewElement<UnityDelay>(root.transform, names.Of(name + " Induction"), Vector3.zero);
-            induction.capacity = 2;
-            induction.delayStrategy = Constant(2.7f / 1.2f);
-            induction.itemView = DelayItemView.Conveyor;
-            var inductionModel = Model(induction.transform, SorterKit + "CrossBeltSorter_Induction.fbx", Vector3.zero, 0f);
-            var join = inductionModel != null ? FindDeep(inductionModel.transform, "Path_4") : null;
-            Vector3 joinAt = join != null ? induction.transform.InverseTransformPoint(join.position) : Vector3.zero;
-            induction.transform.localPosition = new Vector3(InductionAt, 0f, -CarrierPitch / 2f) - new Vector3(joinAt.x, 0f, joinAt.z);
-            induction.nextElements.Add(built[layout.Induction]);
-
-            // the kit's pieces round the loop, each moving its carriers with the ring
-            var ring = (UnityLengthLimitedQueue)built[layout.Induction];
-            var kit = Child(root.transform, "Loop");
-            float sAt = 0f;
-            foreach (bool second in new[] { false, true })
-            {
-                for (int k = 0; k < 8; k++)
-                {
-                    bool filler = k == 7;
-                    float len = filler ? 1.40f : 2.10f;
-                    var (p, h) = OnLoop(sAt, loop);
-                    var piece = Model(kit, SorterKit + (filler ? "CrossBeltSorter_Filler.fbx" : "CrossBeltSorter_Straight.fbx"), new Vector3(p.x, 0f, p.z), h);
-                    Chain(piece, ring, RingAt(sAt), CarrierChainView.Shape.Straight);
-                    sAt += len;
-                }
-                var (cp, ch) = OnLoop(sAt, loop);
-                var curve = Model(kit, SorterKit + "CrossBeltSorter_Curve.fbx", new Vector3(cp.x, 0f, cp.z), ch);
-                Chain(curve, ring, RingAt(sAt), CarrierChainView.Shape.Curve);
-                sAt += halfTurn;
-            }
+            // the infeed: a belt at 45° from the outside, its end at the edge of the deck by the induction
+            const float turn = 45f;
+            Vector3 along = Quaternion.Euler(0f, -turn, 0f) * Vector3.right;
+            float edge = (sorter.beltWidth / 2f + CrossBeltSorterMesh.RailOffset) / Mathf.Sin(turn * Mathf.Deg2Rad);
+            var infeed = NewElement<UnityLengthLimitedQueue>(root.transform, names.Of(name + " Infeed"), new Vector3(InductionAt, 0f, 0f) - along * edge, -turn);
+            infeed.laneLengths = new List<float> { 2.7f };
+            infeed.speed = Speed(1.2);
+            infeed.defaultItemLength = sorter.defaultItemLength;
+            infeed.itemHeight = DeckHeight;
+            var bed = Child(infeed.transform, "Belt").gameObject.AddComponent<UnityRollerConveyor>();
+            bed.surface = ConveyorSurface.Belt;
+            bed.width = sorter.beltWidth;
+            bed.bedHeight = DeckHeight;
+            infeed.FitLaneViews();
+            bed.Rebuild();   // its surface, set after it was built
+            infeed.nextElements.Add(sorter);
             Done(root);
             return root;
         }
-
-        // the ring's cut points in order (chutes and reject), from the engine's layout
-        private static List<double> SortedPoints(CrossBeltSorterLayout layout, SimulationConfig cfg)
-        {
-            var pts = new List<double>();
-            double at = 0;
-            foreach (string lane in layout.Ring)
-            {
-                var s = cfg.Elements.First(e => e.Id == lane).SettingsAs<LengthLimitedQueueSettings>();
-                at += s.LaneLengths[0];
-                pts.Add(at);
-            }
-            return pts;
-        }
-
-        // a point of the loop at s (from the first straight's start) and the heading of travel there (yaw, degrees): the first
-        // straight along +X, a left half-turn, the second straight along −X, a left half-turn back
-        private static (Vector3 point, float yaw) OnLoop(float s, float loop)
-        {
-            s = Mod(s, loop);
-            float half = Mathf.PI * CurveRadius, w = 2f * CurveRadius;
-            if (s <= StraightLength) return (new Vector3(s, 0f, 0f), 0f);
-            s -= StraightLength;
-            if (s <= half)
-            {
-                float a = s / CurveRadius;   // turned left by a about (L, 0, R)
-                return (new Vector3(StraightLength + CurveRadius * Mathf.Sin(a), 0f, CurveRadius - CurveRadius * Mathf.Cos(a)), -a * Mathf.Rad2Deg);
-            }
-            s -= half;
-            if (s <= StraightLength) return (new Vector3(StraightLength - s, 0f, w), 180f);
-            s -= StraightLength;
-            float b = s / CurveRadius;
-            return (new Vector3(-CurveRadius * Mathf.Sin(b), 0f, CurveRadius + CurveRadius * Mathf.Cos(b)), 180f - b * Mathf.Rad2Deg);
-        }
-
-        private static bool CrossesCurve(float from, float length, float loop)
-        {
-            float half = Mathf.PI * CurveRadius;
-            float[] curves = { StraightLength, 2f * StraightLength + half };
-            foreach (float c in curves)
-                for (float s = 0f; s < length + 0.5f; s += 0.5f)
-                {
-                    float at = Mod(from + Mathf.Min(s, length), loop);   // its end point too
-                    if (at > c + 1e-3f && at < c + half - 1e-3f) return true;
-                }
-            return false;
-        }
-
-        private static void Chain(GameObject piece, UnityLengthLimitedQueue ring, float ringPosition, CarrierChainView.Shape shape)
-        {
-            if (piece == null) return;
-            var view = piece.AddComponent<CarrierChainView>();
-            view.ring = ring;
-            view.ringPosition = ringPosition;
-            view.shape = shape;
-            view.pitch = CarrierPitch;
-            view.speed = Speed(SorterSpeed);
-            view.radius = CurveRadius;
-            view.curveCentre = new Vector3(0f, DeckHeight, CurveRadius);
-        }
-
-        private static float Mod(float x, float m) => ((x % m) + m) % m;
 
         // ================================================================== Dispatch dock
 
@@ -1002,7 +859,7 @@ namespace SimuLean.Unity.Editor.Intralogistics
             src.createLabels = new List<string>();
             var item = Load(model);
             if (item != null) src.itemPrefab = item;
-            var holder = new GameObject(FreeTableName(src.name + " table"));
+            var holder = new GameObject(ModelHierarchy.FreeTableName(src.name + " table"));
             holder.transform.SetParent(src.transform, false);
             var data = holder.AddComponent<UnityDataTable>();
             data.source = DataSourceKind.Inline;
@@ -1097,6 +954,7 @@ namespace SimuLean.Unity.Editor.Intralogistics
         // the preset is complete: one undo step, and selected (the window's Place takes the selection as the created object)
         private static void Done(GameObject root)
         {
+            PresetGroup.Mark(root);
             Undo.RegisterCreatedObjectUndo(root, "Create " + root.name);
             Selection.activeObject = root;
         }
@@ -1224,15 +1082,6 @@ namespace SimuLean.Unity.Editor.Intralogistics
         }
 
         private static GameObject Load(string path) => LibraryModels.Load(path);
-
-        // a data table name no table of the open scenes has (tables are found by name)
-        private static string FreeTableName(string wanted)
-        {
-            var taken = new HashSet<string>(UnityCompat.FindAll<UnityDataTable>(true).Where(t => t != null).Select(t => t.TableName));
-            if (!taken.Contains(wanted)) return wanted;
-            for (int k = 2; ; k++)
-                if (!taken.Contains($"{wanted} {k}")) return $"{wanted} {k}";
-        }
 
         private static double UnitSeconds()
         {

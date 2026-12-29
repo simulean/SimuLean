@@ -67,7 +67,7 @@ Shift: OFF_SHIFT + AfterCurrent); a timetable built from a config stops its rows
 
 | Generator | Use | Key settings |
 |---|---|---|
-| `MtbfMttrDowntime(target, ttf, ttr)` | random failures | any `IRandomSampler` for time-to-failure / repair, optional `FirstFailure`, `Basis` = `CalendarTime` (from the end of the last repair) or `BusyTime` (only while in `BusyStates`), `Code` |
+| `MtbfMttrDowntime(target, ttf, ttr)` | random failures | any `IRandomSampler` for time-to-failure / repair, optional `FirstFailure`, `Basis` = `CalendarTime` (from the end of the last repair) or `BusyTime` (only while in `BusyStates`: PROCESSING; of a member of a team, every state it works in), `Code` |
 | `TimetableDowntime(target, intervals, overlap)` | historical stop traces, planned maintenance | `DowntimeInterval(start, duration, state, mode, code, reason)`; `OverlapPolicy` Allow / Serialize / Merge; intervals already over at start are skipped, a running one is clipped |
 | `PeriodicDowntime(target, period, duration, first, until, allowOverlap)` | repeating planned stops (preventive maintenance, a break every shift, cleaning cycles) | stops at `first`, `first + period`, … for `duration`; optional `until` (no stop starts at or after it); default SCHEDULED_DOWN + Immediate, `Code` "PERIODIC"; `duration > period` only with `allowOverlap` (stops stack); invalid values fail the build |
 | `ShiftDowntime(target, WeeklyShiftPattern.Parse("Mon-Fri 06:00-14:00,14:00-22:00; Sat 06:00-14:00"))` | working calendars | overnight windows (`22:00-06:00`), `AddHoliday(date)`, dated extra windows `AddWindow(start, end)` (a Saturday, overtime; text `2026-11-14 06:00-14:00`, also on a holiday); default AfterCurrent + OFF_SHIFT, on the model calendar; a window's end applies a hair early (`CloseTolerance`), so slots that fill the window exactly (12 × 20 min in 4 h) give 12 jobs, not 13 |
@@ -162,7 +162,7 @@ config.Downtimes.Add(dt);
 Queues / warehouses (no timed work) are not paused — they refuse items in and out while stopped. A source chooses
 (*On Stop*): **Hold** (the default: the arrivals wait and leave when the stop ends), **Pause** (no arrivals, the
 timetable shifts by the stop) or **Lose** (they come and are dropped, counted in `lost_arrivals`).
-Vehicle and operator legs **are** paused by an Immediate stop of the resource and go on with the remaining time.
+Vehicle and operator legs **are** paused by an Immediate stop of the resource and go on with the remaining time. In a traffic network the stopped vehicle keeps its track and node: nobody passes it.
 Downtime parameters (periods, durations, time-to-failure / repair distributions, modes) are study and
 optimiser parameters like any other (`ParameterSchema.Downtime`), and their results are study and optimiser metrics
 (`downtime:Id.stops`, `downtime_total` — the time the targets actually stood, each stop from when it took effect, equal

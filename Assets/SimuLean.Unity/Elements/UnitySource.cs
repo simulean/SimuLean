@@ -28,7 +28,7 @@ namespace SimuLean.Unity
     }
 
     [SimuLean.Unity.SimuLeanElement(SimuLean.Unity.SimuLeanModules.Sources, "Source", Description = "Creates items: inter-arrival distribution, a schedule table or a rate per period", Prefab = "Source.prefab", Order = 0)]
-    public class UnitySource : SElement, IVElement
+    public class UnitySource : SElement, IVElement, IVCarriers
     {
         public override bool HasInput => false;
 
@@ -39,6 +39,15 @@ namespace SimuLean.Unity
         [Tooltip("Items get the size of the Item Prefab (labels width / height / length, metres) where their labels set " +
                  "none — what a storage with physical dimensions, a stacker's height limit and a combiner's load height read.")]
         public bool sizeFromModel = true;
+        [Tooltip("Schedule mode: the column of the table that says on which carrier (a lorry, a pallet) the items of a row come, e.g. lorry. Those of " +
+                 "consecutive rows of the same time and the same value come inside one item, called as the column; a row without a value brings them loose. " +
+                 "A Separator takes them out and lets the empty carrier go. Empty = all loose.")]
+        public string carrierColumn = "";
+        [Tooltip("The view of each carrier; its load lies on its LoadSocket (none = on its top). Empty = the carriers have no view.")]
+        public GameObject carrierPrefab;
+        [Tooltip("The floor of the carrier where its load is packed, round its load socket: across and along (m), e.g. a lorry's deck, 2.4 x 13.4. " +
+                 "0 = the size of the carrier.")]
+        public Vector2 carrierFloor = Vector2.zero;
         [Tooltip("Height above the Item Position at which a new item appears (m; default 1).")]
         public float separation = 1f;
         [Tooltip("Where new items appear (empty = the source itself).")]
@@ -125,10 +134,23 @@ namespace SimuLean.Unity
 
         void IVElement.ReportState(string msg) { }
 
-        object IVElement.GenerateItem(int type)
+        object IVElement.GenerateItem(int type) => NewView(itemPrefab, type);
+
+        object IVCarriers.GenerateCarrier(Item carrier)
         {
-            if (itemPrefab == null) return null;
-            GameObject newItem = Instantiate(itemPrefab);
+            var view = NewView(carrierPrefab, carrier.GetId());
+            if (view != null)
+            {
+                view.transform.position = itemPosition.position + Vector3.up * ItemVisuals.PivotHeight(view);
+                UnityCombiner.AttachOnTop(view, carrier.subItems, floor: carrierFloor);
+            }
+            return view;
+        }
+
+        private GameObject NewView(GameObject prefab, int type)
+        {
+            if (prefab == null) return null;
+            GameObject newItem = Instantiate(prefab);
             newItem.SetActive(true);
             if (itemViews.Count > 256) itemViews.RemoveAll(v => v == null);   // views destroyed downstream (sinks)
             itemViews.Add(newItem);
@@ -139,7 +161,7 @@ namespace SimuLean.Unity
             // the item frame): an element that only positions its items (a server's slots) keeps the heading it came with,
             // so a new item passing straight through would otherwise stand at its prefab's heading
             Vector3 offset = new Vector3(0f, separation, 0f);
-            newItem.transform.SetPositionAndRotation(itemPosition.position + offset, FlowHeading * itemPrefab.transform.rotation);
+            newItem.transform.SetPositionAndRotation(itemPosition.position + offset, FlowHeading * prefab.transform.rotation);
 
             return newItem;
         }

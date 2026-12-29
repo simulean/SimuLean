@@ -19,7 +19,7 @@ namespace SimuLean.Unity.Editor
                 "Keep the received items (they stay in the scene and in the model) instead of only counting them."));
             if (Prop("keepItems").boolValue)
                 EditorGUILayout.PropertyField(Prop("positionLabels"), new GUIContent("Position labels",
-                    "Labels of a kept item's position from the sink (x along, y up, z across, m); none: a row along +X."));
+                    "Labels of a kept item's position from the sink (x along, y up, z across, m) and, fourth and optional, its turn (degrees); none: a row along +X."));
         }
 
         protected override void DrawPlayExtra()

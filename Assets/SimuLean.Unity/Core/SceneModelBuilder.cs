@@ -8,7 +8,7 @@ namespace SimuLean.Unity
     /// Builds the scene's model for a run in the scene: the scene is extracted (<see cref="SceneExtractor"/>) and the
     /// engine factory builds it — exactly as in a headless run — with each element component as the view of its engine
     /// element. The components (elements, resource teams, lists, downtimes, the transport network) are then bound to the
-    /// engine objects built for them. One build path: what runs in the scene is what runs headless.
+    /// engine objects built for them; one built as several (<see cref="ICompositeElement"/>) is given its parts. One build path: what runs in the scene is what runs headless.
     /// </summary>
     public static class SceneModelBuilder
     {
@@ -22,11 +22,13 @@ namespace SimuLean.Unity
                                                  System.Action<SimulationConfig> configure = null, VisualStage stage = null)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            SceneExtraction x = SceneExtractor.Extract(root, sceneRun: true);
+            SceneExtraction x = SceneExtractor.ExtractForRun(root, sceneRun: true);
             configure?.Invoke(x.Config);
             double extractMs = watch.Elapsed.TotalMilliseconds;
-            var factory = new HeadlessModelFactory(clock, false, ElementHandlerRegistry.CreateDefault(),
-                                                   ec => x.ElementOf(ec.Id) as IVElement);
+            HeadlessModelFactory factory = null;
+            factory = new HeadlessModelFactory(clock, false, ElementHandlerRegistry.CreateDefault(),
+                                               ec => factory.CompositeOf.TryGetValue(ec.Id, out string owner)
+                                                   ? (x.ElementOf(owner) as ICompositeElement)?.PartView(ec.Name) : x.ElementOf(ec.Id) as IVElement);
             Dictionary<string, Element> built = factory.BuildModel(x.Config);   // a new breakdown: the extraction after it
             factory.Timing.Add(StartupTiming.Extract, extractMs);
             watch.Restart();
@@ -36,6 +38,12 @@ namespace SimuLean.Unity
                 if (built.TryGetValue(kv.Value, out Element e))
                 {
                     kv.Key.Bind(e);
+                    bound.Add(kv.Key);
+                }
+                else if (kv.Key is ICompositeElement composite)
+                {
+                    // a part's id is its name, given by the element's
+                    composite.BindParts(x.Config.Elements.Find(c => c.Id == kv.Value), part => built[part]);
                     bound.Add(kv.Key);
                 }
             foreach (var kv in x.ListIds)

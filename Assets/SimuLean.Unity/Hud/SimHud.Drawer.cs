@@ -77,7 +77,8 @@ namespace SimuLean.Unity
             titles.Add(Text(view.Title ?? "", "sl-drawer__title"));
             if (!string.IsNullOrEmpty(view.Subtitle)) titles.Add(Text(view.Subtitle, "sl-dim"));
             top.Add(titles);
-            string name = view.Title ?? "";
+            // pinned by the name the panels list it by: a part of a sorter is shown under the sorter's
+            string name = inspector.Current != null ? inspector.Current.Name : view.Title ?? "";
             bool isItem = !inspector.ShowsElement;   // an item or a team: no pin, no charts
             bool pinned = profile.pinnedElements.Contains(name);
             if (!isItem)
@@ -90,16 +91,19 @@ namespace SimuLean.Unity
                 top.Add(ButtonLabel("Frame", () => cameraController.Frame(inspector.Owner), tooltip: "Frame it in the view (F)"));
             top.Add(ButtonLabel("×", () => inspector.Close(), tooltip: "Close (Esc)"));
             drawerHead.Add(top);
-            var pill = new VisualElement { pickingMode = PickingMode.Ignore };
-            pill.AddToClassList("sl-statepill");
-            var dot = new VisualElement { pickingMode = PickingMode.Ignore };
-            dot.AddToClassList("sl-dot");
-            dot.style.backgroundColor = view.StateColor;
-            pill.Add(dot);
-            pill.Add(Text(view.StateText ?? "", "sl-strong"));
-            pill.style.color = view.StateColor;
-            pill.style.backgroundColor = new Color(view.StateColor.r, view.StateColor.g, view.StateColor.b, 0.16f);
-            drawerHead.Add(pill);
+            if (!string.IsNullOrEmpty(view.StateText))   // a sink has none
+            {
+                var pill = new VisualElement { pickingMode = PickingMode.Ignore };
+                pill.AddToClassList("sl-statepill");
+                var dot = new VisualElement { pickingMode = PickingMode.Ignore };
+                dot.AddToClassList("sl-dot");
+                dot.style.backgroundColor = view.StateColor;
+                pill.Add(dot);
+                pill.Add(Text(view.StateText, "sl-strong"));
+                pill.style.color = view.StateColor;
+                pill.style.backgroundColor = new Color(view.StateColor.r, view.StateColor.g, view.StateColor.b, 0.16f);
+                drawerHead.Add(pill);
+            }
 
             drawerTabs.Clear();
             string[] tabs = { "KPIs", "Charts", "Detail" };
@@ -149,7 +153,8 @@ namespace SimuLean.Unity
         {
             if (view.Charts.Count == 0)
             {
-                drawerBody.Add(Text("No data yet: the history is recorded while the simulation runs.", "sl-empty"));
+                drawerBody.Add(Text(inspector.Current is Sink ? "No charts: a sink holds nothing, it counts what arrives."
+                                                              : "No data yet: the history is recorded while the simulation runs.", "sl-empty"));
                 return;
             }
             float width = Mathf.Max(200, drawer.layout.width > 0 ? drawer.layout.width - 40 : 380);

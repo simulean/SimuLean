@@ -51,6 +51,8 @@ namespace SimuLean.Unity.Editor
         /// <summary>A person within this (m) of its own element's footprint is at that element (a grid blocks the model's
         /// cells: a patient on its bed stands in them).</summary>
         public const float ElementMargin = 0.5f;
+        /// <summary>A member at work stands within this (m, on the floor) of the element, or of its node.</summary>
+        public const float StationReach = 1.5f;
         /// <summary>A drawn move longer than this in one frame (m) is a jump (the walk views' own cap).</summary>
         public const float JumpDistance = 40f;
         /// <summary>A drawn move in one frame longer than this (m) and faster than <see cref="JumpSpeed"/> (m per model
@@ -126,6 +128,11 @@ namespace SimuLean.Unity.Editor
             public bool ShouldLie, OnCarrier;
             /// <summary>Drawn by its container (a patient in an ambulance): where it stands is the container's.</summary>
             public bool InContainer;
+            /// <summary>A member at work: the element, and its own node when it stands at one.</summary>
+            public string WorksAt;
+            public Vector3? Node;
+            /// <summary>Of a team that does not travel: it stands where it was placed, by design of the model.</summary>
+            public bool Stays;
             /// <summary>The element it is in (items), or those it works at (members).</summary>
             public readonly List<ViewStateCheck.ElementView> At = new List<ViewStateCheck.ElementView>();
         }
@@ -174,6 +181,8 @@ namespace SimuLean.Unity.Editor
             public readonly List<Transform> Lie = new List<Transform>();
             public readonly List<Transform> Seats = new List<Transform>();
             public string StandIn;
+            /// <summary>Where a wheelchair stops beside each of its couches (<see cref="ServiceRule.Beside"/>).</summary>
+            public readonly List<Vector3> Beside = new List<Vector3>();
         }
 
         /// <summary>The places of the element on <paramref name="go"/>: its occupant and carrier places
@@ -200,6 +209,7 @@ namespace SimuLean.Unity.Editor
                 {
                     if (!p.Places.Contains(u.Point)) p.Places.Add(u.Point);
                     if (u.CarrierSpot) continue;
+                    if (ServiceRule.StopsBeside(u)) p.Beside.Add(ServiceRule.Beside(ServiceRule.Of(se), u).position);
                     if (u.Pose == PlacePose.Lie && !p.Lie.Contains(u.Point)) p.Lie.Add(u.Point);
                     else if (u.Pose == PlacePose.Sit && !p.Seats.Contains(u.Point)) p.Seats.Add(u.Point);
                 }
@@ -465,6 +475,15 @@ namespace SimuLean.Unity.Editor
         {
             public int Samples { get; private set; }
             public int MostPeople, MostItems, MostMembers;
+            /// <summary>The most people looked at in a sample (of the objects named), and the most not looked at because a label
+            /// hides them, with where.</summary>
+            public int MostChecked, MostHidden;
+            public readonly SortedSet<string> HiddenAt = new SortedSet<string>(StringComparer.Ordinal);
+            /// <summary>The most members seen working in a sample away from the element they work at (<see cref="StationReach"/>), how far, and
+            /// which: "Agents at Desk 1"; <see cref="MostStaying"/>, those of teams that do not travel.</summary>
+            public int MostAway, MostStaying;
+            public float FarthestAway;
+            public readonly SortedSet<string> Away = new SortedSet<string>(StringComparer.Ordinal);
             public readonly Dictionary<string, int[]> ByObject = new Dictionary<string, int[]>(StringComparer.Ordinal);
             public readonly int[] Overall = new int[Figures.Length];
             public Obstacles Obstacles;
@@ -535,6 +554,29 @@ namespace SimuLean.Unity.Editor
                 MostMembers = Math.Max(MostMembers, people.Count(p => p.Member));
                 bool Named(string holder, ViewStateCheck.ElementView e = null)
                     => only == null || only.Contains(holder) || (e != null && only.Contains(e.Name));
+                MostChecked = Math.Max(MostChecked, people.Count(p => Named(p.Holder) || p.At.Any(e => Named(p.Holder, e))));
+                int hidden = 0;
+                foreach (var e in s.Elements)
+                {
+                    int n = e.LabelHides && Named(e.Name) ? e.Items.Count(i => !i.Shown && !i.DrawnByContainer && (i.Visual == null || IsPerson(i.Visual))) : 0;
+                    if (n > 0) HiddenAt.Add(e.Name);
+                    hidden += n;
+                }
+                MostHidden = Math.Max(MostHidden, hidden);
+                int away = 0, staying = 0;
+                foreach (var p in people)
+                {
+                    if (p.WorksAt == null || !p.AtRest || !(s.Elements.Find(e => e.Name == p.WorksAt) is ViewStateCheck.ElementView at) || at.Plan == null || !Named(p.Holder, at)) continue;
+                    // its node may stand off the element on purpose
+                    if (AtElement(p.Feet, at) || p.Node is Vector3 n && new Vector2(n.x - p.Feet.x, n.z - p.Feet.z).magnitude <= StationReach) continue;
+                    float far = ViewStateCheck.DistanceOutside(at.Plan.Value, new Vector2(p.Feet.x, p.Feet.z));
+                    if (far <= StationReach) continue;
+                    if (p.Stays) staying++; else away++;
+                    FarthestAway = Mathf.Max(FarthestAway, far);
+                    Away.Add($"{p.Holder} at {p.WorksAt}");
+                }
+                MostAway = Math.Max(MostAway, away);
+                MostStaying = Math.Max(MostStaying, staying);
                 var ground = new LayoutCheck.Layout { DefaultGround = s.DefaultGround };
                 ground.Floors.AddRange(s.Floors);
 
@@ -589,7 +631,8 @@ namespace SimuLean.Unity.Editor
                     int riders = inside.Count(p => p.OnCarrier);
                     int forRiders = Math.Min(riders, pl.Places.Count - pl.Seats.Count);
                     int beyond = Math.Min(inside.Count, Math.Max(0, (inside.Count - riders) - (pl.Places.Count - forRiders)) + (riders - forRiders));
-                    Count(e.Name, OffPlace, Math.Max(0, inside.Count(p => Nearest(pl.Places, p.Feet) > PlaceReach) - beyond));
+                    Count(e.Name, OffPlace, Math.Max(0, inside.Count(p => Nearest(pl.Places, p.Feet) > PlaceReach
+                                                                                && !(p.OnCarrier && pl.Beside.Exists(b => new Vector2(b.x - p.Feet.x, b.z - p.Feet.z).magnitude <= PlaceReach))) - beyond));
                     Count(e.Name, Overflow, beyond);
                 }
 
@@ -629,6 +672,10 @@ namespace SimuLean.Unity.Editor
                         Count(p.Holder, Floating);
                     if (p.Drawn == PersonAnimator.Pose.Stand && carrier == null && !p.Carried && AmidFurniture(p.Feet)
                         && NearestOf(allPlaces, p.Feet, PlaceReach, null) == null)
+                        Count(p.Holder, InFurniture);
+                    // a wheelchair (what a person sits in) stands on the floor: only a carrier place holds it amid furniture
+                    if (p.Drawn == PersonAnimator.Pose.Sit && carrier != null && !p.Carried && AmidFurniture(CentreOf(carrier))
+                        && NearestOf(carrierPlaces, carrier.position, CarrierReach, null) == null)
                         Count(p.Holder, InFurniture);
                 }
 
@@ -773,11 +820,24 @@ namespace SimuLean.Unity.Editor
                 return false;
             }
 
+            // "pass" only when everybody was looked at
+            private string VerdictText(List<string> failed)
+            {
+                string hidden = MostHidden == 0 ? "" : $"{MostHidden} not checked: hidden by a label (at {string.Join(", ", HiddenAt)})";
+                if (MostAway + MostStaying > 0)
+                    hidden += $"{(hidden.Length > 0 ? "; " : "")}{MostAway + MostStaying} drawn at work away from the station, up to {FarthestAway.ToString("0.#", CultureInfo.InvariantCulture)} m " +
+                              $"({string.Join(", ", Away.Take(5))}{(Away.Count > 5 ? $" and {Away.Count - 5} more" : "")})" +
+                              (MostStaying > 0 ? ": a team with travel = Abstract stays where it was placed; place it there, or let it walk (travel = Straight)" : "");
+                if (failed.Count > 0) return "fail: " + string.Join("; ", failed) + (hidden.Length > 0 ? "; " + hidden : "");
+                if (Samples == 0 || MostChecked == 0) return "nothing checked: " + (hidden.Length > 0 ? hidden : "nobody is drawn");
+                return MostAway > 0 ? $"fail: {hidden}" : hidden.Length > 0 ? $"incomplete: {hidden}; the {MostChecked} seen pass" : "pass";
+            }
+
             /// <summary>The answer: one line of what was seen, the totals and the objects with the most.</summary>
             public Dictionary<string, object> Answer(bool full)
             {
                 string line = $"{Samples} sample{(Samples == 1 ? "" : "s")}, at most {MostPeople} people drawn ({MostItems} items, {MostMembers} members); " +
-                              $"obstacles: {Obstacles?.Source ?? "none"}; each figure sums the people counted at every sample";
+                              $"obstacles: {Obstacles?.Source ?? "none"}; each figure sums what is counted at every sample (people; stacked: any item)";
                 if (Frames > 0)
                     line += $"; jumps over {Frames} frames (" +
                             (FrameSeconds > 0 ? (FrameSeconds / Frames).ToString("0.###", CultureInfo.InvariantCulture) + " model s a frame on average)" : "no model time)");
@@ -787,7 +847,7 @@ namespace SimuLean.Unity.Editor
                 var d = new Dictionary<string, object>
                 {
                     ["seen"] = line, ["totals"] = totals,
-                    ["verdict"] = failed.Count == 0 ? "pass" : "fail: " + string.Join("; ", failed),
+                    ["verdict"] = VerdictText(failed),
                 };
                 var rows = ByObject.Where(kv => kv.Value.Sum() > 0).OrderByDescending(kv => kv.Value.Sum()).ThenBy(kv => kv.Key, StringComparer.Ordinal).ToList();
                 if (rows.Count == 0) return d;
@@ -828,7 +888,7 @@ namespace SimuLean.Unity.Editor
                         var p = new Person
                         {
                             View = m.View, Name = m.Name, Holder = t.Name, Member = true, Feet = m.View.transform.position,
-                            AtRest = m.Route == null && (a == null || !WalkClip(a.State)), Drawn = DrawnPose(m.View),
+                            AtRest = m.Route == null && (a == null || !WalkClip(a.State)), Drawn = DrawnPose(m.View), WorksAt = m.WorksAt, Node = m.Place, Stays = t.Travel == nameof(TeamTravel.Abstract),
                         };
                         foreach (var n in m.AtElements) if (byName.TryGetValue(n, out var e)) p.At.Add(e);
                         people.Add(p);

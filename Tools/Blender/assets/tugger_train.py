@@ -746,7 +746,10 @@ def build_kit():
             build_tote_trolley(), build_roll_frame_trailer(), build_console(), build_steering_wheel()]
 
 
-def bake(units, bake_size, save_size):
+def bake(units, bake_size, save_size, whole_atlas=False):
+    """whole_atlas: count the proxies' islands as used, fill the gutters once they have their colours, and copy the
+    emission to them too.  Without it a proxy island takes the emission of the lamps beside it in the atlas.  Off by
+    default: it changes the maps of the kits already baked without it."""
     parts = [p for u in units for p in u.parts]
     proxies = [p for u in units for p in u.proxies]
     K.atlas_unwrap(parts + proxies, margin=GAP, weights=WEIGHTS)
@@ -762,15 +765,19 @@ def bake(units, bake_size, save_size):
     for p in proxies:
         p.hide_render = True
     margin = max(2, int(GAP * bake_size / 2))
-    paths = LU.gpu_or_cpu(K.bake_texture_set, parts, OUT_DIR, PREFIX, bake_size, save_size, margin=margin)
+    paths = LU.gpu_or_cpu(K.bake_texture_set, parts, OUT_DIR, PREFIX, bake_size, save_size, margin=margin,
+                         atlas=parts + proxies if whole_atlas else None)
     for p in proxies:
         p.hide_render = False
     jobs = [(prx, u.parts, reach) for u in units if isinstance(u, Item) for prx, reach in zip(u.proxies, u.reach)]
     dim = (0.02, 0.02, 0.022, 1.0)
     maps = [(paths['albedo'], 'rgb', dim), (paths['metallic'], 'rgba', (0, 0, 0, 0.4)),
             (paths['normal'], 'normal', (0.5, 0.5, 1.0, 1)), (paths['occlusion'], 'rgb', (0.5, 0.5, 0.5, 1))]
+    if whole_atlas:
+        maps.append((paths['emission'], 'rgb', (0, 0, 0, 1)))
     if jobs:
-        LU.gpu_or_cpu(K.transfer_to_proxies, jobs, maps, margin=max(1, int(GAP * save_size / 2)))
+        LU.gpu_or_cpu(K.transfer_to_proxies, jobs, maps, margin=max(1, int(GAP * save_size / 2)),
+                      atlas=parts + proxies if whole_atlas else None)
     for d, u in zip(offs, units):
         for o in u.parts + u.proxies:
             o.location = o.location - d

@@ -42,6 +42,37 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void APreparedStudyIsNamedByTheMomentItWasPrepared()
+        {
+            var go = new GameObject("Exp");
+            try
+            {
+                string before = System.DateTime.Now.ToString("yyyyMMdd"), name = go.AddComponent<Experimenter>().PrepareStudy().Name;
+                string after = System.DateTime.Now.ToString("yyyyMMdd");
+                Assert.IsTrue(name.StartsWith("Experiment_Exp_" + before) || name.StartsWith("Experiment_Exp_" + after), name);
+            }
+            finally { Object.DestroyImmediate(go); }
+        }
+
+        [Test]
+        public void OneScenarioRunsAloneAndTheSetUpKeepsThemAll()
+        {
+            var go = new GameObject("Exp");
+            try
+            {
+                var exp = go.AddComponent<Experimenter>();
+                exp.Scenarios.Add(new ExperimentScenario { scenarioName = "A", replications = 2 });
+                exp.Scenarios.Add(new ExperimentScenario { scenarioName = "B", replications = 3, layout = "Not there" });
+                exp.StartExperiments(null, 0);   // with B, it would be refused: its layout was not made
+                Assert.IsTrue(exp.IsRunning, exp.Status);
+                Assert.AreEqual(new[] { "A" }, exp.BuildResultSet().Scenarios.ConvertAll(s => s.Name).ToArray(), "what is running");
+                CollectionAssert.AreEqual(new[] { SimuLean.Optimization.Study.BaseLayout, "Not there" }, exp.LayoutsRun, "the experiment is still of both");
+                exp.CancelExperiments();
+            }
+            finally { Object.DestroyImmediate(go); }
+        }
+
+        [Test]
         public void ScenariosAreTheSceneModelWithTheirValuesAndSeeds()
         {
             var active = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
@@ -106,10 +137,22 @@ namespace SimuLean.Unity.Editor.Tests
                 exp.Parameters.Add(new ParameterSpec { name = "dist", target = ParameterTarget.Element, element = server, key = "delayStrategy.strategyType" });
                 exp.Scenarios[0].parameterValues.Add("Uniform");
                 exp.Scenarios[1].parameterValues.Add("Constant");
-                Assert.IsNull(exp.Validate());
+                StringAssert.Contains("Constant needs constantValue", exp.Validate(), "the scene has the numbers of its own distribution only");
+                // the keys of the types that the scenarios give are offered beside the type; a row whose type does not use one says so
+                var type = exp.Parameters[1];
+                var constant = new ParameterSpec { name = "constant", target = ParameterTarget.Element, element = server, key = "delayStrategy.constantValue" };
+                Assert.IsNull(constant.Info(), "the model's own distribution has no such key");
+                Assert.IsNotNull(SimuLean.Optimization.Editor.SpecGUI.Info(constant, new[] { type, constant }), "offered beside the type");
+                exp.Parameters.Add(constant);
+                exp.Scenarios[0].parameterValues.Add("7");
+                exp.Scenarios[1].parameterValues.Add("2");
+                var notes = new List<string>();
+                Assert.IsNull(exp.Validate(null, notes));
+                Assert.IsTrue(notes.Exists(n => n.Contains("its distribution (Uniform) does not use")), string.Join(" | ", notes));
                 var mixed = exp.RunHeadlessNow();
                 var set = exp.BuildResultSet();
                 Assert.AreEqual("Constant", set.Scenarios[1].Parameters[1].Value, "the scenario's values go with the results");
+                Assert.AreEqual(Study.NotApplicable, set.Scenarios[0].Parameters[2].Value, "n/a, not the value of the row, where its type does not use it");
                 Assert.AreEqual(4, set.Runs.Count);
                 Assert.AreEqual(4 * 1, set.MetricsTable().RowCount, "one metric per run");
                 Assert.Greater(set.ResultsTable().RowCount, 0, "every statistic of every run");

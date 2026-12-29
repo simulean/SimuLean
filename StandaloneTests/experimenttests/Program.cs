@@ -38,6 +38,7 @@ static class Program
         Run("Check: scenario problems are named (name, title, description, bases, values, ranges, data sets)", TestScenarioProblems);
         Run("Data set factor: data:T.from copies another table's rows; T itself is as built; an unknown table is named", TestDataSetFactor);
         Run("Selection: loaded tables, then the scenario, then the levers — written as the study writes the same factors", TestSelection);
+        Run("A scenario may give a distribution another type with its keys; the others have no value there", TestScenarioWithAnotherDistribution);
         Run("Comparison study: the base first, missing paths at the model's value, KPI display metrics, size counted", TestComparisonStudy);
         Run("Comparison table: common seeds, paired differences, verdicts, failed runs", TestComparisonTable);
         Run("The records change no run: a model runs the same with and without them", TestRecordsAreInert);
@@ -443,6 +444,60 @@ static class Program
         var badTable = new ExperimentSelection();
         badTable.Tables["nope"] = new LoadedTable();
         Check(Fails(() => badTable.Apply(c.Clone()))?.Contains("nope") == true, "a loaded table the model does not have is named");
+    }
+
+    static void TestScenarioWithAnotherDistribution()
+    {
+        SimulationConfig With(params string[] values)
+        {
+            var m = Model();
+            m.Elements.Find(e => e.Name == "cell").Set("delayStrategy", "Constant~2");
+            var s = new ScenarioConfig { Name = "spread", Title = "Spread", Description = "x" };
+            s.Values.AddRange(values);
+            m.Scenarios.Add(s);
+            m.Scenarios.Add(new ScenarioConfig { Name = "two", Title = "Two cells", Description = "x", Values = { "cell.capacity=2" } });
+            return m;
+        }
+        string type = "cell.delayStrategy.strategyType=Uniform", min = "cell.delayStrategy.uniformMin=1", max = "cell.delayStrategy.uniformMax=3";
+        var c = With(min, type, max);
+        Check(ExperimentCheck.Of(c).Ok, "accepted, in any order: " + string.Join(" / ", ExperimentCheck.Of(c).Errors));
+        var study = ScenarioComparison.StudyFor(c, null, 2, 1);
+        Check(study.Validate() == null, "the comparison validates: " + study.Validate());
+        Check(study.Scenarios[0].Values.Count(v => v == "n/a") == 2 && study.Scenarios[1].Values.All(v => v != "n/a") && study.Scenarios[2].Values.Count(v => v == "n/a") == 2, "n/a where the model's own type runs");
+        Check(study.Run().Runs.All(r => r.Error == null), "and it runs");
+        string lacks = string.Join(" / ", ExperimentCheck.Of(With(type, min)).Errors);
+        Check(lacks.Contains("Uniform needs uniformMax"), "a number it lacks is told: " + lacks);
+        string alone = string.Join(" / ", ExperimentCheck.Of(With(min)).Errors);
+        Check(alone.Contains("belongs to another distribution"), "a key without its type: " + alone);
+        // a lever moves the numbers of the distribution that the model has: with a scenario of another type, it does nothing
+        var lever = With(type, min, max);
+        lever.Levers.Add("cell.delayStrategy.constantValue: min=1 max=5");
+        var applied = new ExperimentSelection { Scenario = "spread" };
+        applied.Levers["cell.delayStrategy.constantValue"] = "4";
+        var config = lever.Clone();
+        applied.Apply(config);
+        Check(config.Elements.Find(e => e.Name == "cell").Get<SamplerSettings>("delayStrategy")?.ToString() == "Uniform~1~3", "the scenario's type wins: " + config.Elements.Find(e => e.Name == "cell").Get<SamplerSettings>("delayStrategy"));
+        var types = With();
+        types.Levers.Add("cell.delayStrategy.strategyType:");
+        var offered = ExperimentCheck.Of(types).Levers[0];
+        Check(offered.Ok && offered.Options.SequenceEqual(new[] { "Constant" }), "a lever on the type offers those the model has the numbers of: " + string.Join("|", offered.Options ?? new string[0]));
+        Check(offered.Warnings.Any(w => w.Contains("Uniform") && w.Contains("left out") && w.Contains("numbers")), "and says which it leaves out, and why: " + string.Join(" / ", offered.Warnings));
+        types.Levers[0] = "cell.delayStrategy.strategyType: options=Constant|Uniform";
+        Check(ExperimentCheck.Of(types).Errors.Any(e => e.Contains("Uniform needs uniformMin and uniformMax")), "one that it lacks is told");
+        types.Levers[0] = "cell.delayStrategy.strategyType: options=Constant";
+        Check(!ExperimentCheck.Of(types).Levers[0].Warnings.Any(w => w.Contains("left out")), "not when the options are given");
+        var formula = With();
+        formula.Elements.Find(e => e.Name == "cell").Set("delayStrategy", "Expression~2");
+        formula.Levers.Add("cell.delayStrategy.strategyType:");
+        string none = string.Join(" / ", ExperimentCheck.Of(formula).Errors);
+        Check(none.Contains("numbers of no distribution"), "a formula has no type to offer: " + none);
+        // a scenario that gives its type a value it does not use
+        var spare = With("cell.delayStrategy.strategyType=Constant", "cell.delayStrategy.expression=5");
+        Check(ExperimentCheck.Of(spare).Ok && ScenarioComparison.StudyFor(spare, null, 1, 1).Run().Runs.All(r => r.Error == null), "a value its type does not use stops nothing: " + string.Join(" / ", ExperimentCheck.Of(spare).Errors));
+        var other = With();
+        other.Levers.Add("cell.delayStrategy.uniformMin: min=1 max=5");
+        string refused = string.Join(" / ", ExperimentCheck.Of(other).Errors);
+        Check(refused.Contains("a lever moves the keys of the distribution that the model has"), "a lever on another type's key: " + refused);
     }
 
     static void TestComparisonStudy()

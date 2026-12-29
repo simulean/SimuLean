@@ -188,7 +188,7 @@ namespace SimuLean
         {
             if (family == null) throw new ArgumentNullException(nameof(family));
             if (GetPort(family.Name) != null) throw new ArgumentException($"Call-off point '{Name}': two families named '{family.Name}'.");
-            family.Port = new OutboundPort(Name + "." + family.Name, simClock, generates: true);
+            family.Port = new OutboundPort(Name + "." + family.Name, simClock, generates: true) { PortOf = this };
             families.Add(family);
             ports.Add(new KeyValuePair<string, Element>(family.Name, family.Port));
             return family;
@@ -207,6 +207,23 @@ namespace SimuLean
         {
             base.ResetStatistics();
             foreach (var f in families) f.ResetCount();
+        }
+
+        /// <summary>The item labels it writes itself.</summary>
+        public override IEnumerable<string> OwnLabels
+        {
+            get
+            {
+                yield return SequenceLabel;
+                yield return CallOffFamily.LabelCallOffTime;
+                yield return CallOffFamily.LabelFamily;
+                yield return CallOffFamily.LabelPosition;
+                foreach (var f in families)
+                {
+                    yield return f.ReferenceLabel;
+                    for (int k = 1; k <= f.Quantity; k++) yield return f.VehicleReferenceLabel(k);
+                }
+            }
         }
 
         public override void Start()

@@ -1,0 +1,46 @@
+{
+  "name": "Suitcase_Holdall",
+  "description": "Soft holdall, no wheels: web straps with their handles folded down. Hold bag lying flat (item, vehicle frame: length along Unity Z, the handle end leads on +Z, the wheels trail on -Z, +X its right), pivot = bottom centre. Tag = the pivot of the bag tag, at the carry handle of the leading end; the tag folds over the end and lies face up on the bag (at LOD2 as two larger faces, so that its colour reads from afar). Colours are texture sets on the same mesh.",
+  "turn": 0,
+  "size": [
+    0.4,
+    0.3,
+    0.7
+  ],
+  "size_tolerance": 0.01,
+  "base": 0.0,
+  "sockets": {
+    "Tag": [
+      0.06,
+      0.155,
+      0.342
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      1200,
+      300,
+      64
+    ],
+    "renderers": [
+      2,
+      2,
+      2
+    ]
+  },
+  "values": {
+    "length": [
+      0.7,
+      0.005
+    ],
+    "width": [
+      0.4,
+      0.005
+    ],
+    "height": [
+      0.3,
+      0.005
+    ]
+  }
+}

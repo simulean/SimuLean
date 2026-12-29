@@ -45,6 +45,7 @@ namespace SimuLean.Stochastics.Distributions
 
         public double Shape => shape;
         public double Scale => scale;
+        public override double Mean => scale * Probability.Gamma(1 + 1 / shape);
 
         public void SetShape(double value)
         {

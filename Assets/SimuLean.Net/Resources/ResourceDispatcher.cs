@@ -21,7 +21,7 @@ namespace SimuLean.Resources
     /// single-member requests matched at once by <see cref="AssignmentPolicy"/> over their costs). Requests for several
     /// members are served task first in every mode, before the single-member ones.</para>
     /// </summary>
-    public sealed class ResourceDispatcher : IWarmupStatistics
+    public sealed partial class ResourceDispatcher : IWarmupStatistics
     {
         private readonly List<TaskExecutor> members = new List<TaskExecutor>();
         private readonly Dictionary<TaskExecutor, ListEntry> listed = new Dictionary<TaskExecutor, ListEntry>();
@@ -31,7 +31,7 @@ namespace SimuLean.Resources
         {
             Name = name;
             Clock = clock ?? throw new ArgumentNullException(nameof(clock));
-            Resources = new SimList(name + ".resources", clock);
+            Resources = new SimList(name + ".resources", clock) { OrdersByFieldsOnly = true };
             Requests = new SimList(name + ".requests", clock);
         }
 
@@ -62,7 +62,8 @@ namespace SimuLean.Resources
         public AssignmentMode Assignment { get; set; }
 
         /// <summary>A batch's period (<see cref="AssignmentMode.Batch"/>): the single-member requests wait for the next multiple
-        /// of it (from time 0) and are matched then, all at once; 0 (default) = at every dispatch.</summary>
+        /// of it (from time 0) and are matched then, all at once; 0 (default) = at every dispatch. A <see cref="Planning"/> with 0
+        /// is asked at every change (a request, a member free), once for all that happens at that time.</summary>
         public double BatchPeriod { get; set; }
 
         /// <summary>How a batch is solved (default: the optimal assignment, <see cref="HungarianAssignment"/>).</summary>
@@ -71,6 +72,11 @@ namespace SimuLean.Resources
         /// <summary>A rule scoring each pair of a batch in place of the distance (<c>assignmentRule</c>; null = the member's
         /// distance to the request's location).</summary>
         public SimuLean.Rules.RuleAssignment AssignmentRule { get; set; }
+
+        /// <summary>A planner that decides the batch in place of the assignment policy (null = none): it sees every waiting task
+        /// and every member, the busy ones too, and may leave a task for later. Needs <see cref="AssignmentMode.Batch"/> and
+        /// no <see cref="AssignmentRule"/>.</summary>
+        public IBatchPlanning Planning { get; set; }
 
         /// <summary>The rail its members share (null: none): it orders their moves along it and, with
         /// <see cref="RailZone.AssignByZone"/>, offers a member only the requests inside its zone.</summary>
@@ -96,13 +102,34 @@ namespace SimuLean.Resources
 
         // The stations / elements using it (their preemption counters start and reset with it).
         private readonly List<StationResources> uses = new List<StationResources>();
+        /// <summary>How late its work with a due time ends (null: no use of the team gives one).</summary>
+        public Lateness Lateness => uses.Exists(u => u.DueTime != null && u.Dispatcher == this) ? lateness : null;
+        private readonly Lateness lateness = new Lateness();
+
+        // The work of a request of this team ended (its item delivered, its process over).
+        internal void WorkEnded(object work, double due)
+        {
+            if (!double.IsNaN(due)) lateness.Count(Clock.GetSimulationTime(), due);
+            WorkClosed(work, due);
+            Planning?.Ended(work);
+        }
+
+        internal IReadOnlyList<StationResources> Uses => uses;
         internal void AddUse(StationResources use) { if (!uses.Contains(use)) uses.Add(use); }
 
         public void Add(TaskExecutor resource)
         {
             if (resource == null || members.Contains(resource)) return;
             members.Add(resource);
+            resource.Team = this;
             resource.BecameAvailable += OnBecameAvailable;
+            resource.MoveCutShort += OnMoveCutShort;
+            resource.Stopped += (m, token) => MemberChanged();
+            resource.Resumed += (m, token) =>
+            {
+                MemberChanged();
+                if (anyPreemptive && !((TaskExecutor)m).IsAvailable && Requests.Count > 0) Dispatch();   // urgent work that came meanwhile may take it now
+            };
         }
 
         /// <summary>Empties both lists and lists the free members (call after the members' own Start).</summary>
@@ -113,10 +140,14 @@ namespace SimuLean.Resources
             Requests.Reset();
             listed.Clear();
             Served = PreemptiveServes = Batches = 0;
-            tickScheduled = false;
+            tickScheduled = saidOutOfReach = false;
             generation++;   // a batch tick of an earlier run does nothing
             foreach (var u in uses) u.ResetStatistics(Clock.GetSimulationTime(), true);
+            lateness.Reset();
+            ForgetOpenWork();
+            StartRounds();
             Rail?.Start();   // the members stand at their homes now
+            StartPlanning();
             foreach (var m in members) if (m.IsAvailable) List(m);
         }
 
@@ -124,6 +155,9 @@ namespace SimuLean.Resources
         public void ResetStatistics()
         {
             Served = PreemptiveServes = Batches = 0;
+            lateness.Reset();
+            roundsMade.Reset();
+            Planning?.ResetStatistics();
             foreach (var u in uses) u.ResetStatistics(Clock.GetSimulationTime(), false);
         }
 
@@ -134,11 +168,14 @@ namespace SimuLean.Resources
             if (request.State != RequestState.Pending || request.Entry != null)
                 throw new InvalidOperationException($"{request} was already made.");
             request.RequestTime = Clock.GetSimulationTime();
+            requestsMade++;
+            lastRequestAt = request.RequestTime;
             request.Dispatcher = this;
             var requirements = request.Requirements;   // by index: a foreach over the interface boxes its enumerator
             for (int i = 0; i < requirements.Count; i++) if (requirements[i].Count <= 0) anyZeroRequest = true;
             if (request.Preempt != PreemptMode.None) anyPreemptive = Preemptive = true;
             request.Entry = Requests.PushValue(request);
+            if (filling.Count > 0 && !dispatching && TakenByARound(request)) { if (Planning != null) Disarm(); return request; }
             Dispatch();
             return request;
         }
@@ -150,6 +187,7 @@ namespace SimuLean.Resources
             Requests.Remove(request.Entry);
             request.Entry = null;
             request.State = RequestState.Cancelled;
+            if (Planning != null) { PlanAgain(); Disarm(); }   // a member kept for it may have something else to do
             return true;
         }
 
@@ -165,6 +203,16 @@ namespace SimuLean.Resources
 
         private void Dispatch()
         {
+            changes++;
+            DispatchNow();
+        }
+
+        // What happened so far that a plan may depend on (a request, a member free, a station running again): a planner is
+        // not asked twice about the same.
+        private long changes, plannedAt = -1;
+
+        private void DispatchNow()
+        {
             if (dispatching) { again = true; return; }   // re-entered from a task callback: loop again below
             dispatching = true;
             try
@@ -173,7 +221,7 @@ namespace SimuLean.Resources
                 {
                     again = false;
                     // no free member: nothing can be served — unless a request may take one from lower work
-                    if (Resources.Count == 0 && !anyZeroRequest && !anyPreemptive) break;
+                    if (!SomebodyToPlan && !anyZeroRequest && !anyPreemptive) break;
                     if (Assignment != AssignmentMode.TaskFirst)
                     {
                         if (DispatchByMember()) again = true;   // lists changed: start over
@@ -194,6 +242,8 @@ namespace SimuLean.Resources
                 } while (again);
             }
             finally { dispatching = false; }
+            OfferToRounds();
+            if (Planning != null && !inTick) Disarm();   // (a tick arms its own first)
         }
 
         // Serves one request now if its requester can start and every requirement has free members. A stopped station's
@@ -269,33 +319,79 @@ namespace SimuLean.Resources
         }
 
         // No free member can serve the single-member requests left: one with a preemption mode may take a member from lower work.
-        private bool PreemptSingles()
+        // onlyTaking: not one that a free member could serve — a planner left it out.
+        private bool PreemptSingles(bool onlyTaking = false)
         {
             if (!anyPreemptive) return false;
             foreach (var e in OrderedRequests())
             {
                 var r = (ResourceRequest)e.Value;
-                if (IsSingle(r) && r.Preempt != PreemptMode.None && TryServe(e)) return true;
+                if (!IsSingle(r) || r.Preempt == PreemptMode.None || (onlyTaking && Choose(r) != null)) continue;
+                if (TryServe(e)) return true;
             }
             return false;
         }
 
+        // (a stopped member stays listed)
+        private bool AnyFree
+        {
+            get
+            {
+                foreach (var m in members) if (m.IsAvailable) return true;
+                return false;
+            }
+        }
+
+        // A member taken from its work reached its node and is about to begin what it was taken for: more urgent work may have come.
+        private void OnMoveCutShort(TaskExecutor member)
+        {
+            if (anyPreemptive && Requests.Count > 0) Dispatch();
+        }
+
+        // Work that no member has a way to from where it is waits for ever, with members free beside it: said once.
+        internal void SayOutOfReach(ResourceRequest r)
+        {
+            if (saidOutOfReach || r.Location == null || members.Count == 0) return;
+            bool byMatrix = false;
+            foreach (var m in members)
+            {
+                if (!double.IsInfinity(m.DistanceTo(r.Location))) return;
+                if (!(m.TravelModel is MatrixTravel by)) continue;
+                byMatrix = true;   // (a pair that is missing from here may be there from where its next trip ends)
+                foreach (string from in by.Matrix.Locations) if (from != r.Location && !double.IsInfinity(by.Distance(from, r.Location))) return;
+            }
+            saidOutOfReach = true;
+            Clock.Context.Warn($"Team '{Name}': no member has a way to '{r.Location}', where '{r.Requester?.Name}' asks for one ('{members[0].Name}' is at " +
+                               $"'{members[0].Location}'): it waits, from t = {Clock.GetSimulationTime():0.###}. " +
+                               (byMatrix ? "Its travel matrix has no pair that ends there." : "Check the tracks: a missing one, or a one-way one."));
+        }
+
+        private bool saidOutOfReach;
         private bool tickScheduled, inTick;
+        private long requestsMade, requestsSeen;   // seen: at the last look before a tick
+        private double lastRequestAt = double.NaN;
         private int generation;
 
         // The batch: the free members (columns, in member order) and the first as many waiting single-member requests that one
         // of them can serve (rows, in request order — the batch decides who goes where, not which requests wait), matched at
-        // once by the assignment policy. With a period, only at the period's ticks.
+        // once by the assignment policy. With a period, only at the period's ticks; a planner without one, in an event of its
+        // own after what happens now, so that it sees all of it at once.
         private bool Batch()
         {
-            if (BatchPeriod > 0 && !inTick)
+            if ((BatchPeriod > 0 || Planning != null) && !inTick)
             {
-                if (Resources.Count > 0) { if (AnySingleWaiting()) ScheduleTick(); return false; }
-                return PreemptSingles();   // nobody free: a request with a preemption mode need not wait for a tick
+                if (SomebodyToPlan && AnythingToPlan()) ScheduleTick();
+                return !AnyFree && PreemptSingles();   // nobody free: a request with a preemption mode need not wait for a tick
             }
             var free = new List<ListEntry>();
             foreach (var me in Resources.Ordered(ResourceOrder)) if (((TaskExecutor)me.Value).IsAvailable) free.Add(me);
-            if (free.Count == 0) return PreemptSingles();
+            if (free.Count == 0 && !(Planning != null && Planning.Latency > 0)) return PreemptSingles();
+            return Planning != null ? Planned(free) : Match(free, false) || PreemptSingles();
+        }
+
+        // The batch's own assignment; overdueOnly: only the requests a planner left out for longer than its longest wait.
+        private bool Match(List<ListEntry> free, bool overdueOnly)
+        {
             var rows = new List<ListEntry>();
             var rowRequests = new List<ResourceRequest>();
             var costRows = new List<double[]>();
@@ -312,7 +408,7 @@ namespace SimuLean.Resources
             {
                 if (rows.Count == free.Count) break;
                 var r = (ResourceRequest)e.Value;
-                if (!IsSingle(r) || WaitsForRequester(r)) continue;
+                if (!IsSingle(r) || WaitsForRequester(r) || (overdueOnly && !Overdue(r))) continue;
                 var row = new double[free.Count];
                 bool any = false;
                 for (int j = 0; j < free.Count; j++)
@@ -325,10 +421,10 @@ namespace SimuLean.Resources
                     row[j] = c;
                     if (!double.IsInfinity(c)) any = true;
                 }
-                if (!any) continue;
+                if (!any) { SayOutOfReach(r); continue; }
                 rows.Add(e); rowRequests.Add(r); costRows.Add(row);
             }
-            if (rows.Count == 0) return PreemptSingles();
+            if (rows.Count == 0) return false;
             var cost = new double[rows.Count, free.Count];
             for (int i = 0; i < rows.Count; i++) for (int j = 0; j < free.Count; j++) cost[i, j] = costRows[i][j];
             int[] match = (AssignmentPolicy ?? HungarianAssignment.Instance).Assign(cost);
@@ -345,7 +441,7 @@ namespace SimuLean.Resources
                 Serve(r, rows[i], new List<TaskExecutor>(1) { m });
                 served = true;
             }
-            return served || PreemptSingles();
+            return served;
         }
 
         private bool AnySingleWaiting()
@@ -363,25 +459,46 @@ namespace SimuLean.Resources
         {
             if (tickScheduled) return;
             double now = Clock.GetSimulationTime();
-            double at = Math.Ceiling(now / BatchPeriod - 1e-9) * BatchPeriod;
+            double at = BatchPeriod > 0 ? Math.Ceiling(now / BatchPeriod - 1e-9) * BatchPeriod : now;
             tickScheduled = true;
             Clock.ScheduleEvent(new BatchTick(this, generation), Math.Max(0, at - now));
         }
 
-        private void Tick(int forGeneration)
+        private enum TickKind { Period, LongestWait, WaitEnd }
+
+        private void Tick(int forGeneration, TickKind kind)
         {
             if (forGeneration != generation) return;
-            tickScheduled = false;
+            if (kind == TickKind.LongestWait) waitTickAt = double.PositiveInfinity;
+            else if (kind == TickKind.WaitEnd) { wakeAt = double.PositiveInfinity; changes++; }
+            else
+            {
+                if (BatchPeriod > 0 && requestsMade != requestsSeen && Clock.GetSimulationTime() == lastRequestAt)
+                {
+                    // others may be asked for at this very instant: it goes behind them
+                    requestsSeen = requestsMade;
+                    Clock.ScheduleEvent(new BatchTick(this, generation), 0);
+                    return;
+                }
+                tickScheduled = false;
+            }
             inTick = true;
-            try { Dispatch(); }
+            noPlan = false;
+            try { DispatchNow(); }
             finally { inTick = false; }
+            if (Planning != null) AfterPlannedTick();
+            else foreach (var m in members) m.GoHomeOwed();
         }
+
+        // Work that waits is given out at a tick that is to come.
+        internal bool GivesWorkLater => tickScheduled || Planning != null && Planning.PlanDueAt > Clock.GetSimulationTime();
 
         private sealed class BatchTick : IEvent
         {
-            private readonly ResourceDispatcher d; private readonly int generation;
-            public BatchTick(ResourceDispatcher d, int generation) { this.d = d; this.generation = generation; }
-            public void Execute() => d.Tick(generation);
+            private readonly ResourceDispatcher d; private readonly int generation; private readonly TickKind kind;
+            public BatchTick(ResourceDispatcher d, int generation, TickKind kind = TickKind.Period)
+            { this.d = d; this.generation = generation; this.kind = kind; }
+            public void Execute() => d.Tick(generation, kind);
         }
 
         // ── joint requests over several teams ──────────────────────────
@@ -419,6 +536,34 @@ namespace SimuLean.Resources
             return true;
         }
 
+        // The requests that wait in several teams, held all of them, served in the turns of all together. One team after another, a request
+        // over two of them would be served from the list of the first, before one with an earlier turn that waits only in the second.
+        // A team that does not take the requests one by one (in batches, by its members, by a plan) gives out its own work as ever.
+        internal static void ServeInTurn(IReadOnlyList<ResourceDispatcher> held)
+        {
+            var waiting = new List<(ResourceDispatcher team, ListEntry entry, ResourceRequest request)>();
+            bool changed;
+            do
+            {
+                changed = false;
+                waiting.Clear();
+                foreach (var d in held)
+                {
+                    d.again = false;
+                    if (d.Assignment != AssignmentMode.TaskFirst) continue;
+                    foreach (var e in d.OrderedRequests()) waiting.Add((d, e, (ResourceRequest)e.Value));
+                }
+                // (stable: those equal in both stay as their team has them)
+                foreach (var (team, entry, request) in System.Linq.Enumerable.ThenBy(System.Linq.Enumerable.OrderByDescending(waiting, w => w.request.Priority), w => w.request.Turn))
+                {
+                    if (request.State != RequestState.Pending || !ReferenceEquals(request.Entry, entry) || !team.TryServe(entry)) continue;
+                    // who was served asks the next team, or gave a member back: from the first turn again
+                    foreach (var d in held) changed |= d.again;
+                    if (changed) break;
+                }
+            } while (changed);
+        }
+
         internal void ResumeDispatch()
         {
             dispatching = false;
@@ -437,7 +582,9 @@ namespace SimuLean.Resources
         {
             if (!PlanPreemption(request, out var chosen, out var victims)) return false;
             PreemptiveServes++;
+            preempting = request;
             foreach (var v in victims) v.Preempt(request.Preempt);   // their work asks again (dispatching re-entered: queued)
+            preempting = null;
             Serve(request, reqEntry, chosen);
             return true;
         }
@@ -512,9 +659,10 @@ namespace SimuLean.Resources
 
         // A process (or setup) request of a stopped element (any active stop: off shift, failure, an AfterCurrent stop in
         // effect) waits; transport requests do not (the item may still be carried away), nor a repair crew's.
-        private static bool WaitsForRequester(ResourceRequest request)
+        internal static bool WaitsForRequester(ResourceRequest request)
             => (request.TaskType == TaskType.Process || request.TaskType == TaskType.Setup)
-               && !request.ServeWhileDown && request.Requester != null && request.Requester.IsDown;
+               && !request.ServeWhileDown && request.Requester != null && request.Requester.IsDown
+               && !(request.ForWorkInHand?.Invoke() ?? false);
 
         // All requirements at once, or null.
         private List<TaskExecutor> Choose(ResourceRequest request)
@@ -562,23 +710,30 @@ namespace SimuLean.Resources
                                 && (Rail == null || Rail.Serves(r, choosingFor))
                                 && (choosingReq == null || choosingReq.AcceptsFor(r, choosingFor))).Then(ResourceOrder);
 
-        private void Serve(ResourceRequest request, ListEntry reqEntry, List<TaskExecutor> chosen)
+        // The request has its members.
+        private void Grant(ResourceRequest request, ListEntry reqEntry, List<TaskExecutor> chosen)
         {
             Requests.Take(reqEntry);
             request.Entry = null;
-            foreach (var r in chosen)
-                if (listed.TryGetValue(r, out var e)) { Resources.Take(e); listed.Remove(r); }
             request.State = RequestState.Assigned;
             request.AssignTime = Clock.GetSimulationTime();
             request.Assigned = chosen;
             Served++;
+        }
+
+        private void Serve(ResourceRequest request, ListEntry reqEntry, List<TaskExecutor> chosen)
+        {
+            Grant(request, reqEntry, chosen);
+            foreach (var r in chosen)
+                if (listed.TryGetValue(r, out var e)) { Resources.Take(e); listed.Remove(r); }
             // a member on its own work that gives way (parking, an opportunity charge) ends it first: the requester plans
             // the task from where it is then
-            foreach (var r in chosen) r.YieldForTask();
+            foreach (var r in chosen) { r.YieldForTask(); r.TakeWays(byPlan ? Planning.WaysOf(request) : null); }
             request.OnAssigned(request, chosen);
             // A resource the requester gave no task goes back to the free list.
             foreach (var r in chosen)
-                if (r.IsAvailable && !listed.ContainsKey(r)) List(r);
+                if (r.IsAvailable && !listed.ContainsKey(r)) { List(r); changes++; }
+            if (Planning != null && IsSingle(request)) Planning.Served(request, chosen, byPlan);
         }
     }
 }

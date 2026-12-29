@@ -24,10 +24,24 @@ set without its runs last; runs are compact (`ResultSetJson`: statistic names on
 
 **Session** (`simulean serve`, what the editor uses): answers `{"kind": "ready", "engine", …}`, then reads one JSON line
 per request on its standard input — a batch envelope with an `id` (answered as with `--stream`, the `id` on every line),
-`{"kind": "cancel", "id"}` (the runs done come back), `{"kind": "exit"}` (or the end of the input). Batches run one
+`{"kind": "cancel", "id"}` (the runs done come back), `{"kind": "release"}` (ends the planners' programs kept ready: their
+licence is free for the editor), `{"kind": "exit"}` (or the end of the input). Batches run one
 after another; a failed one answers `{"kind": "error", "id", "message"}` and the session goes on.
 
-**Input** — a study file `{"format": 1, "kind": "study", "model": {…}, "study": {…}}` (`StudySpec.Serialize`: the model as
+A session also keeps **one model loaded** and runs it with the values it is given, which is what [`Tools/Python`](../Python/README.md)
+uses (`ModelSession`). Every request has an `id`, which comes back on every line of its answer:
+
+| Request | Answer |
+|---|---|
+| `{"kind": "load", "file"}` | `loaded`: `elements`, `horizon`, `warmup`, `timeUnit`, `writtenBy` (the engine that wrote the file, its root key `engine`) |
+| `{"kind": "describe"}` | `description`: `parameters` (`path`, `label`, `kind`, `value`, `min`, `max`, `options`, `length`) and `metrics` (`path`, `value`, of one run) |
+| `{"kind": "evaluate", "points": [{path: value}…], "metrics": {name: path}, "replications", "seed", "threads", "horizon", "warmup", "confidence"}` | `evaluation` for each run as it ends (`point`, `replication`, `seed`, `values`, `end`, or `error`; `t` = the Student quantile of the interval), then `evaluated` |
+| `{"kind": "save", "file", "names", …}`, the rest as `evaluate` | `saved`: the points run again with every statistic, written as the Results tab opens them |
+
+A point that cannot be run answers its `error` and the others go on; a path or a metric the model does not have refuses the
+request. `simulean serve --parent PID` ends when that program does, also in the middle of a run.
+
+**Input** — a study file `{"format": 2, "kind": "study", "model": {…}, "study": {…}}` (`StudySpec.Serialize`: the model as
 `ConfigJson` writes it, the study's fields as `simulean_run_headless` takes them: `Horizon` (−1 = the model's), `Replications`, `Seed`,
 `Factors`, `Metrics`, `Scenarios`, `Where`, `Derived`, `Confidence`, `Warmup`, `NoProgress`, `Detail`, `Threads`, `CompareTo`), or a model file alone
 (one run with the model's settings). A `format` newer than the runner's is refused.

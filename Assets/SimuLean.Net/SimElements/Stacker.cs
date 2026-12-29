@@ -396,6 +396,10 @@ namespace SimuLean
             TryStartCycle();
         }
 
+        /// <summary>The item labels it writes itself.</summary>
+        public override IEnumerable<string> OwnLabels
+            => new[] { LabelPosition, LabelCount, LabelHeight, HeightLabel, LabelKey, LabelReason };
+
         public override void Start()
         {
             awaitingOperator = false; operatorHeld = false; cycleJob = null; cyclePaused = false;
@@ -444,6 +448,8 @@ namespace SimuLean
             foreach (var p in positions) n += p.Count;
             return n;
         }
+
+        internal override bool CountsCarried(Item item) => item == carried;
 
         /// <summary>1 when the pick point is free, else 0.</summary>
         public override int GetFreeCapacity() => pickItem == null ? 1 : 0;
@@ -509,7 +515,7 @@ namespace SimuLean
 
             if (CraneMode)
             {
-                if (!awaitingOperator) { awaitingOperator = true; UpdateState(); RequestCrane(); }
+                if (!awaitingOperator) { awaitingOperator = true; UpdateState(); craneWork = new object(); RequestCrane(); }
                 return;
             }
 
@@ -540,6 +546,7 @@ namespace SimuLean
         }
 
         // Crane mode: ask for the crane; the target position is chosen when it is assigned.
+        private object craneWork;   // the cycle it asks for: the same when its crane is taken and it asks again
         private void RequestCrane()
         {
             var request = new ResourceRequest(this, TaskType.Transport, CraneAssigned,
@@ -547,6 +554,7 @@ namespace SimuLean
             request.Priority = Resources.Priority?.Invoke(pickItem) ?? 1;
             request.Preempt = Resources.Preempt;
             request.Location = PickLocation;
+            request.Work = craneWork;
             request.Item = pickItem;
             Resources.Dispatcher.Request(request);
         }

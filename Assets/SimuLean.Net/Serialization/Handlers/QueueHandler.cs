@@ -45,7 +45,7 @@ namespace SimuLean.Serialization
                 if (queue.OfferSort != null)
                     throw new System.FormatException($"{owner}: give an offerSort or an offerRule, not both.");
                 var rule = (SimuLean.Rules.IReleaseRule)SimuLean.Rules.ChoiceRules.Create(s.OfferRule, SimuLean.Rules.RuleSite.Release, s.Rule,
-                                                                                          SimuLean.Rules.ChoiceRules.RulesOf(s), owner);
+                                                                                          SimuLean.Rules.ChoiceRules.NamedBy(s), owner, s.RuleParametersOf);
                 queue.OfferSort = new SimuLean.Rules.RuleItemOrder(rule, config.Name);
             }
             queue.Gated = s.Gated;               // items leave only when released (a reaction's Release)

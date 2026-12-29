@@ -138,6 +138,27 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void TheLengthsOfASplitLaneCarryNoRoundingNoise()
+        {
+            var main = Lane("NM", Vector3.zero, 0f, 17f);                                   // x −17 … 0
+            Lane("N6", new Vector3(-11f, 0f, Tote / 2f), 90f, 3f);                          // 6 m from its entry
+            Lane("N12", new Vector3(-5f, 0f, Tote / 2f), 90f, 3f);                          // 12 m from it
+            Connect("N6", "NM");
+            Connect("N12", "NM 2");
+            var parts = Test.Root.GetComponentsInChildren<UnityLengthLimitedQueue>().Where(l => l.name.StartsWith("NM")).ToList();
+            Assert.AreEqual(3, parts.Count, "split at 6 m and at 12 m");
+            foreach (var l in parts)
+                Assert.AreEqual((float)System.Math.Round(l.laneLengths[0], 4), l.laneLengths[0], 0f, $"{l.name}: a tenth of a millimetre at most");
+            Assert.AreEqual(5.6f, main.laneLengths[0], Mm);
+
+            // a joint that does not move the lane's ends leaves the length typed as it is
+            var typed = Lane("NT", new Vector3(0f, 0f, 40f), 0f, 3.33333f);
+            Lane("NU", new Vector3(4f, 0f, 40f), 0f, 4f);
+            Connect("NT", "NU");
+            Assert.AreEqual(3.33333f, typed.laneLengths[0], 0.0005f);
+        }
+
+        [Test]
         public void AnOffCentreSplitGivesEachPartItsOwnBedAtItsLengthAndTheLaneWidth()
         {
             var main = Lane("XM", Vector3.zero, 0f, 8f);                                    // x −8 … 0
@@ -246,6 +267,14 @@ namespace SimuLean.Unity.Editor.Tests
             Lane("PR", c + new Vector3(0f, 0f, Tote / 2f + 4f), 90f, 3f);   // the same side
             var refused = Assert.Throws<System.ArgumentException>(() => Connect("PR", t.name));
             StringAssert.Contains("taken", refused.Message);
+            StringAssert.DoesNotContain("turn it more", refused.Message, "square to the module, an angle is not the reason");
+
+            // a lane that leaves at a small angle still meets the end, where the run goes on
+            Lane("PE", c + Vector3.right * (t.moduleLength / 2f + 3f), 0f, 3f);
+            Connect(t.name, "PE");
+            Lane("PS", c + Quaternion.Euler(0f, 20f, 0f) * Vector3.right * (t.moduleLength / 2f + 3f), 20f, 3f);
+            var end = Assert.Throws<System.ArgumentException>(() => Connect(t.name, "PS"));
+            StringAssert.Contains("meets a side instead", end.Message);
         }
 
         [Test]

@@ -30,6 +30,18 @@ namespace SimuLean.Expressions
         /// checked against that element; otherwise against every element of the model.</summary>
         public bool ElementIsOwner { get; }
 
+        /// <summary>True where only a number has a meaning (a time, a priority, a score, a probability…): a formula that always gives
+        /// a text that is none is refused when it is parsed, and one that gives it in the run is told
+        /// (<see cref="Expression.Number"/>). The others say themselves what a text is there: a label, a crew and a condition's
+        /// parts may be one, an output's is refused, an offer order's counts as 0.</summary>
+        public bool IsNumber => numbers.Contains(Key);
+
+        private static readonly HashSet<string> numbers = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "time", "priority", "dueTime", "loadSize", "notBefore", "score", "storageScore", "tally", "maxWait", "agenda",
+            "listField", "requestOrder", "fitness", "study", "kpi",
+        };
+
         private ExpressionContext(string key, string name, string bare, bool random, bool model, bool data, bool elementIsOwner,
                                   params (string root, string meaning)[] roots)
         {
@@ -51,6 +63,16 @@ namespace SimuLean.Expressions
         public static readonly ExpressionContext Time = Full("time", "a time", "the element whose time it is");
         /// <summary>A request priority (Resources ▸ Process / Transport, an assembly task).</summary>
         public static readonly ExpressionContext Priority = Full("priority", "a request priority", "the requesting element");
+        /// <summary>When a piece of work should have ended (Resources ▸ Process / Transport <i>Due Time</i>). No random functions: it is
+        /// also read before the work is asked for.</summary>
+        public static readonly ExpressionContext DueTime = new ExpressionContext("dueTime", "a due time", "item", false, true, true, true,
+            ("item", "the item"), ("element", "the requesting element"));
+        /// <summary>How much of its carrier's capacity an item takes (Resources ▸ Transport <i>Load Size</i>).</summary>
+        public static readonly ExpressionContext LoadSize = new ExpressionContext("loadSize", "a load size", "item", false, true, true, true,
+            ("item", "the item"), ("element", "the requesting element"));
+        /// <summary>When an item's destination takes it from (Resources ▸ Transport <i>Not Before</i>).</summary>
+        public static readonly ExpressionContext NotBefore = new ExpressionContext("notBefore", "a delivery's earliest time", "item", false, true, true, true,
+            ("item", "the item"), ("element", "the requesting element"));
         /// <summary>A job's crew (Resources ▸ Process <i>Crew</i>): the names of the members who do the job, separated by ';'.</summary>
         public static readonly ExpressionContext Crew = Full("crew", "a job's crew", "the requesting station");
         /// <summary>A routing expression (the output index).</summary>
@@ -90,10 +112,10 @@ namespace SimuLean.Expressions
         /// <summary>A list's calculated field.</summary>
         public static readonly ExpressionContext ListField = new ExpressionContext("listField", "a list's calculated field",
             "entry", true, true, true, false, ("item", "the entry's item"), ("origin", "the element it comes from"), ("entry", "the entry (its fields)"));
-        /// <summary>A milk run's calculated request field.</summary>
-        public static readonly ExpressionContext RequestField = new ExpressionContext("requestField", "a milk run's request field",
-            "entry", true, true, true, false, ("item", "the carrier"), ("origin", "the element it comes from"),
-            ("destination", "where it goes"), ("entry", "the request (its fields)"));
+        /// <summary>A key of a team's request order written as a formula.</summary>
+        public static readonly ExpressionContext RequestOrder = new ExpressionContext("requestOrder", "a team's request order",
+            "entry", true, true, true, false, ("item", "the load the request is for"), ("origin", "the element that asks"),
+            ("destination", "where the load goes"), ("lane", "the lane a storage's move works at"), ("entry", "the request (its fields)"));
         /// <summary>A reaction's condition / value on an item signal.</summary>
         public static readonly ExpressionContext ReactionItem = new ExpressionContext("reaction", "a reaction (item signal)",
             "item", true, true, true, false, ("item", "the signal's item"), ("element", "the signalling element"), ("signal", "what the signal carries"),
@@ -116,6 +138,9 @@ namespace SimuLean.Expressions
         /// <summary>A model KPI (<see cref="SimuLean.Results.ModelKpis"/>): the run's statistics through the model functions
         /// and data tables; a bare name is a KPI defined before it. No item, element or random draw.</summary>
         public static readonly ExpressionContext Kpi = new ExpressionContext("kpi", "a model KPI", "kpi", false, true, true, false);
+        /// <summary>A hole <c>${…}</c> of an edit template (<c>simulean_apply</c>'s <c>each</c>): arithmetic over the row's columns,
+        /// filled before the model exists, so nothing of a run is read.</summary>
+        public static readonly ExpressionContext Template = new ExpressionContext("template", "a template's hole", "column", false, false, false, false);
         /// <summary>Code that evaluates an expression over its own scope (tests, custom elements): every root and family.</summary>
         public static readonly ExpressionContext Any = new ExpressionContext("any", "an expression", "item", true, true, true, true,
             ("item", "the item"), ("element", "the element"), ("origin", "where the item comes from"), ("destination", "where it goes"),
@@ -125,8 +150,8 @@ namespace SimuLean.Expressions
         /// <summary>Every context, in the order of the docs' table.</summary>
         public static readonly IReadOnlyList<ExpressionContext> All = new[]
         {
-            Time, Priority, Crew, Routing, Score, StorageScore, OfferSort, Admission, Label, Tally, MaxWait, Agenda, CallOff, Sequencing, MilkRunFilter, MemberProperty,
-            ListField, RequestField, ReactionItem, ReactionWait, ReactionElement, ReactionTime, Fitness, Study, Kpi,
+            Time, Priority, DueTime, LoadSize, NotBefore, Crew, Routing, Score, StorageScore, OfferSort, Admission, Label, Tally, MaxWait, Agenda, CallOff, Sequencing, MilkRunFilter, MemberProperty,
+            ListField, RequestOrder, ReactionItem, ReactionWait, ReactionElement, ReactionTime, Fitness, Study, Kpi, Template,
         };
 
         /// <summary>The context of <paramref name="key"/> (<see cref="Key"/>), or null.</summary>

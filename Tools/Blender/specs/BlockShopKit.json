@@ -1,0 +1,316 @@
+{
+ "name": "BlockShopKit",
+ "description": "A block shop's paint hall and turning positioner in pieces that tile, one shared atlas (BlockShopKit.mat). Unity axes: segments tile along Z over [0, segment] (TurnerBeam: 1 m), X across, Y up. Wall pieces have their inner face on x 0 looking to -X; DoorLeaf's outer side is +X; the positioner's pieces look to +X.",
+ "turn": 180,
+ "values": {
+  "segment": 3.0,
+  "door_leaf": 1.0,
+  "mast": 2.0,
+  "plate": 0.95,
+  "lift_deck": 3.5
+ },
+ "pieces": {
+  "HallWall": {
+   "size": [
+    0.208,
+    3.0,
+    3.0
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     140
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "HallFilter": {
+   "size": [
+    0.487,
+    3.0,
+    3.0
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     780
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "HallTop": {
+   "size": [
+    0.609,
+    0.673,
+    3.0
+   ],
+   "base": -0.328,
+   "budget": {
+    "tris": [
+     80
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "HallPost": {
+   "size": [
+    0.36,
+    3.0,
+    0.37
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     70
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "HallFloor": {
+   "size": [
+    3.0,
+    0.056,
+    3.0
+   ],
+   "base": -0.005,
+   "budget": {
+    "tris": [
+     190
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "DoorLeaf": {
+   "size": [
+    0.16,
+    1.0,
+    3.0
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     60
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "DoorHead": {
+   "size": [
+    0.98,
+    1.275,
+    3.0
+   ],
+   "base": 0.005,
+   "budget": {
+    "tris": [
+     60
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "Duct": {
+   "size": [
+    1.32,
+    1.62,
+    3.0
+   ],
+   "base": -1.08,
+   "budget": {
+    "tris": [
+     520
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "DuctDrop": {
+   "size": [
+    0.92,
+    3.0,
+    0.92
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     410
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "FanUnit": {
+   "size": [
+    2.9,
+    8.05,
+    3.3
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     2040,
+     1224,
+     612
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "WorkLift": {
+   "size": [
+    1.18,
+    4.626,
+    2.3
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     3670,
+     2202,
+     1101
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "TurnerBase": {
+   "size": [
+    2.18,
+    1.32,
+    3.4
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     1130,
+     678,
+     339
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "TurnerMast": {
+   "size": [
+    0.655,
+    2.0,
+    1.6
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     100
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "TurnerCap": {
+   "size": [
+    0.86,
+    0.64,
+    1.8
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     510,
+     306,
+     153
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "TurnerHub": {
+   "size": [
+    1.57,
+    1.5,
+    1.72
+   ],
+   "base": -0.75,
+   "budget": {
+    "tris": [
+     1090,
+     654,
+     327
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "TurnerPlate": {
+   "size": [
+    0.13,
+    1.6,
+    1.6
+   ],
+   "base": -0.8,
+   "budget": {
+    "tris": [
+     1460,
+     876,
+     438
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "TurnerBeam": {
+   "size": [
+    0.32,
+    0.39,
+    1.0
+   ],
+   "base": -0.195,
+   "budget": {
+    "tris": [
+     60
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "TurnerClaw": {
+   "size": [
+    1.01,
+    1.6,
+    0.52
+   ],
+   "base": -0.7,
+   "budget": {
+    "tris": [
+     300,
+     180,
+     90
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  }
+ }
+}

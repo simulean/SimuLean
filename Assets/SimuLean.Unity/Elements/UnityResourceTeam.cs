@@ -25,6 +25,9 @@ namespace SimuLean.Unity
         [Tooltip("Where its view appears: its own place — e.g. two robots of one team in two cells. Empty = the team's " +
                  "transform. Members moving on the network go to their home node.")]
         public Transform spawnPoint;
+        [Tooltip("An object already in the scene that this member moves instead of the team's Member Prefab: the carriage of a " +
+                 "lift's model, a crane's hoist. It keeps the place it has relative to the member's home node and goes back to it after the run.")]
+        public Transform view;
         [Tooltip("Network, Straight or Axes travel: the node it starts at and goes back to (Return Home); a crane on a rail starts " +
                  "at its own. Empty = the team's next free parking node, else the team's Home Node.")]
         public UnityTransportNode homeNode;
@@ -91,7 +94,7 @@ namespace SimuLean.Unity
         [Tooltip("The members of the team (operators, vehicles, cranes) with their skills and load / unload times.")]
         public List<ResourceMemberSpec> members = new List<ResourceMemberSpec>();
 
-        [Tooltip("Which request is served first (order by a request field: priority, age, count…). Empty = first come, first served: " +
+        [Tooltip("Which request is served first (order by a request field: priority, age, count…, or a formula: priority * 10 + age). Empty = first come, first served: " +
                  "the jobs' Priority orders the queue only with an order by it (priority desc); preemption uses it always.")]
         public ListQuerySpec requestOrder = new ListQuerySpec();
 
@@ -114,12 +117,47 @@ namespace SimuLean.Unity
                  "free member its best request (a request order |distance = the nearest task); Batch = the free members and the " +
                  "waiting single-member requests matched at once (least total distance, or best total score of the assignment rule).")]
         public SimuLean.Resources.AssignmentMode assignment = SimuLean.Resources.AssignmentMode.TaskFirst;
-        [Tooltip("Batch: the waiting requests are matched at every multiple of this period (0 = at every request or freed member) — " +
+        [Tooltip("Batch: the waiting requests are matched at every multiple of this period (0 = at every request or freed member; so is a planner asked) — " +
                  "seconds with the team's Physical units, else model time units.")]
         [Min(0)] public float batchPeriod = 0;
         [Tooltip("Batch: an assignment rule (a class implementing IAssignmentRule) scoring each pair of a request and a free member; " +
                  "empty = the member's distance to the request. Its parameters go in Rule Parameters.")]
         public string assignmentRule = "";
+        [Tooltip("Batch: a planner (asked at every Batch Period; 0 = at every change) that decides the batch in place of the distance or the assignment rule - a class " +
+                 "implementing IFleetPlanner in Assets/SimuLean.UserLogic, or a program (Python…) registered on this computer (SimuLean window > Settings > Planners), by its " +
+                 "name. Empty = none. When you need one: Assets/Docs/Planners.md.")]
+        public string planner = "";
+        [Tooltip("The planner's parameters and their values; one not listed keeps the planner's own value.")]
+        public List<RuleParameterValue> plannerParameters = new List<RuleParameterValue>();
+        [Tooltip("With a planner, or a study that compares one with none (required, above 0): a task the planner leaves out for longer than this is given by the team itself, " +
+                 "ahead of the plan - seconds with the team's Physical units, else model time units.")]
+        [Min(0)] public float longestWait = 0;
+        [Tooltip("With a planner: the simulated time between asking for a plan and following it (0 = at once) - seconds with the team's Physical units, " +
+                 "else model time units. Meanwhile the plan before is followed.")]
+        [Min(0)] public float planLatency = 0;
+        [Tooltip("With a planner that is told of work before it is ready: how wrong the times it is told are (0 = the expected ones; 0.3 = off by about 30 % of the time to go).")]
+        [Min(0)] public float announcementError = 0;
+
+        [Tooltip("How much each member carries, in the unit of the Load Size of what it carries (boxes, kilos); 0 = one load per trip.")]
+        [Min(0)] public float capacity = 0;
+        [Tooltip("With a capacity and no planner: which loads a member takes together. None: one per trip. Same Pick Up: the others that wait at " +
+                 "the same place, in request order, while they fit. Any Pick Up: it goes on to other pick-ups until it is full or nothing " +
+                 "waits, then delivers.")]
+        public SimuLean.Resources.RoundRule rounds = SimuLean.Resources.RoundRule.None;
+        [Tooltip("How long a member that is not full waits at its last pick-up for more loads, once in a round (0 = it leaves with what there is) - " +
+                 "seconds with the team's Physical units, else model time units.")]
+        [Min(0)] public float fillWait = 0;
+        [Tooltip("Off: the wait is one in a round, at the last pick-up. On: up to that long at each place it picks up at, while it has room; " +
+                 "then it goes on to the place of the first request in the Request Order.")]
+        public bool waitAtEachPickUp = false;
+        [Tooltip("In which order a round puts its loads down. Nearest: the nearest place first, then the nearest to that one. As Loaded: in the order " +
+                 "they were loaded. Last Loaded First: only what is at the door comes out (a lorry unloaded from behind).")]
+        public SimuLean.Resources.DropOrder dropOrder = SimuLean.Resources.DropOrder.Nearest;
+        [Tooltip("Collecting while it delivers: the most a round may be lengthened in all, in metres, for loads that wait anywhere; at every stop it looks again. " +
+                 "0 = only what is on its way. -1 = it collects nothing once it delivers. The drops it had keep their order. Not used with a planner.")]
+        [Min(-1)] public float maxDetour = -1;
+        [Tooltip("Only loads for the same place in a round (a lift that serves one level per trip).")]
+        public bool oneDrop = false;
 
         [Header("Travel")]
         [Tooltip("Straight (default): the members go in straight lines between the elements at the team speed, no obstacles (as " +
@@ -137,6 +175,9 @@ namespace SimuLean.Unity
                  "still be scheduled to rest, else wait — it needs the network's Node Capacity (1) and one-way aisles; entries it " +
                  "cannot certify are counted (uncertified_entries).")]
         public SimuLean.Resources.TrafficDeadlocks trafficDeadlocks = SimuLean.Resources.TrafficDeadlocks.Resolve;
+        [Tooltip("Network travel: the way a member takes: the shortest, or the one that takes it the least time at the speed it has " +
+                 "(not the same where the network's tracks have speed limits).")]
+        public SimuLean.Resources.RouteCriterion routeBy = SimuLean.Resources.RouteCriterion.Distance;
         [Tooltip("Traffic control: time to turn 90° on the spot at a node where the heading changes (in proportion for other " +
                  "angles); 0 = turning takes no time. Seconds with Physical units, else model time units.")]
         [Min(0f)] public float turnTime;
@@ -230,7 +271,7 @@ namespace SimuLean.Unity
         }
 
         [Header("Visualization")]
-        [Tooltip("GameObject of each member. Empty = a box.")]
+        [Tooltip("The look of each member: a library model, a prefab or an object of the scene (a tractor with its carts under it makes a train that bends in the turns). Empty = a box.")]
         public GameObject memberPrefab;
         [Tooltip("Gantries already in the scene driven by the members, in order (e.g. a gantry stacker's own gantry). " +
                  "Members without one get the member prefab; a prefab with a gantry (GantryRig / Head) is fitted to the team's points.")]
@@ -314,9 +355,48 @@ namespace SimuLean.Unity
             foreach (var ex in executors)
                 foreach (var item in ex.Carried)
                     if (item?.vItem is GameObject carried && carried != null) UnityCompat.DestroyObject(carried);
+            RemoveViews();
+        }
+
+        private void RemoveViews()
+        {
             foreach (var go in memberViews) if (go != null) UnityCompat.DestroyObject(go);
             memberViews.Clear();
+            foreach (var (own, shown) in standIns) if (own != null) own.SetActive(shown);
+            standIns.Clear();
         }
+
+        // the scene's objects that members move (ResourceMemberSpec.view), hidden while a run draws them on their member
+        private readonly List<(GameObject own, bool shown)> standIns = new List<(GameObject, bool)>();
+
+        // one object, one member; and never what holds the team, which hiding would switch off
+        private bool CanMove(Transform own, int member)
+        {
+            if (own == null) return false;
+            string why = transform.IsChildOf(own) ? "holds the team itself" : standIns.Exists(s => s.own == own.gameObject) ? "is moved by another member" : null;
+            if (why != null) Debug.LogWarning($"[SimuLean] Resource team '{TeamName}': the View of member '{executors[member].Name}', '{own.name}', {why}; the member is drawn as if it had none.", this);
+            return why == null;
+        }
+
+        // A member that moves an object of the scene: a point at its home node with a copy of the object where it stands,
+        // so that the scene's own is never moved nor taken out of its model.
+        private GameObject MemberOf(Transform own, int member)
+        {
+            string home = executors[member].HomeNode;   // its own, a parking place or the team's: the engine's choice
+            var at = home != null ? builtNetwork.GetNode(home) : null;
+            var go = new GameObject();
+            go.transform.SetPositionAndRotation(at != null ? new Vector3((float)at.X, (float)at.Y, (float)at.Z) : own.position, own.rotation);
+            var copy = Instantiate(own.gameObject, own.position, own.rotation, go.transform);
+            copy.name = "View";
+            copy.transform.localScale = own.lossyScale;
+            standIns.Add((own.gameObject, own.gameObject.activeSelf));
+            own.gameObject.SetActive(false);
+            copy.SetActive(true);
+            return go;
+        }
+
+        /// <summary>The object of the scene that member <paramref name="member"/> moves (<see cref="ResourceMemberSpec.view"/>), or null.</summary>
+        public Transform ViewOf(int member) => member >= 0 && member < members.Count ? members[member]?.view : null;
 
         /// <summary>The members' views of this run, in member order (a scene gantry a member drives — <see cref="craneRigs"/> —
         /// is its view; null for a member not drawn): empty before the run or with <see cref="showMembers"/> off.</summary>
@@ -370,8 +450,7 @@ namespace SimuLean.Unity
         {
             var preview = transform.Find("MembersPreview");   // the editor's preview of the members gives way to the run's
             if (preview != null) UnityCompat.DestroyObject(preview.gameObject);
-            foreach (var go in memberViews) if (go != null) UnityCompat.DestroyObject(go);
-            memberViews.Clear();
+            RemoveViews();
             if (!showMembers) return;
             if (builtNetwork == null) { SpawnStandingViews(); return; }
             for (int i = 0; i < executors.Count; i++)
@@ -388,7 +467,8 @@ namespace SimuLean.Unity
                 GameObject go;
                 // its own spawn point, else the team's transform
                 Transform spawn = SpawnPointOf(i);
-                if (memberPrefab != null) go = Instantiate(memberPrefab, spawn.position, spawn.rotation);
+                if (CanMove(ViewOf(i), i)) go = MemberOf(ViewOf(i), i);
+                else if (memberPrefab != null) go = Instantiate(memberPrefab, spawn.position, spawn.rotation);
                 else
                 {
                     // a box standing on the floor (the member's pivot is its ground point)
@@ -467,6 +547,7 @@ namespace SimuLean.Unity
             int shared = 0;
             for (int i = 0; i < executors.Count; i++)
             {
+                if (ViewOf(i) != null) continue;   // the scene's own object stands for it
                 Transform spawn = SpawnPointOf(i);
                 Vector3 at = spawn.position;
                 if (spawn == transform) at += transform.right * (1.2f * shared++);
@@ -532,7 +613,8 @@ namespace SimuLean.Unity
 
         /// <summary>True when the member prefab is a crane (see <see cref="CraneRigOf"/>), without changing it.</summary>
         public static bool IsCraneMember(GameObject prefab) =>
-            prefab != null && (prefab.GetComponentInChildren<ICraneRig>(true) != null || IsLibraryGantry(prefab.transform));
+            prefab != null && (prefab.GetComponentInChildren<ICraneRig>(true) != null || IsLibraryGantry(prefab.transform)
+            );
 
         private static bool IsLibraryGantry(Transform root) => HasChild(root, "Head") && HasChild(root, "Bridge");
 
@@ -553,6 +635,7 @@ namespace SimuLean.Unity
             {
                 bool uses = (el.processBy != null && el.processBy.team == this) || (el.transportBy != null && el.transportBy.team == this);
                 if (!uses) continue;
+                if (el.pickupLocation != null) pts.Add(el.pickupLocation.transform.position);
                 if (el.location != null) pts.Add(el.location.transform.position);
                 else if (ExtractionRules.UsesAutoPoints(travel)) pts.Add(AutoPoint(el));   // the extractor's point in front of it
                 if (el is UnityStacker st && st.pickNode != null)

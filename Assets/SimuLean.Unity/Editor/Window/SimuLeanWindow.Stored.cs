@@ -44,8 +44,7 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.EndHorizontal();
             if (storedError != null) EditorGUILayout.HelpBox("The project database could not be read: " + storedError, MessageType.Warning);
             if (storedSets.Count == 0)
-                EditorGUILayout.LabelField("None yet: experiments, studies and optimisations are kept here when they end (Settings ▸ Store results); " +
-                                           "a single run with Save.", EditorStyles.wordWrappedMiniLabel);
+                EditorGUILayout.LabelField("None yet: Save keeps the results shown here; the Settings tab can have every experiment and optimisation kept when it ends.", EditorStyles.wordWrappedMiniLabel);
 
             storedScroll = EditorGUILayout.BeginScrollView(storedScroll, GUILayout.MaxHeight(180));
             StoredSet toOpen = null, toDelete = null;
@@ -57,13 +56,18 @@ namespace SimuLean.Unity.Editor
                 if (renamingId == s.Id)
                 {
                     renamingText = EditorGUILayout.TextField(renamingText);
-                    if (GUILayout.Button("OK", EditorStyles.miniButtonLeft, GUILayout.Width(32)) && renamingText.Trim().Length > 0)
-                    {
-                        ResultsOutput.Store(ResultsOutput.ProjectRoot).Rename(s.Id, renamingText.Trim());
-                        if (resultsDoc?.Set != null && resultsDoc.Set.StoreId == s.Id) { resultsDoc.Set.Name = renamingText.Trim(); resultsDoc.Title = resultsDoc.Set.Name; }
-                        renamingId = 0;
-                        storedDirty = true;
-                    }
+                    using (new EditorGUI.DisabledScope(renamingText.Trim().Length == 0))
+                        if (GUILayout.Button("OK", EditorStyles.miniButtonLeft, GUILayout.Width(32)))
+                        {
+                            try
+                            {
+                                ResultsOutput.Store(ResultsOutput.ProjectRoot).Rename(s.Id, renamingText.Trim());
+                                if (resultsDoc?.Set != null && resultsDoc.Set.StoreId == s.Id) { resultsDoc.Set.Name = renamingText.Trim(); resultsDoc.Title = resultsDoc.Set.Name; }
+                            }
+                            catch (Exception e) { told.Say("Could not rename the set: " + e.Message, MessageType.Error); }
+                            renamingId = 0;
+                            storedDirty = true;
+                        }
                     if (GUILayout.Button("Cancel", EditorStyles.miniButtonRight, GUILayout.Width(50))) renamingId = 0;
                 }
                 else
@@ -90,7 +94,7 @@ namespace SimuLean.Unity.Editor
                     resultsDoc = Doc(ResultSet.Compare(sets));
                     followLatest = false;
                 }
-                catch (Exception e) { EditorUtility.DisplayDialog("SimuLean", "Could not compare the sets: " + e.Message, "OK"); }
+                catch (Exception e) { told.Say("Could not compare the sets: " + e.Message, MessageType.Error); }
             }
             GUI.enabled = true;
             EditorGUILayout.EndHorizontal();
@@ -99,12 +103,18 @@ namespace SimuLean.Unity.Editor
             if (toOpen != null)
             {
                 try { resultsDoc = Doc(ResultsOutput.Store(ResultsOutput.ProjectRoot).Load(toOpen.Id)); followLatest = false; }
-                catch (Exception e) { EditorUtility.DisplayDialog("SimuLean", "Could not open the set: " + e.Message, "OK"); }
+                catch (Exception e) { told.Say("Could not open the set: " + e.Message, MessageType.Error); }
             }
-            if (toDelete != null && EditorUtility.DisplayDialog("SimuLean", $"Delete the stored results #{toDelete.Id} \"{toDelete.Name}\" ({toDelete.Runs} runs)? " +
+            if (toDelete != null) { Delete(toDelete); GUIUtility.ExitGUI(); }   // the dialog has ended this event's layout
+        }
+
+        private void Delete(StoredSet toDelete)
+        {
+            if (EditorUtility.DisplayDialog("SimuLean", $"Delete the stored results #{toDelete.Id} \"{toDelete.Name}\" ({toDelete.Runs} runs)? " +
                                                                        "This cannot be undone.", "Delete", "Cancel"))
             {
-                ResultsOutput.Store(ResultsOutput.ProjectRoot).Delete(toDelete.Id);
+                try { ResultsOutput.Store(ResultsOutput.ProjectRoot).Delete(toDelete.Id); }
+                catch (Exception e) { told.Say("Could not delete the set: " + e.Message, MessageType.Error); return; }
                 if (resultsDoc?.Set != null && resultsDoc.Set.StoreId == toDelete.Id) resultsDoc.Set.StoreId = 0;
                 var latest = ResultsOutput.Last;
                 if (latest != null && latest.StoreId == toDelete.Id) latest.StoreId = 0;

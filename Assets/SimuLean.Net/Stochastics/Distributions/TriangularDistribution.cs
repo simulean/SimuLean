@@ -49,7 +49,7 @@ namespace SimuLean.Stochastics.Distributions
         public double Mode => mode;
         public double Max => max;
 
-        public double Mean => (min + mode + max) / 3.0;
+        public override double Mean => (min + mode + max) / 3.0;
         public double Variance => (min * min + mode * mode + max * max - min * mode - min * max - mode * max) / 18.0;
 
         public override double Sample()

@@ -1,7 +1,7 @@
 namespace SimuLean
 {
     /// <summary>A sampler that always returns the same value.</summary>
-    public class ConstantRandomProcess : IRandomSampler
+    public class ConstantRandomProcess : IRandomSampler, IExpectedValue
     {
         private readonly double constant;
 
@@ -11,5 +11,7 @@ namespace SimuLean
         }
 
         public double NextValue() => constant;
+
+        public double Mean => constant;
     }
 }

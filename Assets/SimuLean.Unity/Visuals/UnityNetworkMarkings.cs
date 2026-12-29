@@ -7,7 +7,7 @@ namespace SimuLean.Unity
     /// <summary>
     /// The floor markings of a transport network, seen in a run as in the editor: a small 2D-code-like sticker on every
     /// node, a chevron on every one-way track pointing the way it is driven, and optionally a tinted lane under each track
-    /// (by its type or its capacity). Which nodes and tracks are drawn is chosen by id patterns and track types. Built as
+    /// (by its type, capacity or profile). Which nodes and tracks are drawn is chosen by id patterns and track types. Built as
     /// three batched meshes (stickers, chevrons, lanes: one renderer each, whatever the network's size) when enabled — in
     /// the editor and on load — and on <i>Rebuild</i>; never saved (only the fields are), no per-frame cost. Decoration
     /// only: it reads the network's nodes and tracks, nothing in the model.
@@ -19,7 +19,7 @@ namespace SimuLean.Unity
     [ExecuteAlways]
     public sealed class UnityNetworkMarkings : MonoBehaviour
     {
-        public enum LaneTint { None, ByTrackType, ByCapacity }
+        public enum LaneTint { None, ByTrackType, ByCapacity, ByProfile }
 
         [Tooltip("The network drawn (empty = the scene's).")]
         public UnityTransportNetwork network;
@@ -51,12 +51,12 @@ namespace SimuLean.Unity
         public List<TrackType> trackTypes = new List<TrackType>();
 
         [Header("Lanes")]
-        [Tooltip("A tinted strip under each drawn track: by its type (TravelPath, Conveyor, Crane) or by its capacity (1, 2, 3, 4 " +
-                 "or more vehicles), in the Lane Colors' order.")]
+        [Tooltip("A tinted strip under each drawn track: by its type (TravelPath, Conveyor, Crane) by its capacity (1, 2, 3, 4 " +
+                 "or more vehicles) or by its profile (the kind of road, in the network's order), in the Lane Colors' order.")]
         public LaneTint laneTint = LaneTint.None;
         [Tooltip("Width of a lane (m).")]
         [Min(0.05f)] public float laneWidth = 0.9f;
-        [Tooltip("The lanes' colours, by type order or capacity (the last one for anything beyond).")]
+        [Tooltip("The lanes' colours, by type order, capacity or profile (the last one for anything beyond).")]
         public List<Color> laneColors = new List<Color>
         {
             new Color(0.25f, 0.55f, 0.85f, 0.22f), new Color(0.95f, 0.55f, 0.15f, 0.22f),
@@ -146,7 +146,7 @@ namespace SimuLean.Unity
         public Color LaneColor(MarkingTrack track)
         {
             if (laneColors == null || laneColors.Count == 0) return new Color(1f, 1f, 1f, 0.2f);
-            int i = laneTint == LaneTint.ByCapacity ? track.Capacity - 1 : (int)track.Type;
+            int i = laneTint == LaneTint.ByCapacity ? track.Capacity - 1 : laneTint == LaneTint.ByProfile ? (track.Profile < 0 ? laneColors.Count - 1 : track.Profile) : (int)track.Type;
             return laneColors[Mathf.Clamp(i, 0, laneColors.Count - 1)];
         }
 

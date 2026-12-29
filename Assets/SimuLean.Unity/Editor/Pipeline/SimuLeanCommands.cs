@@ -40,7 +40,7 @@ namespace SimuLean.Unity.Editor
                                    [CliArg("detail", "Fields shown: " + DetailHelp + ".")] string detail = "compact",
                                    [CliArg("fields", "Only the fields and catalog keys under these paths, comma-separated (e.g. 'processBy,outputStrategy').")] string fields = "",
                                    [CliArg("pack", "Without 'type': the entries listed — empty = the Core pack's (decoration left out) plus one line per other " +
-                                                   "pack; a pack (Core, Continuous, Manufacturing, Intralogistics, Automotive, Healthcare, Shipbuilding, Ports), a group (Flow, Presets, Resources, " +
+                                                   "pack; a pack (Core, Continuous, Manufacturing, Intralogistics, Automotive, Healthcare, Shipbuilding, Ports, Roads, Airport), a group (Flow, Presets, Resources, " +
                                                    "Transport…), a module (Storage, Processors…) or a role (Stations, Templates, Visuals…); all = every entry.")] string pack = "",
                                    [CliArg("offset", "One type's answer over ~40 KB comes in pages (each field, tip, catalog key… is one part): the " +
                                                      "first part of a page, from 0; the page's next gives it. A pack listing over the limit too: the " +
@@ -105,8 +105,9 @@ namespace SimuLean.Unity.Editor
         /// may not read. A test lowers it.</summary>
         internal static int MaxAnswer = AnswerPages.MaxChars;
 
-        /// <summary>The length of an answer as an MCP client shows it (indented JSON).</summary>
-        internal static int AnswerSize(object answer) => Newtonsoft.Json.JsonConvert.SerializeObject(answer, Newtonsoft.Json.Formatting.Indented).Length;
+        /// <summary>The length of an answer as an MCP client shows it (indented JSON), the same on every system: a line break is one character, as in
+        /// <see cref="AnswerPages.SizeOf"/>, which decides what is answered in parts.</summary>
+        internal static int AnswerSize(object answer) => Newtonsoft.Json.JsonConvert.SerializeObject(answer, Newtonsoft.Json.Formatting.Indented).Replace("\r\n", "\n").Length;
 
         [Newtonsoft.Json.JsonObject(ItemNullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
         private sealed class TypeRow
@@ -253,16 +254,8 @@ namespace SimuLean.Unity.Editor
             foreach (var r in todo) if (presetPlaces.TryGetValue(r.name, out string s)) r.places = s;
             var missing = todo.Where(r => r.places == null && !presetPlaces.ContainsKey(r.name)).ToList();
             if (missing.Count == 0 || EditorApplication.isPlayingOrWillChangePlaymode) return;
-            var active = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
-            if (string.IsNullOrEmpty(active.path)) return;   // an untitled scene cannot have an untitled companion
-            var selection = Selection.objects;
-            UnityEngine.SceneManagement.Scene temp = default;
-            bool log = Debug.unityLogger.logEnabled;
-            try
+            InCompanionScene(() =>
             {
-                temp = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                UnityEngine.SceneManagement.SceneManager.SetActiveScene(temp);
-                Debug.unityLogger.logEnabled = false;
                 foreach (var r in missing)
                 {
                     string summary = null;
@@ -279,6 +272,40 @@ namespace SimuLean.Unity.Editor
                     presetPlaces[r.name] = summary;
                     r.places = summary;
                 }
+            });
+        }
+
+        /// <summary>The elements and teams a preset of several objects places, each "name: summary" (read as
+        /// <see cref="PresetSummaries"/> does); null when it cannot be placed now.</summary>
+        private static (List<string> elements, List<string> teams) PresetParts(SimuLeanWindow.Entry entry)
+        {
+            List<string> elements = null, teams = null;
+            if (entry.MenuPath == null || entry.NotInstalled || EditorApplication.isPlayingOrWillChangePlaymode) return (null, null);
+            InCompanionScene(() =>
+            {
+                var go = SimuLeanWindow.Place(entry, Vector3.zero);
+                if (go == null) return;
+                elements = go.GetComponentsInChildren<SElement>(true).Select(e => $"{e.name}: {PresetSummary(e)}").ToList();
+                teams = go.GetComponentsInChildren<UnityResourceTeam>(true).Select(t => $"{t.name}: {PresetSummary(t)}").ToList();
+            });
+            return (elements, teams);
+        }
+
+        // runs what places objects only to read them, in a temporary additive scene closed without saving (the open scenes and
+        // the selection stay as they are); not run while the active scene is untitled, which cannot have an untitled companion
+        private static void InCompanionScene(Action read)
+        {
+            var active = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            if (string.IsNullOrEmpty(active.path)) return;
+            var selection = Selection.objects;
+            UnityEngine.SceneManagement.Scene temp = default;
+            bool log = Debug.unityLogger.logEnabled;
+            try
+            {
+                temp = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                UnityEngine.SceneManagement.SceneManager.SetActiveScene(temp);
+                Debug.unityLogger.logEnabled = false;
+                read();
             }
             finally
             {
@@ -332,7 +359,16 @@ namespace SimuLean.Unity.Editor
                 var baseEntry = entry.VariantOf != null && entry.VariantOf != typeof(SElement)
                     ? entries.FirstOrDefault(x => x.Type == entry.VariantOf && x.MenuPath == null) : null;
                 if (baseEntry == null)
-                    return new { name = entry.Name, description = entry.Description, note = "A preset: place it and inspect the objects it creates." };
+                {
+                    var (elements, teams) = PresetParts(entry);
+                    return new
+                    {
+                        name = entry.Name, description = entry.Description, elements, teams,
+                        note = elements != null ? "A preset of several objects: these are its elements and teams, with the names they get when free (simulean_add_element " +
+                                                  "answers those given); simulean_params on a placed one gives its values."
+                                                : "A preset: place it and inspect the objects it creates.",
+                    };
+                }
                 var fieldsOfBase = (Dictionary<string, object>)TypesOf(baseEntry.Name, detail, fields);
                 var preset = new Dictionary<string, object>
                 {
@@ -411,10 +447,11 @@ namespace SimuLean.Unity.Editor
         // ── building ─────────────────────────────────────────────────────────
 
         [CliCommand("simulean_add_element", "Place a Library entry (element, tool or preset) in the open scene, as the SimuLean " +
-                                            "window does. Undoable.", Tags = new[] { Tag })]
+                                            "window does. A preset of several parts gives its name to them ('L9' → 'L9 Machine') and is moved, renamed and " +
+                                            "removed by it. Undoable.", Tags = new[] { Tag })]
         public static object AddElement(
             [CliArg("type", "A Library name or component type (simulean_types).", Required = true)] string type,
-            [CliArg("name", "GameObject name (empty = the Library's, made unique).")] string name = "",
+            [CliArg("name", "GameObject name (empty = the Library's, made unique); the parts of a preset carry it in place of the preset's own.")] string name = "",
             [CliArg("x", "World X (x, y, z all 0 = not given: a List, Downtime or Reaction then goes beside the model, in a row behind it).")] float x = 0, [CliArg("y", "World Y.")] float y = 0, [CliArg("z", "World Z.")] float z = 0,
             [CliArg("parent", "Parent GameObject (name or path); empty = its hierarchy group.")] string parent = "",
             [CliArg("itemView", "A Delay's drawing (view only, results unchanged): Conveyor — its items travel along a path through its " +
@@ -427,8 +464,9 @@ namespace SimuLean.Unity.Editor
             [CliArg("laneWidth", "With route: the lane's width in metres (0 = 0.76, a carton lane; 0.56 a tote lane).")] float laneWidth = 0)
             => AgentReply.Of(() => AddElementOf(type, name, x, y, z, parent, itemView, route, laneWidth));
 
+        // given: the caller knows that a position was given, so 0, 0, 0 is the origin and not "none" (an operation of an apply)
         private static object AddElementOf(string type, string name, float x, float y, float z, string parent, string itemView = "",
-                                           string route = "", float laneWidth = 0)
+                                           string route = "", float laneWidth = 0, bool given = false)
         {
             if (!IsGiven(route) && laneWidth != 0) throw new ArgumentException("laneWidth: only with route= (a conveyor lane along a centre line).");
             if (laneWidth < 0) throw new ArgumentException($"laneWidth: {laneWidth} — a width in metres (0.76 carton, 0.56 tote).");
@@ -448,13 +486,15 @@ namespace SimuLean.Unity.Editor
             else
                 go = PlaceTool(FindTool(type, entries), new Vector3(x, y, z), under);
             // a list / downtime / reaction without a position: beside the model, not at the origin on an element
-            if (x == 0 && y == 0 && z == 0 && go.GetComponent<SElement>() == null && go.transform.position == Vector3.zero
+            if (!given && x == 0 && y == 0 && z == 0 && go.GetComponent<SElement>() == null && go.transform.position == Vector3.zero
                 && go.GetComponents<MonoBehaviour>().Any(c => c != null && ModelLayout.IsMarkerTool(c.GetType())))
             {
                 go.transform.position = ModelLayout.FreeSpotForTool(go);
                 placedAt = "no position given: beside the model, behind it (+Z), in a row with the other lists, downtimes and " +
-                           "reactions (its place does not change a run; move it with x / z)";
+                           "reactions (its place does not change a run; move it with x / z, and to the origin itself with simulean_move x=0 z=0)";
             }
+            // the parts of a preset carry the name given in place of its own; a room's keep theirs
+            if (!string.IsNullOrEmpty(name) && found != null && !IsRoom(go)) SimuLeanEditCommands.NamePlaced(go, found.Name, name);
             // the Library makes a name unique among its siblings only: an element in another group may carry it already
             string wanted = string.IsNullOrEmpty(name) ? (IsTaken(go.name, go) ? FreeName(go.name, go) : null) : name;
             if (wanted != null && wanted != go.name)
@@ -462,6 +502,14 @@ namespace SimuLean.Unity.Editor
                 Undo.RegisterCompleteObjectUndo(go, "Rename " + wanted);
                 go.name = wanted;
             }
+            // a room's own element and team too: three boxes left three teams called Doctors, and no command could name one
+            if (IsRoom(go))
+                foreach (var part in PartsOf(go))
+                    if (IsTaken(part.name, part.gameObject))
+                    {
+                        Undo.RegisterCompleteObjectUndo(part.gameObject, "Rename " + part.name);
+                        part.gameObject.name = FreeName(part.name, part.gameObject);
+                    }
             if (IsGiven(itemView)) ApplyItemView(go, itemView);
             if (IsGiven(route))
             {
@@ -484,6 +532,15 @@ namespace SimuLean.Unity.Editor
             }
             EditorSceneManager.MarkSceneDirty(go.scene);
             return Describe(go, placedAt);
+        }
+
+        /// <summary>Where a wall of the building kit runs from its place, which is its start: "its start: it runs 24 m along
+        /// its own +X, to [24, 0]" (world x, z).</summary>
+        internal static string WallRun(UnityModularWall wall)
+        {
+            var t = wall.transform;
+            Vector3 end = t.TransformPoint(new Vector3(wall.length, 0f, 0f));
+            return $"its place is its start: it runs {M(wall.length)} m along its own +X, to {Xz(end)}";
         }
 
         [CliCommand("simulean_place_model", "Place a 3D model of the library (decoration: furniture, beds, walls…) in the open scene: " +
@@ -666,7 +723,7 @@ namespace SimuLean.Unity.Editor
                 throw new ArgumentException($"{string.Join(" / ", nearArgs)} place it beside another object: give near=<object> too (or x and z).");
 
             if (string.Equals(model?.Trim(), "Marker", StringComparison.OrdinalIgnoreCase)) return PlaceMarker(name, x, y, z, rotY, parent);
-            var asset = LibraryModels.Load(model) ?? throw new ArgumentException($"No library model '{model}' (simulean_place_model without a model lists them).");
+            var asset = LibraryModels.Load(model) ?? throw new ArgumentException($"No library model '{model}' (simulean_place_model without a model lists them)." + LibraryModels.DidYouMean(model));
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
             Undo.SetCurrentGroupName("Place " + (Given(name) ? name : asset.name));
@@ -861,7 +918,7 @@ namespace SimuLean.Unity.Editor
             if (placing.Count > 0)
                 throw new ArgumentException($"instead= keeps each replaced object's place, turn, parent and name: {string.Join(", ", placing)} — leave them out " +
                                             "(move it afterwards with simulean_move).");
-            var asset = (IsGiven(model) ? LibraryModels.Load(model) : null) ?? throw new ArgumentException($"No library model '{model}' (simulean_place_model without an asset lists them).");
+            var asset = (IsGiven(model) ? LibraryModels.Load(model) : null) ?? throw new ArgumentException($"No library model '{model}' (simulean_place_model without an asset lists them)." + LibraryModels.DidYouMean(model));
             string key = instead.Trim();
             var scene = EditorSceneManager.GetActiveScene();
             List<GameObject> targets;
@@ -964,7 +1021,7 @@ namespace SimuLean.Unity.Editor
         }
 
         [CliCommand("simulean_connect", "Connect two elements: 'to' is added to the Next Elements of 'from' (item flow). Two transport " +
-                                        "nodes: a two-way track of their network (paths of walking items and vehicles). Two generated " +
+                                        "nodes: a track of their network (paths of walking items and vehicles), both ways or oneWay. Two generated " +
                                         "conveyors (Conveyor lanes drawn by their own rollers, straight or shaped, and Transfers) are joined " +
                                         "where they meet (piece=): in line, a gap or overlap up to 3 m is closed by the lane before and a side " +
                                         "offset up to 0.1 m by moving the lane after onto the line; a heading change end to end gets a corner " +
@@ -984,19 +1041,21 @@ namespace SimuLean.Unity.Editor
             [CliArg("piece", "Two conveyors: auto (default: the joint they need — a hand-over in line, a corner Transfer, a side " +
                              "Transfer, a port — or refused with the reason), none (connect only), curve (an arc at the start of 'to' " +
                              "instead of a corner Transfer) or transfer (a Transfer where one goes). An angled inlet is a side Transfer (merge is no longer a piece).")] string piece = "auto",
-            [CliArg("laneWidth", "With a joint: the width in metres the lanes it joins are set to first; 0 = as they are.")] float laneWidth = 0)
-            => AgentReply.Of(() => ConnectOf(from, to, piece, laneWidth));
+            [CliArg("laneWidth", "With a joint: the width in metres the lanes it joins are set to first; 0 = as they are.")] float laneWidth = 0,
+            [CliArg("oneWay", "Two transport nodes: a track travelled only from 'from' to 'to' (default: both ways).")] bool oneWay = false)
+            => AgentReply.Of(() => ConnectOf(from, to, piece, laneWidth, oneWay));
 
-        private static object ConnectOf(string from, string to, string piece = "auto", float laneWidth = 0)
+        private static object ConnectOf(string from, string to, string piece = "auto", float laneWidth = 0, bool oneWay = false)
         {
-            // two transport nodes: a two-way track of their network (the walking items' and vehicles' paths)
+            // two transport nodes: a track of their network (the walking items' and vehicles' paths)
             var na = FindObject(from).GetComponent<UnityTransportNode>();
             var nb = FindObject(to).GetComponent<UnityTransportNode>();
             if (na != null && nb != null)
             {
                 if (laneWidth != 0) throw new ArgumentException("laneWidth: only between conveyors (two transport nodes have no rollers).");
-                return ConnectNodes(na, nb);
+                return ConnectNodes(na, nb, oneWay);
             }
+            if (oneWay) throw new ArgumentException("oneWay: only between two transport nodes (a connection of elements has one direction already).");
             var a = FindObject(from).GetComponent<SElement>() ?? throw new ArgumentException($"'{from}' is not a SimuLean element.");
             var b = FindObject(to).GetComponent<SElement>() ?? throw new ArgumentException($"'{to}' is not a SimuLean element.");
             if (a == b) throw new ArgumentException($"'{from}' cannot connect to itself.");
@@ -1181,6 +1240,8 @@ namespace SimuLean.Unity.Editor
                 var p = path != null ? so.FindProperty(path) : null;
                 if (p == null) continue;
                 Assign(p, value);
+                // (nothing reads a drawing's sizes before it is built with them: an element's settings are checked with the model)
+                if (c is ModularAssetBehaviour || c is RobotCellFence) CheckLimits(go, c.GetType(), p);
                 // a value whose switch is off is used from now on (transportBy.loadTime = 0 set without
                 // overrideLoadTimes was not exported, so the rack's zero-handling warning could not be acknowledged)
                 string switchedOn = SwitchOn(so, path);
@@ -1190,10 +1251,18 @@ namespace SimuLean.Unity.Editor
                 if (expr != null)
                     foreach (string text in Editor.ExpressionField.Texts(p))
                     {
-                        var check = Editor.ExpressionField.Check(text, expr.Context, expr.Records, freshNames: true);
+                        var check = Editor.ExpressionField.Check(text, expr.Context, expr.Records, freshNames: SceneNameIndex.Active?.TakeChanged() ?? true);
                         if (check.Severity == Editor.ExpressionField.Severity.Error)
                             throw new ArgumentException($"'{go.name}'.{key}: '{text}' is not a valid expression: {check.Message}");
-                        if (check.Severity == Editor.ExpressionField.Severity.Warning) exprWarnings.Add($"'{go.name}'.{key}: {check.Message}");
+                        if (check.Severity != Editor.ExpressionField.Severity.Warning) continue;
+                        if (session == null) { exprWarnings.Add($"'{go.name}'.{key}: {check.Message}"); continue; }
+                        session.CheckReadsLater(go, () =>
+                        {
+                            // the text as it was set: a later edit of the same field is checked by itself
+                            if (c == null || new SerializedObject(c).FindProperty(path) is not SerializedProperty now || !Editor.ExpressionField.Texts(now).Contains(text)) return null;
+                            var again = Editor.ExpressionField.Check(text, expr.Context, expr.Records, freshNames: true);
+                            return again.Severity == Editor.ExpressionField.Severity.Warning ? $"'{go.name}'.{key}: {again.Message}" : null;
+                        });
                     }
                 // a rule set: its parameters filled in and listed
                 var ruleWarnings = new List<string>();
@@ -1220,7 +1289,7 @@ namespace SimuLean.Unity.Editor
             }
             // an element without a station model (a plain Multi-Server, a Queue…) gets one when its look is set
             if (go.GetComponent<SElement>() != null && go.GetComponent<StationModel>() == null
-                && StationModel.LookFields.Contains(key.Split('.')[0].Split('[')[0]))
+                && (StationModel.LookFields.Contains(key.Split('.')[0].Split('[')[0]) || key == nameof(StationModel.look)))
             {
                 Undo.AddComponent<StationModel>(go);
                 return SetField(go, key, value, session);
@@ -1261,6 +1330,12 @@ namespace SimuLean.Unity.Editor
             if (key.Trim().StartsWith("rule.", StringComparison.Ordinal))
                 return " A rule's parameter is set in its site's list: outputStrategy.ruleParameters = 'FreeWeight = 0.5' (a routing rule; a Queue's " +
                        "release rule: ruleParameters; a team's: the team's ruleParameters) - rule.<Field> is a study factor's form.";
+            if (key.Trim().StartsWith("plannerParameters.", StringComparison.Ordinal) && known.Contains("plannerParameters"))
+            {
+                string name = key.Trim().Substring("plannerParameters.".Length);
+                return $" A planner's parameter is set in the team's list: key=plannerParameters value='{name} = 10' (the others in the list " +
+                       $"stay) - team:<Team>.plannerParameters.{name} is a study factor's form.";
+            }
             if (new[] { "x", "y", "z", "position", "pos", "location.x", "transform" }.Contains(key.Trim().ToLowerInvariant()))
                 return " An element's place on the floor is not a field: move it with simulean_move object=… x=… z=… (or simulean_apply's " +
                        "'move'). The place changes a run only through travel: a Straight team walks between the elements' places (a Network " +
@@ -1660,10 +1735,10 @@ namespace SimuLean.Unity.Editor
             [CliArg("travel", "Travel mode (TeamTravel: Straight — the default: straight lines between the elements —, Abstract — no travel —, Network, Grid, Matrix, Axes…); empty = the default.")] string travel = "",
             [CliArg("x", "World X (x, y, z all 0 = not given: the team goes in front of the model, not on an element).")] float x = 0, [CliArg("y", "World Y.")] float y = 0, [CliArg("z", "World Z.")] float z = 0,
             [CliArg("parent", "Parent GameObject (name or path); empty = its hierarchy group.")] string parent = "",
-            [CliArg("kind", "Member kind: its 3D model and speed in m/s — operator, doctor, nurse, fitter, welder, painter, outfitter (1.2); bed / stretcher / wheelchair porter, pallet truck, agv, hall crane, level luffing crane (1.0); forklift (2.5); tugger, stacker crane (2.0); robot, vacuum robot, welding robot (1.5); goliath crane (0.6); spmt (0.8); welding gantry (0.5). Plurals and aliases accepted; setters, mechanics and other walking staff: operator. A kind sets the model, that speed and units = Physical (m/s), nothing else. Empty = the look of its travel and the component default: speed 1, units = Model (1 distance unit per model time unit).")] string kind = "")
+            [CliArg("kind", "Member kind: its 3D model and speed in m/s — operator, doctor, nurse, fitter, welder, painter, outfitter (1.2); bed / stretcher / wheelchair porter, pallet truck, agv, hall crane, level luffing crane (1.0); forklift (2.5); tugger, baggage train (a tractor and three carts), stacker crane (2.0); lorry, map lorry (22.2; the second drawn small, for the roads of a map); robot, vacuum robot, welding robot (1.5); goliath crane (0.6); spmt (0.8); welding gantry (0.5). Plurals and aliases accepted; setters, mechanics and other walking staff: operator. A kind sets the model, that speed and units = Physical (m/s), nothing else. Empty = the look of its travel and the component default: speed 1, units = Model (1 distance unit per model time unit).")] string kind = "")
             => AgentReply.Of(() => AddTeamOf(name, members, travel, x, y, z, parent, kind));
 
-        private static object AddTeamOf(string name, int members, string travel, float x, float y, float z, string parent, string kind)
+        private static object AddTeamOf(string name, int members, string travel, float x, float y, float z, string parent, string kind, bool given = false)
         {
             // checked before the scene changes; no kind: a team named after one ('AGVs', 'Forklifts') is of that kind
             var memberKind = LibraryPresets.KindOf(kind) ?? LibraryPresets.TryKindOf(name);
@@ -1684,7 +1759,7 @@ namespace SimuLean.Unity.Editor
             }
             Transform under = string.IsNullOrEmpty(parent) ? null : FindObject(parent).transform;
             // no position given: in front of the model, not at the origin on top of an element
-            bool placed = x == 0 && y == 0 && z == 0;
+            bool placed = !given && x == 0 && y == 0 && z == 0;
             if (placed) { var spot = ModelLayout.FreeSpotForTeam(); x = spot.x; z = spot.z; }
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
@@ -1718,7 +1793,7 @@ namespace SimuLean.Unity.Editor
                              kind = (memberKind ?? LibraryPresets.DefaultKind(team.travel)).Name,
                              model = team.memberPrefab != null ? team.memberPrefab.name : null, speed = team.speed, units = team.units.ToString(),
                              at = new[] { (float)Math.Round(x, 1), (float)Math.Round(z, 1) },
-                             placedAt = placed ? "no position given: in front of the model (move it with x / z, or give the team a homeNode)" : null,
+                             placedAt = placed ? "no position given: in front of the model (move it with x / z, and to the origin itself with simulean_move x=0 z=0; or give the team a homeNode)" : null,
                              overlaps };
             }
             catch
@@ -1735,10 +1810,11 @@ namespace SimuLean.Unity.Editor
                                            "from, to, time), from a table file (CSV, .data or Excel): a Data Table named after the " +
                                            "source / '<station> setup matrix' reads the file (created or reused) and is loaded; or a " +
                                            "Storage its stock at time 0 (columns lane, position, type, labels: one row per load; " +
-                                           "Data Table '<storage> contents', checked against its lanes); with " +
+                                           "Data Table '<storage> contents', checked against its lanes); or a Data Table of the scene the file its " +
+                                           "expressions read (any columns); with " +
                                            "readAtRun the runs read the file as it is when they start.", Tags = new[] { Tag })]
         public static object LoadTable(
-            [CliArg("object", "The Source, a station with a setup, or a Storage (name or path).", Required = true)] string @object,
+            [CliArg("object", "The Source, a station with a setup, a Storage or a Data Table (name or path).", Required = true)] string @object,
             [CliArg("file", "Table file: absolute, or relative to the project or to Assets/ — keep it in the model's folder (Assets/SimuLeanModels/<Model>/file.csv; a bare name is not looked up there). Read into the scene, not copied.", Required = true)] string file,
             [CliArg("sheet", "Excel sheet (empty = the first).")] string sheet = "",
             [CliArg("readAtRun", "Read the file at each run start (else the loaded copy).")] bool readAtRun = false)
@@ -1750,15 +1826,15 @@ namespace SimuLean.Unity.Editor
             try { go = FindObject(source); }
             catch (ArgumentException e) when (e.Message.StartsWith("No object", StringComparison.Ordinal))
             {
-                throw new ArgumentException(e.Message + " load_table fills a Source's or a station's own table; a data table of its own " +
-                                            "(read with table('Name', key, column)) is added with simulean_apply: add type 'Data Table', " +
-                                            "then set tableName, source = File and fileName.");
+                throw new ArgumentException(e.Message + " A data table of its own (read with table('Name', key, column)) is added first " +
+                                            "(simulean_add_element type='Data Table'), then loaded by its name.");
             }
             var src = go.GetComponent<UnitySource>();
             var storage = src == null ? go.GetComponent<UnityStorageSystem>() : null;
             var station = src == null && storage == null ? go.GetComponent<ISetupUser>() as SElement : null;
-            if (src == null && station == null && storage == null)
-                throw new ArgumentException($"'{source}' is neither a Source, a Storage nor a station with a setup (Multi-Server, Combiner, " +
+            var data = src == null && station == null && storage == null ? go.GetComponent<UnityDataTable>() : null;
+            if (src == null && station == null && storage == null && data == null)
+                throw new ArgumentException($"'{source}' is neither a Source, a Storage, a Data Table nor a station with a setup (Multi-Server, Combiner, " +
                                             "Picking Station, Assembly Station, Stacker, Erection Dock).");
             // one undo group, reverted when the table cannot be loaded: nothing is left half done
             Undo.IncrementCurrentGroup();
@@ -1767,6 +1843,7 @@ namespace SimuLean.Unity.Editor
             {
                 return src != null ? LoadTableInto(src, file, sheet, readAtRun)
                      : storage != null ? LoadContentsInto(storage, file, sheet, readAtRun)
+                     : data != null ? LoadDataInto(data, file, sheet, readAtRun)
                      : LoadMatrixInto(station, file, sheet, readAtRun);
             }
             catch
@@ -1775,6 +1852,30 @@ namespace SimuLean.Unity.Editor
                 throw;
             }
             finally { Undo.CollapseUndoOperations(group); }
+        }
+
+        // a data table the model's expressions read: any columns
+        private static object LoadDataInto(UnityDataTable table, string file, string sheet, bool readAtRun)
+        {
+            ReadInto(table, file, sheet, readAtRun, "Load table " + table.name);
+            EditorSceneManager.MarkSceneDirty(table.gameObject.scene);
+            var columns = table.Rows.Keys.ToList();
+            return new { table = table.TableName, rows = table.Rows.Values.First().Count, columns,
+                         read = $"table('{table.TableName}', key, column): the key is looked up in '{columns[0]}', the first column" };
+        }
+
+        // a data table made to read a file, and read now; refused when there is no file or no rows
+        internal static void ReadInto(UnityDataTable table, string file, string sheet, bool readAtRun, string undo)
+        {
+            Undo.RegisterCompleteObjectUndo(table, undo);
+            table.source = SimuLean.Serialization.DataSourceKind.File;
+            table.fileName = file;
+            table.sheetName = sheet ?? "";
+            table.readFileAtRun = readAtRun;
+            if (table.ResolveFile() == null) throw new ArgumentException($"Table file '{file}' not found.");
+            table.Load(ResultsOutput.DatabasePath(ResultsOutput.ProjectRoot));
+            if (table.Rows.Count == 0) throw new InvalidOperationException($"'{file}' gave no table.");
+            EditorUtility.SetDirty(table);
         }
 
         private static object LoadTableInto(UnitySource src, string file, string sheet, bool readAtRun)
@@ -1790,15 +1891,8 @@ namespace SimuLean.Unity.Editor
                 if (ModelHierarchy.AutoOrganize) ModelHierarchy.Place(go);
                 src.dataTable = table;
             }
-            Undo.RegisterCompleteObjectUndo(table, "Load table " + src.name);
-            table.source = SimuLean.Serialization.DataSourceKind.File;
-            table.fileName = file;
-            table.sheetName = sheet ?? "";
-            table.readFileAtRun = readAtRun;
-            if (table.ResolveFile() == null) throw new ArgumentException($"Table file '{file}' not found.");
-            table.Load(ResultsOutput.DatabasePath(ResultsOutput.ProjectRoot));
+            ReadInto(table, file, sheet, readAtRun, "Load table " + src.name);
             var rows = table.Rows;
-            if (rows.Count == 0) throw new InvalidOperationException($"'{file}' gave no table.");
             // a rate table: the columns Start and Rate without Time, or a source already in RateTable mode
             bool rates = src.mode == SourceMode.RateTable
                          || (rows.ContainsKey(SimuLean.Serialization.RateTables.StartColumn) && rows.ContainsKey(SimuLean.Serialization.RateTables.RateColumn) && !rows.ContainsKey("Time"));
@@ -1809,7 +1903,6 @@ namespace SimuLean.Unity.Editor
                 src.ratePeriods.Clear();
             }
             src.mode = rates ? SourceMode.RateTable : SourceMode.Schedule;
-            EditorUtility.SetDirty(table);
             EditorUtility.SetDirty(src);
             EditorSceneManager.MarkSceneDirty(src.gameObject.scene);
             if (rates) return RateTableRead(src, table, rows, rateNotes);
@@ -1943,7 +2036,7 @@ namespace SimuLean.Unity.Editor
             foreach (var lane in storage.ResolveLanes())
                 probe.AddLane(new SimuLean.Storage.StorageLane(lane.LaneId, new SimuLean.Storage.Coordinate(lane.Position.x, lane.Position.y, lane.Position.z),
                                                                lane.Capacity, lane.Access, lane.Sku)
-                              { SlotWidth = lane.SlotSize.x, SlotHeight = lane.SlotSize.y, SlotLength = lane.SlotSize.z });
+                              { SlotWidth = lane.SlotSize.x.AsTyped(), SlotHeight = lane.SlotSize.y.AsTyped(), SlotLength = lane.SlotSize.z.AsTyped() });
             var problems = SimuLean.Storage.StorageContents.Check(probe, loads);
             if (problems.Count > 0)
                 throw new ArgumentException($"'{file}' does not fit storage '{storage.name}' ({problems.Count} problem(s)): " +
@@ -1997,17 +2090,17 @@ namespace SimuLean.Unity.Editor
                                       "way and load); section=layout is refused in Play (the views' own objects carry no mark). section=conveyors answers the conveyors (lanes drawn by their own bed, Transfers): a summary and the problems at their joints (every lane meeting the next one or its Transfer port end to end, within 1 cm and 2°), each with its fix (simulean_connect lays the missing Transfer or closes the joint); rows with objects= or detail=full. An answer over ~40 KB comes a page at a time: page says what it holds, " +
                                       "every section's parts and next, the offset of the rest. Read-only.", Tags = new[] { Tag })]
         public static object Model(
-            [CliArg("object", "Only this element / team / list / downtime / reaction / table, or the transport network (network, its name or one of its nodes) (empty = the whole model).")] string @object = "",
+            [CliArg("object", "Only this element / team / list / downtime / reaction / table, or the transport network (network, its name; one of its nodes = that node, its tracks and who is there) (empty = the whole model).")] string @object = "",
             [CliArg("parameters", "Include the parameters (false = the structure only: smaller).")] bool parameters = true,
             [CliArg("root", "Model root GameObject (empty = the scene's model).")] string root = "",
             [CliArg("section", "What to answer: model (the default: structure and parameters), logic (the decisions: one sentence each with its settings, what it reads / writes, the admission wake-ups and notes) layout (where each object stands, its footprint and 3D model, and the layout's problems), view (in Play: what the run's views show now and their problems) or conveyors (each conveyor's ends, lengths and shape, and where conveyors meet badly: gaps, overlaps, offsets, height steps, a heading change or a side joint without a Transfer, a lane off its Transfer port, conveyors running through each other, a lane longer or shorter than drawn — each problem with the command that clears it).")] string section = "model",
             [CliArg("detail", "compact (default: empty texts and the scene's automatic points left out, a long or generated list such as a rack's lanes summarised per field) or full (every value; layout: every problem with its kind and severity, every node, the decoration, a storage's lanes).")] string detail = "compact",
             [CliArg("offset", "The first part of a page of an answer over ~40 KB (from 0; each element, team, list… is one part): the page's next gives it.")] int offset = 0,
-            [CliArg("objects", "section=layout: only these objects 'A;B' (their rows, decoration and nodes too, network = every transport node; and the problems naming them); section=view: these elements / teams (their rows and problems); section=conveyors: these conveyors (their rows and problems).")] string objects = "",
+            [CliArg("objects", "section=layout: only these objects 'A;B' (names or paths: their rows, decoration, nodes and the building's walls and columns too, network = every transport node; and the problems naming them); section=view: these elements / teams (their rows and problems); section=conveyors: these conveyors (their rows and problems).")] string objects = "",
             [CliArg("fields", "section=layout: the rows, with these fields 'at,footprint' (type, at, y, rotY, footprint, model, stage, members, home, lanes; all = every field; the name is always given). Without it, objects= or detail=full the answer is the summary and the problems.")] string fields = "",
             [CliArg("problems", "section=layout / view: only = the summary and every problem, never rows; none = no problems, the rows (every field unless fields=); empty = the problems (the first 30), and the rows when asked.")] string problems = "",
             [CliArg("aisle", "section=layout: the narrowest clear gap (m) between two elements the flow does not link that is not a problem (1 m: a person with a trolley; 3 for forklifts; 0 = no gap check).")] float aisle = 1f)
-            => AgentReply.Of(() =>
+            => AgentReply.Of(() => WithOpenLayout(() =>
             {
                 string only = string.IsNullOrWhiteSpace(@object) ? null : @object.Trim();
                 string part = string.IsNullOrWhiteSpace(section) ? "model" : section.Trim().ToLowerInvariant();
@@ -2074,7 +2167,7 @@ namespace SimuLean.Unity.Editor
                             + (aisle == LayoutCheck.DefaultAisle ? "" : " aisle=" + aisle.ToString(System.Globalization.CultureInfo.InvariantCulture));
                     return AnswerPages.Parts(LayoutSection(rootObject, named, fields, problems, aisle, level == "full"), offset, more, MaxAnswer);
                 }
-                var model = SceneStudy.Of(rootObject).Model;
+                var model = SceneStudy.ModelOf(rootObject);
                 if (part == "logic")
                 {
                     var logic = SimuLean.Logic.ModelLogic.Of(model);
@@ -2090,7 +2183,7 @@ namespace SimuLean.Unity.Editor
                 var withInfo = new Dictionary<string, object> { ["info"] = info };
                 foreach (var kv in description) withInfo[kv.Key] = kv.Value;
                 return AnswerPages.Parts(withInfo, offset, more, MaxAnswer);
-            });
+            }));
 
         [CliCommand("simulean_validate", "Check the scene's model without running it: extract it, build it (each scenario of the " +
                                          "optional study: factors / metrics as simulean_run_headless) and resolve the metrics. Answers ok " +
@@ -2109,26 +2202,32 @@ namespace SimuLean.Unity.Editor
             [CliArg("confidence", "Confidence level of the half-widths (0 = 0.95).")] double confidence = 0,
             [CliArg("warmup", "Warm-up time: statistics start after it (-1 = the model's).")] double warmup = -1,
             [CliArg("noProgress", "End condition: stop a run when no item has moved for this time while items wait (end reason NoProgress: a stall beside a periodic signal or reaction; 0 = off, -1 = the model's).")] double noProgress = -1,
-            [CliArg("compareTo", "A scenario (its name or its 1-based position) the others are compared with: each other scenario gets paired = per metric the mean difference to it over the runs of the same seed and its half-width (common random numbers: far tighter than comparing two means).")] string compareTo = "",
+            [CliArg("compareTo", "A scenario (its name, its 1-based position, or a layout's name when one scenario runs it) the others are compared with: each other scenario gets paired = per metric the mean difference to it over the runs of the same seed and its half-width (common random numbers: far tighter than comparing two means).")] string compareTo = "",
             [CliArg("experimenter", "Run a scene Experimenter's study (its factors, scenarios, metrics and settings); horizon, replications other than 1, seed other than 1 and the metrics given here override / are added.")] string experimenter = "",
             [CliArg("horizon", "Horizon the run would use, echoed in settings (-1 = the model's).")] double horizon = -1,
             [CliArg("replications", "Replications the run would use, echoed in settings (a scenario's own replications win).")] int replications = 1,
             [CliArg("seed", "First seed the run would use, echoed in settings.")] int seed = 1,
             [CliArg("design", DesignHelp)] string design = "",
             [CliArg("maxScenarios", MaxScenariosHelp)] int maxScenarios = 0,
-            [CliArg("maxRuns", MaxRunsHelp)] int maxRuns = 0)
+            [CliArg("maxRuns", MaxRunsHelp)] int maxRuns = 0,
+            [CliArg("layouts", LayoutsHelp)] string layouts = ""
+            )
         {
             var answer = AgentReply.With(AgentReply.Of(() =>
             {
                 var spec = Spec(horizon, replications, seed, factors, metrics, "", scenarios, where, derived, confidence, warmup, noProgress, compareTo, maxScenarios, maxRuns, design);
-                var study = MakeStudy(spec, root, experimenter, out var options);
+                var laid = new SceneProblems();
+                Action<SimuLean.Serialization.SimulationConfig> goOn = null;
+                var study = MakeStudy(spec, root, experimenter, out var options, layouts, laid, goOn);
                 var check = study.Check();
                 var m = study.Model;
                 // the experiment records (levers, scenarios) as the runtime interface reads them; each scenario built
                 var experiment = SimuLean.Optimization.ExperimentCheck.Of(m);
                 var experimentErrors = experiment.Errors.Concat(SimuLean.Optimization.ExperimentCheck.BuildProblems(m, experiment)).ToList();
+                // what only the scene shows, of the scene as it stands, then what each layout adds to it
+                var stands = SceneProblems.Of(string.IsNullOrEmpty(root) ? null : FindObject(root), m);
                 // footprints that overlap on the floor: information, not an error (the run does not care; the picture does)
-                var info = check.Info.Concat(ModelLayout.Overlaps(string.IsNullOrEmpty(root) ? null : FindObject(root))).ToList();
+                var info = check.Info.Concat(ModelLayout.OverlapsByCause(stands.Overlaps)).Concat(stands.Info).Concat(laid.Info).ToList();
                 return new
                 {
                     // the run settings a run of this study would use (the time unit made visible:
@@ -2137,14 +2236,8 @@ namespace SimuLean.Unity.Editor
                     elements = m.Elements.Count, connections = m.Connections.Count, teams = m.ResourceTeams.Count,
                     // counted, never enumerated: a study past its limits is refused in errors with its count
                     scenarios = study.ScenarioCount, runs = study.RunCount, metrics = study.Metrics.Count,
-                    // the carrier views' settings (a park socket missing, park options without Park): the scene as edited
-                    errors = check.Errors.Concat(experimentErrors)
-                                  .Concat(ItemCarrier.ProblemsIn(string.IsNullOrEmpty(root) ? null : FindObject(root)))
-                                  // a work place its team's walk grid cannot reach (a room behind a wall without a door)
-                                  .Concat(WalkGridReach.ProblemsIn(string.IsNullOrEmpty(root) ? null : FindObject(root))).ToList(), info,
-                    warnings = check.Warnings.Concat(options.Warnings).Concat(experiment.Warnings)
-                                    .Concat(SceneIntegrity.Warnings(string.IsNullOrEmpty(root) ? EditorSceneManager.GetActiveScene() : FindObject(root).scene))
-                                    .Concat(ConveyorLayout.Warnings(string.IsNullOrEmpty(root) ? null : FindObject(root))).ToList(),
+                    errors = check.Errors.Concat(experimentErrors).Concat(stands.Errors).Concat(laid.Errors).ToList(),
+                    warnings = check.Warnings.Concat(options.Warnings).Concat(experiment.Warnings).Concat(stands.Warnings).Concat(laid.Warnings).ToList(), info,
                 };
             }), null, null);
             answer["ok"] = ((Newtonsoft.Json.Linq.JArray)answer["errors"]).Count == 0;
@@ -2183,19 +2276,22 @@ namespace SimuLean.Unity.Editor
             [CliArg("timeline", TimelineFileHelp)] string timeline = "",
             [CliArg("compare", CompareFileHelp)] string compare = "",
             [CliArg("noProgress", "End condition: stop a run when no item has moved for this time while items wait (end reason NoProgress: a stall beside a periodic signal or reaction; 0 = off, -1 = the model's).")] double noProgress = -1,
-            [CliArg("compareTo", "A scenario (its name or its 1-based position) the others are compared with: each other scenario gets paired = per metric the mean difference to it over the runs of the same seed and its half-width (common random numbers: far tighter than comparing two means).")] string compareTo = "",
+            [CliArg("compareTo", "A scenario (its name, its 1-based position, or a layout's name when one scenario runs it) the others are compared with: each other scenario gets paired = per metric the mean difference to it over the runs of the same seed and its half-width (common random numbers: far tighter than comparing two means).")] string compareTo = "",
             [CliArg("experimenter", "Run a scene Experimenter's study (its factors, scenarios, metrics and settings); horizon, replications other than 1, seed other than 1 and the metrics given here override / are added.")] string experimenter = "",
             [CliArg("top", "A page of the answer: how many scenarios it gives (0 = 25); an answer over ~40 KB gives a table of the first ones and the arguments of its pages.")] int top = 0,
             [CliArg("sort", "A page's order: a metric (ascending), -metric or 'metric desc' descending (empty = the plan's order; a large answer's table: the first metric).")] string sort = "",
             [CliArg("offset", "A page's first scenario, from 0 (the answer's page.next gives the next page).")] int offset = 0,
             [CliArg("design", DesignHelp)] string design = "",
             [CliArg("maxScenarios", MaxScenariosHelp)] int maxScenarios = 0,
-            [CliArg("maxRuns", MaxRunsHelp)] int maxRuns = 0)
+            [CliArg("maxRuns", MaxRunsHelp)] int maxRuns = 0,
+            [CliArg("layouts", LayoutsHelp)] string layouts = ""
+            )
             => AgentReply.Of(() =>
             {
                 var spec = Spec(horizon, replications, seed, factors, metrics, detail, scenarios, where, derived, confidence, warmup, noProgress, compareTo, maxScenarios, maxRuns, design);
                 var files = RunFiles.Of(file, timeline, compare);
-                var study = BuildStudy(spec, root, experimenter, out var options, out var warnings);
+                Action<SimuLean.Serialization.SimulationConfig> goOn = null;
+                var study = BuildStudy(spec, root, experimenter, out var options, out var warnings, layouts, goOn);
                 study.RecordTimeline = files.Any;               // the state logs and the job recorder, read-only
                 var settings = StudySpec.Settings(study);
                 var executor = ExternalRunner.Prepare();
@@ -2269,6 +2365,11 @@ namespace SimuLean.Unity.Editor
                                            "the smallest design of that resolution, IV by default); lhs:n a Latin hypercube of n scenarios " +
                                            "over each factor's range min|max (integers when both bounds are). The settings name the design.";
 
+        internal const string LayoutsHelp = "Layouts of the scene to compare (simulean_layout), 'base; U-line; Two docks' or all: each is a level of the factor " +
+                                            "layout, crossed with factors= (one that only some layouts have is n/a in the others), or named by the " +
+                                            "scenarios= (\"layout\": \"U-line\"). Needs the scene saved; it is left as it was. Each layout takes some " +
+                                            "seconds to make before the first run. Empty = the model as it stands.";
+
         internal const string MaxScenariosHelp = "Scenarios the study may have (0 = the project's limit, by default 10,000): a larger study is " +
                                                  "refused before anything is enumerated, with its count and what multiplies it. Raise it on purpose only.";
         internal const string MaxRunsHelp = "Runs (scenarios x replications) the study may have (0 = the project's limit, by default 100,000); " +
@@ -2298,11 +2399,14 @@ namespace SimuLean.Unity.Editor
                                                "the run's end (its first replication), and the per-job table goes to " +
                                                "Temp/simulean_trace/<history>_comparison.csv. See docs/agents/topics/history.md. Empty = no comparison.";
 
+
         /// <summary>A file a run wrote: its project-relative path and its rows per scenario.</summary>
         internal sealed class TraceInfo
         {
             public string File;
             public Dictionary<string, int> Rows;
+            /// <summary><see cref="FileStamp"/> of the file it wrote over (null: there was none) and of the one it left.</summary>
+            public string Before, Stamp;
         }
 
         /// <summary>The files a study wrote (each null when not asked).</summary>
@@ -2382,11 +2486,12 @@ namespace SimuLean.Unity.Editor
             string rel = ProjectFile(given, argument) ?? $"Temp/simulean_trace/{scene}_{DateTime.Now:yyyyMMdd_HHmmss_fff}{suffix}.csv";
             string path = System.IO.Path.Combine(projectRoot, rel);
             System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
+            string before = FileStamp(path);
             System.IO.File.WriteAllText(path, table.ToCsv(), new System.Text.UTF8Encoding(false));
             int scenario = table.Columns.ToList().IndexOf("scenario");
             return new TraceInfo
             {
-                File = rel,
+                File = rel, Before = before, Stamp = FileStamp(path),
                 Rows = table.Rows.GroupBy(r => Convert.ToString(r[scenario], CultureInfo.InvariantCulture)).ToDictionary(g => g.Key, g => g.Count()),
             };
         }
@@ -2422,11 +2527,11 @@ namespace SimuLean.Unity.Editor
         {
             if (files == null) return;
             foreach (var t in new[] { files.Trace, files.Timeline, files.Comparison })
-                if (t?.File != null) RunFilesWritten.Enqueue(t.File);
+                if (t?.File != null) RunFilesWritten.Enqueue(t);
         }
 
-        internal static readonly System.Collections.Concurrent.ConcurrentQueue<string> RunFilesWritten =
-            new System.Collections.Concurrent.ConcurrentQueue<string>();
+        internal static readonly System.Collections.Concurrent.ConcurrentQueue<TraceInfo> RunFilesWritten =
+            new System.Collections.Concurrent.ConcurrentQueue<TraceInfo>();
 
         /// <summary>A study's answer with the files it wrote: <c>files</c> (their paths) and, on each scenario,
         /// <c>trace</c> / <c>timeline</c> = <c>{file, rows}</c> (its rows, never the rows themselves).</summary>
@@ -2502,20 +2607,27 @@ namespace SimuLean.Unity.Editor
             [CliArg("timeline", TimelineFileHelp)] string timeline = "",
             [CliArg("compare", CompareFileHelp)] string compare = "",
             [CliArg("noProgress", "End condition: stop a run when no item has moved for this time while items wait (end reason NoProgress: a stall beside a periodic signal or reaction; 0 = off, -1 = the model's).")] double noProgress = -1,
-            [CliArg("compareTo", "A scenario (its name or its 1-based position) the others are compared with: each other scenario gets paired = per metric the mean difference to it over the runs of the same seed and its half-width (common random numbers: far tighter than comparing two means).")] string compareTo = "",
+            [CliArg("compareTo", "A scenario (its name, its 1-based position, or a layout's name when one scenario runs it) the others are compared with: each other scenario gets paired = per metric the mean difference to it over the runs of the same seed and its half-width (common random numbers: far tighter than comparing two means).")] string compareTo = "",
             [CliArg("experimenter", "Run a scene Experimenter's study (its factors, scenarios, metrics and settings); horizon, replications other than 1, seed other than 1 and the metrics given here override / are added.")] string experimenter = "",
             [CliArg("design", DesignHelp)] string design = "",
             [CliArg("maxScenarios", MaxScenariosHelp)] int maxScenarios = 0,
-            [CliArg("maxRuns", MaxRunsHelp)] int maxRuns = 0)
-            => AgentReply.Of(() => RunStartOf(Spec(horizon, replications, seed, factors, metrics, detail, scenarios, where, derived, confidence, warmup, noProgress, compareTo, maxScenarios, maxRuns, design),
-                                              root, experimenter, RunFiles.Of(file, timeline, compare)));
+            [CliArg("maxRuns", MaxRunsHelp)] int maxRuns = 0,
+            [CliArg("layouts", LayoutsHelp)] string layouts = ""
+            )
+            => AgentReply.Of(() =>
+            {
+                Action<SimuLean.Serialization.SimulationConfig> goOn = null;
+                return RunStartOf(Spec(horizon, replications, seed, factors, metrics, detail, scenarios, where, derived, confidence, warmup, noProgress, compareTo, maxScenarios, maxRuns, design),
+                                  root, experimenter, RunFiles.Of(file, timeline, compare), layouts, goOn);
+            });
 
-        private static object RunStartOf(StudySpec spec, string root, string experimenter, RunFiles files = default)
+        private static object RunStartOf(StudySpec spec, string root, string experimenter, RunFiles files = default, string layouts = "",
+                                         Action<SimuLean.Serialization.SimulationConfig> progress = null)
         {
             if (background != null && !background.Task.IsCompleted)
                 throw new InvalidOperationException("A background run is going on: poll simulean_run_status (or cancel it there).");
             // the scene is read here, on the main thread; the runs go on a worker (the engine never touches Unity)
-            var study = BuildStudy(spec, root, experimenter, out var options, out var warnings);
+            var study = BuildStudy(spec, root, experimenter, out var options, out var warnings, layouts, progress);
             study.RecordTimeline = files.Any;
             bool full = spec.Full;
             string compareTo = spec.CompareTo;
@@ -2524,7 +2636,8 @@ namespace SimuLean.Unity.Editor
             var startWarnings = warnings.ToList();
             study.Threads = 0;                                   // all cores: the editor's main thread is free anyway
             var executor = ExternalRunner.Prepare();             // main thread: the runner outside the editor, or here
-            var run = new BackgroundRun { Cancel = new System.Threading.CancellationTokenSource(), Started = DateTime.Now, Log = new AgentReply.LogCapture(job: true), Full = full };
+            var run = new BackgroundRun { Cancel = new System.Threading.CancellationTokenSource(), Started = DateTime.Now, Log = new AgentReply.LogCapture(job: true), Full = full,
+                                          Total = (int)Math.Min(int.MaxValue, study.RunCount) };   // before the first run ends too
             string projectRoot = ResultsOutput.ProjectRoot, scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
             // the run's scope flows into its worker (and the parallel runs it starts): its messages go to it alone
             using (run.Log.Enter(detached: true))
@@ -2582,28 +2695,41 @@ namespace SimuLean.Unity.Editor
         /// model before any run (<see cref="Study.Check"/>): an error refuses the run (all its errors in the message);
         /// <paramref name="warnings"/> go into the answer.</summary>
         private static SimuLean.Optimization.Study BuildStudy(StudySpec spec, string root, string experimenter,
-                                                              out StudyOptions options, out List<string> warnings)
+                                                              out StudyOptions options, out List<string> warnings, string layouts = "",
+                                                              Action<SimuLean.Serialization.SimulationConfig> progress = null)
         {
-            var study = MakeStudy(spec, root, experimenter, out options);
+            var study = MakeStudy(spec, root, experimenter, out options, layouts, null, progress);
             warnings = new List<string>(StudySpec.Checked(study));
             warnings.AddRange(options.Warnings);
             return study;
         }
 
-        /// <summary>The study of <paramref name="spec"/> on the scene's model (extracted once), not checked.</summary>
-        private static SimuLean.Optimization.Study MakeStudy(StudySpec spec, string root, string experimenter, out StudyOptions options)
+        /// <summary>The study of <paramref name="spec"/> on the scene's model (extracted once), not checked. What the scene shows
+        /// wrong in a layout and not in the base goes to <paramref name="laid"/>, or among the options' warnings.</summary>
+        private static SimuLean.Optimization.Study MakeStudy(StudySpec spec, string root, string experimenter, out StudyOptions options, string layouts = "",
+                                                             SceneProblems laid = null, Action<SimuLean.Serialization.SimulationConfig> progress = null, bool oneRun = false)
         {
+            if (progress != null && (!string.IsNullOrWhiteSpace(layouts) || !string.IsNullOrWhiteSpace(experimenter)))
+                throw new ArgumentException("progress: not with experimenter= or layouts=. Put a Work Progress in the scene: every run of it goes on from there.");
             SimuLean.Optimization.Study study;
             bool designed = !string.IsNullOrWhiteSpace(experimenter);
-            if (designed)
+            var replayed = new List<string>();
+            if (!string.IsNullOrWhiteSpace(layouts))
+            {
+                if (designed) throw new ArgumentException("layouts: not with experimenter= (its scenarios name the layouts they run; or give its factors here instead).");
+                study = LayoutStudy(spec, root, layouts, replayed, laid);
+            }
+            else if (designed)
             {
                 // a designed experiment saved in the scene runs in one call
                 var component = FindObject(experimenter).GetComponent<SimuLean.Experimentation.Controller.Experimenter>()
                                 ?? throw new ArgumentException($"'{experimenter}' has no Experimenter component.");
-                study = component.PrepareStudy();
+                var (found, models) = LayoutExperiments.ModelsFor(component, component.LayoutsRun, replayed, laid);
+                study = found.PrepareStudy(models);
             }
-            else study = SceneStudy.Of(string.IsNullOrEmpty(root) ? null : FindObject(root));
+            else study = SceneStudy.Of(string.IsNullOrEmpty(root) ? null : FindObject(root), progress, oneRun);
             options = spec.ApplyTo(study, designed);   // deterministic (one thread), and the editor stays responsive enough
+            options.Warnings.AddRange(replayed);
             return study;
         }
 
@@ -2765,10 +2891,19 @@ namespace SimuLean.Unity.Editor
             return found != null ? found.gameObject : null;
         }
 
-        internal static GameObject FindObject(string nameOrPath)
+        internal static GameObject FindObject(string nameOrPath) => Find(nameOrPath, whole: false);
+
+        /// <summary>As <see cref="FindObject"/>, for what is done to a group as one (moved, renamed, removed, repeated): of a preset's group
+        /// and a part of the same name, the group; <see cref="FindObject"/> takes the part, since a group has nothing to set or connect.</summary>
+        internal static GameObject FindWhole(string nameOrPath) => Find(nameOrPath, whole: true);
+
+        private static GameObject Find(string nameOrPath, bool whole)
         {
             if (string.IsNullOrEmpty(nameOrPath)) throw new ArgumentException("No object named.");
             string path = nameOrPath.Trim().TrimStart('/');
+            // in an apply: one object of that name is the answer; anything else is worked out in full, with its message
+            if (SceneNameIndex.Active != null && !path.Contains('/') && SceneNameIndex.Active.Named(path) is List<Transform> one && one.Count == 1)
+                return one[0].gameObject;
             var all = UnityCompat.FindAll<Transform>(true).Where(t => t != null && t.gameObject.scene.IsValid() && !EditorUtility.IsPersistent(t)).ToList();
             // Name#n: the n-th (1-based, in hierarchy order) of several objects of one name (decoration copies)
             int pick = 0;
@@ -2783,6 +2918,11 @@ namespace SimuLean.Unity.Editor
                 if (pick <= matches.Count) return matches[pick - 1].gameObject;
                 throw new ArgumentException($"'{nameOrPath}': there are {matches.Count} objects named '{path}'.");
             }
+            if (matches.Count > 1 && matches.FirstOrDefault(t => PresetGroups.IsGroup(t.gameObject) && matches.All(o => o.IsChildOf(t))) is Transform group && group != null)
+            {
+                if (whole) return group.gameObject;
+                matches.Remove(group);
+            }
             if (matches.Count == 1) return matches[0].gameObject;
             if (matches.Count == 0)
                 throw new ArgumentException($"No object '{nameOrPath}' in the open scenes." + NameSuggestions.DidYouMean(path,
@@ -2796,13 +2936,27 @@ namespace SimuLean.Unity.Editor
         // ── unique names ─────────────────────────────────────────
 
         /// <summary>The SimuLean objects (elements, teams, lists, tables, tools) of the open scenes named
-        /// <paramref name="name"/>, other than <paramref name="except"/> (edit-time previews left out).</summary>
+        /// <paramref name="name"/>, other than <paramref name="except"/> (edit-time previews left out). Read from the scene, never from
+        /// the <see cref="SceneNameIndex"/>: one operation may name several objects, each checked against the ones before.</summary>
         private static List<Transform> NamedLike(string name, GameObject except)
             => UnityCompat.FindAll<Transform>(true)
-                .Where(t => t != null && t.gameObject != except && t.name == name && t.gameObject.scene.IsValid() && !EditorUtility.IsPersistent(t)
-                            && (t.gameObject.hideFlags & HideFlags.DontSave) == 0 && t.GetComponents<MonoBehaviour>().Any(IsSimuLean)
-                            && !SceneDress.IsGenerated(t.gameObject))   // the dressing is decoration: its names never block the model's
+                .Where(t => t != null && t.gameObject != except && t.name == name && HoldsItsName(t) && t.GetComponents<MonoBehaviour>().Any(IsSimuLean))
                 .ToList();
+
+        // an object of the open scenes that is not a preview; the dressing is decoration: its names never block the model's
+        private static bool HoldsItsName(Transform t)
+            => t.gameObject.scene.IsValid() && !EditorUtility.IsPersistent(t) && (t.gameObject.hideFlags & HideFlags.DontSave) == 0 && !SceneDress.IsGenerated(t.gameObject);
+
+        /// <summary>The names that the SimuLean objects of the open scenes and the groups placed by presets have, but for
+        /// <paramref name="except"/>, each with one that has it.</summary>
+        internal static Dictionary<string, GameObject> NamesTaken(HashSet<GameObject> except)
+        {
+            var taken = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+            foreach (var t in UnityCompat.FindAll<Transform>(true))
+                if (t != null && !except.Contains(t.gameObject) && (PresetGroups.IsGroup(t.gameObject) || t.GetComponents<MonoBehaviour>().Any(IsSimuLean)) && HoldsItsName(t))
+                    taken[t.name] = t.gameObject;
+            return taken;
+        }
 
         private static bool IsTaken(string name, GameObject except) => NamedLike(name, except).Count > 0;
 
@@ -2820,6 +2974,12 @@ namespace SimuLean.Unity.Editor
                                             $"({taken[0].GetComponents<MonoBehaviour>().First(IsSimuLean).GetType().Name}): elements, teams " +
                                             $"and lists are found by name in studies and metrics, so each name is used once. Choose another, " +
                                             $"e.g. '{FreeName(name, except)}'.");
+            // the group an object is in may share its name
+            var group = UnityCompat.FindAll<PresetGroup>(true).FirstOrDefault(g => g.name == name && g.gameObject != except && HoldsItsName(g.transform)
+                                                                                   && !(except != null && except.transform.IsChildOf(g.transform)));
+            if (group != null)
+                throw new ArgumentException($"'{name}' is already the name of the group '{PathOf(group.transform)}', placed by a preset: the commands move, rename and remove it " +
+                                            $"by that name. Choose another, e.g. '{FreeName(name, except)}'.");
         }
 
         /// <summary>"Queue" → "Queue (2)", the first free.</summary>
@@ -2833,8 +2993,8 @@ namespace SimuLean.Unity.Editor
 
         // a placeholder box is decoration (IsDecoration), not a model object: its name never blocks the model's
         /// <summary>A SimuLean component that makes its object part of the model or a tool; a decoration's own helpers (a
-        /// placeholder box, a placed model's hidden parts) keep it decoration.</summary>
-        internal static bool IsSimuLean(Component c) => c != null && !(c is PlaceholderBox) && !(c is HiddenModelParts)
+        /// placeholder box, a placed model's hidden parts) keep it decoration, and the mark of a preset's group keeps it a plain object.</summary>
+        internal static bool IsSimuLean(Component c) => c != null && !(c is PlaceholderBox) && !(c is HiddenModelParts) && !(c is PresetGroup)
                                                         && (c.GetType().Namespace ?? "").StartsWith("SimuLean");
 
         internal static Component SimuLeanComponent(GameObject go)
@@ -2842,13 +3002,41 @@ namespace SimuLean.Unity.Editor
                ?? (Component)go.GetComponent<HiddenModelParts>()   // a placed model's fields (simulean_params, a misspelt key)
                ?? throw new ArgumentException($"'{go.name}' has no SimuLean component.");
 
+        /// <summary>A room as a room preset places it: a plain group with its floor zone and one element (its walls, its sign and the
+        /// team that serves it with it) — one thing to who placed it, unlike an organiser group: one that holds the clock or a
+        /// tool of the model (a list, a table, a walk grid) is none.</summary>
+        internal static bool IsRoom(GameObject go)
+            => go != null && !go.GetComponents<MonoBehaviour>().Any(IsSimuLean)
+               && go.transform.Cast<Transform>().Any(t => t.GetComponent<UnityFloorZone>() != null)
+               && go.GetComponentsInChildren<SElement>(true).Length == 1
+               && !go.GetComponentsInChildren<MonoBehaviour>(true).Any(c => c is UnitySimClock || c is UnityTransportNode || IsModelTool(c));
+
+        // a tool that is more than a view of the model, a room's own team aside
+        internal static bool IsModelTool(MonoBehaviour c)
+            => c != null && !(c is UnityResourceTeam)
+               && Attribute.GetCustomAttribute(c.GetType(), typeof(SimuLeanToolAttribute)) is SimuLeanToolAttribute tool
+               && tool.Category != SimuLeanToolCategories.Visualization;
+
+        /// <summary>The elements and teams under a group: what the model names.</summary>
+        internal static List<Component> PartsOf(GameObject go)
+            => go.GetComponentsInChildren<SElement>(true).Cast<Component>().Concat(go.GetComponentsInChildren<UnityResourceTeam>(true)).ToList();
+
+        // an object with no component of its own (a room, a template): the elements and teams to connect and set
+        private static List<string> ContentsOf(GameObject go)
+            => go.GetComponents<MonoBehaviour>().Any(IsSimuLean) ? null : PartsOf(go).Select(p => $"{p.name} ({p.GetType().Name})").ToList();
+
         private static object Describe(GameObject go, string placedAt = null)
         {
             var c = go.GetComponents<MonoBehaviour>().FirstOrDefault(IsSimuLean);
-            return new { name = go.name, path = PathOf(go.transform), component = c != null ? c.GetType().Name : null,
+            var answer = Newtonsoft.Json.Linq.JObject.FromObject(new
+                       { name = go.name, path = PathOf(go.transform), component = c != null ? c.GetType().Name : null,
                          position = new[] { go.transform.position.x, go.transform.position.y, go.transform.position.z },
                          size = ModelLayout.SizeOf(go),   // its footprint [x, z] in metres
-                         placedAt };                      // set when it was placed beside the model
+                         contains = ContentsOf(go),
+                         placedAt });                     // set when it was placed beside the model
+            // a wall's place is its start, not its middle as an element's
+            if (go.GetComponent<UnityModularWall>() is UnityModularWall wall) answer["runs"] = WallRun(wall);
+            return answer;
         }
 
         private sealed class FieldInfo { public string path, type, value; }
@@ -2961,7 +3149,13 @@ namespace SimuLean.Unity.Editor
             var result = new Dictionary<string, string>();
             texts = new SortedDictionary<string, object>(StringComparer.Ordinal);
             structural = new List<string>();
-            if (c is UnityResourceTeam team) { texts = TextFactors(ModelParameterCatalog.ForTeam(UnityResourceTeamExtractor.Extract(team, team.TeamName))); return result; }
+            if (c is UnityResourceTeam team)
+            {
+                var ofTeam = ModelParameterCatalog.ForTeam(UnityResourceTeamExtractor.Extract(team, team.TeamName));
+                foreach (var p in ofTeam) result[p.Key] = p.CurrentText;
+                texts = TextFactors(ofTeam);
+                return result;
+            }
             if (!(c is SElement element)) return result;
             var x = SceneExtractor.Extract(holder);
             if (!x.ElementIds.TryGetValue(element, out string id)) return result;
@@ -3111,6 +3305,27 @@ namespace SimuLean.Unity.Editor
         private static string Invariant(Vector3 v)
             => $"{v.x.ToString(CultureInfo.InvariantCulture)},{v.y.ToString(CultureInfo.InvariantCulture)},{v.z.ToString(CultureInfo.InvariantCulture)}";
 
+        // The numbers of a property (or inside it) outside what the inspector lets one enter are refused.
+        private static void CheckLimits(GameObject go, Type type, SerializedProperty property)
+        {
+            var p = property.Copy();
+            var end = property.GetEndProperty();
+            do
+            {
+                if (p.propertyType != SerializedPropertyType.Float && p.propertyType != SerializedPropertyType.Integer) continue;
+                var field = Editor.ExpressionField.FieldOf(type, p.propertyPath);
+                if (field == null) continue;
+                var range = (RangeAttribute)Attribute.GetCustomAttribute(field, typeof(RangeAttribute));
+                double least = range?.min ?? ((MinAttribute)Attribute.GetCustomAttribute(field, typeof(MinAttribute)))?.min ?? double.NegativeInfinity, most = range?.max ?? double.PositiveInfinity;
+                double v = p.propertyType == SerializedPropertyType.Float ? p.floatValue : p.longValue;
+                if (v >= least && v <= most && !double.IsInfinity(v)) continue;
+                string N(double x) => x.ToString("G6", CultureInfo.InvariantCulture);
+                throw new ArgumentException($"'{go.name}'.{p.propertyPath} = {N(v)}: " + (range != null ? $"it goes from {N(least)} to {N(most)}." :
+                                            double.IsInfinity(least) ? "it must be a number." : $"it must be {N(least)} or more."));
+            }
+            while (p.Next(p.propertyType == SerializedPropertyType.Generic) && !SerializedProperty.EqualContents(p, end));
+        }
+
         private static void Assign(SerializedProperty p, string value)
         {
             value = value ?? "";
@@ -3122,7 +3337,7 @@ namespace SimuLean.Unity.Editor
             { ResizeMembers(p, count); return; }   // a team's size: 'members = 3'
             if (p.isArray && p.propertyType != SerializedPropertyType.String)
             {
-                var parts = SplitList(value);
+                var parts = ListItems(p, value);
                 // a list of plain texts written as a JSON array (["Roof","Glazing"]) keeps the texts, not their quotes; an
                 // expression's quotes are its text literals and stay
                 bool texts = p.arrayElementType == "string" && value.TrimStart().StartsWith("[", StringComparison.Ordinal)
@@ -3190,6 +3405,8 @@ namespace SimuLean.Unity.Editor
             {
                 var model = p.type == "PPtr<$GameObject>" ? LibraryModels.Load(value) : null;
                 if (model != null) return model;
+                string near = p.type == "PPtr<$GameObject>" ? LibraryModels.DidYouMean(value) : "";
+                if (near.Length > 0) throw new ArgumentException($"'{Friendly(p.propertyPath)}': no object of the scene and no library model is named '{value}'." + near);
                 throw;
             }
         }
@@ -3243,7 +3460,26 @@ namespace SimuLean.Unity.Editor
         /// braces and quotes (an exit label <c>pick(0.67, 'A', 0.33, 'B')</c> was cut into four broken items).
         /// One pair of brackets around the whole value is dropped; empty items are skipped; each item is trimmed.
         /// </summary>
-        internal static List<string> SplitList(string value)
+        internal static List<string> SplitList(string value) => SplitItems(value).Where(x => x.Length > 0).ToList();
+
+        // The items a list field gets. Its places mean something (a condition per chute, a weight per output), so an empty
+        // item is never dropped: a text stays empty at its place, any other type refuses it — closing the list up moved the
+        // later values to other places without a word. A comma after the last number or object is only a comma.
+        private static List<string> ListItems(SerializedProperty p, string value)
+        {
+            var items = SplitItems(value);
+            if (items.All(x => x.Length == 0) && items.Count == 1) return new List<string>();
+            if (p.arrayElementType == "string") return items.Select(x => x == "\"\"" || x == "''" ? "" : x).ToList();
+            while (items.Count > 0 && items[items.Count - 1].Length == 0) items.RemoveAt(items.Count - 1);
+            int empty = items.IndexOf("");
+            if (empty >= 0)
+                throw new ArgumentException($"'{Friendly(p.propertyPath)}': item {empty + 1} of the list '{value}' is empty: give its value" +
+                                            (p.arrayElementType.StartsWith("PPtr", StringComparison.Ordinal) ? " (null for none)." : "."));
+            return items;
+        }
+
+        /// <summary>As <see cref="SplitList"/>, with the empty items at their places.</summary>
+        private static List<string> SplitItems(string value)
         {
             string s = (value ?? "").Trim();
             if (s.Length >= 2 && s[0] == '[' && s[s.Length - 1] == ']' && ClosingOf(s, 0) == s.Length - 1)
@@ -3261,7 +3497,7 @@ namespace SimuLean.Unity.Editor
                 else if (c == ',' && depth == 0) { parts.Add(s.Substring(start, i - start)); start = i + 1; }
             }
             parts.Add(s.Substring(start));
-            return parts.Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+            return parts.Select(x => x.Trim()).ToList();
         }
 
         /// <summary>A list item without the one pair of quotes (<c>"…"</c> or <c>'…'</c>) round the whole of it; as it is
@@ -3346,17 +3582,27 @@ namespace SimuLean.Unity.Editor
         }
 
         // a two-way travel-path track between two nodes, in the network that holds them (else the scene's)
-        private static object ConnectNodes(UnityTransportNode a, UnityTransportNode b)
+        private static object ConnectNodes(UnityTransportNode a, UnityTransportNode b, bool oneWay)
         {
             var net = a.GetComponentInParent<UnityTransportNetwork>() ?? b.GetComponentInParent<UnityTransportNetwork>()
                       ?? UnityCompat.FindAny<UnityTransportNetwork>()
                       ?? throw new ArgumentException("No Transport Network in the scene: place one (simulean_add_element 'Transport Network') and the nodes under it.");
             Undo.RegisterCompleteObjectUndo(net, "Connect " + a.name);
-            if (!net.edges.Any(e => (e.nodeA == a && e.nodeB == b) || (e.nodeA == b && e.nodeB == a)))
-                net.edges.Add(new UnityTransportNetwork.EdgeDefinition { nodeA = a, nodeB = b, bidirectional = true });
+            var warnings = new List<string>();
+            // two one-way tracks may run between the same nodes, one each way
+            var track = net.edges.FirstOrDefault(e => e.nodeA == a && e.nodeB == b)
+                        ?? net.edges.FirstOrDefault(e => e.nodeA == b && e.nodeB == a && (e.bidirectional || !oneWay));
+            if (track == null) net.edges.Add(track = new UnityTransportNetwork.EdgeDefinition { nodeA = a, nodeB = b, bidirectional = !oneWay });
+            else if (track.bidirectional == oneWay)
+                warnings.Add($"The track {track.nodeA.name} – {track.nodeB.name} is there already, {(track.bidirectional ? "both ways" : "one way")}: nothing changed " +
+                             "(simulean_set edges[…].bidirectional, or simulean_disconnect first).");
             EditorUtility.SetDirty(net);
             EditorSceneManager.MarkSceneDirty(net.gameObject.scene);
-            return new { network = net.name, track = a.name + " <-> " + b.name, length = Vector3.Distance(a.transform.position, b.transform.position) };
+            return new
+            {
+                network = net.name, track = track.nodeA.name + (track.bidirectional ? " <-> " : " -> ") + track.nodeB.name,
+                length = Vector3.Distance(a.transform.position, b.transform.position), warnings,
+            };
         }
 
         private static bool IsAssetPath(string value)

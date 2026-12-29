@@ -1,6 +1,18 @@
 {
   "folders": [
     {
+      "folder": "AircraftDoubleDeck",
+      "pack": "Airport"
+    },
+    {
+      "folder": "AircraftSingleAisle",
+      "pack": "Airport"
+    },
+    {
+      "folder": "AirportPeople",
+      "pack": "Airport"
+    },
+    {
       "folder": "Ambulance",
       "pack": "Healthcare"
     },
@@ -15,6 +27,22 @@
     {
       "folder": "AssemblyCarriers",
       "pack": "Automotive"
+    },
+    {
+      "folder": "BaggageScreener",
+      "pack": "Airport"
+    },
+    {
+      "folder": "BaggageTrain",
+      "pack": "Airport"
+    },
+    {
+      "folder": "BerthKit",
+      "pack": "Shipbuilding"
+    },
+    {
+      "folder": "BlockShopKit",
+      "pack": "Shipbuilding"
     },
     {
       "folder": "BlockWorkspace",
@@ -39,6 +67,10 @@
     {
       "folder": "CarCarrier",
       "pack": "Automotive"
+    },
+    {
+      "folder": "CheckInDesk",
+      "pack": "Airport"
     },
     {
       "folder": "ConsultationBox",
@@ -69,6 +101,10 @@
       "pack": "Ports"
     },
     {
+      "folder": "CraneLoadGear",
+      "pack": "Shipbuilding"
+    },
+    {
       "folder": "CuringOven",
       "pack": "Automotive"
     },
@@ -79,6 +115,10 @@
     {
       "folder": "EdTreatmentBay",
       "pack": "Healthcare"
+    },
+    {
+      "folder": "FlatBlockBays",
+      "pack": "Shipbuilding"
     },
     {
       "folder": "FramingStation",
@@ -94,6 +134,10 @@
     },
     {
       "folder": "HospitalPeople",
+      "pack": "Healthcare"
+    },
+    {
+      "folder": "HospitalPeopleAcuity",
       "pack": "Healthcare"
     },
     {
@@ -125,6 +169,10 @@
       "pack": "Automotive"
     },
     {
+      "folder": "PanelLine",
+      "pack": "Shipbuilding"
+    },
+    {
       "folder": "Pasteuriser",
       "pack": "Continuous"
     },
@@ -154,6 +202,10 @@
     },
     {
       "folder": "ShipBlock",
+      "pack": "Shipbuilding"
+    },
+    {
+      "folder": "ShipEnds",
       "pack": "Shipbuilding"
     },
     {
@@ -193,6 +245,10 @@
       "pack": "Ports"
     },
     {
+      "folder": "Suitcases",
+      "pack": "Airport"
+    },
+    {
       "folder": "Theatre",
       "pack": "Healthcare"
     },
@@ -219,6 +275,14 @@
   ],
   "assets": [
     {
+      "path": "Assets/SimuLean.Packs/Airport/Prefabs/Items/Traveller.prefab",
+      "pack": "Airport"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Airport/Prefabs/ResourceMembers/BaggageTrain.prefab",
+      "pack": "Airport"
+    },
+    {
       "path": "Assets/SimuLean.Packs/Continuous/Scenes/Dairy_Line.unity",
       "pack": "Continuous"
     },
@@ -243,6 +307,26 @@
       "pack": "Healthcare"
     },
     {
+      "path": "Assets/SimuLean.Packs/Roads/Prefabs/ResourceMembers/Lorry.prefab",
+      "pack": "Roads"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Roads/Prefabs/ResourceMembers/MapLorry.prefab",
+      "pack": "Roads"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Roads/Scenes/Europe_Stores.unity",
+      "pack": "Roads"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Roads/Scenes/Road_Map.unity",
+      "pack": "Roads"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Roads/Scenes/Shop_Rounds.unity",
+      "pack": "Roads"
+    },
+    {
       "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/Block.prefab",
       "pack": "Shipbuilding"
     },
@@ -251,11 +335,11 @@
       "pack": "Shipbuilding"
     },
     {
-      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/MaterialKit.prefab",
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/OrderFootprint.prefab",
       "pack": "Shipbuilding"
     },
     {
-      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/OrderFootprint.prefab",
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/Panel.prefab",
       "pack": "Shipbuilding"
     },
     {
@@ -264,26 +348,6 @@
     },
     {
       "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/ProfileBundle.prefab",
-      "pack": "Shipbuilding"
-    },
-    {
-      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/StageBlock.prefab",
-      "pack": "Shipbuilding"
-    },
-    {
-      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/StagePanel.prefab",
-      "pack": "Shipbuilding"
-    },
-    {
-      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/StagePart.prefab",
-      "pack": "Shipbuilding"
-    },
-    {
-      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/StagePlate.prefab",
-      "pack": "Shipbuilding"
-    },
-    {
-      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/StageSubBlock.prefab",
       "pack": "Shipbuilding"
     },
     {
@@ -319,8 +383,25 @@
       "pack": "Shipbuilding"
     },
     {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Scenes/Block_Erection.unity",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Scenes/Block_Process.unity",
+      "pack": "Shipbuilding"
+    },
+    {
       "path": "Assets/SimuLean.Packs/Showcases/Scenes/AMR_Warehouse.unity",
       "pack": "Showcases"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Showcases/Scenes/Airport_Baggage.unity",
+      "pack": "Showcases",
+      "requires": [
+        "Airport",
+        "Continuous",
+        "Healthcare"
+      ]
     },
     {
       "path": "Assets/SimuLean.Packs/Showcases/Scenes/Automotive_Plant.unity",

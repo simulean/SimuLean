@@ -21,9 +21,9 @@ namespace SimuLean.Unity.Editor
                                         "line | states; yAxis and xAxis written as in a study: a named metric, a factor path or a statistic path " +
                                         "'last' (default), a stored set's id or its name) or delete (path= a file or folder that export, " +
                                         "chart, simulean_capture, simulean_record_start or a run's file / timeline / compareTo wrote in " +
-                                        "this editor session under the results folder, Recordings/ or Temp/, to the OS trash; or " +
-                                        "resultSet= a set that save stored in this session, " +
-                                        "removed from the store; anything else is refused).", Tags = new[] { Tag })]
+                                        "this editor session under the results folder, Recordings/ or Temp/, or a run's file or a chart anywhere in the project when it was new and nobody changed it since, to the OS trash; or " +
+                                        "resultSet= the name of a set that export wrote with sqlite in this session, its rows removed from the project database, or the id " +
+                                        "(or name, without such rows) of one that save stored in this session, removed from the store for good; anything else is refused).", Tags = new[] { Tag })]
         public static object Results(
             [CliArg("action", "list | read | save | export | chart | delete.")] string action = "list",
             [CliArg("resultSet", "'last' (the last run / study / optimisation), a stored set's id or its name.")] string resultSet = "last",
@@ -39,13 +39,15 @@ namespace SimuLean.Unity.Editor
             [CliArg("top", "read: how many scenarios a page gives (0 = 25; an answer over ~40 KB without top / offset / sort is a table of the first ones); an optimisation's set: also how many best candidates (0 = 10).")] int top = 0,
             [CliArg("sort", "read: a page's order — a metric (ascending), -metric or 'metric desc' descending (empty = the plan's order).")] string sort = "",
             [CliArg("offset", "read: a page's first scenario, from 0 (page.next of an answer gives the next page).")] int offset = 0,
-            [CliArg("compareTo", "read: a scenario (name or 1-based position) the others are compared with on common seeds — each other scenario's paired differences, as simulean_run_headless compareTo (empty = as the study answered).")] string compareTo = "")
+            [CliArg("compareTo", "read: a scenario (its name, its 1-based position, or a layout's name when one scenario runs it) the others are compared with on common seeds — each other scenario's paired differences, as simulean_run_headless compareTo (empty = as the study answered).")] string compareTo = "",
+            [CliArg("changedSince", "read: makes each layout of the set again and says which give another model now than the one of the results (some seconds each; the scene must be the results' model, saved, at its base).")] bool changedSince = false)
             => AgentReply.Of(() =>
             {
+                if (changedSince && !string.Equals((action ?? "").Trim(), "read", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("changedSince: taken with action=read only.");
                 switch ((action ?? "list").Trim().ToLowerInvariant())
                 {
                     case "list": return ListResults();
-                    case "read": return ReadResults(resultSet, detail, top, sort, offset, compareTo);
+                    case "read": return ReadResults(resultSet, detail, top, sort, offset, compareTo, changedSince);
                     case "save": return SaveResults(resultSet, name);
                     case "export": return ExportResults(resultSet, formats);
                     case "chart": return ChartResults(resultSet, kind, yAxis, xAxis, groupBy, title, path);
@@ -83,9 +85,10 @@ namespace SimuLean.Unity.Editor
         /// <c>action=read</c>: a set's answer as a study gives it (<see cref="SimuLean.Optimization.StudySpec.Answer"/>), paged
         /// (<see cref="SimuLean.Optimization.AnswerPages.Study"/>). The last study the commands ran answers as its command did
         /// — its settings, warnings, reference scenario —, so its pages need no second run; another set (a stored one, an
-        /// optimisation's) answers its scenarios and metrics.
+        /// optimisation's) answers its scenarios, its metrics and what its runs say of their settings
+        /// (<see cref="SimuLean.Optimization.StudySpec.SettingsOfRuns"/>: the unit of its times among them).
         /// </summary>
-        private static object ReadResults(string set, string detail, int top, string sort, int offset, string compareTo = "")
+        private static object ReadResults(string set, string detail, int top, string sort, int offset, string compareTo = "", bool changedSince = false)
         {
             var rs = ResultSetOf(set);
             string d = (detail ?? "").Trim();
@@ -94,14 +97,28 @@ namespace SimuLean.Unity.Editor
             var study = lastStudy;
             bool ofStudy = study != null && ReferenceEquals(study.Set, rs);
             bool full = d.Length > 0 ? d.Equals("full", StringComparison.OrdinalIgnoreCase) : ofStudy && study.Full;
-            var answer = ofStudy ? study.Answer(full, compareTo) : SimuLean.Optimization.StudySpec.Answer(rs, full, null, compareTo: compareTo);
+            var answer = ofStudy ? study.Answer(full, compareTo) : SimuLean.Optimization.StudySpec.Answer(rs, full, null, SimuLean.Optimization.StudySpec.SettingsOfRuns(rs), compareTo: compareTo);
             answer["name"] = rs.Name;
             answer["source"] = rs.Source;
             answer["metadata"] = rs.Metadata.GroupBy(kv => kv.Key).ToDictionary(g => g.Key, g => (object)g.Last().Value);
+            if (LayoutsSince(rs, changedSince) is object since) answer["layoutsSince"] = since;
             // an optimisation's set: its best candidates and its convergence beside the scenarios (never among them)
             foreach (var kv in SimuLean.Optimization.StudySpec.OptimizationExtras(rs, top, full)) answer[kv.Key] = kv.Value;
             string which = string.IsNullOrWhiteSpace(set) ? "last" : set.Trim();
             return SimuLean.Optimization.AnswerPages.Study(answer, top, sort, offset, PagesOf(which.Contains(" ") ? $"'{which}'" : which, full, compareTo), MaxAnswer);
+        }
+
+        // whether the layouts a set ran are still those: a line each when asked, else that nobody looked; null without layouts
+        private static object LayoutsSince(ResultSet rs, bool compare)
+        {
+            var ran = rs.Metadata.Where(kv => kv.Key.StartsWith(SimuLean.Optimization.Study.LayoutKey, StringComparison.Ordinal))
+                        .Select(kv => (kv.Key.Substring(SimuLean.Optimization.Study.LayoutKey.Length), kv.Value)).ToList();
+            if (ran.Count == 0) return compare ? throw new ArgumentException("changedSince: this set ran no layouts.") : (object)null;
+            if (!compare) return "Not compared with the layouts as they are now: changedSince=true makes each again and says which have changed.";
+            string scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+            if (rs.Model != scene) throw new InvalidOperationException($"changedSince: these results are of the model '{rs.Model}', and '{scene}' is open: open it first.");
+            if (LayoutReplay.NotReady() is string why) throw new InvalidOperationException("changedSince: " + why);
+            return LayoutExperiments.ChangedSince(ran, rs.Metadata.LastOrDefault(kv => kv.Key == SimuLean.Optimization.Study.ModelRootKey).Value);
         }
 
         private static object SaveResults(string set, string name)
@@ -124,11 +141,28 @@ namespace SimuLean.Unity.Editor
                 f |= one;
             }
             if (f == ResultFormats.None) throw new ArgumentException("formats: give one or more of csv, excel, sqlite, json.");
-            var written = ResultsOutput.Export(rs, f, ResultsOutput.ProjectRoot);
+            bool sqlite = (f & ResultFormats.Sqlite) != 0;
+            NoteExports();
+            var tables = sqlite ? ResultExport.SqliteTables(rs) : null;
+            var db = sqlite ? Database() : null;
+            var stood = sqlite ? db.ListTables() : null;
+            bool replaces = sqlite && ResultExport.InSqlite(rs.Name, tables, db);
+            List<string> written;
+            exporting = true;
+            try { written = ResultsOutput.Export(rs, f, ResultsOutput.ProjectRoot); }
+            finally { exporting = false; }
             // the project database (sqlite) is not a file the export made: never one to delete
             string database = FullPath(ResultsOutput.DatabasePath(ResultsOutput.ProjectRoot));
             foreach (string p in written) if (!SamePath(FullPath(p), database)) AgentWrote(p);
-            return new { exported = written.Select(p => p.Replace('\\', '/')).ToList() };
+            string note = null;
+            if (sqlite)
+            {
+                bool own = NoteSqlite(rs.Name, tables, tables.Except(stood).ToList(), replaces);
+                note = $"sqlite: rows with result_set = '{rs.Name}' in the tables {string.Join(", ", tables)} of the project database, where they stay. " +
+                       (own ? $"To take them out: simulean_results action=delete resultSet='{rs.Name}'."
+                            : "They replaced rows of that set that these commands had not written, so delete does not take them out.");
+            }
+            return new { exported = written.Select(p => p.Replace('\\', '/')).ToList(), note };
         }
 
         private static object ChartResults(string set, string kind, string y, string x, string groupBy, string title, string path)
@@ -154,8 +188,10 @@ namespace SimuLean.Unity.Editor
                 path = Path.Combine(ResultsOutput.ProjectRoot, "Recordings", "Charts", $"{Safe(rs.Name)}_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png");
             else if (!Path.IsPathRooted(path)) path = Path.Combine(ResultsOutput.ProjectRoot, path);
             if (!path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) && !path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase)) path += ".png";
+            string before = FileStamp(path);
             ChartRenderer.Save(data, path);
             AgentWrote(path);
+            NoteFile(path, before, FileStamp(path));
             return new { path = path.Replace('\\', '/'), kind = k.ToString(), categories = data.Categories.Count, series = data.Series.Select(s => s.Name).ToList() };
         }
 
@@ -181,6 +217,110 @@ namespace SimuLean.Unity.Editor
             if (list.Any(p => SamePath(p, full))) return;
             list.Add(full);
             UnityEditor.SessionState.SetString(WrittenKey, string.Join("|", list));
+        }
+
+        // the trace / timeline files of the runs since; before a reload of the code too (Play), which empties the queue
+        private static void NoteRunFiles()
+        {
+            while (RunFilesWritten.TryDequeue(out var run))
+            {
+                AgentWrote(run.File);
+                NoteFile(run.File, run.Before, run.Stamp);
+            }
+        }
+
+        private const string FilesKey = "SimuLean.AgentFileStamps", SqliteKey = "SimuLean.AgentSqliteExports";
+        // what is kept instead of a stamp for a file that somebody else had there
+        private const string Theirs = "theirs";
+
+        /// <summary>A file's time and size, null when there is none: whether it is still as a command left it.</summary>
+        internal static string FileStamp(string path)
+        {
+            var file = new FileInfo(FullPathIn(path));
+            return file.Exists ? file.LastWriteTimeUtc.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" +
+                                 file.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+        }
+
+        // a command may write from a worker thread, where the project's folder cannot be asked: it gives the full path
+        private static string FullPathIn(string path) => Path.IsPathRooted(path) ? path : FullPath(path);
+
+        private static Newtonsoft.Json.Linq.JObject Kept(string key)
+        {
+            string text = UnityEditor.SessionState.GetString(key, "");
+            return string.IsNullOrEmpty(text) ? new Newtonsoft.Json.Linq.JObject() : Newtonsoft.Json.Linq.JObject.Parse(text);
+        }
+
+        /// <summary>Notes a file that a command wrote where it was told, which may be any folder: new, or over one of these commands' own
+        /// that nobody had changed (<paramref name="before"/>), it is theirs to delete; over any other, never.</summary>
+        internal static void NoteFile(string path, string before, string stamp)
+        {
+            if (stamp == null) return;
+            var files = Kept(FilesKey);
+            string full = FullPath(path), had = StampOf(files, full);
+            files[KeyOf(files, full)] = before == null || before == had ? stamp : Theirs;
+            UnityEditor.SessionState.SetString(FilesKey, files.ToString(Newtonsoft.Json.Formatting.None));
+        }
+
+        /// <summary>Whether a run or a chart of these commands wrote that file, where there was none, and it is still as they left it.</summary>
+        internal static bool WroteAsItStands(string path)
+        {
+            NoteRunFiles();
+            string stamp = StampOf(Kept(FilesKey), FullPath(path));
+            return stamp != null && stamp == FileStamp(path);
+        }
+
+        private static string KeyOf(Newtonsoft.Json.Linq.JObject files, string full)
+            => files.Properties().FirstOrDefault(p => SamePath(p.Name, full))?.Name ?? full;
+
+        private static string StampOf(Newtonsoft.Json.Linq.JObject files, string full) => (string)files[KeyOf(files, full)];
+
+        /// <summary>Notes the rows an export put in the project database; false when they replaced some that these commands had not
+        /// written, which are then never theirs to remove.</summary>
+        private static bool NoteSqlite(string set, List<string> tables, List<string> created, bool replaces)
+        {
+            var exports = Kept(SqliteKey);
+            string key = SqliteEntry(set);
+            var known = exports[key] as Newtonsoft.Json.Linq.JObject;
+            if (replaces && known == null) return false;
+            IEnumerable<string> Had(string what) => known?[what]?.Select(t => (string)t) ?? Enumerable.Empty<string>();
+            exports[key] = new Newtonsoft.Json.Linq.JObject
+            {
+                ["tables"] = new Newtonsoft.Json.Linq.JArray(Had("tables").Union(tables)), ["created"] = new Newtonsoft.Json.Linq.JArray(Had("created").Union(created)),
+            };
+            UnityEditor.SessionState.SetString(SqliteKey, exports.ToString(Newtonsoft.Json.Formatting.None));
+            return true;
+        }
+
+        // the project's database may be set to another file meanwhile
+        private static string SqliteEntry(string set) => FullPath(ResultsOutput.DatabasePath(ResultsOutput.ProjectRoot)) + "|" + set;
+
+        // the exports made outside action=export (the window, the HUD, the end of a run), some from a worker thread
+        private static readonly System.Collections.Concurrent.ConcurrentQueue<(string entry, List<string> files)> ExportsElsewhere =
+            new System.Collections.Concurrent.ConcurrentQueue<(string, List<string>)>();
+        [ThreadStatic] private static bool exporting;
+
+        // what they wrote over is somebody else's from then on
+        private static void NoteExports()
+        {
+            while (ExportsElsewhere.TryDequeue(out var export))
+            {
+                var exports = Kept(SqliteKey);
+                if (export.entry != null && exports.Remove(export.entry)) UnityEditor.SessionState.SetString(SqliteKey, exports.ToString(Newtonsoft.Json.Formatting.None));
+                Unlist(WrittenKey, w => export.files.Any(p => SamePath(p, w)));
+            }
+        }
+
+        [UnityEditor.InitializeOnLoadMethod]
+        private static void KeepRunFiles()
+        {
+            UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += () => { NoteRunFiles(); NoteExports(); };
+            string root = ResultsOutput.ProjectRoot;   // asked here, on the main thread
+            ResultsOutput.Exported += (set, formats, written) =>
+            {
+                if (exporting) return;
+                string entry = (formats & ResultFormats.Sqlite) != 0 ? Path.GetFullPath(ResultsOutput.DatabasePath(root)) + "|" + set.Name : null;
+                ExportsElsewhere.Enqueue((entry, written.Select(p => Path.GetFullPath(p)).ToList()));
+            };
         }
 
         /// <summary>Notes a result set a command stored (<c>action=save</c>).</summary>
@@ -214,9 +354,11 @@ namespace SimuLean.Unity.Editor
         private static bool Under(string path, string folder) => path.StartsWith(folder + Path.DirectorySeparatorChar, PathComparison);
 
         /// <summary>
-        /// <c>action=delete</c>: a stored set that <c>save</c> stored in this editor session, removed from the store; or a file /
-        /// folder that a command wrote in this session (<see cref="AgentWrote"/>, or one inside a folder it wrote) under the
-        /// results folder or <c>Recordings/</c>, moved to the OS trash (<see cref="Trash"/>). Anything else is refused, naming why, so
+        /// <c>action=delete</c>: a stored set that <c>save</c> stored in this editor session, removed from the store; or the rows
+        /// that <c>export</c> put in the project database under that name (first, when there are both: never the two at once); or a file / folder that a command wrote in this session
+        /// (<see cref="AgentWrote"/>, or one inside a folder it wrote) under the results folder, <c>Recordings/</c> or <c>Temp/</c>,
+        /// or a run's file or a chart written anywhere in the project (<see cref="NoteFile"/>: new then, and unchanged since), moved to
+        /// the OS trash (<see cref="Trash"/>). Anything else is refused, naming why, so
         /// nothing is deleted through <c>eval</c>.
         /// </summary>
         private static object DeleteResults(string set, string path)
@@ -225,29 +367,48 @@ namespace SimuLean.Unity.Editor
             bool bySet = !string.IsNullOrWhiteSpace(set) && !set.Trim().Equals("last", StringComparison.OrdinalIgnoreCase);
             if (byPath == bySet)
                 throw new ArgumentException("delete: give path= (a file or folder that export, chart, simulean_capture or simulean_record_start wrote) " +
-                                            "or resultSet= (a stored set's id or name that save stored), one of them.");
+                                            "or resultSet= (a stored set's id or name that save stored, or the name of one that export wrote with sqlite), one of them.");
+            NoteExports();
             if (bySet)
             {
                 var store = ResultsOutput.Store(ResultsOutput.ProjectRoot);
                 var all = store.List();
                 string s = set.Trim();
                 var hit = int.TryParse(s, out int id) ? all.FirstOrDefault(x => x.Id == id) : all.Where(x => x.Name == s).OrderByDescending(x => x.Created).FirstOrDefault();
+                bool saved = hit != null && Listed(SavedSetsKey).Contains(hit.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                // the note of an export says to delete by the name, and a set that was kept has the same one: only the rows go, which the
+                // set can write again
+                var exports = Kept(SqliteKey);
+                if (exports[SqliteEntry(s)] is Newtonsoft.Json.Linq.JObject entry)
+                {
+                    var taken = ResultExport.RemoveFromSqlite(s, entry["tables"].Select(t => (string)t), entry["created"].Select(t => (string)t).ToList(), Database());
+                    exports.Remove(SqliteEntry(s));
+                    UnityEditor.SessionState.SetString(SqliteKey, exports.ToString(Newtonsoft.Json.Formatting.None));
+                    return new
+                    {
+                        deleted = s, from = $"the tables {string.Join(", ", taken)} of the project database",
+                        note = hit == null ? null : $"The stored set #{hit.Id} stays: " + (saved ? $"action=delete resultSet={hit.Id} removes it, for good." : "these commands did not store it."),
+                    };
+                }
                 if (hit == null) throw new ArgumentException($"resultSet: no stored set '{s}' — not deleted.");
-                if (!Listed(SavedSetsKey).Contains(hit.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                if (!saved)
                     throw new ArgumentException($"resultSet: #{hit.Id} '{hit.Name}' was not stored by simulean_results action=save in this editor session: " +
                                                 "not deleted (it may be the user's; ask them, or remove it in the Results tab).");
                 store.Delete(hit.Id);
                 Unlist(SavedSetsKey, k => k == hit.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                return new { deleted = $"#{hit.Id} {hit.Name}", from = "the results store" };
+                return new
+                {
+                    deleted = $"#{hit.Id} {hit.Name}", from = "the results store",
+                    note = exports[SqliteEntry(hit.Name)] == null ? null : $"The rows that its export left in the project database stay: action=delete resultSet='{hit.Name}' takes them out.",
+                };
             }
-            while (RunFilesWritten.TryDequeue(out string run)) AgentWrote(run);   // the trace / timeline files of the runs since
+            NoteRunFiles();
             string full = FullPath(path.Trim());
             string root = ResultsOutput.ProjectRoot;
             // the run files (trace, timeline, comparison) go to Temp/ by default
             var places = new[] { FullPath(ResultsOutput.Folder(root)), FullPath(Path.Combine(root, "Recordings")), FullPath(Path.Combine(root, "Temp")) };
-            if (!places.Any(f => Under(full, f)))
-                throw new ArgumentException($"path: '{path}' is not inside the results folder, Recordings/ or Temp/: not deleted (the commands delete " +
-                                            "only what they wrote there).");
+            bool elsewhere = !places.Any(f => Under(full, f));
+            if (elsewhere) RefuseElsewhere(path, full, root);
             if (SamePath(full, FullPath(ResultsOutput.DatabasePath(root))))
                 throw new ArgumentException($"path: '{path}' is the project database: not deleted.");
             var written = Listed(WrittenKey);
@@ -260,8 +421,24 @@ namespace SimuLean.Unity.Editor
                 throw new ArgumentException($"path: '{path}' does not exist (deleted already?).");
             }
             string where = MoveToTrash(full);
+            if (elsewhere && File.Exists(full + ".meta")) MoveToTrash(full + ".meta");   // Unity's, of a file under Assets
             Unlist(WrittenKey, w => SamePath(w, full) || Under(w, full));
+            var files = Kept(FilesKey);
+            if (files.Remove(KeyOf(files, full))) UnityEditor.SessionState.SetString(FilesKey, files.ToString(Newtonsoft.Json.Formatting.None));
             return new { deleted = full.Replace('\\', '/'), to = where };
+        }
+
+        // out of the folders of results the commands delete a single file: one they made, still as they left it
+        private static void RefuseElsewhere(string path, string full, string root)
+        {
+            string stamp = Under(full, FullPath(root)) ? StampOf(Kept(FilesKey), full) : null;
+            if (stamp == null)
+                throw new ArgumentException($"path: '{path}' is not inside the results folder, Recordings/ or Temp/: not deleted (elsewhere in the project the commands " +
+                                            "delete only a run's file or a chart that they wrote in this editor session).");
+            if (stamp == Theirs)
+                throw new ArgumentException($"path: '{path}' was there before a command wrote over it: not deleted (it may be the user's; ask them).");
+            if (File.Exists(full) && FileStamp(full) != stamp)
+                throw new ArgumentException($"path: '{path}' was changed after the command wrote it: not deleted (it may hold somebody's work; ask them).");
         }
 
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]

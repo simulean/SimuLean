@@ -31,7 +31,7 @@ namespace SimuLean.Unity.Editor
     /// compiled before any test runs (the call then answers "blocked: compiling"; call again once it is done).</item>
     /// </list>
     /// Use from the Unity MCP: <c>return SimuLean.Unity.Editor.SimuLeanTestRunner.Start("LevelLuffingCraneViewTests");</c>,
-    /// then poll <c>return SimuLean.Unity.Editor.SimuLeanTestRunner.Status();</c>. Also <i>Tools ▸ SimuLean ▸ Checks ▸
+    /// then poll <c>return SimuLean.Unity.Editor.SimuLeanTestRunner.Status();</c>. Also <i>SimuLean ▸ Maintenance ▸
     /// Run EditMode Tests (Safe)</i>.
     /// </summary>
     public static class SimuLeanTestRunner
@@ -165,6 +165,36 @@ namespace SimuLean.Unity.Editor
             return dirty;
         }
 
+        /// <summary>As <see cref="ModifiedScenes"/>, without an untitled scene that holds only what the scene set-up put there
+        /// (a fresh editor's empty scene is changed by it): what opening another scene would lose. The Test Runner asks
+        /// <see cref="ModifiedScenes"/>: its save dialog comes up for that scene too.</summary>
+        public static List<string> ScenesWithUnsavedWork()
+        {
+            var dirty = ModifiedScenes();
+            for (int i = 0; i < EditorSceneManager.sceneCount; i++)
+            {
+                var s = EditorSceneManager.GetSceneAt(i);
+                if (s.isLoaded && s.isDirty && string.IsNullOrEmpty(s.path) && HoldsOnlySetUp(s)) dirty.Remove($"untitled '{s.name}'");
+            }
+            return dirty;
+        }
+
+        /// <summary>True when the scene has only the clock with its views, the camera, the light, the floor and empty groups.</summary>
+        internal static bool HoldsOnlySetUp(UnityEngine.SceneManagement.Scene scene)
+        {
+            foreach (var root in scene.GetRootGameObjects())
+                foreach (var c in root.GetComponentsInChildren<Component>(true))
+                {
+                    if (c == null) return false;   // a missing script
+                    if (c is Transform || c is Camera || c is AudioListener || c is Light || c is UnitySimClock || c is SimHud || c is ElementInspector
+                        || c is SimVisualDetail || c is SimCameraController || c is SimuLeanFloor) continue;
+                    if ((c is Renderer || c is MeshFilter || c is Collider) && c.GetComponentInParent<SimuLeanFloor>(true) != null) continue;
+                    if ((c.GetType().Namespace ?? "").StartsWith("UnityEngine.Rendering", StringComparison.Ordinal)) continue;
+                    return false;
+                }
+            return true;
+        }
+
         /// <summary>
         /// Opens the neutral scene (alone) — e.g. before switching branches. Refuses, listing them, when another open scene
         /// has unsaved changes (never saved or discarded here). Returns "opened" or "blocked: …".
@@ -172,7 +202,7 @@ namespace SimuLean.Unity.Editor
         public static string OpenNeutral()
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) return "blocked: the editor is in play mode";
-            var dirty = ModifiedScenes();
+            var dirty = ScenesWithUnsavedWork();
             if (dirty.Count > 0) return "blocked: unsaved changes in " + string.Join(", ", dirty);
             EditorSceneManager.OpenScene(NeutralScene, OpenSceneMode.Single);
             return "opened";
@@ -334,7 +364,7 @@ namespace SimuLean.Unity.Editor
         /// <summary>The last run's results file (JSON), or "none".</summary>
         public static string Status() => File.Exists(ResultsPath) ? File.ReadAllText(ResultsPath) : "none";
 
-        [MenuItem("Tools/SimuLean/Checks/Run EditMode Tests (Safe)", priority = 300)]
+        [MenuItem(SimuLeanMenu.Checks + "Run EditMode Tests (Safe)", priority = SimuLeanMenu.Maintenance + 3)]
         private static void RunAllFromMenu()
         {
             string r = Start();

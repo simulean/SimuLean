@@ -1,0 +1,88 @@
+{
+  "name": "AircraftSingleAisle",
+  "description": "Generic low-wing single-aisle twin with under-wing turbofans and wing-tip fences, parked. Vehicle frame: nose on Unity +Z, origin on the floor under the centre of the overall length. Static dressing: nothing moves. HoldDoor_* lie on the body skin at the middle of the hold-door sill, right-hand side (Unity +X); NoseGear is on the floor under the nose axle.",
+  "turn": 0,
+  "size": [
+    34.1,
+    11.8,
+    37.57
+  ],
+  "size_tolerance": 0.005,
+  "base": 0.0,
+  "sockets": {
+    "HoldDoor_Front": [
+      0.576,
+      1.88,
+      10.625
+    ],
+    "HoldDoor_Rear": [
+      0.606,
+      1.89,
+      -3.905
+    ],
+    "NoseGear": [
+      0,
+      0,
+      13.715
+    ]
+  },
+  "socket_tolerance": 0.005,
+  "budget": {
+    "tris": [
+      25000,
+      7000,
+      1500
+    ],
+    "renderers": [
+      3,
+      3,
+      3
+    ]
+  },
+  "values": {
+    "body_width": [
+      3.95,
+      0.02
+    ],
+    "tail_height": [
+      11.8,
+      0.05
+    ],
+    "nose_wheel_station": [
+      5.07,
+      0.01
+    ],
+    "wheelbase": [
+      12.64,
+      0.01
+    ],
+    "main_gear_track": [
+      7.59,
+      0.01
+    ],
+    "wheels": [
+      6,
+      0
+    ],
+    "front_hold_sill": [
+      1.88,
+      0.02
+    ],
+    "rear_hold_sill": [
+      1.89,
+      0.02
+    ],
+    "engine_clearance": [
+      0.6,
+      0.05
+    ],
+    "inner_engine_x": [
+      5.75,
+      0.01
+    ],
+    "tailplane_span": [
+      12.45,
+      0.02
+    ]
+  }
+}

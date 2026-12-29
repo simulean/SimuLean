@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.EditorTools;
-using UnityEditor.Overlays;
 using UnityEditor.ShortcutManagement;
 using UnityEngine;
 
@@ -23,11 +22,11 @@ namespace SimuLean.Unity.Editor
     /// follows the cursor until a click on another object connects (same options / menu as a drop). A click on the
     /// armed object again, on empty space, on an object that cannot connect, or <b>Esc</b> disarms;</item>
     /// <item>click a line to select it, <b>Delete</b> removes it; right-click a line for delete / reverse / owner;</item>
-    /// <item>"Connect in order" (overlay, <c>Tools ▸ SimuLean</c>) chains the selected elements along the line's main axis (X or Z)
+    /// <item>"Connect in order" (<i>Selection</i> in the scene bar, <c>SimuLean</c>) chains the selected elements along the line's main axis (X or Z)
     /// (<see cref="ConnectInOrder"/>);</item>
-    /// <item><b>Esc</b> cancels; a second Esc, Shift+C or the overlay's Done leaves the tool.</item>
+    /// <item><b>Esc</b> cancels; a second Esc, Shift+C or the bar's Connect leaves the tool.</item>
     /// </list>
-    /// The edits are the inspector fields (Undo-recorded); the overlay filters what is drawn and shows the legend.
+    /// The edits are the inspector fields (Undo-recorded); <i>Links</i> in the scene bar filters what is drawn and shows the colours.
     /// </summary>
     [EditorTool("SimuLean Connect")]
     public class SimuLeanConnectTool : EditorTool
@@ -51,10 +50,10 @@ namespace SimuLean.Unity.Editor
         private Component Source => dragging ? pressed : armed;
         private bool Connecting => Source != null;
 
-        /// <summary>The last hint for the overlay (what a drop would do, or why it cannot).</summary>
+        /// <summary>The line at the top of the view (what a drop would do, or why it cannot).</summary>
         internal static string Status = "";
 
-        private const string IdleHint = "Drag from one object to another, or click one then the other, to connect them.";
+        private const string IdleHint = "Drag from one object to another, or click one and then the other. Esc: leave.";
 
         public override GUIContent toolbarIcon
         {
@@ -70,14 +69,13 @@ namespace SimuLean.Unity.Editor
         }
 
         /// <summary>Activates the tool from a button elsewhere (inspector, SimuLean window): the Scene view gets the focus
-        /// and says so, otherwise nothing seems to happen.</summary>
+        /// (its line at the top says what to do), otherwise nothing seems to happen.</summary>
         public static void Activate()
         {
             ToolManager.SetActiveTool<SimuLeanConnectTool>();
             var view = SceneView.lastActiveSceneView;
             if (view == null) return;
             view.Focus();
-            view.ShowNotification(new GUIContent("Connect: drag from one object to another"), 2.0);
             view.Repaint();
         }
 
@@ -108,6 +106,7 @@ namespace SimuLean.Unity.Editor
             if (!(window is SceneView view)) return;
             Event evt = Event.current;
             int id = GUIUtility.GetControlID(FocusType.Passive);
+            SceneHint.Draw(view, Status);
 
             if (evt.type == EventType.Layout)
             {
@@ -311,7 +310,6 @@ namespace SimuLean.Unity.Editor
             if (options.Count == 0)
             {
                 Status = why;
-                SceneView.lastActiveSceneView?.ShowNotification(new GUIContent(why), 2.0);
                 return;
             }
             string fromName = from.name, toName = to.name;
@@ -394,51 +392,32 @@ namespace SimuLean.Unity.Editor
         }
     }
 
-    /// <summary>The Connect tool's panel: legend and group filters, what is drawn when the tool is off, the hint.</summary>
-    [Overlay(typeof(SceneView), "SimuLean Connections", true)]
-    public class SimuLeanConnectOverlay : IMGUIOverlay, ITransientOverlay
+    /// <summary>What <i>Links</i> of the scene bar opens: the colour of each group of connections and which are drawn.</summary>
+    internal sealed class ConnectionsPopup : PopupWindowContent
     {
-        public bool visible => ToolManager.activeToolType == typeof(SimuLeanConnectTool);
+        private static readonly System.Array Groups = System.Enum.GetValues(typeof(ConnectionGroup));
 
-        public override void OnGUI()
+        public override Vector2 GetWindowSize() => new Vector2(210, 62 + Groups.Length * 20);
+
+        public override void OnGUI(Rect rect)
         {
-            GUILayout.Label("Show", EditorStyles.boldLabel);
-            foreach (ConnectionGroup g in System.Enum.GetValues(typeof(ConnectionGroup)))
+            EditorGUI.BeginChangeCheck();
+            foreach (ConnectionGroup g in Groups)
             {
-                GUILayout.BeginHorizontal();
-                var rect = GUILayoutUtility.GetRect(12, 12, GUILayout.Width(12));
-                rect.y += 3;
-                EditorGUI.DrawRect(rect, ConnectionModel.ColorOf(g));
-                bool on = GUILayout.Toggle(ConnectionModel.IsGroupShown(g), " " + g);
+                var r = GUILayoutUtility.GetRect(190, 20);
+                EditorGUI.DrawRect(new Rect(r.x + 6, r.y + 4, 12, 12), ConnectionModel.ColorOf(g));
+                bool on = GUI.Toggle(new Rect(r.x + 24, r.y, r.width - 24, 20), ConnectionModel.IsGroupShown(g), " " + g);
                 if (on != ConnectionModel.IsGroupShown(g)) ConnectionModel.SetGroupShown(g, on);
-                GUILayout.EndHorizontal();
             }
-            GUILayout.Space(4);
-            GUILayout.Label("When the tool is off", EditorStyles.boldLabel);
-            bool idle = GUILayout.Toggle(ConnectionModel.ShowWhenIdle, " Draw connections");
+            GUILayout.Space(6);
+            bool idle = GUILayout.Toggle(ConnectionModel.ShowWhenIdle, new GUIContent(" Always, not only while connecting"));
             if (idle != ConnectionModel.ShowWhenIdle) ConnectionModel.ShowWhenIdle = idle;
             using (new EditorGUI.DisabledScope(!idle))
             {
                 bool only = GUILayout.Toggle(ConnectionModel.OnlySelected, " Only of the selection");
                 if (only != ConnectionModel.OnlySelected) ConnectionModel.OnlySelected = only;
             }
-            GUILayout.Space(4);
-            var wrap = new GUIStyle(EditorStyles.wordWrappedMiniLabel);
-            int selectedElements = ConnectInOrder.SelectedElements().Count;
-            using (new EditorGUI.DisabledScope(selectedElements < 2))
-            {
-                if (GUILayout.Button(new GUIContent(selectedElements >= 2 ? $"Connect {selectedElements} in order" : "Connect in order",
-                        "Chains the selected elements with flow connections, ordered along the line's main axis (X or Z, whichever " +
-                        "they spread over most). Select 2 or more.")))
-                    ConnectInOrder.ConnectSelection();
-            }
-            GUILayout.Space(4);
-            GUILayout.Label(SimuLeanConnectTool.Status, wrap, GUILayout.Width(220));
-            GUILayout.Label("Drag, or click one object then another: connect — the line snaps to the nearest highlighted object " +
-                            "(Shift: one-way track) · a click also selects; click it again, empty space or Esc: cancel · " +
-                            "click line + Delete: remove · right-click line: menu · Esc: leave",
-                            wrap, GUILayout.Width(220));
-            if (GUILayout.Button("Done")) SimuLeanPlaceTool.ReturnFromMode();
+            if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
         }
     }
 }

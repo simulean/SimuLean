@@ -38,7 +38,7 @@ namespace SimuLean.Unity.Editor.Naval
             if (string.IsNullOrEmpty(path)) return;
             if (bd.table.TrimStart().StartsWith("select", System.StringComparison.OrdinalIgnoreCase))
             {
-                EditorUtility.DisplayDialog("Import", "The breakdown is a query: import into a table name instead.", "OK");
+                report = "The breakdown is a query: import into a table name instead."; reportType = MessageType.Warning;
                 return;
             }
             try

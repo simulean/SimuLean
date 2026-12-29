@@ -51,6 +51,12 @@ namespace SimuLean.Unity.Editor
             if (freshNames) sceneNames = null;
             var names = SceneElementNames();
             var missing = parsed.NamedElements().Where(n => !names.Contains(n)).Distinct().ToList();
+            // a part of an element of several (a sorter's ring lane) is an element of the run only
+            if (missing.Count > 0)
+            {
+                var parts = new HashSet<string>(UnityCompat.FindAll<SElement>().OfType<ICompositeElement>().SelectMany(c => c.PartNames()), StringComparer.Ordinal);
+                missing.RemoveAll(parts.Contains);
+            }
             if (missing.Count > 0)
                 return new Result(Severity.Warning, string.Join(" ", missing.Select(m => $"No element '{m}' in the scene.{NameSuggestions(m, names)}")));
             return new Result(Severity.Ok, "Expression OK (" + context.Name + ").");
@@ -75,12 +81,18 @@ namespace SimuLean.Unity.Editor
             if (sceneNames != null) return sceneNames;
             var set = new HashSet<string>(StringComparer.Ordinal);
             foreach (var e in UnityCompat.FindAll<SElement>()) if (e != null) set.Add(e.gameObject.name);
+            foreach (var t in UnityCompat.FindAll<UnityResourceTeam>())   // a member is read as an element: stat('Crew_1', 'utilization')
+                if (t != null && t.members != null) foreach (var m in t.members) if (!string.IsNullOrEmpty(m?.name)) set.Add(m.name);
             return sceneNames = set;
         }
 
         /// <summary>The attribute of the field at <paramref name="propertyPath"/> of <paramref name="type"/> (an array element
         /// counts as its field), or null.</summary>
         public static SimuLeanExpressionAttribute AttributeOf(Type type, string propertyPath)
+            => FieldOf(type, propertyPath)?.GetCustomAttribute<SimuLeanExpressionAttribute>();
+
+        /// <summary>The field a serialized property path leads to (that of the list for one of its items); null without one.</summary>
+        internal static FieldInfo FieldOf(Type type, string propertyPath)
         {
             FieldInfo field = null;
             var t = type;
@@ -98,7 +110,7 @@ namespace SimuLean.Unity.Editor
                 if (field == null) return null;
                 t = field.FieldType;
             }
-            return field?.GetCustomAttribute<SimuLeanExpressionAttribute>();
+            return field;
         }
 
         private static FieldInfo FindField(Type t, string name)

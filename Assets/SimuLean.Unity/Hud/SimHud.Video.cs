@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using SimuLean.Results;
 using SimuLean.Results.Live;
 using UnityEngine;
@@ -23,6 +24,10 @@ namespace SimuLean.Unity
 
         /// <summary>The longest stretch of a shot chart's series shown (its latest points).</summary>
         private const int ShotChartPoints = 240;
+
+        /// <summary>Size of a dashboard chart in a shot, in the panel's units (1080 high).</summary>
+        private static readonly Vector2Int ShotImageSize = new Vector2Int(620, 400);
+        private readonly List<Texture2D> shotImages = new List<Texture2D>();
 
         /// <summary>True for the HUD of a Recorder take (it draws into a texture; no keys, no pointer).</summary>
         public bool ForVideo => videoTarget != null;
@@ -79,7 +84,7 @@ namespace SimuLean.Unity
 
         /// <summary>
         /// A shot of the take: the HUD's <paramref name="preset"/>, the KPIs shown first (none: the HUD's pins), the trend
-        /// charts (KPI names or metric paths) and the elements the shot is about (ringed and named, the others dimmed).
+        /// charts (KPI names, metric paths or the dashboard's charts) and the elements the shot is about (ringed and named, the others dimmed).
         /// Refreshes at once.
         /// </summary>
         public void SetShot(HudPreset preset, IList<string> kpis, IList<string> charts, IList<string> focusNames)
@@ -131,9 +136,20 @@ namespace SimuLean.Unity
             if (shotCharts.Count == 0) return;
             var kpiNames = model.Kpis != null ? new HashSet<string>(model.Kpis.Names, System.StringComparer.Ordinal) : new HashSet<string>();
             var theme = Theme;
+            RunResults whole = null;   // with what the dashboard's charts of the shot draw
+            int images = 0;
+            bool wide = false;
             foreach (string name in shotCharts)
             {
-                if (!MetricPath.TryParse(name, kpiNames, out var path)) continue;   // the shot check names it before the take
+                if (!MetricPath.TryParse(name, kpiNames, out var path))
+                {
+                    var chart = dashboard != null ? dashboard.ChartNamed(name) : null;
+                    if (chart == null) continue;   // the shot check names it before the take
+                    whole ??= simClock.CaptureFor(UnityDashboard.LiveCharts(shotCharts.Select(n => dashboard.ChartNamed(n))));
+                    chartColumn.Add(ShotImage(chart, whole, images++));
+                    wide = true;
+                    continue;
+                }
                 KpiDisplay d = null;
                 if (model.KpiDisplays != null) foreach (var x in model.KpiDisplays) if (x.Name == name) { d = x; break; }
                 d ??= KpiDisplay.Of(name, LiveSummary.Readable(name));
@@ -161,6 +177,33 @@ namespace SimuLean.Unity
                 else card.Add(Text("Its series starts at the next record (the clock's Series Interval).", "sl-empty"));
                 chartColumn.Add(card);
             }
+            chartColumn.EnableInClassList("sl-shotcharts--wide", wide);
+        }
+
+        // a chart of the dashboard as a card, drawn at the take's resolution on this frame
+        private VisualElement ShotImage(ChartDefinition chart, RunResults results, int index)
+        {
+            ChartTextures.UseResourceFonts();
+            var data = chart.Build(ResultsOutput.SingleRun(results, gameObject.scene.name, System.DateTime.Now), ResultsOutput.ProjectRoot);
+            if (string.IsNullOrWhiteSpace(data.Title)) data.Title = chart.name;
+            if (chart.source == ChartDataSource.ShownResults && data.Kind != SimuLean.Results.Charts.ChartKind.Bar) data.Subtitle = null;   // "run · replication 1": the take is one run
+            if (data.Kind == SimuLean.Results.Charts.ChartKind.Line) data.YLabel = null;   // the card's title says it
+            float scale = videoTarget.height / 1080f;
+            var image = SimuLean.Results.Charts.ChartRenderer.Render(data, Mathf.RoundToInt(ShotImageSize.x * scale), Mathf.RoundToInt(ShotImageSize.y * scale),
+                                                                    HudColors.ChartTheme(Theme), scale * 1.25f);
+            while (shotImages.Count <= index) shotImages.Add(null);
+            shotImages[index] = ChartTextures.ToTexture(image, shotImages[index]);
+            var card = new Image { image = shotImages[index], scaleMode = ScaleMode.ScaleToFit, pickingMode = PickingMode.Ignore };
+            card.AddToClassList("sl-shotchart__image");
+            card.style.width = ShotImageSize.x;
+            card.style.height = ShotImageSize.y;
+            return card;
+        }
+
+        private void DestroyShotImages()
+        {
+            foreach (var t in shotImages) if (t != null) Destroy(t);
+            shotImages.Clear();
         }
 
         /// <summary>The take's caption: the shot's title and subtitle (empty: no band) and the clock, at their opacity.</summary>

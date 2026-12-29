@@ -32,8 +32,10 @@ static class Program
         Run("Rack semantics: the access and SKU overrides replace the style's choice", TestRackOverrides);
         Run("Team travel: engine travel, estimate, matrix / walk grid use", TestTeamTravel);
         Run("Team travel: home node, member homes (Axes cranes too) and member names", TestHomeAndMembers);
+        Run("A number typed in single precision is the number that was typed", TestAsTyped);
         Run("Combiner: listed inputs first (connected ones, once), the rest by hierarchy key", TestInputOrder);
         Run("Combiner: list inputs take their slots, connections fill the rest, missing and extra inputs", TestInputSlots);
+        Run("Two models: the same in another session, and what differs told by name", TestModelComparison);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
@@ -43,6 +45,14 @@ static class Program
     {
         ExtractionRules.RackSemantics(style, capacity, access, mix, out var a, out var s, out string w);
         return (a, s, w);
+    }
+
+    static void TestAsTyped()
+    {
+        foreach (var (f, d) in new[] { (0.7f, 0.7), (0.3f, 0.3), (1e-7f, 1e-7), (12345.67f, 12345.67), (-2.5f, -2.5), (0f, 0.0), (3e9f, 3e9), (float.MaxValue, 3.4028235e38) })
+            Check(f.AsTyped() == d, $"{d}: {f.AsTyped():R}");
+        Check(3 * 0.3f.AsTyped() <= 0.9f.AsTyped() * (1 + 1e-9) && 3 * (double)0.3f > (double)0.9f * (1 + 1e-9), "three loads of 0.3 fit in 0.9");
+        Check(double.IsNaN(float.NaN.AsTyped()) && double.IsPositiveInfinity(float.PositiveInfinity.AsTyped()), "none and without limit stay so");
     }
 
     static void TestRackStyles()
@@ -65,6 +75,42 @@ static class Program
         // only conventional racking depends on the lane capacity
         foreach (var style in expected.Keys.Where(s => s != StorageRackStyle.ConventionalRack))
             Check((Rack(style, 4).access, Rack(style, 4).sku) == expected[style] && Rack(style, 4).warning == null, $"{style}: capacity 4 changes nothing");
+    }
+
+    // the ids an extraction gives in one session: type, name and the editor's number of the object
+    static SimulationConfig Extracted(string buffer, string press, string floor, bool blocked = false)
+    {
+        var c = new SimulationConfig();
+        c.Elements.Add(new ElementConfig { Id = "UnityQueue_Buffer_2_" + buffer, Name = "Buffer_2", Type = "Queue" });
+        c.Elements.Add(new ElementConfig { Id = "UnityMultiServer_Press_" + press, Name = "Press", Type = "Server" });
+        c.Connections.Add(new ConnectionConfig { SourceId = c.Elements[0].Id, TargetId = c.Elements[1].Id, ConnectionType = "General" });
+        c.WalkGrids.Add(new WalkGridConfig { Id = "Floor_" + floor, Rows = new List<string> { "..#", blocked ? ".##" : "..#" } });
+        return c;
+    }
+
+    static void TestModelComparison()
+    {
+        var a = Extracted("24678:2816", "24684:3840", "30000:1");
+        var b = Extracted("999:1", "1000:12", "7:7");
+        b.UseFixedSeed = true; b.Seed = 5; b.DatabasePath = "D:/other.db"; b.Levers.Add("Press.capacity");
+        Check(ModelComparison.Fingerprint(a) == ModelComparison.Fingerprint(b), "the object numbers, the seed, the database's path and the levers do not count");
+        Check(ModelComparison.Changes(a, b).Count == 0, "no change either");
+        SimulationConfig Alike(string number)
+        {
+            var m = new SimulationConfig();
+            m.Elements.Add(new ElementConfig { Id = "UnitySource_Source_" + number, Name = "Source", Type = "Source" });
+            return m;
+        }
+        Check(ModelComparison.Fingerprint(Alike("12:3")) == ModelComparison.Fingerprint(Alike("4567:8")), "an element named like the end of its type");
+        var c = Extracted("999:1", "1000:12", "7:7", blocked: true);
+        c.Elements.Add(new ElementConfig { Id = "UnityQueue_New_55:1", Name = "New", Type = "Queue" });
+        c.Connections.Clear();
+        c.MaxSimulationTime = 77;
+        Check(ModelComparison.Fingerprint(a) != ModelComparison.Fingerprint(c), "another model, another fingerprint");
+        var told = ModelComparison.Changes(a, c).Select(x => x.ToString()).ToList();
+        foreach (string line in new[] { "Elements[New]: added", "Connections[Buffer_2 -> Press]: removed", "WalkGrids[Floor].Rows: 1 cell differs", "MaxSimulationTime: 5 -> 77" })
+            Check(told.Contains(line), $"told: {line} (got {string.Join(" | ", told)})");
+        Check(told.Count == 4, "nothing else: " + string.Join(" | ", told));
     }
 
     static void TestConventionalMultiDeep()

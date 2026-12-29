@@ -24,11 +24,63 @@ namespace SimuLean.Unity.Editor.Tests
         };
 
         [Test]
+        public void AFileInUtf16IsReadAsSuch()
+            => Assert.AreEqual("Café\t1", ExperimentTable.TextOf(System.Text.Encoding.Unicode.GetPreamble().Concat(System.Text.Encoding.Unicode.GetBytes("Café\t1")).ToArray()));
+
+        [Test]
+        public void ANumberWithADecimalCommaIsReadWhereOneNumberGoes()
+        {
+            var one = new ParameterInfo { Kind = VariableKind.Real };
+            Assert.AreEqual("1.5", ExperimentTable.DecimalPoint(one, "1,5"));
+            Assert.AreEqual("-0.25", ExperimentTable.DecimalPoint(one, " -0,25 "));
+            Assert.AreEqual("1,500", ExperimentTable.DecimalPoint(one, "1,500"), "it may be a thousand and a half");
+            Assert.AreEqual("1,5", ExperimentTable.DecimalPoint(new ParameterInfo { Kind = VariableKind.Real, Length = 2 }, "1,5"), "two numbers");
+            Assert.AreEqual("1,5", ExperimentTable.DecimalPoint(new ParameterInfo { Encoding = ValueEncoding.Text }, "1,5"), "a text");
+        }
+
+        [Test]
+        public void ANewParameterDoesNotTakeTheValuesOfTheOneBefore()
+        {
+            var go = new UnityEngine.GameObject("Experimenter");
+            try
+            {
+                var so = new UnityEditor.SerializedObject(go.AddComponent<SimuLean.Experimentation.Controller.Experimenter>());
+                so.FindProperty("scenarios").arraySize = 1;
+                var values = so.FindProperty("scenarios").GetArrayElementAtIndex(0).FindPropertyRelative("parameterValues");
+                values.arraySize = 1;
+                values.GetArrayElementAtIndex(0).stringValue = "2";
+                ExperimenterEditor.OneValueEach(values, 2);
+                Assert.AreEqual("2", values.GetArrayElementAtIndex(0).stringValue);
+                Assert.AreEqual("", values.GetArrayElementAtIndex(1).stringValue);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(go); }
+        }
+
+        [Test]
         public void RunTotalIsEveryScenariosReplicationsAndOneBaselineWithoutScenarios()
         {
             Assert.AreEqual(13, ExperimentTable.RunTotal(Design().Select(r => r.Replications)));
             Assert.AreEqual(3, ExperimentTable.RunTotal(new[] { 0, 1, -4 }), "at least one run per scenario");
             Assert.AreEqual(1, ExperimentTable.RunTotal(new int[0]), "no scenario: the one baseline run");
+        }
+
+        [Test]
+        public void ACsvFileIsReadAsWhatIsPasted()
+        {
+            var paste = ExperimentTable.ParsePaste(ExperimentTable.FromCsv("Scenario;Replications;speed;rule\r\nBase;5;1.5;\"FIFO; then\"\r\nFast;3;2;SPT\r\n"), Names);
+            Assert.IsTrue(paste.Ok, string.Join("; ", paste.Errors));
+            CollectionAssert.AreEqual(new[] { "Base", "Fast" }, paste.Scenarios.Select(s => s.Name));
+            Assert.AreEqual(3, paste.Scenarios[1].Replications);
+            CollectionAssert.AreEqual(new[] { 1, 2 }, paste.PastedParameters);
+            Assert.IsTrue(ExperimentTable.ParsePaste(ExperimentTable.FromCsv("Scenario,Replications,servers\nBase,5,2\n"), Names).Ok, "commas too");
+        }
+
+        [Test]
+        public void AccentsAreReadFromAFileInUtf8AndFromExcelsPlainCsv()
+        {
+            const string text = "Scenario;Café";
+            Assert.AreEqual(text, ExperimentTable.TextOf(System.Text.Encoding.UTF8.GetBytes(text)));
+            Assert.AreEqual(text, ExperimentTable.TextOf(System.Text.Encoding.GetEncoding("iso-8859-1").GetBytes(text)));
         }
 
         [Test]

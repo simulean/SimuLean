@@ -93,6 +93,11 @@ namespace SimuLean.Unity.Editor
             public string DisplayName => Card != null && !string.IsNullOrWhiteSpace(Card.displayName) ? Card.displayName : InProject ? Name : Name.Replace('_', ' ');
             public string Description => Card != null ? Card.description ?? "" : "";
             public string CardPath => ExampleCardPath(ScenePath);
+
+            private string field;
+            /// <summary>The pack it is an example of: its own, or for a showcase the first of those it takes its models from.
+            /// The core for the tutorials.</summary>
+            public string Field => field ??= FieldOf(ScenePath);
         }
 
         /// <summary>The models folder (an asset path under <c>Assets</c>).</summary>
@@ -181,6 +186,16 @@ namespace SimuLean.Unity.Editor
         /// example's path (<see cref="Model.CopiedFrom"/>).</summary>
         public static List<string> MissingPacksOf(string examplePath)
             => PackContents.PacksOfScene(examplePath).Where(p => !LibraryModels.IsInstalled(p)).ToList();
+
+        // the showcases made only of the core's models, which their packs do not tell
+        private static readonly string[] WarehouseShowcases = { "AMR_Warehouse", "Fulfilment_Centre" };
+
+        internal static string FieldOf(string examplePath)
+        {
+            var packs = PackContents.PacksOfScene(examplePath);
+            return packs.FirstOrDefault(p => p != SimuLeanPacks.Showcases)
+                   ?? (WarehouseShowcases.Contains(Path.GetFileNameWithoutExtension(examplePath)) ? SimuLeanPacks.Intralogistics : SimuLeanPacks.Core);
+        }
 
         /// <summary>The examples in the project and, after them in each category, those of the packs that are not installed.</summary>
         public static List<Example> ExamplesWithNotInstalled()
@@ -321,6 +336,7 @@ namespace SimuLean.Unity.Editor
             string folder = MakeModelFolder(name);
             string scenePath = folder + "/" + name + ".unity";
             var pairs = new List<(string from, string to)> { (examplePath, scenePath) };
+            var folders = new List<(string from, string to)>();
             if (!AssetDatabase.CopyAsset(examplePath, scenePath)) throw new InvalidOperationException($"{examplePath} could not be copied to {scenePath}.");
             string dir = Path.GetDirectoryName(examplePath).Replace('\\', '/');
             foreach (string own in AssetDatabase.GetSubFolders(dir))
@@ -330,12 +346,16 @@ namespace SimuLean.Unity.Editor
                 string target = folder + "/" + sub;
                 if (!AssetDatabase.CopyAsset(own, target)) throw new InvalidOperationException($"{own} could not be copied to {target}.");
                 pairs.AddRange(FilesIn(own).Select(f => (f, target + f.Substring(own.Length))));
+                folders.Add((own, target));
             }
-            RemapReferences(pairs);
+            LayoutFiles.CopyTo(examplePath, scenePath);
+            string layouts = LayoutFiles.FolderOf(examplePath), ownLayouts = LayoutFiles.FolderOf(scenePath);
+            if (AssetDatabase.IsValidFolder(layouts)) pairs.AddRange(FilesIn(layouts).Select(f => (f, ownLayouts + f.Substring(layouts.Length))));
+            RemapReferences(pairs, folders);
             // the example's assets the copied scene now points at through their copies
             string sceneText = File.Exists(Full(scenePath)) ? File.ReadAllText(Full(scenePath)) : "";
             ownAssets = pairs.Skip(1).Where(x => !x.to.EndsWith("/" + SimuLeanModelCard.FileName, StringComparison.Ordinal))
-                             .Where(x => AssetDatabase.AssetPathToGUID(x.to) is string g && g.Length > 0 && sceneText.Contains("guid: " + g))
+                             .Where(x => AssetDatabase.AssetPathToGUID(x.to) is string g && g.Length > 0 && sceneText.Contains("guid: " + g) || PathsInText.Names(sceneText, x.to))
                              .Select(x => x.from).ToList();
             // the example's card (in its own folder, copied with it) becomes the model's card, beside the scene
             var exampleCard = AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(ExampleCardPath(examplePath));
@@ -343,13 +363,16 @@ namespace SimuLean.Unity.Editor
             if (AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(copiedCard) != null)
             {
                 AssetDatabase.DeleteAsset(copiedCard);
+                // the templates kept beside the example's card stay beside it
+                if (AssetDatabase.IsValidFolder(copiedDir + "/" + TemplateRecords.Folder))
+                    AssetDatabase.MoveAsset(copiedDir + "/" + TemplateRecords.Folder, folder + "/" + TemplateRecords.Folder);
                 if (FilesIn(copiedDir).Count == 0 && AssetDatabase.GetSubFolders(copiedDir).Length == 0) AssetDatabase.DeleteAsset(copiedDir);
             }
             var card = NewCard(folder, name, scenePath, examplePath, $"A copy of the example {exName}.");
             if (exampleCard != null)
             {
                 foreach (string f in new[] { "description", "represents", "kpis", "parameters", "assumptions" })
-                    card.Set(f, exampleCard.Get(f));
+                    card.Set(f, PathsInText.Repoint(exampleCard.Get(f), folders));   // a card says which table to edit
                 SaveCard(card);
             }
             if (open)
@@ -369,10 +392,11 @@ namespace SimuLean.Unity.Editor
             EnsureFolder(ModelsFolder);
             string folder = ModelsFolder + "/" + name;
             if (!AssetDatabase.CopyAsset(source.Folder, folder)) throw new InvalidOperationException($"{source.Folder} could not be copied to {folder}.");
-            RemapReferences(FilesIn(source.Folder).Select(f => (f, folder + f.Substring(source.Folder.Length))).ToList());
+            RemapReferences(FilesIn(source.Folder).Select(f => (f, folder + f.Substring(source.Folder.Length))).ToList(), new[] { (source.Folder, folder) });
             string copiedScene = folder + "/" + source.Name + ".unity", scenePath = folder + "/" + name + ".unity";
             string error = AssetDatabase.RenameAsset(copiedScene, name);
             if (!string.IsNullOrEmpty(error)) throw new InvalidOperationException($"The copied scene could not be renamed: {error}");
+            LayoutFiles.SceneRenamed(folder, source.Name, name);
             var card = AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(folder + "/" + SimuLeanModelCard.FileName);
             if (card == null) NewCard(folder, name, scenePath, source.CopiedFrom, source.Description);
             else
@@ -397,6 +421,10 @@ namespace SimuLean.Unity.Editor
             if (name == model.Name) return model;
             var open = SceneManager.GetSceneByPath(model.ScenePath);
             if (open.IsValid() && open.isDirty) throw new InvalidOperationException($"'{model.Name}' has unsaved changes: save it first.");
+            bool readsOwn = PathsInText.Names(File.ReadAllText(Full(model.ScenePath)), model.Folder, AssetDatabase.GetSubFolders(ModelsFolder));
+            // its scene cannot be saved while it shows a layout, and it has to be, with the new paths
+            if (readsOwn && open.IsValid() && open.isLoaded && LayoutReplay.ProtectedScene == model.ScenePath)
+                throw new InvalidOperationException($"'{model.Name}' shows a layout, and its scene names files of its own folder, whose paths change with the name: go back to the base first.");
             string error = AssetDatabase.RenameAsset(model.ScenePath, name);
             if (!string.IsNullOrEmpty(error)) throw new InvalidOperationException($"The scene could not be renamed: {error}");
             string folder = ModelsFolder + "/" + name;
@@ -408,6 +436,18 @@ namespace SimuLean.Unity.Editor
             }
             else error = AssetDatabase.MoveAsset(model.Folder, folder);
             if (!string.IsNullOrEmpty(error)) throw new InvalidOperationException($"The folder could not be renamed: {error}");
+            LayoutFiles.SceneRenamed(folder, model.Name, name);
+            string scenePath = folder + "/" + name + ".unity";
+            var moved = new[] { (model.Folder, folder) };
+            // the file of an open scene is written by saving it: changed under it, Unity asks whether to read it again
+            var shown = SceneManager.GetSceneByPath(scenePath);
+            bool live = shown.IsValid() && shown.isLoaded;
+            RemapPaths(FilesIn(folder).Where(f => !live || f != scenePath), moved);
+            if (live && readsOwn)
+            {
+                RepointOpen(shown, moved);
+                if (!EditorSceneManager.SaveScene(shown)) throw new InvalidOperationException($"'{name}' was renamed, but its scene could not be saved with the new paths of its files: save it.");
+            }
             var card = AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(folder + "/" + SimuLeanModelCard.FileName);
             if (card != null)
             {
@@ -418,6 +458,25 @@ namespace SimuLean.Unity.Editor
             return ModelAt(folder);
         }
 
+        /// <summary>How a model's folder goes to the operating system's trash (a test replaces it, so that a test run sends nothing to
+        /// the machine's); false: it could not be moved, and it stays.</summary>
+        internal static Func<string, bool> MoveToTrash = AssetDatabase.MoveAssetToTrash;
+
+        /// <summary>The other models that use a file of <paramref name="model"/> (by reference or by its path).</summary>
+        internal static List<string> UsersOf(Model model)
+        {
+            var guids = new HashSet<string>(FilesIn(model.Folder).Select(AssetDatabase.AssetPathToGUID));
+            var guid = new Regex("[0-9a-f]{32}");
+            string[] beside = AssetDatabase.GetSubFolders(ModelsFolder);
+            bool Uses(string file)
+            {
+                if (!new[] { ".unity", ".prefab", ".asset", ".mat", ".json" }.Contains(Path.GetExtension(file).ToLowerInvariant())) return false;
+                string text = File.ReadAllText(Full(file));
+                return guid.Matches(text).Cast<Match>().Any(m => guids.Contains(m.Value)) || PathsInText.Names(text, model.Folder, beside);
+            }
+            return List().Where(m => m.Folder != model.Folder && FilesIn(m.Folder).Any(Uses)).Select(m => m.Name).ToList();
+        }
+
         /// <summary>Moves <paramref name="model"/>'s folder to the operating system's trash (never a hard delete). Its scene
         /// must not be open.</summary>
         public static void Delete(Model model)
@@ -425,7 +484,7 @@ namespace SimuLean.Unity.Editor
             if (model == null) throw new ArgumentNullException(nameof(model));
             if (SceneManager.GetSceneByPath(model.ScenePath).IsValid())
                 throw new InvalidOperationException($"'{model.Name}' is open: open another scene first.");
-            if (!AssetDatabase.MoveAssetToTrash(model.Folder))
+            if (!MoveToTrash(model.Folder))
                 throw new InvalidOperationException($"{model.Folder} could not be moved to the trash.");
         }
 
@@ -462,6 +521,7 @@ namespace SimuLean.Unity.Editor
 
         private static void OnSceneSaved(Scene scene)
         {
+            if (LayoutReplay.Copying) return;   // a copy was written, not the scene
             var card = ModelCardOf(scene.path);
             if (card == null)
             {
@@ -596,7 +656,8 @@ namespace SimuLean.Unity.Editor
 
         private static string Author()
         {
-            string user = CloudProjectSettings.userName;
+            // (an account is named by its e-mail address: the card is shared with the model, so only the part before the @)
+            string user = CloudProjectSettings.userName?.Split('@')[0];
             return string.IsNullOrWhiteSpace(user) || user == "anonymous" ? Environment.UserName : user;
         }
 
@@ -614,10 +675,12 @@ namespace SimuLean.Unity.Editor
 
         /// <summary>
         /// Makes the copies (<c>to</c>) reference each other instead of the originals (<c>from</c>): every GUID of an original
-        /// is replaced by its copy's in the copies that are text assets (the project serialises as text).
+        /// is replaced by its copy's in the copies that are text assets (the project serialises as text), and every path inside
+        /// the <paramref name="folders"/> copied (a table's file is named by its path) by the path of the copy.
         /// </summary>
-        private static void RemapReferences(List<(string from, string to)> pairs)
+        private static void RemapReferences(List<(string from, string to)> pairs, IReadOnlyCollection<(string from, string to)> folders)
         {
+            RemapPaths(pairs.Select(p => p.to), folders);
             var map = new Dictionary<string, string>();
             foreach (var (from, to) in pairs)
             {
@@ -625,23 +688,65 @@ namespace SimuLean.Unity.Editor
                 if (!string.IsNullOrEmpty(a) && !string.IsNullOrEmpty(b) && a != b) map[a] = b;
             }
             if (map.Count == 0) return;
-            var guid = new Regex(@"guid: ([0-9a-f]{32})");
+            var guid = new Regex(@"(guid: )([0-9a-f]{32})");
+            var inLayout = new Regex(@"(GlobalObjectId_V1-\d-)([0-9a-f]{32})");   // how a layout's file names an asset
             foreach (var (_, to) in pairs)
             {
                 string file = Full(to);
                 if (!File.Exists(file)) continue;
-                string text;
-                using (var reader = new StreamReader(file))
-                {
-                    char[] head = new char[5];
-                    if (reader.Read(head, 0, 5) < 5 || new string(head) != "%YAML") continue;   // binary assets keep theirs
-                }
-                text = File.ReadAllText(file);
-                string remapped = guid.Replace(text, m => map.TryGetValue(m.Groups[1].Value, out var b) ? "guid: " + b : m.Value);
+                if (!IsText(to, out bool layout)) continue;   // binary assets keep theirs
+                string text = File.ReadAllText(file);
+                string remapped = (layout ? inLayout : guid).Replace(text, m => map.TryGetValue(m.Groups[2].Value, out var b) ? m.Groups[1].Value + b : m.Value);
                 if (remapped == text) continue;
                 File.WriteAllText(file, remapped);
                 AssetDatabase.ImportAsset(to, ImportAssetOptions.ForceUpdate);
             }
+        }
+
+        // an asset serialised as text, or the file of a layout
+        private static bool IsText(string asset, out bool layout)
+        {
+            layout = asset.EndsWith(".json", StringComparison.Ordinal) && asset.Contains("/" + LayoutFiles.Folder + "/");
+            if (layout) return true;
+            using (var reader = new StreamReader(Full(asset)))
+            {
+                char[] head = new char[5];
+                return reader.Read(head, 0, 5) == 5 && new string(head) == "%YAML";
+            }
+        }
+
+        // the paths of the files of those folders, in the assets that name them
+        private static void RemapPaths(IEnumerable<string> assets, IReadOnlyCollection<(string from, string to)> folders)
+        {
+            if (folders.Count == 0) return;
+            foreach (string asset in assets.ToList())
+            {
+                if (!File.Exists(Full(asset)) || !IsText(asset, out _)) continue;
+                string text = File.ReadAllText(Full(asset)), repointed = PathsInText.Repoint(text, folders);
+                if (repointed == text) continue;
+                File.WriteAllText(Full(asset), repointed);
+                AssetDatabase.ImportAsset(asset, ImportAssetOptions.ForceUpdate);
+            }
+        }
+
+        // the same in the objects of an open scene
+        private static void RepointOpen(Scene scene, IReadOnlyCollection<(string from, string to)> folders)
+        {
+            foreach (var c in scene.GetRootGameObjects().SelectMany(r => r.GetComponentsInChildren<MonoBehaviour>(true)).Where(c => c != null))
+            {
+                var o = new SerializedObject(c);
+                bool changed = false;
+                for (var p = o.GetIterator(); p.Next(true);)
+                {
+                    if (p.propertyType != SerializedPropertyType.String) continue;
+                    string repointed = PathsInText.Repoint(p.stringValue, folders);
+                    if (repointed == p.stringValue) continue;
+                    p.stringValue = repointed;
+                    changed = true;
+                }
+                if (changed) o.ApplyModifiedPropertiesWithoutUndo();
+            }
+            EditorSceneManager.MarkSceneDirty(scene);
         }
 
         private static string Full(string assetPath) => Path.Combine(ResultsOutput.ProjectRoot, assetPath);

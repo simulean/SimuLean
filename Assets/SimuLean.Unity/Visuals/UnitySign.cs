@@ -55,7 +55,9 @@ namespace SimuLean.Unity
         public Material textMaterial;
 
         private const string GeneratedName = "SignParts";
-        private static Material defaultBoard, defaultMount, defaultText;
+        private static Material defaultMount, defaultText;
+        // one shared board material per colour: signs of one colour batch, and each keeps its own
+        private static readonly Dictionary<Color32, Material> defaultBoards = new Dictionary<Color32, Material>();
         private static Font defaultFont;
 
         /// <summary>The font of the signs (the built-in legacy runtime font).</summary>
@@ -239,8 +241,9 @@ namespace SimuLean.Unity
 
         private static Material DefaultBoard(Color c)
         {
-            if (defaultBoard == null) defaultBoard = new Material(LitShader()) { color = c, enableInstancing = true, name = "SignBoard" };
-            return defaultBoard;
+            if (!defaultBoards.TryGetValue(c, out var board) || board == null)
+                defaultBoards[c] = board = new Material(LitShader()) { color = c, enableInstancing = true, name = "SignBoard" };
+            return board;
         }
 
         private static Material DefaultMount()

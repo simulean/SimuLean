@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using SimuLean.Headless;
 
 namespace SimuLean.Results.Live
@@ -37,6 +38,10 @@ namespace SimuLean.Results.Live
         public IReadOnlyDictionary<string, TeamNow> Teams => teams;
         public IReadOnlyDictionary<string, int> ListPending => listPending;
 
+        /// <summary>Loads aboard vehicles and trains, or set down by them and not taken in yet, and items on foot: in the model, and in the content
+        /// statistic of none of its elements.</summary>
+        public int LoadsUnderWay { get; private set; }
+
         private readonly Dictionary<string, StateNow> elements = new Dictionary<string, StateNow>(StringComparer.Ordinal);
         private readonly Dictionary<string, StateNow> resources = new Dictionary<string, StateNow>(StringComparer.Ordinal);
         private readonly Dictionary<string, TeamNow> teams = new Dictionary<string, TeamNow>(StringComparer.Ordinal);
@@ -70,6 +75,8 @@ namespace SimuLean.Results.Live
             foreach (var kv in model.Lists)
                 if (ListMetrics.TryRead(kv.Value, ListMetrics.Pending, now, out double pending))
                     s.SetListPending(kv.Value.Name ?? kv.Key, (int)pending);
+            // a milk run counts its trains' loads as held, and no link enters them into its content
+            s.LoadsUnderWay = ModelDiagnosis.LoadsUnderWay(model) + model.GetAllElements().Values.OfType<Resources.MilkRun>().Sum(m => m.GetQueueLength());
             if (results != null) results.Now = s;
             return s;
         }

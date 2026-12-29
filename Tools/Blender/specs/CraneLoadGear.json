@@ -1,0 +1,45 @@
+{
+  "name": "CraneLoadGear",
+  "description": "What hangs between a hall crane's hook and a long, wide load. SpreaderBeam: pivot at the hook point; two bridle legs, a box beam along X with a cross-head at each end, and four slings with a clamp. The slings are unit length (scale Y) and hang from Sling_1..4; Clamp_1..4 has its pivot at the lug it holds. Nominal sling length: LoadSocket.",
+  "turn": 180,
+  "size": [
+    8.62,
+    4.41,
+    5.38
+  ],
+  "size_tolerance": 0.02,
+  "base": -4.36,
+  "sockets": {
+    "LoadSocket": [
+      0,
+      -4.3,
+      0
+    ],
+    "Sling_1": [
+      -4.2,
+      -2.1,
+      -2.6
+    ],
+    "Sling_2": [
+      4.2,
+      -2.1,
+      -2.6
+    ],
+    "Sling_3": [
+      -4.2,
+      -2.1,
+      2.6
+    ],
+    "Sling_4": [
+      4.2,
+      -2.1,
+      2.6
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      7500
+    ]
+  }
+}

@@ -35,4 +35,12 @@ namespace SimuLean
         /// <summary>Reports each statistic once: <c>set(name, value)</c>.</summary>
         void ReportMetrics(Action<string, double> set);
     }
+
+    /// <summary>An element that knows its items by a number of their own (an erection dock: a block's): the item trace
+    /// (<see cref="SimuLean.Results.JobRecorder"/>) calls them by it instead of by their order of arrival.</summary>
+    public interface INamesItems
+    {
+        /// <summary>The item's own name; null when it is not one of the items this element knows.</summary>
+        string NameOf(Item item);
+    }
 }

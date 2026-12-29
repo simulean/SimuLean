@@ -81,9 +81,11 @@ class Piece:
 # bake
 # -----------------------------------------------------------------------------
 
-def bake_kit(pieces, out_dir, prefix, bake, save, weights=None, ao_distance=0.6):
+def bake_kit(pieces, out_dir, prefix, bake, save, weights=None, ao_distance=0.6, joined=False):
     """Atlas + bake every part of every piece into one texture set; returns the
-    runtime material (assigned to all parts)."""
+    runtime material (assigned to all parts).
+    joined: bake one joined copy, a pass per map instead of one per part and map: minutes less in a kit of many parts
+    (its parts must not lean on their own object coordinates)."""
     parts = [p for pc in pieces for p in pc.parts]
     gap = 0.0025
     K.atlas_unwrap(parts, margin=gap, weights=weights)
@@ -107,7 +109,23 @@ def bake_kit(pieces, out_dir, prefix, bake, save, weights=None, ao_distance=0.6)
     # The kit's many small islands sit only `gap` apart, so the default 16 px
     # margin of a later part would paint over its neighbours' islands.
     margin = max(2, int(gap * bake / 2))
-    paths = K.bake_texture_set(parts, out_dir, prefix, bake, save, margin=margin)
+    baked = parts
+    if joined:
+        K.tag_source_materials(parts)
+        copies = []
+        for p in parts:
+            c = p.copy()
+            c.data = p.data.copy()
+            scene.collection.objects.link(c)
+            copies.append(c)
+            p.hide_render = True                                 # the copy alone casts the occlusion
+        bpy.context.view_layer.update()
+        baked = [K.join(copies, prefix + '_bake')]
+    paths = K.bake_texture_set(baked, out_dir, prefix, bake, save, margin=margin)
+    if joined:
+        K.remove_objects(baked)
+        for p in parts:
+            p.hide_render = False
     K.remove_objects(ghosts)
     for pc in pieces:
         for p in pc.parts:

@@ -179,7 +179,14 @@ namespace SimuLean.Unity.Editor.Tests
             root.transform.SetParent(Test.Root.transform, false);
             var store = root.GetComponentInChildren<UnityStorageSystem>();
             Assert.AreEqual(2, root.GetComponentInChildren<UnityResourceTeam>().members.Count, "a shuttle per level");
-            Assert.AreEqual(2, root.GetComponentsInChildren<UnityMilkRun>().Length, "an in-lift and an out-lift");
+            var lifts = root.GetComponentsInChildren<UnityResourceTeam>().Where(t => t.oneDrop).ToList();
+            Assert.AreEqual(2, lifts.Count, "an in-lift and an out-lift");
+            foreach (var lift in lifts)
+            {
+                Assert.AreEqual(2, lift.capacity, lift.name);
+                Assert.AreEqual("Carriage", lift.members.Single().view?.name, $"{lift.name}: it moves the carriage of its model");
+                Assert.AreEqual(lift.members[0].view.position.y, lift.homeNode.transform.position.y, 0.01f, $"{lift.name}: at rest at its I/O");
+            }
             var inSpur = Named<UnityQueue>(root, " In Spur");
             var outSpur = Named<UnityQueue>(root, " Out Spur");
             Feed("Totes", inSpur, 4);
@@ -201,16 +208,16 @@ namespace SimuLean.Unity.Editor.Tests
         public void TheSorterSendsEachParcelDownItsRoutesChute()
         {
             var root = Place("Cross-Belt Sorter");
-            var chutes = root.GetComponentsInChildren<UnityDelay>().Where(d => d.name.Contains(" Chute ")).OrderBy(d => d.name).ToList();
-            Assert.AreEqual(2 * FulfilmentPresets.ChutesPerStraight, chutes.Count);
-            var lanes = root.GetComponentsInChildren<UnityLengthLimitedQueue>();
-            Assert.IsTrue(lanes.All(l => l.entryPitch > 0f), "the ring's lanes carry their parcels on carriers");
-            Assert.AreEqual(FulfilmentPresets.SorterLoop, lanes.Sum(l => l.laneLengths[0]), 1e-3f, "the lanes make up the loop");
-            Assert.IsTrue(root.GetComponentsInChildren<CarrierChainView>().All(v => v.ring != null), "every kit piece moves its carriers with the ring");
-            var induction = Named<UnityDelay>(root, " Induction");
-            Feed("Parcels", induction, 12, "route = 5");
-            var cage = SinkAfter("Cage 5", chutes[4]);
-            var reject = SinkAfter("Rejected", root.GetComponentsInChildren<UnityDelay>().Single(d => d.name.EndsWith(" Reject")));
+            var sorter = root.GetComponentInChildren<UnityCrossBeltSorter>();
+            Assert.AreEqual(2 * FulfilmentPresets.ChutesPerStraight, sorter.Spec().Chutes.Count);
+            Assert.AreEqual(FulfilmentPresets.SorterLoop, sorter.Spec().RingLength, 1e-3, "the loop");
+            Assert.AreEqual(FulfilmentPresets.CarrierPitch, sorter.Spec().CarrierPitch, 1e-3, "whole carriers close it at the pitch");
+            Feed("Parcels", Named<UnityLengthLimitedQueue>(root, " Infeed"), 12, "route = 5");
+            var cage = SinkAfter("Cage 5");
+            for (int k = 1; k < 5; k++) sorter.nextElements.Add(null);
+            sorter.nextElements.Add(cage);
+            var reject = SinkAfter("Rejected");
+            sorter.rejectTo = reject;
             var model = Run(600);
             Assert.AreEqual(12, Input(model, cage), "every parcel down chute 5");
             Assert.AreEqual(0, Input(model, reject), "none rejected");

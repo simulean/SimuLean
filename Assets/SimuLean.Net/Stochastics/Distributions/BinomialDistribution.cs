@@ -45,7 +45,7 @@ namespace SimuLean.Stochastics.Distributions
 
         public int N => n;
         public double P => p;
-        public double Mean => n * p;
+        public override double Mean => n * p;
         public double Variance => n * p * (1.0 - p);
 
         public void SetN(int value)

@@ -49,6 +49,22 @@ namespace SimuLean.Unity.Editor
                     () => { UnityEditor.Undo.RecordObject(el, "On Timeout"); su.Setup.setupBy.onTimeout = SimuLean.TimeoutAction.GiveUp; EditorUtility.SetDirty(el); }));
         }
 
+        /// <summary>The distributions with parameters that cannot be (a minimum above the maximum). Reads every setting: for the inspector
+        /// and the Model Check window, not for a list drawn often.</summary>
+        internal static void Distributions(SElement el, List<InspectorIssue> issues)
+        {
+            using var so = new SerializedObject(el);
+            var p = so.GetIterator();
+            for (bool enter = true; p.NextVisible(enter);)
+            {
+                enter = p.propertyType == SerializedPropertyType.Generic && p.type != nameof(RandomProcessConfig);
+                if (p.type != nameof(RandomProcessConfig)) continue;
+                var type = (RandomProcessType)p.FindPropertyRelative("strategyType").enumValueIndex;
+                if (DistributionCurve.Problem(p, type) is string problem)
+                    issues.Add(new InspectorIssue(MessageType.Error, $"{p.displayName}: {type}, {problem}."));
+            }
+        }
+
         /// <summary>The number of warnings and errors of an element (infos not counted).</summary>
         public static int ProblemCount(SElement el)
         {
@@ -83,6 +99,7 @@ namespace SimuLean.Unity.Editor
         }
 
         private static bool Feeds(Connection c) =>
-            c.Kind == ConnectionKind.Flow || c.Kind == ConnectionKind.PullList || c.Kind == ConnectionKind.CombinerListInput;
+            c.Kind == ConnectionKind.Flow || c.Kind == ConnectionKind.PullList || c.Kind == ConnectionKind.CombinerListInput
+            || c.Kind == ConnectionKind.Timeout;
     }
 }

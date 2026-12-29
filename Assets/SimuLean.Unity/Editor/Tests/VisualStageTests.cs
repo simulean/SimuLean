@@ -186,6 +186,34 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void APartMovesInMetresUnderAParentOfAnotherScale()
+        {
+            Scene(test =>
+            {
+                var src = Source(test, "Src", 5, Vector3.zero);
+                var delay = test.Make<UnityDelay>("Stop");
+                delay.delayStrategy = Constant(1);
+                var pad = Node(delay, "Pad", Vector3.zero);
+                pad.localScale = new Vector3(3f, 0.05f, 3f);
+                pad.localRotation = Quaternion.Euler(0f, 90f, 0f);
+                var arm = new GameObject("Arm").transform;
+                arm.SetParent(pad, false);
+                var sink = test.Make<UnitySink>("Out");
+                src.nextElements = new List<SElement> { delay };
+                delay.nextElements = new List<SElement> { sink };
+                var lift = Act(ReactionActionKind.AnimatePart, part: "Arm", duration: 1, amount: 2, motion: VisualMotion.Translate);
+                lift.axis = VisualAxis.Y;
+                Reaction(test, "Lift", delay, SignalKind.ItemEntered, lift);
+                Vector3 from = arm.position;
+                using (var run = new Run(test))
+                {
+                    run.To(8);
+                    Assert.Less(Vector3.Distance(from + Vector3.up * 2f, arm.position), 0.01f, "2 m up, whatever the scale above it");
+                }
+            });
+        }
+
+        [Test]
         public void AnExclusivePartCarriesOneItemAtATime()
         {
             Scene(test =>

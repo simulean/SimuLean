@@ -31,6 +31,9 @@ namespace SimuLean.Optimization
             /// <summary>The model with the scenario's levels applied (null when they could not be: <see cref="Error"/>).</summary>
             public SimulationConfig Model;
             public string Error;
+            /// <summary>The metrics of the batch on something this scenario's model does not have (its layout has no such
+            /// element): not read, and absent from its runs.</summary>
+            public List<string> NotPresent = new List<string>();
         }
 
         public string Name = "Study";
@@ -69,7 +72,8 @@ namespace SimuLean.Optimization
                 var sc = Scenarios[i];
                 if (sc.Model != null)
                 {
-                    objectives[i] = new SimulationObjective(sc.Model, new ModelParameter[0], Metrics, "0")
+                    objectives[i] = new SimulationObjective(sc.Model, new ModelParameter[0],
+                                                            Metrics.Where(m => !sc.NotPresent.Contains(m.Name)), "0")
                     {
                         RunTime = RunTime, SeriesInterval = SeriesInterval, RecordTimeline = RecordTimeline,
                     };
@@ -99,7 +103,13 @@ namespace SimuLean.Optimization
                         else
                             try
                             {
-                                var e = objectives[i].Run(candidates[i], seed, record ? r => results = r : (Action<RunResults>)null);
+                                var e = objectives[i].Run(candidates[i], seed, r =>
+                                {
+                                    run.Generator = r.Info.Generator;
+                                    run.Planners = r.Info.Planners;   // told with the run even when its statistics are not kept
+                                    run.Warnings = r.Info.Warnings;
+                                    if (record) results = r;
+                                });
                                 foreach (var kv in e.Metrics) run.Metrics[kv.Key] = kv.Value;
                                 run.Results = results;
                             }
@@ -128,9 +138,14 @@ namespace SimuLean.Optimization
                 set.Metadata.Add(new KeyValuePair<string, string>("failed_runs", failedRuns.Count.ToString(CultureInfo.InvariantCulture)));
                 set.Metadata.Add(new KeyValuePair<string, string>("first_error", failedRuns[0].Id + ": " + failedRuns[0].Error));
             }
-            set.Metadata.Add(new KeyValuePair<string, string>("replications", Replications.ToString(CultureInfo.InvariantCulture)));
+            // as they ran: a scenario may have its own
+            int fewest = Scenarios.Count == 0 ? Replications : Scenarios.Min(s => Math.Max(1, s.Replications));
+            int most = Scenarios.Count == 0 ? Replications : Scenarios.Max(s => Math.Max(1, s.Replications));
+            set.Metadata.Add(new KeyValuePair<string, string>("replications", fewest.ToString(CultureInfo.InvariantCulture)
+                                                                              + (most == fewest ? "" : ".." + most.ToString(CultureInfo.InvariantCulture))));
             set.Metadata.Add(new KeyValuePair<string, string>("base_seed", BaseSeed.ToString(CultureInfo.InvariantCulture)));
             set.Metadata.Add(new KeyValuePair<string, string>("run_time", RunTime.ToString("R", CultureInfo.InvariantCulture)));
+            foreach (var o in objectives) if (o != null && o.NoteWarmup(set)) break;   // the warm-up is the model's: said once
             return set;
         }
 

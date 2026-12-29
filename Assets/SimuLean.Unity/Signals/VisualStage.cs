@@ -1140,7 +1140,12 @@ namespace SimuLean.Unity
                     {
                         case VisualMotion.Translate:
                             if (double.IsNaN(a.Amount) && r.Place != null) r.ToPos = AlongAxisTo(c, h, r, t);
-                            else r.ToPos = r.FromPos + r.FromRot * Axis(a.Axis) * (float)amount;
+                            else
+                            {
+                                // the amount is metres in the world: a parent of another scale (a queue's flat pad) does not change them
+                                Vector3 along = r.FromRot * Axis(a.Axis) * (float)amount;
+                                r.ToPos = r.FromPos + (t.parent != null ? t.parent.InverseTransformVector(t.parent.rotation * along) : along);
+                            }
                             break;
                         case VisualMotion.ToPlace:
                             if (PartTarget(c, h, r.Place, out Vector3 world))

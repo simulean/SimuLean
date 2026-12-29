@@ -19,6 +19,7 @@ namespace SimuLean.Expressions
 
         /// <summary>The element's model.</summary>
         public SimuLean.SimContext Model => Element?.GetSimClock()?.Context;
+        SimuLean.Item IModelScope.ReadItem => Item;
 
         /// <summary>The element's own stream (<see cref="SimuLean.Element.ExpressionRandom"/>), or the one set in
         /// <see cref="RandomStream"/>.</summary>
@@ -134,13 +135,38 @@ namespace SimuLean.Expressions
         /// <summary>Without an item or element: evaluated over nothing (missing values = 0).</summary>
         public double NextValue() => NextValue(null, null);
 
-        public double NextValue(Item item, Element element)
+        public double NextValue(Item item, Element element) => Value(item, element, true);
+
+        private ModelWarning toldNegative;
+
+        private double Value(Item item, Element element, bool tell)
         {
             scope.RandomStream = engine;
-            double v = Expression.Number(scope.Set(item, element));
+            scope.Set(item, element);
+            double v = tell ? Expression.Number(scope) : Expression.Evaluate(scope).AsNumber();
             scope.Set(null, null);
             scope.RandomStream = null;
+            // beyond what subtracting two instants of the run may leave
+            if (tell && v < -1e-9 && element?.GetSimClock() is SimClock clock
+                && v < -SimTime.ToleranceAt(clock.GetSimulationTime())) TellNegative(v, clock);
             return v > 0 ? v : 0;
+        }
+
+        private void TellNegative(double v, SimClock clock)
+        {
+            if (toldNegative != null) { toldNegative.Count(); return; }
+            string N(double x) => x.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            toldNegative = clock.Context.Warn($"[SimuLean] t={N(clock.GetSimulationTime())} {Expression.Where}: '{Expression.Text}' gives the time {N(v)}, " +
+                               "below 0: it counts as 0 (warned once). If that is meant, write max(0, …).");
+            toldNegative.Count();
+        }
+
+        // Its value now when it draws nothing; NaN when it is random, or cannot be worked out yet (what it reads is not there).
+        internal double Expected(Item item, Element element)
+        {
+            if (Expression.IsRandom) return double.NaN;
+            try { return Value(item, element, false); }
+            catch (ExpressionException) { return double.NaN; }
         }
     }
 
@@ -151,6 +177,17 @@ namespace SimuLean.Expressions
         {
             if (sampler == null) return 0;
             return sampler is ExpressionSampler es ? es.NextValue(item, element) : sampler.NextValue();
+        }
+
+        /// <summary>What <see cref="Sample"/> is expected to give, without drawing: a constant, a distribution's mean, an
+        /// expression without random functions evaluated now; NaN = unknown. Never negative (a time drawn below 0 counts as
+        /// 0).</summary>
+        public static double Expected(IRandomSampler sampler, Item item, Element element)
+        {
+            if (sampler == null) return 0;
+            double v = sampler is ExpressionSampler es ? es.Expected(item, element)
+                     : sampler is IExpectedValue known ? known.Mean : double.NaN;
+            return v < 0 ? 0 : v;
         }
     }
 }

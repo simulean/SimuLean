@@ -21,7 +21,7 @@ Pieces (Unity frame: +Y up; the tiling axis of strips is local +Z)
     Girder_Segment  segment, 2 m along Z.  Box girder 0.80 high with a wide
                     bottom running flange (the trolley wheels run on it); origin
                     at the girder top.  Festoon C-track on local +X.
-    Girder_Logo     same as Girder_Segment with "SimuLean" and "SWL 10 t" on both
+    Girder_Logo     same as Girder_Segment with "SimuLean" on both
                     webs (UnityModularStrip puts it at the centre of the run).
     Girder_End      cap, 0.40 m.  End plate and the bolted connection plate that
                     sits on the end truck (underside 0.83 below the girder top).
@@ -169,30 +169,21 @@ def build_materials():
     K.NB.default_period = {'y': PERIOD}
     logo, la = K.render_text_image('SimuLean', os.path.join(BUILD_DIR, 'decal_logo.png'),
                                    256, FONT, bold_offset=0.016)
-    swl, sa = K.render_text_image('SWL 10 t', os.path.join(BUILD_DIR, 'decal_swl10.png'),
-                                  256, FONT, bold_offset=0.014)
-    ten, ta = K.render_text_image('10 t', os.path.join(BUILD_DIR, 'decal_10t.png'),
-                                  256, FONT, bold_offset=0.016)
     girder_decals = []
     for sx in (1, -1):
         girder_decals += [
             dict(image=logo, origin=(sx * G_WEB_X, PERIOD / 2, -0.36), u=(0, sx, 0), v=(0, 0, 1),
                  size=(1.30, 1.30 / la), normal=(sx, 0, 0), color=INK),
-            dict(image=swl, origin=(sx * G_WEB_X, PERIOD / 2, -0.60), u=(0, sx, 0), v=(0, 0, 1),
-                 size=(0.09 * sa, 0.09), normal=(sx, 0, 0), color=INK),
         ]
     truck_decals = [dict(image=logo, origin=(-TRUCK_HX, 0.0, 0.29), u=(0, -1, 0), v=(0, 0, 1),
                          size=(0.62, 0.62 / la), normal=(-1, 0, 0), color=INK)]
     cab_decals = [dict(image=logo, origin=(-0.08, CAB * 0.40, -0.27), u=(-CAB, 0, 0), v=(0, 0, 1),
                        size=(0.26, 0.26 / la), normal=(0, CAB, 0), color=INK)]
-    hook_decals = [dict(image=ten, origin=(0, s * 0.075, HOOK_Z + 0.062), u=(-s, 0, 0), v=(0, 0, 1),
-                        size=(0.085, 0.085 / ta), normal=(0, s, 0), color=INK, depth=0.01)
-                   for s in (1, -1)]
     MATS.update({
         'Yellow': M.paint('Yellow', YELLOW, rough=0.36, wear=0.55),
         'GirderLogo': M.paint('GirderLogo', YELLOW, rough=0.36, wear=0.55, decals=girder_decals),
         'TruckPaint': M.paint('TruckPaint', YELLOW, rough=0.36, wear=0.7, decals=truck_decals),
-        'HookPaint': M.paint('HookPaint', YELLOW, rough=0.38, wear=1.2, decals=hook_decals),
+        'HookPaint': M.paint('HookPaint', YELLOW, rough=0.38, wear=1.2),
         'Hazard': M.paint('Hazard', None, rough=0.4, wear=1.1,
                           color_fn=M.hazard_fn(YELLOW, width=0.05, axis=('x', 'z'))),
         'Runway': M.paint('Runway', (0.050, 0.055, 0.060), rough=0.48, wear=0.5, edge=0.005),

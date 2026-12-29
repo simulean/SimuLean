@@ -5,31 +5,48 @@ using UnityEditor;
 using UnityEngine;
 using SimuLean.Optimization;
 using SimuLean.Optimization.Editor;
+using SimuLean.Optimization.Evaluator;
 using SimuLean.Experimentation.Controller;
+using SimuLean.Unity.Editor;
 
 namespace SimuLean.Experimentation.Editor
 {
     /// <summary>
-    /// The Experimenter as tables, for designs too large for the inspector: <b>Scenarios</b> (a grid, scenarios ×
-    /// parameters, name and replications frozen at the left, cells that differ from the base scenario tinted, row
-    /// actions, a column search, Copy / Paste as TSV for Excel), <b>Parameters</b> and <b>Metrics</b> (the inspector's
-    /// lists, searchable) and <b>Results</b> (scenario × metric: mean ± confidence half-width of the last experiment).
-    /// It shows the selected Experimenter and follows the selection; every edit goes through the component's
+    /// An experiment set up, run and read in one place, in the order it is thought: what may change (<b>Parameters</b>), the
+    /// <b>Scenarios</b> (a grid, scenarios × parameters, name and replications frozen at the left, cells that differ from the
+    /// base scenario tinted, row actions, a column search; copied to and pasted from Excel, or read from a file), what is
+    /// measured (<b>Metrics</b>), how it runs (<b>Runs</b>) and the <b>Results</b> (scenario × metric: mean ± confidence
+    /// half-width of the last experiment). Validate, Run and the progress stay below, in every tab.
+    /// The same tabs set up a search, with <b>Objective</b> where the scenarios are (the other part of this class).
+    /// It shows the selected Experimenter or Optimizer and follows the selection; every edit goes through the component's
     /// <see cref="SerializedObject"/>, so it is undoable and marks the scene dirty like the inspector.
     /// </summary>
-    public class ExperimenterWindow : EditorWindow
+    public partial class ExperimenterWindow : EditorWindow
     {
-        private static readonly string[] Tabs = { "Scenarios", "Parameters", "Metrics", "Results" };
-        private const float RowH = 22, HeaderH = 24, HandleW = 34, NameW = 170, RepsW = 52, ColW = 130, ToggleColW = 80;
+        internal const int ParametersTab = 0, ScenariosTab = 1, MetricsTab = 2, RunsTab = 3, ResultsTab = 4;
+        /// <summary>The tab a new window starts with.</summary>
+        internal static int StartTab = ScenariosTab;
+        /// <summary>The scenario a new window has selected (−1: none).</summary>
+        internal static int StartSelected = -1;
+        private static readonly GUIContent[] Tabs =
+        {
+            new GUIContent("Parameters", "What may change from one scenario to another"),
+            new GUIContent("Scenarios", "The value of each parameter in each scenario, and its replications"),
+            new GUIContent("Metrics", "What is measured in each run"),
+            new GUIContent("Runs", "How long, how many and how they run"),
+            new GUIContent("Results", "Each metric in each scenario, from the last experiment"),
+        };
+        private const float RowH = 22, HeaderH = 24, HandleW = 34, NameW = 170, RepsW = 52, LayoutW = 110, ColW = 130, ToggleColW = 80;
         private static readonly Color DiffTint = new Color(1f, 0.72f, 0.15f, 0.22f);
         private static readonly Color SelectTint = new Color(0.25f, 0.5f, 1f, 0.22f);
         private static readonly Color LineTint = new Color(0.5f, 0.5f, 0.5f, 0.25f);
 
         [SerializeField] private Experimenter experimenter;
-        [SerializeField] private int tab;
+        [SerializeField] private string experimenterPath;   // to find it again: opening a layout reads the scene from its file
+        [SerializeField] private int tab = StartTab;
         [SerializeField] private Vector2 gridScroll, listScroll, resultScroll;
         [SerializeField] private string columnFilter = "", parameterFilter = "", metricFilter = "";
-        [SerializeField] private int selected = -1;
+        [SerializeField] private int selected = StartSelected;
         private string message;
         private MessageType messageType;
         private SerializedObject so;
@@ -37,21 +54,29 @@ namespace SimuLean.Experimentation.Editor
         private List<string> resultMetrics;
         private List<ScenarioResult> resultTable;
 
-        [MenuItem("Tools/SimuLean/Experimenter Table", priority = 4)]
+        [MenuItem(SimuLean.Unity.Editor.SimuLeanMenu.Root + "Experiments", priority = SimuLean.Unity.Editor.SimuLeanMenu.Windows + 4)]
         private static void OpenFromMenu()
         {
             var go = Selection.activeGameObject;
-            Open(go != null && go.GetComponent<Experimenter>() != null ? go.GetComponent<Experimenter>() : SimuLean.Unity.UnityCompat.FindAny<Experimenter>());
+            var chosen = go != null ? go.GetComponent<Experimenter>() : null;
+            var search = go != null ? go.GetComponent<Optimizer>() : null;
+            if (chosen == null && search == null)
+            {
+                chosen = SimuLean.Unity.UnityCompat.FindAny<Experimenter>();
+                if (chosen == null) search = SimuLean.Unity.UnityCompat.FindAny<Optimizer>();
+            }
+            if (chosen == null && search != null) Open(search);
+            else Open(chosen);
         }
 
-        [MenuItem("CONTEXT/Experimenter/Open Table")]
+        [MenuItem("CONTEXT/Experimenter/Set Up and Run")]
         private static void OpenFromContext(MenuCommand command) => Open(command.context as Experimenter);
 
-        /// <summary>Opens the window on <paramref name="target"/> (null: the window asks for one) at tab
-        /// <paramref name="tabIndex"/> (0 Scenarios, 1 Parameters, 2 Metrics, 3 Results). It opens on the next editor tick:
+        /// <summary>Opens the window on <paramref name="target"/> (null: the window asks for one) at a tab (none given: the
+        /// scenarios, or the parameters while there is none). It opens on the next editor tick:
         /// the callers are buttons of other windows, and showing and focusing a window in the middle of another's OnGUI
         /// starts a nested GUI frame (Unity's "GUI Window tried to begin rendering…", views left grey).</summary>
-        public static void Open(Experimenter target, int tabIndex = 0)
+        public static void Open(Experimenter target, int tabIndex = -1)
         {
             EditorApplication.delayCall += () => OpenNow(target, tabIndex);
         }
@@ -59,9 +84,10 @@ namespace SimuLean.Experimentation.Editor
         private static void OpenNow(Experimenter target, int tabIndex)
         {
             var w = GetWindow<ExperimenterWindow>();
-            w.titleContent = new GUIContent("Experimenter");
-            w.minSize = new Vector2(480, 260);
+            w.minSize = new Vector2(560, 260);
             if (target != null) w.SetTarget(target);
+            w.optimise = false;
+            if (tabIndex < 0) tabIndex = w.experimenter != null && w.experimenter.Parameters.Count == 0 ? ParametersTab : ScenariosTab;
             w.tab = Mathf.Clamp(tabIndex, 0, Tabs.Length - 1);
             w.Show();
             w.Focus();
@@ -71,30 +97,65 @@ namespace SimuLean.Experimentation.Editor
         {
             if (target == experimenter) return;
             experimenter = target;
+            experimenterPath = target != null ? SimuLeanCommands.PathOf(target.transform) : null;
             so = null;
-            selected = -1;
+            selected = StartSelected;
             message = null;
             gridScroll = Vector2.zero;
         }
+
+        private void OnEnable() => titleContent = new GUIContent("Experiments");
 
         private void OnSelectionChange()
         {
             var go = Selection.activeGameObject;
             var e = go != null ? go.GetComponent<Experimenter>() : null;
-            if (e != null) { SetTarget(e); Repaint(); }
+            var o = go != null ? go.GetComponent<Optimizer>() : null;
+            if (e != null) { SetTarget(e); optimise = false; Repaint(); }
+            else if (o != null) { SetTarget(o); optimise = true; Repaint(); }
         }
 
         // the progress of a running experiment, and its results when it ends
         private void OnInspectorUpdate()
         {
-            if (experimenter != null && (experimenter.IsRunning || tab == 3)) Repaint();
+            if (optimise ? optimizer != null && (optimizer.IsRunning || tab == ResultsTab)
+                         : experimenter != null && (experimenter.IsRunning || tab == ResultsTab)) Repaint();
         }
 
         private void OnGUI()
         {
+            int mode = GUILayout.Toolbar(optimise ? 1 : 0, Modes, GUILayout.Height(24));
+            if (mode != (optimise ? 1 : 0))
+            {
+                optimise = mode == 1;
+                message = null;
+                GUIUtility.keyboardControl = 0;
+                GUIUtility.ExitGUI();   // the other one has other controls: laid out from the start
+            }
+            if (optimise) SearchGUI(); else ExperimentGUI();
+        }
+
+        private void ExperimentGUI()
+        {
+            if (experimenter == null && !string.IsNullOrEmpty(experimenterPath) && GameObject.Find(experimenterPath) is GameObject again && again.GetComponent<Experimenter>() is Experimenter found && found != null)
+                experimenter = found;
+            // the only one of the scene needs no choice; in the layout event, so that what is laid out is what is drawn
+            if (experimenter == null && Event.current.type == EventType.Layout)
+            {
+                var all = SimuLean.Unity.UnityCompat.FindAll<Experimenter>();
+                if (all.Length == 1) SetTarget(all[0]);
+            }
             if (experimenter == null)
             {
-                EditorGUILayout.HelpBox("Select a GameObject with an Experimenter (or add one: SimuLean window ▸ Experiments).", MessageType.Info);
+                EditorGUILayout.HelpBox("An experiment runs the model several times with other values and compares what comes out.", MessageType.Info);
+                var there = SimuLean.Unity.UnityCompat.FindAll<Experimenter>();
+                foreach (var e in there)
+                    if (GUILayout.Button("Open '" + e.name + "'")) SetTarget(e);
+                if (there.Length == 0 && GUILayout.Button("New experiment", GUILayout.Height(28)))
+                {
+                    SetTarget(SimuLeanWindow.CreateTool<Experimenter>("Experimenter"));
+                    tab = ParametersTab;
+                }
                 return;
             }
             if (so == null || so.targetObject != experimenter) so = new SerializedObject(experimenter);
@@ -104,29 +165,70 @@ namespace SimuLean.Experimentation.Editor
             Align(parameters, scenarios);
 
             DrawHeader(scenarios);
-            int newTab = GUILayout.Toolbar(tab, Tabs, GUILayout.Height(24));
+            ExperimenterEditor.LayoutNotice();
+            int newTab = SimuLeanGUI.Tabs(tab, Tabs);
+            using var rows = SimuLeanGUI.RoomyRows.Begin();
+            using var body = new EditorGUILayout.VerticalScope(SimuLeanGUI.Body);
             if (newTab != tab) { tab = newTab; message = null; GUIUtility.keyboardControl = 0; }
             switch (tab)
             {
-                case 0: DrawScenarios(parameters, scenarios); break;
-                case 1: DrawParameters(parameters, scenarios); break;
-                case 2: DrawMetrics(so.FindProperty("metrics")); break;
+                case ScenariosTab: DrawScenarios(parameters, scenarios); break;
+                case ParametersTab: DrawParameters(parameters, scenarios); break;
+                case MetricsTab: DrawMetrics(so.FindProperty("metrics"), experimenter.Metrics, experimenter); break;
+                case RunsTab: DrawRuns(scenarios); break;
                 default: DrawResults(); break;
             }
-            if (so.targetObject != null) so.ApplyModifiedProperties();
+            if (so.targetObject != null)
+            {
+                if (so.ApplyModifiedProperties()) ExperimenterEditor.ForgetValidation();
+                ExperimenterEditor.RunRow(so, experimenter, tab == ScenariosTab ? selected : -1);
+                if (!experimenter.IsRunning && experimenter.Results.Count > 0 && tab != ResultsTab && GUILayout.Button("See results"))
+                {
+                    if (experimenter.Metrics.Count > 0) tab = ResultsTab;
+                    else ShowInResults();   // no table of its own to show: every statistic is there
+                }
+                EditorGUILayout.Space(4);
+            }
+        }
+
+        // the set as it was published when it can be, so that the tab goes on with the next one
+        private void ShowInResults()
+        {
+            var set = experimenter.BuildResultSet();
+            var last = SimuLean.Unity.ResultsOutput.Last;
+            SimuLeanWindow.OpenResults(last != null && last.Name == set.Name ? last : set);
+        }
+
+        private void DrawRuns(SerializedProperty scenarios)
+        {
+            listScroll = EditorGUILayout.BeginScrollView(listScroll);
+            RunsOfEach(scenarios);
+            ExperimenterEditor.RunFields(so);
+            EditorGUILayout.EndScrollView();
+        }
+
+        private static void RunsOfEach(SerializedProperty scenarios)
+        {
+            if (scenarios.arraySize > 0)
+            {
+                int first = scenarios.GetArrayElementAtIndex(0).FindPropertyRelative("replications").intValue;
+                EditorGUI.showMixedValue = Enumerable.Range(1, scenarios.arraySize - 1).Any(s => scenarios.GetArrayElementAtIndex(s).FindPropertyRelative("replications").intValue != first);
+                EditorGUI.BeginChangeCheck();
+                int all = EditorGUILayout.DelayedIntField(new GUIContent("Runs of each scenario", "Replications, given here to all the scenarios; the table has one for each."), first);
+                EditorGUI.showMixedValue = false;
+                if (EditorGUI.EndChangeCheck())
+                    for (int s = 0; s < scenarios.arraySize; s++) scenarios.GetArrayElementAtIndex(s).FindPropertyRelative("replications").intValue = Mathf.Max(1, all);
+            }
         }
 
         private void DrawHeader(SerializedProperty scenarios)
         {
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
-            GUILayout.Label(new GUIContent(experimenter.gameObject.name, "The Experimenter shown (the window follows the selection)."), EditorStyles.boldLabel);
-            if (GUILayout.Button(new GUIContent("Select", "Select it in the Hierarchy."), EditorStyles.toolbarButton, GUILayout.Width(50)))
-            { Selection.activeGameObject = experimenter.gameObject; EditorGUIUtility.PingObject(experimenter); }
-            GUILayout.FlexibleSpace();
+            Named(experimenter);
             long runs = ExperimentTable.RunTotal(experimenter.Scenarios.Select(s => s.replications));
-            GUILayout.Label($"{scenarios.arraySize} scenario(s) · {runs} run(s) · {experimenter.Parameters.Count} parameter(s) · {experimenter.Metrics.Count} metric(s)",
+            string each = SpecGUI.EachRun(so.FindProperty("runTime"));
+            GUILayout.Label($"{scenarios.arraySize} scenario(s) · {runs} run(s){(each != null ? $" of {each}" : "")} · {experimenter.Parameters.Count} parameter(s) · {experimenter.Metrics.Count} metric(s)",
                             EditorStyles.miniLabel);
-            GUILayout.Label(experimenter.Status, EditorStyles.miniLabel, GUILayout.MaxWidth(260));
             EditorGUILayout.EndHorizontal();
         }
 
@@ -136,7 +238,22 @@ namespace SimuLean.Experimentation.Editor
             for (int s = 0; s < scenarios.arraySize; s++)
             {
                 var values = scenarios.GetArrayElementAtIndex(s).FindPropertyRelative("parameterValues");
-                if (values.arraySize != parameters.arraySize) values.arraySize = parameters.arraySize;
+                ExperimenterEditor.OneValueEach(values, parameters.arraySize);
+            }
+        }
+
+        // an empty number takes the current setting, in every row: a cell out of sight is not drawn, and the run needs its value
+        private static void FillIn(SerializedProperty scenarios, List<ParameterInfo> infos)
+        {
+            for (int s = 0; s < scenarios.arraySize; s++)
+            {
+                var values = scenarios.GetArrayElementAtIndex(s).FindPropertyRelative("parameterValues");
+                for (int p = 0; p < values.arraySize && p < infos.Count; p++)
+                {
+                    if (infos[p] == null || infos[p].IsText || string.IsNullOrEmpty(infos[p].CurrentText)) continue;   // an empty text is a value of its own
+                    var value = values.GetArrayElementAtIndex(p);
+                    if (string.IsNullOrEmpty(value.stringValue)) value.stringValue = infos[p].CurrentText;
+                }
             }
         }
 
@@ -146,7 +263,8 @@ namespace SimuLean.Experimentation.Editor
         {
             var specs = experimenter.Parameters;
             var infos = new List<ParameterInfo>();
-            foreach (var spec in specs) infos.Add(SpecGUI.Info(spec));   // the kind of each value (null: schedule order / text)
+            foreach (var spec in specs) infos.Add(SpecGUI.Info(spec, specs));   // the kind of each value (null: schedule order / text)
+            FillIn(scenarios, infos);
 
             // row actions, search, clipboard
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
@@ -181,14 +299,19 @@ namespace SimuLean.Experimentation.Editor
                     if (GUILayout.Button(new GUIContent("▼", "Move the selected scenario down."), EditorStyles.toolbarButton, GUILayout.Width(24)))
                     { scenarios.MoveArrayElement(sel, sel + 1); selected = sel + 1; }
             }
+            var layouts = ExperimenterEditor.LayoutChoices(scenarios);
+            if (layouts != null && GUILayout.Button(new GUIContent("+ Layouts", "A scenario for each layout of the scene that none runs yet: a copy of the first scenario on that layout."), EditorStyles.toolbarButton))
+                ExperimenterEditor.AddLayouts(scenarios, layouts);
             GUILayout.Space(8);
             GUILayout.Label(new GUIContent("Columns", "Shows only the parameters whose name, owner or key has every word typed."), EditorStyles.miniLabel, GUILayout.Width(50));
             columnFilter = EditorGUILayout.TextField(columnFilter ?? "", EditorStyles.toolbarSearchField, GUILayout.MinWidth(80), GUILayout.MaxWidth(220));
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button(new GUIContent("Copy as TSV", "Every scenario and parameter as a tab-separated table (header: Scenario, Replications, parameter names) — paste it into Excel."), EditorStyles.toolbarButton))
+            if (GUILayout.Button(new GUIContent("Copy", "The whole table (header: Scenario, Replications, parameter names), ready to paste into Excel."), EditorStyles.toolbarButton))
                 CopyScenarios(scenarios);
-            if (GUILayout.Button(new GUIContent("Paste TSV", "Replaces the scenarios with a table copied from Excel (the header names the columns; scenarios matched by name keep what is not pasted). Undoable."), EditorStyles.toolbarButton))
-                PasteScenarios(parameters, scenarios, infos);
+            if (GUILayout.Button(new GUIContent("Paste", "Replaces the scenarios with a table copied from Excel (the header names the columns; scenarios matched by name keep what is not pasted). Undoable."), EditorStyles.toolbarButton))
+                PasteScenarios(parameters, scenarios, infos, GUIUtility.systemCopyBuffer, "Paste");
+            if (GUILayout.Button(new GUIContent("Open…", "Reads the scenarios from a CSV file, as Paste does: a design made in another program. Undoable."), EditorStyles.toolbarButton))
+                OpenScenarios(parameters, scenarios, infos);
             EditorGUILayout.EndHorizontal();
 
             if (message != null) EditorGUILayout.HelpBox(message, messageType);
@@ -198,20 +321,29 @@ namespace SimuLean.Experimentation.Editor
             var columns = new List<int>();
             for (int p = 0; p < specs.Count && p < parameters.arraySize; p++)
                 if (ExperimentTable.Matches(columnFilter, specs[p].Label, specs[p].Owner, specs[p].key)) columns.Add(p);
-            DrawGrid(parameters, scenarios, specs, infos, columns);
-            EditorGUILayout.LabelField(columns.Count < parameters.arraySize ? $"{columns.Count} of {parameters.arraySize} parameter columns shown." : " ",
-                                       "Tinted: differs from the first (base) scenario. Click a row number to select the row.", EditorStyles.miniLabel);
+            DrawGrid(parameters, scenarios, specs, infos, columns, layouts);
+            EditorGUILayout.LabelField((columns.Count < parameters.arraySize ? $"{columns.Count} of {parameters.arraySize} parameter columns shown. " : "")
+                                       + "Tinted: differs from the first (base) scenario. Click a row number to select the row.", EditorStyles.miniLabel);
+            // what is measured and how many times, beside what changes: the whole experiment in one look
+            EditorGUILayout.Space(4);
+            EditorGUILayout.BeginHorizontal();
+            string measured = experimenter.Metrics.Count == 0 ? "every statistic; no metric of your own" : string.Join(", ", experimenter.Metrics.Select(m => m.name));
+            EditorGUILayout.LabelField("What is measured", measured);
+            if (GUILayout.Button("Choose…", GUILayout.Width(80))) { tab = MetricsTab; GUIUtility.ExitGUI(); }
+            EditorGUILayout.EndHorizontal();
+            RunsOfEach(scenarios);
+            EditorGUILayout.Space(4);
         }
 
         private float ColumnWidth(ParameterInfo info)
             => info != null && !info.IsText && info.Kind == VariableKind.Binary && info.Length == 1 ? ToggleColW : ColW;
 
-        private void DrawGrid(SerializedProperty parameters, SerializedProperty scenarios, List<ParameterSpec> specs, List<ParameterInfo> infos, List<int> columns)
+        private void DrawGrid(SerializedProperty parameters, SerializedProperty scenarios, List<ParameterSpec> specs, List<ParameterInfo> infos, List<int> columns, List<string> layouts)
         {
             Rect area = GUILayoutUtility.GetRect(10, 100000, 60, 100000, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
             if (Event.current.type == EventType.Layout) return;   // pure GUI below: nothing to lay out
 
-            float frozenW = HandleW + NameW + RepsW;
+            float frozenW = HandleW + NameW + RepsW + (layouts != null ? LayoutW : 0);
             var xs = new float[columns.Count + 1];
             for (int c = 0; c < columns.Count; c++) xs[c + 1] = xs[c] + ColumnWidth(infos[columns[c]]);
             int rows = scenarios.arraySize;
@@ -268,6 +400,12 @@ namespace SimuLean.Experimentation.Editor
                 name.stringValue = EditorGUI.TextField(new Rect(HandleW + 2, y + 2, NameW - 4, RowH - 4), name.stringValue);
                 var reps = row.FindPropertyRelative("replications");
                 reps.intValue = Mathf.Max(1, EditorGUI.IntField(new Rect(HandleW + NameW + 2, y + 2, RepsW - 4, RowH - 4), reps.intValue));
+                if (layouts != null)
+                {
+                    var cell = new Rect(HandleW + NameW + RepsW, y, LayoutW, RowH);
+                    if (r > 0 && row.FindPropertyRelative("layout").stringValue != scenarios.GetArrayElementAtIndex(0).FindPropertyRelative("layout").stringValue) EditorGUI.DrawRect(cell, DiffTint);
+                    ExperimenterEditor.LayoutPopup(new Rect(cell.x + 2, y + 2, LayoutW - 4, RowH - 4), row.FindPropertyRelative("layout"), layouts);
+                }
                 EditorGUI.DrawRect(new Rect(0, y + RowH - 1, frozenW, 1), LineTint);
             }
             GUI.EndClip();
@@ -278,6 +416,9 @@ namespace SimuLean.Experimentation.Editor
             GUI.Label(new Rect(headerFrozen.x + HandleW + 2, headerFrozen.y + 3, NameW - 4, HeaderH - 4), new GUIContent(ExperimentTable.NameHeader, "Name of the scenario (in the report)."), EditorStyles.boldLabel);
             GUI.Label(new Rect(headerFrozen.x + HandleW + NameW + 2, headerFrozen.y + 3, RepsW - 4, HeaderH - 4),
                       new GUIContent("Reps", "Replications: replication r uses the seed base + r − 1, the same in every scenario."), EditorStyles.boldLabel);
+            if (layouts != null)
+                GUI.Label(new Rect(headerFrozen.x + HandleW + NameW + RepsW + 2, headerFrozen.y + 3, LayoutW - 4, HeaderH - 4),
+                          new GUIContent(ExperimentTable.LayoutHeader, "The layout of the model the scenario runs; its values are applied to that layout."), EditorStyles.boldLabel);
             GUI.BeginClip(headerScroll);
             for (int c = 0; c < columns.Count; c++)
             {
@@ -313,6 +454,7 @@ namespace SimuLean.Experimentation.Editor
                 int i = opts.IndexOf(value.stringValue);
                 if (i < 0) i = string.IsNullOrEmpty(value.stringValue) ? Mathf.Clamp((int)info.Current, 0, opts.Count - 1) : 0;
                 value.stringValue = opts[EditorGUI.Popup(rect, i, opts.ToArray())];
+                SimuLeanGUI.WholeText(rect, value.stringValue);
             }
             else if (info != null && info.Kind == VariableKind.Binary && info.Length == 1)
             {
@@ -343,7 +485,7 @@ namespace SimuLean.Experimentation.Editor
                 var values = row.FindPropertyRelative("parameterValues");
                 var list = new List<string>();
                 for (int p = 0; p < values.arraySize; p++) list.Add(values.GetArrayElementAtIndex(p).stringValue);
-                rows.Add(new ScenarioRow(row.FindPropertyRelative("scenarioName").stringValue, row.FindPropertyRelative("replications").intValue, list));
+                rows.Add(new ScenarioRow(row.FindPropertyRelative("scenarioName").stringValue, row.FindPropertyRelative("replications").intValue, list) { Layout = row.FindPropertyRelative("layout").stringValue });
             }
             return rows;
         }
@@ -354,24 +496,38 @@ namespace SimuLean.Experimentation.Editor
         {
             var rows = Rows(scenarios);
             GUIUtility.systemCopyBuffer = ExperimentTable.ToTsv(ParameterNames(), rows);
-            message = $"Copied {rows.Count} scenario(s) × {experimenter.Parameters.Count} parameter(s) as TSV: paste them into Excel, edit, copy the table back and Paste TSV.";
+            message = $"Copied {rows.Count} scenario(s) × {experimenter.Parameters.Count} parameter(s): paste them into Excel, edit, copy the table back and Paste.";
             messageType = MessageType.Info;
         }
 
-        private void PasteScenarios(SerializedProperty parameters, SerializedProperty scenarios, List<ParameterInfo> infos)
+        private void OpenScenarios(SerializedProperty parameters, SerializedProperty scenarios, List<ParameterInfo> infos)
+        {
+            string path = EditorUtility.OpenFilePanel("Open scenarios", "", "csv,txt,tsv");
+            if (string.IsNullOrEmpty(path)) return;
+            try { PasteScenarios(parameters, scenarios, infos, ExperimentTable.FromFile(path), "Open"); }
+            catch (Exception e) when (e is System.IO.IOException || e is UnauthorizedAccessException || e is FormatException)
+            {
+                message = "Could not read the file: " + e.Message;
+                messageType = MessageType.Error;
+            }
+            GUIUtility.ExitGUI();   // the file dialog has ended this event's layout
+        }
+
+        private void PasteScenarios(SerializedProperty parameters, SerializedProperty scenarios, List<ParameterInfo> infos, string table, string verb)
         {
             GUIUtility.keyboardControl = 0;
-            var paste = ExperimentTable.ParsePaste(GUIUtility.systemCopyBuffer, ParameterNames(),
-                                                   (p, v) => ExperimentTable.CheckValue(p < infos.Count ? infos[p] : null, v));
+            var paste = ExperimentTable.ParsePaste(table, ParameterNames(),
+                                                   (p, v) => ExperimentTable.CheckValue(p < infos.Count ? infos[p] : null, ExperimentTable.DecimalPoint(p < infos.Count ? infos[p] : null, v)),
+                                                   LayoutActions.Rows.Select(l => l.Name).ToList());
             if (!paste.Ok)
             {
-                message = "Nothing pasted:\n• " + string.Join("\n• ", paste.Errors);
+                message = "Nothing changed:\n• " + string.Join("\n• ", paste.Errors);
                 messageType = MessageType.Error;
                 return;
             }
             var merge = ExperimentTable.Merge(paste, Rows(scenarios), parameters.arraySize);
-            if (merge.Removed > 0 && !EditorUtility.DisplayDialog("Paste scenarios",
-                    $"The pasted table has {merge.Rows.Count} scenario(s); {merge.Removed} scenario(s) not in it will be removed. (Undo restores them.)", "Paste", "Cancel"))
+            if (merge.Removed > 0 && !EditorUtility.DisplayDialog(verb + " scenarios",
+                    $"The table has {merge.Rows.Count} scenario(s); {merge.Removed} scenario(s) not in it will be removed. (Undo restores them.)", verb, "Cancel"))
                 return;
             scenarios.arraySize = merge.Rows.Count;
             for (int s = 0; s < merge.Rows.Count; s++)
@@ -379,12 +535,13 @@ namespace SimuLean.Experimentation.Editor
                 var row = scenarios.GetArrayElementAtIndex(s);
                 row.FindPropertyRelative("scenarioName").stringValue = merge.Rows[s].Name;
                 row.FindPropertyRelative("replications").intValue = Mathf.Max(1, merge.Rows[s].Replications);
+                row.FindPropertyRelative("layout").stringValue = merge.Rows[s].Layout;
                 var values = row.FindPropertyRelative("parameterValues");
                 values.arraySize = parameters.arraySize;
-                for (int p = 0; p < parameters.arraySize; p++) values.GetArrayElementAtIndex(p).stringValue = merge.Rows[s].Values[p];
+                for (int p = 0; p < parameters.arraySize; p++) values.GetArrayElementAtIndex(p).stringValue = ExperimentTable.DecimalPoint(p < infos.Count ? infos[p] : null, merge.Rows[s].Values[p]);
             }
             so.ApplyModifiedProperties();
-            Undo.SetCurrentGroupName("Paste Scenarios");
+            Undo.SetCurrentGroupName(verb + " Scenarios");
             selected = -1;
             message = ExperimentTable.Describe(paste, merge);
             messageType = paste.IgnoredColumns.Count > 0 ? MessageType.Warning : MessageType.Info;
@@ -394,9 +551,18 @@ namespace SimuLean.Experimentation.Editor
 
         private void DrawParameters(SerializedProperty parameters, SerializedProperty scenarios)
         {
-            parameterFilter = SearchBar(parameterFilter, $"{parameters.arraySize} parameter(s); removing one removes its value in every scenario.");
+            if (ParameterCards(parameters, experimenter.Parameters, false, "removing one removes its value in every scenario",
+                               i => ExperimenterEditor.RemoveParameter(parameters, scenarios, i), experimenter))
+                Align(parameters, scenarios);
+        }
+
+        // the parameters with their search; true when one was added
+        private bool ParameterCards(SerializedProperty parameters, List<ParameterSpec> specs, bool ranges, string note, Action<int> removeAt, Component of)
+        {
+            bool added = false;
+            parameterFilter = SearchBar(parameterFilter, $"{parameters.arraySize} parameter(s); {note}.");
             listScroll = EditorGUILayout.BeginScrollView(listScroll);
-            var specs = experimenter.Parameters;
+            if (parameters.arraySize == 0) OfferTheOthers(of);
             int shown = 0;
             for (int i = 0; i < parameters.arraySize && i < specs.Count; i++)
             {
@@ -404,29 +570,30 @@ namespace SimuLean.Experimentation.Editor
                 shown++;
                 EditorGUILayout.BeginVertical(EditorStyles.helpBox);
                 EditorGUILayout.LabelField($"{i + 1}. {specs[i].Label}", EditorStyles.miniBoldLabel);
-                bool remove = SpecGUI.Parameter(parameters.GetArrayElementAtIndex(i), ranges: false);
+                bool remove = SpecGUI.Parameter(parameters.GetArrayElementAtIndex(i), ranges, specs);
                 EditorGUILayout.EndVertical();
-                if (remove) { ExperimenterEditor.RemoveParameter(parameters, scenarios, i); break; }
+                if (remove) { removeAt(i); break; }
             }
             if (shown == 0 && parameters.arraySize > 0) EditorGUILayout.HelpBox("No parameter matches the search.", MessageType.Info);
             if (GUILayout.Button("+ Parameter"))
             {
                 parameters.InsertArrayElementAtIndex(parameters.arraySize);
                 parameterFilter = "";
-                Align(parameters, scenarios);
+                added = true;
             }
             EditorGUILayout.EndScrollView();
+            return added;
         }
 
-        private void DrawMetrics(SerializedProperty metrics)
+        private void DrawMetrics(SerializedProperty metrics, List<MetricSpec> specs, Component of)
         {
             metricFilter = SearchBar(metricFilter, $"{metrics.arraySize} metric(s), read after each run.");
             listScroll = EditorGUILayout.BeginScrollView(listScroll);
+            if (metrics.arraySize == 0) OfferTheOthers(of);
             if (string.IsNullOrWhiteSpace(metricFilter)) SpecGUI.MetricList(metrics, "");
             else
             {
                 // filtered: the matching metrics, to find, rename or remove; their scope and statistic are edited unfiltered
-                var specs = experimenter.Metrics;
                 int shown = 0;
                 for (int i = 0; i < metrics.arraySize && i < specs.Count; i++)
                 {
@@ -493,10 +660,10 @@ namespace SimuLean.Experimentation.Editor
             else metricNames = new List<string>();
             using (new EditorGUI.DisabledScope(table == null))
             {
-                if (GUILayout.Button(new GUIContent("Copy as TSV", "The table below (mean and half-width per metric) for Excel."), EditorStyles.toolbarButton))
+                if (GUILayout.Button(new GUIContent("Copy", "The table below (mean and half-width per metric) for Excel."), EditorStyles.toolbarButton))
                     GUIUtility.systemCopyBuffer = ExperimentTable.ResultsTsv(table, metricNames);
                 if (GUILayout.Button(new GUIContent("Open in Results", "Charts, statistics and exports of the experiment in the SimuLean window's Results tab."), EditorStyles.toolbarButton))
-                    SimuLean.Unity.Editor.SimuLeanWindow.OpenResults(experimenter.BuildResultSet());
+                    ShowInResults();
             }
             if (table == null && GUILayout.Button(new GUIContent("Results tab", "The SimuLean window's Results tab: the latest and the stored result sets."), EditorStyles.toolbarButton))
                 SimuLean.Unity.Editor.SimuLeanWindow.OpenResults(null);
@@ -505,11 +672,11 @@ namespace SimuLean.Experimentation.Editor
             if (experimenter.IsRunning) { EditorGUILayout.HelpBox("The experiment is running: its table appears when it ends.", MessageType.Info); return; }
             if (table == null)
             {
-                EditorGUILayout.HelpBox("No results of this Experimenter in this editor session: run it (the inspector's Run). Results of earlier sessions " +
+                EditorGUILayout.HelpBox("No results of this Experimenter in this editor session: run it (below). Results of earlier sessions " +
                                         "are kept as result sets: open them in the SimuLean window's Results tab.", MessageType.Info);
                 return;
             }
-            if (metricNames.Count == 0) EditorGUILayout.HelpBox("The experiment had no metric: add them in the Metrics tab.", MessageType.Info);
+            if (metricNames.Count == 0) EditorGUILayout.HelpBox("The experiment had no metric of its own, so there is nothing to put in this table: every statistic is in Open in Results. Add metrics in the Metrics tab.", MessageType.Info);
 
             const float scenarioW = 170, runsW = 60, metricW = 150;
             resultScroll = EditorGUILayout.BeginScrollView(resultScroll);

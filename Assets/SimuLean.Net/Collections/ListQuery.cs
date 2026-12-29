@@ -27,11 +27,14 @@ namespace SimuLean.Collections
         public bool HasFilter => filters.Count > 0;
 
         /// <summary>Entries whose <paramref name="field"/> compares to <paramref name="value"/> (numeric when both are numbers, else text).</summary>
-        public ListQuery Where(string field, ListOp op, object value)
+        public ListQuery Where(string field, ListOp op, object value) => Where(field, op, value, false);
+
+        // asText: the value was quoted, so a text is compared with it on purpose (it changes what is warned about, not the answer)
+        internal ListQuery Where(string field, ListOp op, object value, bool asText)
         {
             double rhs = SimList.NumberOf(value);
             string want = value == null ? null : Convert.ToString(value, CultureInfo.InvariantCulture);
-            var f = new List<Func<SimList, ListEntry, bool>>(filters) { (list, e) => list.Compare(e, field, op, rhs, want) };
+            var f = new List<Func<SimList, ListEntry, bool>>(filters) { (list, e) => list.Compare(e, field, op, rhs, want, asText) };
             return new ListQuery(f, orders);
         }
 
@@ -60,6 +63,17 @@ namespace SimuLean.Collections
         }
 
         internal bool HasOrder => orders.Count > 0;
+
+        /// <summary>It has no filter and orders as <paramref name="query"/> does.</summary>
+        internal bool Same(string query)
+        {
+            var other = ListQuerySpec.Decode(query).ToQuery();
+            return filters.Count == 0 && other.filters.Count == 0 && System.Linq.Enumerable.SequenceEqual(orders, other.orders);
+        }
+
+        /// <summary>One of its order keys is <paramref name="field"/>, or a formula that names it.</summary>
+        internal bool Reads(string field)
+            => orders.Exists(o => System.Text.RegularExpressions.Regex.IsMatch(o.Key, @"(?<![\w.])" + field + @"(?!\w)"));
 
         internal IReadOnlyList<KeyValuePair<string, bool>> Keys(IReadOnlyList<KeyValuePair<string, bool>> defaults)
         {
@@ -132,13 +146,16 @@ namespace SimuLean.Collections
             }
         }
 
-        // An entry without the order field (or with a non-numeric value) ranks as 0, so ordering never fails.
+        // An entry without the order field, or with a text that is no number, ranks as 0 and is told: ordering never fails.
         private static double OrderValue(SimList list, ListEntry e, string field)
         {
             double v = list.GetNumber(e, field);
             if (!double.IsNaN(v)) return v;
-            if (list.GetText(e, field) == null) list.MissingField(e, field);
-            return 0;
+            string text = list.GetText(e, field);
+            if (text == null) { list.MissingField(e, field); return 0; }
+            var read = SimuLean.Expressions.ExprValue.Of(text);
+            if (read.IsNoNumber) list.TextOrder(e, field, text);
+            return read.AsNumber();
         }
     }
 }

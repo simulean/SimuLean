@@ -133,6 +133,19 @@ namespace SimuLean.Results
                 ["scenario"] = r.Scenario, ["replication"] = r.Replication, ["seed"] = r.Seed, ["elapsed"] = Doubles(new[] { r.ElapsedSeconds }),
                 ["metrics"] = new Dictionary<string, object> { ["names"] = names, ["values"] = Doubles(values) }, ["error"] = r.Error,
             };
+            if (r.Generator.Length > 0) run["generator"] = r.Generator;
+            if (r.Planners.Count > 0)
+                run["planners"] = r.Planners.ConvertAll<object>(p => new Dictionary<string, object>
+                {
+                    ["id"] = p.TeamId, ["team"] = p.Team, ["planner"] = p.Planner, ["version"] = p.Version, ["source"] = p.SourceHash, ["solving"] = Doubles(new[] { p.SolvingSeconds }),
+                });
+            if (r.Warnings.Count > 0)
+                run["warnings"] = r.Warnings.ConvertAll<object>(w =>
+                {
+                    var o = new Dictionary<string, object> { ["text"] = w.Text, ["times"] = w.Times };
+                    if (w.Key.Length > 0) o["key"] = w.Key;
+                    return o;
+                });
             if (r.Results != null) run["results"] = Results(r.Results);
             return run;
         }
@@ -146,6 +159,21 @@ namespace SimuLean.Results
             };
             ReadNamedValues(Obj(r, "metrics"), (k, v) => run.Metrics[k] = v);
             if (r.TryGetValue("results", out object res) && res is Dictionary<string, object> rr) run.Results = ResultsOf(rr);
+            run.Generator = Str(r, "generator");
+            if (run.Results != null) run.Results.Info.Generator = run.Generator;
+            if (r.ContainsKey("planners"))
+            {
+                run.Planners = new List<PlannerUse>();
+                foreach (Dictionary<string, object> p in List(r, "planners"))
+                    run.Planners.Add(new PlannerUse(Str(p, "id"), Str(p, "team"), Str(p, "planner"), Str(p, "version"), Str(p, "source"), FirstDouble(p, "solving")));
+                run.Results?.Info.Planners.AddRange(run.Planners);
+            }
+            if (r.ContainsKey("warnings"))
+            {
+                run.Warnings = new List<RunWarning>();
+                foreach (Dictionary<string, object> w in List(r, "warnings")) run.Warnings.Add(new RunWarning(Str(w, "text"), Int(w, "times"), Str(w, "key")));
+                run.Results?.Info.Warnings.AddRange(run.Warnings);
+            }
             return run;
         }
 
@@ -193,7 +221,6 @@ namespace SimuLean.Results
                 ["model"] = info.Model, ["seed"] = info.Seed, ["times"] = Doubles(new[] { info.EndTime, info.WarmupTime, info.TimeUnitSeconds }),
                 ["endReason"] = info.EndReason, ["deadlocked"] = info.Deadlocked, ["waiting"] = new List<object>(info.Waiting),
             };
-            if (info.Warnings.Count > 0) jInfo["warnings"] = new List<object>(info.Warnings);
             var result = new Dictionary<string, object>
             {
                 ["info"] = jInfo,
@@ -228,6 +255,13 @@ namespace SimuLean.Results
                     ["from"] = gFrom, ["to"] = gTo, ["counts"] = Ints(gCounts), ["waitTotal"] = Doubles(gWait), ["occupancy"] = Doubles(gOccupancy),
                 };
             }
+            if (r.Tasks.Count > 0)   // only a run with a network of tasks, and that kept them
+            {
+                var tasks = new Dictionary<string, object>();
+                foreach (var c in TaskColumns.Texts) tasks[c.Name] = r.Tasks.ConvertAll(t => (object)c.Get(t));
+                foreach (var c in TaskColumns.Numbers) tasks[c.Name] = Doubles(r.Tasks.ConvertAll(t => c.Get(t)));
+                result["tasks"] = tasks;
+            }
             if (r.Footfall.Count > 0)   // only a run whose people walked on a grid, and that kept it
             {
                 var fGrid = new List<object>(); var fKind = new List<object>(); var fWalker = new List<object>();
@@ -257,7 +291,6 @@ namespace SimuLean.Results
                 if (times.Length == 3) { r.Info.EndTime = times[0]; r.Info.WarmupTime = times[1]; r.Info.TimeUnitSeconds = times[2]; }
                 r.Info.EndReason = Str(info, "endReason"); r.Info.Deadlocked = info.TryGetValue("deadlocked", out object dl) && dl is bool b && b;
                 foreach (var w in List(info, "waiting")) r.Info.Waiting.Add(Text(w));
-                foreach (var w in List(info, "warnings")) r.Info.Warnings.Add(Text(w));
             }
             var names = List(o, "names");
             var obs = Obj(o, "objects");
@@ -312,6 +345,13 @@ namespace SimuLean.Results
                         From = Text(from[i]), To = Text(to[i]), Capacity = counts[3 * i], Traversals = counts[3 * i + 1], Waits = counts[3 * i + 2],
                         WaitTotal = wait[i], OccupancyAvg = occupancy[i],
                     });
+            }
+            var tasks = Obj(o, "tasks");
+            if (tasks != null)
+            {
+                foreach (var _ in List(tasks, "task")) r.Tasks.Add(new TaskEntry());
+                foreach (var c in TaskColumns.Texts) { var v = List(tasks, c.Name); for (int i = 0; i < v.Count; i++) c.Set(r.Tasks[i], Text(v[i])); }
+                foreach (var c in TaskColumns.Numbers) { var v = DoublesOf(tasks, c.Name); for (int i = 0; i < v.Length; i++) c.Set(r.Tasks[i], v[i]); }
             }
             var footfall = Obj(o, "footfall");
             if (footfall != null)

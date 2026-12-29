@@ -132,6 +132,66 @@ static class Program
         Check(problem != null && problem.Contains("Sink") && problem.Contains("tis = age"), "tis_avg of a queue is refused, saying it is a sink's: " + problem);
     }
 
+    // Reading the results changes nothing: every reference model captured twice gives the same bits, and so does one
+    // captured halfway against one that nobody read until its end (percentiles once sorted the values that the
+    // deviation adds, and another order rounds differently).
+    static void TestReadingResultsChangesNothing()
+    {
+        int models = 0;
+        foreach (var name in ReferenceModels.All().Select(m => m.Key).ToList())
+        {
+            var (first, again) = ReadTwice(name, readHalfway: false);
+            var (halfway, _) = ReadTwice(name, readHalfway: true);
+            Check(first.Count > 0 && Differences(first, again) == "", $"{name}: read twice: {Differences(first, again)}");
+            Check(Differences(first, halfway) == "", $"{name}: read halfway: {Differences(first, halfway)}");
+            models++;
+        }
+        Check(models > 50, "the reference models were read");
+
+        // the values themselves, in an order whose sum rounds differently once sorted
+        var plain = new SimuLean.Statistics.TallySamples();
+        var read = new SimuLean.Statistics.TallySamples();
+        var random = new Random(3);
+        var kept = new List<double>();
+        for (int i = 0; i < 2000; i++)
+        {
+            double x = random.NextDouble() * 1000;
+            plain.Add(x); read.Add(x); kept.Add(x);
+            if (i % 97 == 0) { var sorted = kept.OrderBy(v => v).ToList(); Check(read.Min == sorted[0] && read.Max == sorted[i] && read.Percentile(0.5) == Median(sorted), $"percentiles while values arrive ({i})"); }
+        }
+        double std = plain.Std;
+        Check(read.Std == std && plain.Percentile(0.9) == read.Percentile(0.9) && plain.Std == std, "the deviation is the same whether percentiles were read or not");
+        read.Clear();
+        read.Add(5); read.Add(2);
+        Check(read.Min == 2 && read.Max == 5 && read.Count == 2, "after a reset, only the new values");
+    }
+
+    static double Median(List<double> sorted)
+    {
+        double h = (sorted.Count - 1) * 0.5;
+        int lo = (int)Math.Floor(h), hi = Math.Min(sorted.Count - 1, lo + 1);
+        return sorted[lo] + (h - lo) * (sorted[hi] - sorted[lo]);
+    }
+
+    static (Dictionary<string, double> first, Dictionary<string, double> again) ReadTwice(string name, bool readHalfway)
+    {
+        var cfg = ReferenceModels.All().First(m => m.Key == name).Value;
+        var clock = new SimClock(cfg.UseFixedSeed ? cfg.Seed : 1);
+        using var model = new HeadlessModelFactory(clock, enableLogging: false);
+        model.BuildModel(cfg);
+        model.StartModel();
+        clock.AdvanceClock(cfg.MaxSimulationTime / 2);
+        if (readHalfway) RunResults.Capture(model, name);
+        clock.AdvanceClock(cfg.MaxSimulationTime);
+        Dictionary<string, double> Read() => RunResults.Capture(model, name).Objects
+            .SelectMany(o => o.Metrics.Select(m => (key: o.Scope + ":" + o.Id + "." + m.Key, m.Value))).ToDictionary(x => x.key, x => x.Value);
+        return (Read(), Read());
+    }
+
+    static string Differences(Dictionary<string, double> a, Dictionary<string, double> b)
+        => string.Join(", ", a.Keys.Union(b.Keys).Where(k => !a.TryGetValue(k, out double x) || !b.TryGetValue(k, out double y) || !x.Equals(y)).Take(4)
+               .Select(k => $"{k} {(a.TryGetValue(k, out double x) ? x.ToString("R") : "-")} / {(b.TryGetValue(k, out double y) ? y.ToString("R") : "-")}"));
+
     // Every element that reports its own counters (IElementMetrics) restarts them at the warm-up, like the link-layer
     // statistics: it overrides ResetStatistics. A line station's port is reset by its paced line.
     static void TestElementCountersRestartAtWarmup()
@@ -167,6 +227,24 @@ static class Program
         Check(Near(m[ResultMetrics.Kpi("per_hour")], sink[ResultMetrics.Input] / 500 * 60), "data of the run: items per 60 time units");
         var study = new Study(cfg) { Threads = 1 }.WithRunTime(500).Metric("idle", "model.kpi:idle");
         Check(study.Check().Ok, "a study reads model.kpi:idle: " + string.Join(" | ", study.Check().Errors));
+
+        // observed(): the time the statistics cover, so a KPI per hour holds with and without a warm-up, and before it is over
+        foreach (var (warmup, end) in new[] { (0.0, 500.0), (200.0, 500.0), (200.0, 100.0) })
+        {
+            var timed = ReferenceModels.BasicLine();
+            timed.WarmupTime = warmup;
+            timed.Kpis.Add("rate = stat('sink', 'input') / observed()");
+            var c = new SimClock(7);
+            var f = new HeadlessModelFactory(c);
+            f.BuildModel(timed); f.StartModel(); c.AdvanceClock(end);
+            var run = RunResults.Capture(f, "timed");
+            double rate = run.Find(ResultScope.Model, run.Objects.First(o => o.Scope == ResultScope.Model).Id)[ResultMetrics.Kpi("rate")];
+            double expected = run.Find(ResultScope.Element, "sink")[ResultMetrics.Input] / run.Info.ObservedTime;
+            Check(rate > 0 && Near(rate, expected), $"observed() is the results' observed time (warm-up {warmup}, end {end}: {rate}, {expected})");
+        }
+        string elsewhere = null;
+        try { SimuLean.Expressions.Expression.Parse("observed()", SimuLean.Expressions.ExpressionContext.Time); } catch (FormatException e) { elsewhere = e.Message; }
+        Check(elsewhere != null && elsewhere.Contains("model KPI"), "outside a model KPI it is refused, saying so: " + elsewhere);
 
         string Fails(string record)
         {
@@ -234,8 +312,10 @@ static class Program
         Console.WriteLine("- RunResults: run info, element statistics, the long and wide tables");
         TestSinkTimeInSystemAndQueueStayP90();
         TestElementCountersRestartAtWarmup();
+        TestReadingResultsChangesNothing();
         TestModelKpis();
         Console.WriteLine("- A sink's time in system (tis_*) and a queue's stay_p90: as the tally 'tis = age' and the queue's stays, warm-up reset");
+        Console.WriteLine("- Reading results changes nothing: every reference model, twice and halfway, to the last bit");
 
         // ── ResultSummary across replications ───────────────────────────────
         var runs = Enumerable.Range(1, 6).Select(seed => RunBasicLine(seed)).ToList();
@@ -411,6 +491,13 @@ static class Program
             set.Extra[0].Add(1, 2.5);
             var ms = set.MetricSummaryTable();
             Check(ms.RowCount == 2, "metric summary: one row per scenario and metric");
+            set.MetricNames.Add("share");   // of nothing, in one run
+            foreach (var x in set.RunsOf("A")) x.Metrics["share"] = x.Replication == 1 ? double.NaN : x.Replication;
+            foreach (var x in set.RunsOf("B")) x.Metrics["share"] = double.NaN;
+            var some = set.MetricSummaryTable().Rows.Where(r => (string)r[1] == "share").ToList();
+            Check(some.Count == 2 && (int)some[0][2] == 2 && Near((double)some[0][3], 2.5) && (int)some[1][2] == 0 && some[1][3] == null, "a run without a value is left out of the mean, and counted out");
+            set.MetricNames.Remove("share");
+            foreach (var x in set.Runs) x.Metrics.Remove("share");
             var aDone = set.RunsOf("A").Select(r => r.Metrics["done"]).ToList();
             var aStat = StatSummary.Of(aDone);
             Check((int)ms.Rows[0][2] == 3 && Near((double)ms.Rows[0][3], aStat.Mean) && Near((double)ms.Rows[0][7], aStat.Lower), "metric summary = StatSummary of the runs");
@@ -420,8 +507,19 @@ static class Program
             var meta = set.MetadataTable();
             Check(meta.Rows.Any(r => (string)r[0] == "format" && (string)r[1] == ResultSet.FormatVersion) && meta.Rows.Any(r => (string)r[0] == "runs" && (string)r[1] == "5"),
                   "metadata: format version, counts");
+            string Engine() => Convert.ToString(set.MetadataTable().Rows.Single(r => (string)r[0] == "engine")[1]);
+            Check(Engine() == "unknown", $"metadata: a version nobody gave is not told as 0.0.0.0 ({Engine()})");
+            ResultSet.EngineVersion = "1.2.3";
+            Check(Engine() == "1.2.3", $"metadata: the version the host gives ({Engine()})");
+            ResultSet.EngineVersion = null;
             Check(set.Tables().Select(t => t.Name).SequenceEqual(new[] { "metadata", "scenarios", "runs", "metrics", "metric_summary", "results", "summary", "history" }),
                   "tables in order; empty ones (series) left out; extras last");
+
+            // one of the runs warned: it goes with the figures into every file
+            set.Runs[0].Warnings = new List<RunWarning> { new RunWarning("a time below 0", 12), new RunWarning("an output joined to nothing") };
+            var warned = set.WarningsTable();
+            Check(warned.RowCount == 2 && (string)warned.Rows[0][0] == set.Runs[0].Id && (int)warned.Rows[0][4] == 12 && warned.Rows[1][4] == null && set.Tables()[3].Name == "warnings",
+                  "warnings: a row per run and warning; no count, an empty cell");
 
             string dir = Path.Combine(Path.GetTempPath(), "simulean_resultstests_" + Guid.NewGuid().ToString("N"));
             try
@@ -436,17 +534,62 @@ static class Program
                 var tables = (Dictionary<string, object>)json["tables"];
                 Check((string)json["format"] == ResultSet.FormatVersion && ((List<object>)tables["results"]).Count == set.ResultsTable().RowCount
                       && tables.ContainsKey("history"), "JSON: every table as rows of objects");
+                Check(((List<object>)tables["warnings"]).Count == 2 && File.ReadAllText(Path.Combine(dir, "Test set", "warnings.csv")).Contains("a time below 0,12")
+                      && Convert.ToInt64(db.Query("SELECT COUNT(*) AS n FROM warnings WHERE result_set = ?", "Test set")[0]["n"]) == 2, "JSON, CSV and SQLite: the warnings of the runs");
                 using (var zip = System.IO.Compression.ZipFile.OpenRead(Path.Combine(dir, "Test set.xlsx")))
                 {
                     string wb = new StreamReader(zip.GetEntry("xl/workbook.xml").Open()).ReadToEnd();
-                    Check(new[] { "Summary", "Scenarios", "Elements", "Runs", "Statistics", "Run statistics", "history", "Metadata" }.All(n => wb.Contains($"name=\"{n}\"")),
+                    Check(new[] { "Summary", "Scenarios", "Elements", "Runs", "Warnings", "Statistics", "Run statistics", "history", "Metadata" }.All(n => wb.Contains($"name=\"{n}\"")),
                           "Excel: readable sheets + the long tables");
                 }
+                string Texts()
+                {
+                    using var zip = System.IO.Compression.ZipFile.OpenRead(ResultExport.WriteExcel(set, Path.Combine(dir, "again.xlsx")));
+                    return string.Join("\n", zip.Entries.Where(e => e.FullName.EndsWith(".xml")).Select(e => new StreamReader(e.Open()).ReadToEnd()));
+                }
+                Check(!Texts().Contains("runs with a value"), "Excel: every run has every metric");
+                double had = set.Runs[0].Metrics["done"];
+                set.Runs[0].Metrics["done"] = double.NaN;
+                Check(Texts().Contains("done (runs with a value)"), "Excel: beside a mean of some of the runs, of how many");
+                set.Runs[0].Metrics["done"] = had;
                 long count = Convert.ToInt64(db.Query("SELECT COUNT(*) AS n FROM results WHERE result_set = ?", "Test set")[0]["n"]);
                 ResultExport.WriteSqlite(set, db);   // again: replaces the set's rows
                 long again = Convert.ToInt64(db.Query("SELECT COUNT(*) AS n FROM results WHERE result_set = ?", "Test set")[0]["n"]);
                 Check(count == set.ResultsTable().RowCount && again == count, "SQLite: the set's rows, replaced (not duplicated) on re-export");
                 Check(db.TableExists("experiment_history"), "SQLite: extra tables named by source");
+                var had2 = set.Runs[0].Warnings;
+                set.Runs[0].Warnings = new List<RunWarning>();
+                db.Execute("CREATE TABLE jobs (mine TEXT)");
+                db.Execute("INSERT INTO jobs VALUES (?)", "kept");
+                ResultExport.WriteSqlite(set, db);   // the model corrected: no warning is left beside its new figures
+                Check(Convert.ToInt64(db.Query("SELECT COUNT(*) AS n FROM warnings WHERE result_set = ?", "Test set")[0]["n"]) == 0, "SQLite: the warnings a set no longer has go");
+                Check(Convert.ToInt64(db.Query("SELECT COUNT(*) AS n FROM jobs")[0]["n"]) == 1, "SQLite: a table of the user's with the name of an empty one is left alone");
+                string own = Path.Combine(dir, "Test set", "jobs.csv"), old = Path.Combine(dir, "Test set", "warnings.csv");
+                File.WriteAllText(own, "mine\n1\n");
+                Check(File.Exists(old), "CSV: the warnings of the first export");
+                ResultExport.WriteCsv(set, Path.Combine(dir, "Test set"));
+                Check(!File.Exists(old) && File.Exists(own), "CSV: the warnings a set no longer has go; a file of the user's stays");
+                set.Runs[0].Warnings = had2;
+
+                // an export taken out again: its rows, and the tables it made once nothing is left in them
+                var second = new ResultSet { Name = "Second", Source = "run" };
+                second.Extra.Add(new SimuLean.Data.ResultTable("own", "a"));
+                second.Extra[0].Add(1);
+                var stood = db.ListTables();
+                Check(!ResultExport.InSqlite("Second", ResultExport.SqliteTables(second), db) && ResultExport.InSqlite(set.Name, ResultExport.SqliteTables(set), db), "SQLite: whether a set is there");
+                ResultExport.WriteSqlite(second, db);
+                var made = db.ListTables().Except(stood).ToList();
+                Check(ResultExport.InSqlite("Second", ResultExport.SqliteTables(second), db) && made.Contains("run_own"), $"SQLite: tables made ({string.Join(", ", made)})");
+                db.Execute("CREATE TABLE copy AS SELECT * FROM metadata");
+                long copied = Convert.ToInt64(db.Query("SELECT COUNT(*) AS n FROM copy")[0]["n"]);
+                ResultExport.RemoveFromSqlite("Second", ResultExport.SqliteTables(second), made, db);
+                Check(!ResultExport.InSqlite("Second", ResultExport.SqliteTables(second), db) && !db.TableExists("run_own") && ResultExport.InSqlite(set.Name, ResultExport.SqliteTables(set), db) && db.TableExists("metadata"),
+                      "SQLite: a set taken out leaves the others and the tables that were there");
+                Check(Convert.ToInt64(db.Query("SELECT COUNT(*) AS n FROM copy")[0]["n"]) == copied, "SQLite: a table of the user's with the set's rows is left alone");
+                ResultExport.WriteSqlite(second, db);
+                db.Execute("UPDATE run_own SET result_set = 'Mine'");
+                ResultExport.RemoveFromSqlite("Second", ResultExport.SqliteTables(second), made, db);
+                Check(db.TableExists("run_own"), "SQLite: a table that the export made and others use since stays");
                 db.Dispose();
             }
             finally { try { Directory.Delete(dir, true); } catch { } }
@@ -558,12 +701,36 @@ static class Program
                 var db = new SimuLean.Data.ProjectDatabase(Path.Combine(dir, "project.db"));
                 var store = new ResultStore(db);
                 var first = MakeSet("study one", 1);
-                first.Runs[0].Results.Info.Warnings.Add("Unpacker 'U': an empty carrier received.");
-                first.Runs[0].Results.Info.Warnings.Add("Queue 'Q' at its default capacity filled.");
+                first.Runs[0].Results.Info.Warnings.Add(new RunWarning("Unpacker 'U': an empty carrier received.", 12));
+                first.Runs[0].Results.Info.Warnings.Add(new RunWarning("Queue 'Q' at its default capacity filled."));
+                first.Runs[4].Warnings = new List<RunWarning> { new RunWarning("a run without statistics", 3) };
+                first.Runs[0].Planners = new List<PlannerUse> { new PlannerUse("t1", "ops", "milp", "1.2", "0a1b2c3d", 0.75), new PlannerUse("t2", "amr", "mine", null, null, 0.5) };
+                first.Runs[4].Generator = "another";
+                first.Runs[4].Planners = new List<PlannerUse> { new PlannerUse("t1", "ops", "milp", "1.2", "0a1b2c3d", 2) };
                 var second = MakeSet("study two", 100);
                 int id1 = store.Save(first), id2 = store.Save(second, "experiment");
                 second.Source = "experiment";   // the kind given to Save is the stored set's source
                 Check(id1 > 0 && id2 > id1, $"Save gives increasing ids ({id1}, {id2})");
+                // the unit of its times is kept with it; a result kept without one says so, and is not taken for seconds
+                {
+                    var minutes = MakeSet("in minutes", 300);
+                    foreach (var m in minutes.Runs) if (m.Results != null) m.Results.Info.TimeUnitSeconds = 60;
+                    string Unit(ResultSet s) => Convert.ToString(s.MetadataTable().Rows.Single(r => (string)r[0] == "time_unit_seconds")[1]);
+                    Dictionary<string, object> Said(ResultSet s) => SimuLean.Optimization.StudySpec.SettingsOfRuns(s);
+                    int idm = store.Save(minutes);
+                    var kept = store.Load(idm);
+                    Check(Unit(minutes) == "60" && Unit(kept) == "60" && Diff(minutes, kept) == null, $"a model in minutes stays in minutes ({Unit(kept)}; {Diff(minutes, kept)})");
+                    Check((string)Said(kept)["timeUnit"] == "min" && (double)Said(kept)["secondsPerTimeUnit"] == 60 && (int)Said(kept)["replications"] == 3, "read back, its settings say it");
+                    db.Execute("DELETE FROM rs_run_units WHERE set_id = ?", idm);   // as one kept by a version that did not store it
+                    var old = store.Load(idm);
+                    Check(Unit(old) == "unknown" && (string)Said(old)["timeUnit"] == "unknown" && Said(old)["secondsPerTimeUnit"] == null, $"kept without its unit: unknown, never 1 ({Unit(old)})");
+                    var again = store.Load(store.Save(old));
+                    Check(Unit(again) == "unknown", "and still unknown when it is kept again");
+                    Check(Unit(ResultSetJson.Deserialize(ResultSetJson.Serialize(old))) == "unknown", "through JSON too");
+                    Check(Unit(ResultSet.Compare(new[] { minutes, second })) == "60; 1", $"results in two units say both ({Unit(ResultSet.Compare(new[] { minutes, second }))})");
+                    store.Delete(again.StoreId); store.Delete(idm);
+                }
+
                 var loaded = store.Load(id1);
                 string diff = Diff(first, loaded);
                 Check(diff == null, "Load gives the same tables back: " + diff);
@@ -574,8 +741,13 @@ static class Program
                 var lts = loaded.Runs[0].Results.Series[0];
                 Check(lts.Times.SequenceEqual(new[] { 0.0, 50, 100 }) && lts.Values[1] == 3 && double.IsNaN(lts.Values[2]), "Load: the time series (NaN kept)");
                 Check(loaded.Runs[4].Results == null && loaded.Runs[4].Seed == 99, "Load: a run without results stays without");
-                Check(loaded.Runs[0].Results.Info.Warnings.SequenceEqual(first.Runs[0].Results.Info.Warnings) && loaded.Runs[1].Results.Info.Warnings.Count == 0,
-                      "Load: the model's warnings of each run, in order");
+                Check(loaded.Runs[0].Results.Info.Warnings.Select(w => (w.Text, w.Times)).SequenceEqual(first.Runs[0].Results.Info.Warnings.Select(w => (w.Text, w.Times)))
+                      && loaded.Runs[4].Warnings.Single().Times == 3 && loaded.Runs[1].Results.Info.Warnings.Count == 0,
+                      "Load: the model's warnings of each run, in order, with how often, of one without results too");
+                Check(loaded.Runs[0].Results.Info.Generator == SimuLean.Stochastics.Streams.DefaultRandomEngine.Algorithm && loaded.Runs[4].Generator == "another",
+                      "Load: the random generator of each run, of one without results too");
+                Check(first.PlannersTable().RowCount == 3 && loaded.Runs[0].Results.Info.Planners.Count == 2 && loaded.Runs[0].Planners[1].Planner == "mine" && loaded.Runs[0].Planners[1].TeamId == "t2" && loaded.Runs[1].Planners.Count == 0,
+                      "Load: the planners of each run, of one without results too");
 
                 var list = store.List();
                 Check(list.Count == 2 && list[0].Id == id2 && list[0].Kind == "experiment" && list[1].Runs == 5 && list[1].Scenarios == 2 && list[1].Candidates == 3,
@@ -603,7 +775,7 @@ static class Program
                 bool gone = false;
                 try { store.Load(id1); } catch (KeyNotFoundException) { gone = true; }
                 long leftovers = 0;
-                foreach (var t in new[] { "rs_runs", "rs_run_warnings", "rs_objects", "rs_stats", "rs_series", "rs_candidates", "rs_candidate_values", "rs_extra", "rs_parameters" })
+                foreach (var t in new[] { "rs_runs", "rs_run_units", "rs_run_warnings", "rs_run_planners", "rs_objects", "rs_stats", "rs_series", "rs_candidates", "rs_candidate_values", "rs_extra", "rs_parameters" })
                     leftovers += Convert.ToInt64(db.Query($"SELECT COUNT(*) AS n FROM {t} WHERE set_id = ?", id1)[0]["n"]);
                 Check(gone && leftovers == 0 && store.List().Count == 1 && Diff(second, store.Load(id2)) == null, "Delete removes every row of the set, and only those");
 
@@ -980,6 +1152,90 @@ static class Program
             }
             Check(processingLeft > 100 && idleRight > 100, "Gantt: the dominant state shows (processing first half, idle second)");
 
+            // however many rows there are, each one drawn has its name; those that do not fit are told, clear of the axis title
+            ChartData Plan(int rows)
+            {
+                var plan = new ChartData { Kind = ChartKind.TaskGantt, Title = "The plan as it is built", XLabel = "time", TimeFrom = 0, TimeTo = rows * 10 + 30 };
+                plan.Series.Add(new ChartSeries { Name = "waiting", Color = ChartPalette.SeriesColor(9) });
+                plan.Series.Add(new ChartSeries { Name = "work", Color = ChartPalette.SeriesColor(0) });
+                for (int i = 0; i < rows; i++) { plan.Categories.Add($"task {i} / first floor"); plan.Segments.Add(new GanttSegment(i, i % 2, i * 10, i * 10 + 30)); }
+                return plan;
+            }
+            string unnamed = "", overlaps = "";
+            for (int rows = 1; rows <= 60; rows++)
+            {
+                var texts = System.Xml.Linq.XDocument.Parse(ChartRenderer.ToSvg(Plan(rows), 420, 270)).Descendants((System.Xml.Linq.XNamespace)"http://www.w3.org/2000/svg" + "text")
+                    .Select(x => (text: x.Value, y: (double)x.Attribute("y"), size: (double)x.Attribute("font-size"))).ToList();
+                var names = texts.Where(x => x.text.StartsWith("task ")).ToList();
+                var more = texts.Where(x => x.text.StartsWith("+")).ToList();
+                int left = more.Count == 0 ? 0 : int.Parse(more[0].text.Substring(1).Split(' ')[0]);
+                if (names.Count + left != rows) unnamed += $" {rows}:{names.Count}+{left}";
+                if (names.Zip(names.Skip(1), (a, b) => b.y - a.y < b.size * 0.95).Any(x => x)) overlaps += $" {rows}: names";
+                if (more.Count > 0 && (Math.Abs(more[0].y - texts.Last(x => x.text == "time").y) < 10 || more[0].y > 270)) overlaps += $" {rows}: note";
+            }
+            Check(unnamed == "", $"Gantt: every row drawn has its name, and the others are counted ({unnamed})");
+            Check(overlaps == "", $"Gantt: the names, the note of the rows left out and the axis title do not overlap ({overlaps})");
+
+            // the tables on demand are those of the set, in its order
+            var onDemand = set.TablesOnDemand();
+            Check(onDemand.Keys.SequenceEqual(set.Tables().Select(t => t.Name)) && set.Tables().All(t => onDemand[t.Name].RowCount == t.RowCount && onDemand[t.Name].Name == t.Name)
+                  && ReferenceEquals(onDemand["timeline"], onDemand["timeline"]) && !onDemand.ContainsKey("tasks") && !onDemand.TryGetValue("nothing", out _), "tables on demand: the set's, made once, without the empty ones");
+
+            // a capture of a part of the timeline keeps the whole entries that touch it, and a chart of those times is the same from either
+            var liveClock = new SimClock(7);
+            var liveModel = new HeadlessModelFactory(liveClock);
+            liveModel.BuildModel(ReferenceModels.MultiServer3());
+            JobRecorder.Attach(liveModel);
+            liveModel.StartModel();
+            liveClock.AdvanceClock(400);
+            ResultSet Live(RunResults results)
+            {
+                var one = new ResultSet { Name = "live", Source = "run" };
+                one.Scenarios.Add(new ResultScenario { Name = "run" });
+                one.Runs.Add(new ResultRun { Scenario = "run", Replication = 1, Results = results });
+                return one;
+            }
+            string Drawn(ChartData d) => string.Join("|", d.Segments.Select(x => $"{d.Categories[x.Row]} {d.Series[x.Series].Name} {x.Start:R} {x.End:R}").OrderBy(x => x, StringComparer.Ordinal)) + $" {d.TimeFrom} {d.TimeTo} {d.Message}";
+            var everything = RunResults.Capture(liveModel, "live", timeline: true);
+            foreach (var query in new[]
+            {
+                new ChartQuery { Kind = ChartKind.Gantt, Last = 25 }, new ChartQuery { Kind = ChartKind.Gantt, From = 100, To = 130 }, new ChartQuery { Kind = ChartKind.Gantt, From = 390, To = 500 },
+                new ChartQuery { Kind = ChartKind.Gantt, Last = 9000 }, new ChartQuery { Kind = ChartKind.JobGantt, Last = 25 }, new ChartQuery { Kind = ChartKind.JobGantt, From = 100, To = 130 },
+            })
+            {
+                query.Y = new ChartValue(ChartSource.Statistic, "", "element", "");
+                var part = ChartBuilder.Needs(new[] { query }, 400);
+                var some = RunResults.Capture(liveModel, "live", part);
+                var from = ChartBuilder.Build(query, Live(some));
+                Check(!from.IsEmpty && Drawn(from) == Drawn(ChartBuilder.Build(query, Live(everything))), $"live {query.Kind} of {query.From}-{query.To}, last {query.Last}: the same from the part it asks for ({from.Message})");
+                Check(query.Kind == ChartKind.Gantt ? some.Jobs.Count == 0 && (query.Last > 400 || some.Timeline.Count < everything.Timeline.Count / 3) : some.Timeline.Count == 0,
+                      $"and it keeps no more than that ({some.Timeline.Count} of {everything.Timeline.Count} intervals, {some.Jobs.Count} stays)");
+            }
+            var middle = RunResults.Capture(liveModel, "live", new TimelinePart { Jobs = true, From = 100, To = 130 }).Jobs;
+            Check(middle.Count > 0 && middle.Select(j => (j.Item, j.Element, j.Start)).OrderBy(x => x).SequenceEqual(everything.Jobs.Where(j => j.End > 100 && j.Start < 130).Select(j => (j.Item, j.Element, j.Start)).OrderBy(x => x)),
+                  "a part of the stays: those that touch it");
+            Check(ChartBuilder.Needs(new[] { new ChartQuery { Kind = ChartKind.Bar } }, 400) == null, "a chart of statistics asks for no timeline");
+            var allItems = ChartBuilder.Build(new ChartQuery { Kind = ChartKind.JobGantt }, Live(everything));
+            var someItems = ChartBuilder.Build(new ChartQuery { Kind = ChartKind.JobGantt, From = 100, To = 100.5 }, Live(everything));
+            Check(someItems.Series.Count > 0 && someItems.Series.All(x => x.Color == allItems.Series.Single(y => y.Name == x.Name).Color), "job Gantt: an element keeps its colour as the window moves");
+            liveModel.Dispose();
+
+            // the ticks of a short stretch of a long run
+            string Ticks(params double[] v) => string.Join(" ", v.Select(x => ChartRenderer.Format(x, v)));
+            Check(Ticks(1200000, 1200500, 1201000) == "1200000 1200500 1201000" && Ticks(0, 1000000, 2000000) == "0E+0 1E+6 2E+6" && Ticks(1000000, 1010000) == "1E+6 1.01E+6", "ticks that tell apart: " + Ticks(1200000, 1200500, 1201000) + ", " + Ticks(0, 1000000, 2000000));
+
+            // fewer rows when the rows do not all fit, and a text on the bars that have room for it
+            var grouped = Plan(40);
+            var many = new GanttLevel();
+            for (int i = 0; i < 30; i++) { many.Rows.Add($"place {i}"); many.Segments.Add(new GanttSegment(i, 1, i * 10, i * 10 + 30)); }
+            var few = new GanttLevel { Rows = { "first floor", "second floor" }, Segments = { new GanttSegment(0, 1, 0, 200), new GanttSegment(1, 1, 200, 430) } };
+            grouped.Levels.AddRange(new[] { many, few });
+            grouped.Segments[0] = new GanttSegment(0, 0, 0, 200, "for a crane");
+            Check(ChartRenderer.ToSvg(grouped, 420, 270).Contains("second floor") && !ChartRenderer.ToSvg(grouped, 420, 270).Contains("task 0"), "Gantt: fewer rows when they do not fit");
+            Check(ChartRenderer.ToSvg(grouped, 420, 390).Contains("place 29") && !ChartRenderer.ToSvg(grouped, 420, 390).Contains("task 0"), "and no fewer than it takes");
+            Check(!ChartRenderer.ToSvg(grouped, 420, 800).Contains("second floor") && ChartRenderer.ToSvg(grouped, 420, 800).Contains("task 39") && ChartRenderer.ToSvg(grouped, 420, 800).Contains("for a crane"), "every row, and what a bar is about, once they fit");
+            Check(!ChartRenderer.ToSvg(grouped, 420, 480).Contains("for a crane"), "thin bars have no text");
+
             string outDir2 = Environment.GetEnvironmentVariable("SIMULEAN_CHART_DIR");
             if (!string.IsNullOrEmpty(outDir2))
             {
@@ -987,6 +1243,7 @@ static class Program
                 ChartRenderer.Render(dense, 640, 200).SavePng(Path.Combine(outDir2, "gantt_dense.png"));
                 ChartRenderer.Render(ChartBuilder.Build(new ChartQuery { Kind = ChartKind.JobGantt, Y = new ChartValue(ChartSource.Statistic, "", "element", ""), To = 60 }, set), 800, 420, null, 1.25)
                     .SavePng(Path.Combine(outDir2, "jobs.png"));
+                foreach (int rows in new[] { 14, 19, 40 }) ChartRenderer.Render(Plan(rows), 840, 540, null, 2).SavePng(Path.Combine(outDir2, $"plan_{rows}.png"));
                 File.WriteAllText(Path.Combine(outDir2, "gantt.svg"), ChartRenderer.ToSvg(g, 640, 300));
             }
         }

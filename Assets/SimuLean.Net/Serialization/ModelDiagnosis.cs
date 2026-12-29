@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using SimuLean.Resources;
 
@@ -57,6 +58,8 @@ namespace SimuLean.Headless
             var teams = new List<object>();
             double oldestRequest = double.NaN, longestTask = double.NaN;
             string oldestRequester = null, longestMember = null;
+            var teamNotes = new List<string>();
+            itemsInModel += LoadsUnderWay(model);
             foreach (var d in model.Teams.Values)
             {
                 foreach (var r in d.Requests.Entries.Select(x => x.Value as ResourceRequest).Where(r => r != null && r.State == RequestState.Pending))
@@ -66,13 +69,20 @@ namespace SimuLean.Headless
                     if (m.CurrentTask != null && !double.IsNaN(m.CurrentTask.StartTime) && (double.IsNaN(longestTask) || now - m.CurrentTask.StartTime > longestTask))
                     { longestTask = now - m.CurrentTask.StartTime; longestMember = m.Name; }
                 var requests = d.Requests.Entries.Select(x => x.Value as ResourceRequest).Where(r => r != null && r.State == RequestState.Pending)
-                    .Select(r => new Dictionary<string, object>
+                    .Select(r =>
                     {
-                        ["requester"] = r.Requester?.Name,
-                        ["task"] = r.TaskType.ToString(),
-                        ["count"] = r.Requirements.Sum(q => q.Count),
-                        ["label"] = string.Join(", ", r.Requirements.Where(q => !string.IsNullOrEmpty(q.Label)).Select(q => q.Label)) is string l && l.Length > 0 ? l : null,
-                        ["waiting"] = double.IsNaN(r.RequestTime) ? (double?)null : Math.Round(now - r.RequestTime, 6),
+                        var row = new Dictionary<string, object>
+                        {
+                            ["requester"] = r.Requester?.Name,
+                            ["task"] = r.TaskType.ToString(),
+                            ["count"] = r.Requirements.Sum(q => q.Count),
+                            ["label"] = string.Join(", ", r.Requirements.Where(q => !string.IsNullOrEmpty(q.Label)).Select(q => q.Label)) is string l && l.Length > 0 ? l : null,
+                            ["waiting"] = double.IsNaN(r.RequestTime) ? (double?)null : Math.Round(now - r.RequestTime, 6),
+                        };
+                        double opens = RequestWait.OpensAt(r, now);
+                        if (!double.IsNaN(opens)) row["opensAt"] = opens;
+                        if (RequestWait.KeptBy(d, r) is string planner) row["heldBy"] = "planner " + planner;
+                        return row;
                     }).ToList<object>();
                 var members = d.Members.Select(m => new Dictionary<string, object>
                 {
@@ -84,14 +94,45 @@ namespace SimuLean.Headless
                     ["step"] = m.CurrentTask == null ? (int?)null : m.CurrentTask.CurrentStep,
                     ["taskSince"] = m.CurrentTask == null || double.IsNaN(m.CurrentTask.StartTime) ? (double?)null : m.CurrentTask.StartTime,
                     ["carried"] = m.Carried.Count,
+                    ["waitsUntil"] = m.WaitsUntil > now ? m.WaitsUntil : (double?)null,
                 }).ToList<object>();
-                teams.Add(new Dictionary<string, object>
+                string cannot = OutOfReach(d);
+                if (cannot != null) teamNotes.Add(cannot);
+                var team = new Dictionary<string, object>
                 {
                     ["team"] = d.Name,
                     ["free"] = d.Members.Count(m => m.IsAvailable),
                     ["pending"] = requests,
                     ["members"] = members,
-                });
+                };
+                if (d.Planning != null)
+                {
+                    int leftOut = requests.Count(r => ((Dictionary<string, object>)r).ContainsKey("heldBy"));
+                    var planning = new Dictionary<string, object>
+                    {
+                        ["name"] = d.Planning.Name, ["plans"] = d.Planning.Plans, ["withoutPlan"] = d.Planning.NoPlans,
+                        ["servedOutsidePlan"] = d.Planning.ServedOutside, ["leftOut"] = leftOut, ["longestWait"] = d.Planning.LongestWait,
+                        ["waysTaken"] = d.Planning.WaysTaken, ["waysNotTaken"] = d.Planning.WaysNotTaken,
+                    };
+                    if (d.Planning.Told() is ToldPlan plan)
+                    {
+                        planning["lastPlan"] = new Dictionary<string, object>
+                        {
+                            ["madeAt"] = Nullable(plan.MadeAt), ["status"] = plan.Status, ["takesEffectAt"] = Nullable(plan.TakesEffectAt), ["noPlanAt"] = Nullable(plan.NoPlanAt),
+                            ["members"] = plan.Members.Select(m =>
+                            {
+                                var row = new Dictionary<string, object> { ["member"] = m.Name, ["next"] = m.Next.ToList<object>() };
+                                if (m.More > 0) row["more"] = m.More;
+                                return row;
+                            }).ToList<object>(),
+                        };
+                    }
+                    team["planner"] = planning;
+                    if (leftOut > 0)
+                        teamNotes.Add($"Team '{d.Name}': {leftOut} waiting request(s) held by planner '{d.Planning.Name}': its last plan left them out although a member it " +
+                                 $"left without a task could do them. The team gives them itself once they have waited {R(d.Planning.LongestWait)} (longestWait).");
+                }
+                teams.Add(team);
             }
 
             var lists = model.Lists.Values.Select(l => new Dictionary<string, object> { ["list"] = l.Name, ["entries"] = l.Count })
@@ -119,13 +160,28 @@ namespace SimuLean.Headless
                     ["longestTaskMember"] = longestMember,
                 },
                 ["notes"] = Notes(now, lastMovement, itemsInModel, oldestRequest, oldestRequester, longestTask, longestMember, run.Stalled || run.Deadlocked || run.NoProgress)
+                            .Concat(teamNotes)
                             .Concat(monitor == null ? Enumerable.Empty<string>() : monitor.CircularWaits().Select(CircularWaitNote)).ToList(),
                 ["elements"] = elements,
                 ["teams"] = teams,
                 ["lists"] = lists,
-                // what the model warned about while it ran: an unroutable item, an item label read but not set...
-                ["warnings"] = new List<string>(clock.Context.ModelWarnings),
+                // what the model warned about while it ran: an unroutable item, an item label read but not set... and what only its
+                // end tells
+                ["warnings"] = clock.Context.CountedWarnings.Select(w => new Results.RunWarning(w.Text, w.Times))
+                                    .Concat(Results.RunEndNotes.Of(model, now)).Select(w => w.ToString()).ToList(),
             };
+        }
+
+        /// <summary>The loads on their way that no element counts as its own (<see cref="Element.GetQueueLength"/>): each once.</summary>
+        internal static int LoadsUnderWay(HeadlessModelFactory model)
+        {
+            // (a crew carries one together, and a carrier may stay with a load in a station)
+            int n = model.Teams.Values.SelectMany(d => d.Members.SelectMany(m => m.Carried).Where(i => d.Holds.Of(i)?.At == null)).Distinct()
+                         .Count(i => !model.GetAllElements().Values.Any(e => e.CountsCarried(i)));
+            // one unloaded that its destination does not take yet is on nobody; one loaded in a stopped origin is in it still
+            foreach (var moves in model.TransportLinks.Select(l => l.Moves).Concat(model.ListLinks.Values.SelectMany(l => l.Moves)))
+                n += moves.AtTheDoor - moves.LoadedInOrigin;
+            return n + model.WalkLinks.Sum(l => l.Walks.Count);   // on foot, or at the door
         }
 
         /// <summary>The share of the run without progress that the notes report (a quarter of the time run so far).</summary>
@@ -160,7 +216,18 @@ namespace SimuLean.Headless
             => $"Circular wait: {string.Join(" → ", cycle)} — each holds items and waits for room in the next, which is full: " +
                "none can move. Give the loop more room than the items it can hold, or limit the items let into it.";
 
-        private static double R(double v) => Math.Round(v, 3);
+        // the free members of a team with no way to any of the work that waits for one: they stand idle beside it
+        private static string OutOfReach(ResourceDispatcher d)
+        {
+            var waiting = d.Requests.Entries.Select(x => x.Value as ResourceRequest).Where(r => r != null && r.State == RequestState.Pending).ToList();
+            if (waiting.Count == 0 || waiting.Any(r => r.Location == null)) return null;
+            var stuck = d.Members.Where(m => m.IsAvailable && waiting.All(r => double.IsInfinity(m.DistanceTo(r.Location)))).ToList();
+            if (stuck.Count == 0) return null;
+            return $"Team '{d.Name}': {stuck.Count} free member(s) have no way to any of the work that waits: '{stuck[0].Name}' at '{stuck[0].Location}', " +
+                   $"'{waiting[0].Requester?.Name}' asks at '{waiting[0].Location}'. Check the tracks: a missing one, or a one-way one.";
+        }
+
+        private static string R(double v) => Math.Round(v, 3).ToString(CultureInfo.InvariantCulture);
         // a member's task as "Process" or "Transport Move 12": the type, then the name when it says more (a task named by
         // its type read "Process Process")
         internal static string TaskName(SimuLean.Resources.TaskSequence task)

@@ -208,7 +208,13 @@ namespace SimuLean.Resources
             IdleSince = simClock.GetSimulationTime();
             BeforeAvailable();
             if (IsAvailable) BecameAvailable?.Invoke(this);
+            else if (CurrentTask == null) RestStopped();
         }
+
+        protected void RestStopped() => RestsStopped?.Invoke(this);
+
+        /// <summary>It has nothing more to do and is stopped: nobody gives it work, and it stands where it is.</summary>
+        internal event Action<Resource> RestsStopped;
 
         /// <summary>Just before it is offered as free (its team's rail may send it aside first, for an older waiting move).</summary>
         protected virtual void BeforeAvailable() { }

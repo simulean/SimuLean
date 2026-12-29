@@ -118,6 +118,18 @@ namespace SimuLean.Serialization
         /// <summary>The project database (absolute path) that SQL tables read from; null / empty = none.</summary>
         public string DatabasePath { get; set; }
 
+        /// <summary>What whoever made this model saw and the model itself does not show: a walk grid baked before its floor
+        /// changed, roads that a map drew elsewhere. Every model built from it says them
+        /// (<see cref="SimContext.ModelWarnings"/>), so a check, a run and its saved results do too. Not part of the model:
+        /// <see cref="ModelComparison"/> leaves them out.</summary>
+        [LeftOutWhenEmpty]
+        public List<string> Warnings { get; set; } = new List<string>();
+
+        /// <summary>The works that this model goes on with from their progress, and how they stood: its time 0 is
+        /// that instant. Empty = the whole of the plan. For whoever reads its results; the build does not use it.</summary>
+        [LeftOutWhenEmpty]
+        public List<WorksStarted> StartedFrom { get; set; } = new List<WorksStarted>();
+
         /// <summary>Builds the calendar described by <see cref="StartDateTime"/>/<see cref="TimeUnitSeconds"/>.</summary>
         /// <summary>A deep copy (every list, dictionary and DTO; see <see cref="ConfigCloner"/>): change it freely, e.g. one
         /// per evaluation of an optimisation.</summary>
@@ -133,6 +145,25 @@ namespace SimuLean.Serialization
         public SimulationConfig()
         {
         }
+    }
+
+    /// <summary>How some works stood when a run took them up (<see cref="SimulationConfig.StartedFrom"/>).</summary>
+    [Serializable]
+    public sealed class WorksStarted
+    {
+        /// <summary>The station whose tasks they are, by name.</summary>
+        public string Station;
+        /// <summary>The instant, in the time of the whole plan: what a run tells is counted from it.</summary>
+        public double Now;
+        /// <summary>The same as a date (null = the model has none).</summary>
+        public string Date;
+        public int Done, UnderWay, ToDo;
+        /// <summary>The share of the works done, by the time that the model gives to each task.</summary>
+        public double ShareDone;
+        /// <summary>How long the tasks still to do take over what the model gives them, by trade, for those seen at work (1 = the same).</summary>
+        public Dictionary<string, double> TimeOverPlan = new Dictionary<string, double>();
+        /// <summary>How far from that pace each run may take the works as a whole (0 = not at all).</summary>
+        public double Spread;
     }
 
     /// <summary>
@@ -411,15 +442,19 @@ namespace SimuLean.Serialization
         /// <summary>The members (<c>members[i]</c>).</summary>
         public List<ResourceMemberConfig> Members = new List<ResourceMemberConfig>();
         /// <summary>Order of the requests: the name of one of <see cref="NamedOrders"/> (a choice for a study), or a
-        /// <see cref="Collections.ListQuerySpec"/> text written in place (order part used; "" = first come, first served), or
+        /// <see cref="Collections.ListQuerySpec"/> text written in place (order part used: fields of the request or formulas over them, <c>|priority * 10 + age desc</c>; "" = first come, first served), or
         /// <c>rule:Type</c> — a dispatch rule (<see cref="SimuLean.Rules.IDispatchRule"/>; also as a named order's query).</summary>
-        [Setting(Role = R.ChoiceFrom, OptionsFrom = "namedOrders", Logic = L.Dispatch, Form = F.Query, LogicDefault = "first come, first served")] public string RequestOrder = "";
+        [Setting(Role = R.ChoiceFrom, OptionsFrom = "namedOrders", Logic = L.Dispatch, Form = F.Query, Context = "requestOrder", LogicDefault = "first come, first served")] public string RequestOrder = "";
         /// <summary>Named orders (<c>namedOrders[i]</c>: name, query) that <see cref="RequestOrder"/> or
         /// <see cref="ResourceOrder"/> may name; a named order's query reads the fields of what it orders.</summary>
         [Setting(Logic = L.Dispatch)] public List<NamedOrderSettings> NamedOrders;
         /// <summary>The parameters of its dispatch rule (a request order <c>rule:Type</c>) and of its
         /// <see cref="AssignmentRule"/> (<c>rule[i]</c> records, catalog <c>team:T.rule.&lt;Field&gt;</c>).</summary>
         [Setting(Role = R.Properties, Logic = L.None)] public List<PropertySettings> Rule;
+        /// <summary>The rules this team used before a study set another, or none: their parameters in <see cref="Rule"/> are
+        /// passed over by those it uses now. A study says it here by itself; absent = every parameter is of its own rules, and
+        /// one they do not have is an error.</summary>
+        [Setting(Role = R.Structural, Logic = L.None)] public List<string> RuleParametersOf;
         /// <summary>Order of the free members: the name of one of <see cref="NamedOrders"/> (a choice for a study: nearest
         /// vs longest idle), or a <see cref="Collections.ListQuerySpec"/> text over the members written in place
         /// (<c>|distance</c>; "" = longest idle first).</summary>
@@ -434,6 +469,49 @@ namespace SimuLean.Serialization
         /// <summary>Batch: a choice rule scoring each pair of a request and a free member (<see cref="SimuLean.Rules.IAssignmentRule"/>;
         /// its parameters in <see cref="Rule"/>); empty = the member's distance to the request.</summary>
         [Setting(Role = R.Rule, RuleKind = "assignment", Logic = L.Dispatch, Form = F.Rule, LogicWhen = "assignment=Batch")] public string AssignmentRule = "";
+        /// <summary>Batch: a planner decides the batch in place of the assignment — the name of a class
+        /// (<see cref="SimuLean.Planning.IFleetPlanner"/>) or of a program registered on the machine that runs the model
+        /// (<see cref="SimuLean.Planning.PlannerRegistry"/>); empty = none. Not with an <see cref="AssignmentRule"/>.</summary>
+        [Setting("Planner", Role = R.MachineName, Logic = L.Dispatch, LogicWhen = "assignment=Batch")] public string Planner = "";
+        /// <summary>The planner's parameters (<c>plannerParameters[i]</c> records, catalog <c>team:T.plannerParameters.&lt;name&gt;</c>);
+        /// one not given keeps the planner's own value.</summary>
+        [Setting(Role = R.Properties, Logic = L.None)] public List<PropertySettings> PlannerParameters;
+        /// <summary>The planner <see cref="PlannerParameters"/> are for, when <see cref="Planner"/> is another: this one takes
+        /// those it has, and the others are passed over. A study that varies the planner says it here by itself; a scene, the planner
+        /// that a team names and its <see cref="Assignment"/> does not use. Empty = they are the planner's own, and one it does not
+        /// have is an error.</summary>
+        [Setting(Role = R.Structural, Logic = L.None)] public string PlannerParametersOf = "";
+        /// <summary>With a planner: a task it leaves out for longer than this is given by the team's own batch, ahead of the plan
+        /// (above 0: a planner may leave a task out, and nothing may wait for ever).</summary>
+        [Setting("Longest wait", Min = 0, Units = "time", Logic = L.None)] public double LongestWait;
+        /// <summary>With a planner: the simulated time between a question and its plan taking effect (0 = at once). The plan before
+        /// is followed meanwhile, and what its members start by then is not the new plan's to change.</summary>
+        [Setting("Plan latency", Min = 0, Units = "time", Logic = L.None)] public double PlanLatency;
+        /// <summary>With a planner that looks ahead: how wrong the times announced to it are, as the standard deviation of a
+        /// factor of mean 1 on the time to go, drawn once for each work (0 = the expected times; 0.3 = off by about 30 %).</summary>
+        [Setting("Announcement error", Min = 0, Logic = L.None)] public double AnnouncementError;
+        /// <summary>How much each member carries, in the unit of the loads' <c>transportBy.loadSize</c> (boxes, kilos); 0 = not said: one
+        /// load per trip.</summary>
+        [Setting("Capacity", Min = 0, Logic = L.Resources, LogicWhen = "capacity!=|0")] public double Capacity;
+        /// <summary>With a capacity and no planner: which loads a member takes together
+        /// (<see cref="SimuLean.Resources.RoundRule"/>): None (one per trip), SamePickUp (others that wait at the same place, in
+        /// request order, while they fit) or AnyPickUp (it goes on to other pick-ups until it is full or nothing waits). They
+        /// are put down in the <see cref="DropOrder"/>.</summary>
+        [Setting("Rounds", Logic = L.Dispatch, LogicWhen = "capacity!=|0")] public SimuLean.Resources.RoundRule Rounds = SimuLean.Resources.RoundRule.None;
+        /// <summary>Rounds: how long a member that is not full waits at its last pick-up for more loads, once in a round (0 = it
+        /// leaves with what there is).</summary>
+        [Setting("Fill wait", Min = 0, Units = "time", Logic = L.Dispatch, LogicWhen = "capacity!=|0;rounds!=None")] public double FillWait;
+        /// <summary>Rounds: the member waits up to <see cref="FillWait"/> at each place it picks up at, while it has room, and not once at the last;
+        /// then it goes to the place of the first request in the team's order.</summary>
+        [Setting("Wait at each pick-up", Logic = L.Dispatch, LogicWhen = "capacity!=|0;rounds=AnyPickUp;fillWait!=|0")] public bool WaitAtEachPickUp;
+        /// <summary>Rounds: in which order the loads are put down (<see cref="SimuLean.Resources.DropOrder"/>): Nearest, AsLoaded or
+        /// LastLoadedFirst.</summary>
+        [Setting("Drop order", Logic = L.Dispatch, LogicWhen = "capacity!=|0;rounds!=None", LogicDefault = "the nearest first")] public SimuLean.Resources.DropOrder DropOrder = SimuLean.Resources.DropOrder.Nearest;
+        /// <summary>Rounds: the most a round may be lengthened, in all, to collect more loads once it delivers, wherever they wait: at
+        /// every stop it looks again (distance, metres on a network; 0 = only what is on its way; -1 = it collects nothing then).</summary>
+        [Setting("Max detour", Min = -1, Units = "distance", Logic = L.Dispatch, LogicWhen = "capacity!=|0;rounds!=None")] public double MaxDetour = -1;
+        /// <summary>Rounds: only loads for the same place in a round (a lift that serves one level per trip).</summary>
+        [Setting("One drop per round", Logic = L.Dispatch, LogicWhen = "capacity!=|0;rounds!=None")] public bool OneDrop;
         /// <summary>How the members move (<see cref="TravelKind"/>); spatial members start at <see cref="HomeNode"/>. Its
         /// design, not a parameter.</summary>
         [Setting(Role = R.Structural, Logic = L.None)] public TravelKind Travel = TravelKind.Abstract;
@@ -475,6 +553,9 @@ namespace SimuLean.Serialization
         /// <summary>The members' speed while they carry something (the travels with <see cref="Speed"/>); 0 = the same
         /// as <see cref="Speed"/>.</summary>
         [Setting("Speed when loaded", Min = 0)] public double SpeedLoaded;
+        /// <summary>Network travel: the way a member takes — the shortest (the default) or the one that takes it the least time at
+        /// the speed it has, not the same where tracks have speed limits.</summary>
+        [Setting("Route by", Logic = L.Resources)] public SimuLean.Resources.RouteCriterion RouteBy = SimuLean.Resources.RouteCriterion.Distance;
         /// <summary>Network travel under traffic control (one vehicle per track — <see cref="NetworkConfig.SegmentCapacity"/>,
         /// or the track's own —, per node with <see cref="NetworkConfig.NodeCapacity"/>; waits at nodes, deadlocks
         /// resolved and counted).</summary>
@@ -761,6 +842,27 @@ namespace SimuLean.Serialization
         /// <summary>Traffic zones: groups of nodes holding at most a number of vehicles at once (<c>zones[i]</c>; the nodes are
         /// reserved). None by default.</summary>
         public List<NetworkZoneConfig> Zones { get; set; } = new List<NetworkZoneConfig>();
+        /// <summary>Classes of tracks (<c>profiles[i]</c>): a kind of road, a slow zone. A track names one
+        /// (<see cref="NetworkTrackConfig.Profile"/>). None by default.</summary>
+        public List<NetworkProfileConfig> Profiles { get; set; } = new List<NetworkProfileConfig>();
+    }
+
+    /// <summary>A class of tracks of the network, with what its tracks share: a speed limit and how much of it is
+    /// reached.</summary>
+    [Serializable]
+    public sealed class NetworkProfileConfig
+    {
+        /// <summary>Its id (unique; not a node's, a zone's or a track's name; no '.' or ':'): the factor paths are
+        /// <c>network:&lt;id&gt;.maxSpeed</c> and <c>network:&lt;id&gt;.speedFactor</c>.</summary>
+        public string Id;
+        /// <summary>The highest speed on its tracks, in m/s whatever the model's time unit (0 = no limit); a track's own goes
+        /// first.</summary>
+        public double MaxSpeed;
+        /// <summary>Multiplies the limit of its tracks, also a track's own (0.8 = a fifth slower).</summary>
+        public double SpeedFactor = 1;
+
+        /// <summary>A class of tracks.</summary>
+        public static NetworkProfileConfig Of(string id, double maxSpeed) => new NetworkProfileConfig { Id = id, MaxSpeed = maxSpeed };
     }
 
     /// <summary>A traffic zone of the network: a group of nodes (a station's loop, a lane link) that holds at most
@@ -811,6 +913,10 @@ namespace SimuLean.Serialization
         public SimuLean.Transport.TrackType Type = SimuLean.Transport.TrackType.TravelPath;
         /// <summary>Traffic: vehicles it holds at once (0 = the network's <see cref="NetworkConfig.SegmentCapacity"/>).</summary>
         public int Capacity;
+        /// <summary>Its class (the id of a <see cref="NetworkProfileConfig"/>; null = none).</summary>
+        public string Profile;
+        /// <summary>The highest speed of a vehicle on it, in m/s whatever the model's time unit (0 = its class's).</summary>
+        public double MaxSpeed;
 
         /// <summary>A track.</summary>
         public static NetworkTrackConfig Of(string from, string to, double length, bool bidirectional, SimuLean.Transport.TrackType type)

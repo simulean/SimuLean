@@ -39,6 +39,25 @@ namespace SimuLean.Unity.Editor
             }
         }
 
+        /// <summary>The inspector several components of one type share.</summary>
+        internal static string Capture(Component[] together, string path, float width, float height)
+        {
+            var w = CreateInstance<InspectorCapture>();
+            try
+            {
+                w.caption = together.Length + " selected";
+                w.editors = new[] { UnityEditor.Editor.CreateEditor(together) };
+                w.ShowUtility();
+                w.position = new Rect(40, 40, width, height);
+                return Grab(w, path);
+            }
+            finally
+            {
+                foreach (var e in w.editors) if (e != null) DestroyImmediate(e);
+                w.Close();
+            }
+        }
+
         private void OnGUI()
         {
             EditorGUIUtility.wideMode = true;
@@ -52,13 +71,20 @@ namespace SimuLean.Unity.Editor
             }
         }
 
-        private static string Grab(EditorWindow w, string path)
+        private const BindingFlags any = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+
+        /// <summary>Draws a window now.</summary>
+        internal static void Redraw(EditorWindow w)
         {
-            const BindingFlags any = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
             var parent = typeof(EditorWindow).GetField("m_Parent", any).GetValue(w);
-            var repaint = parent.GetType().GetMethod("RepaintImmediately", any);
-            repaint?.Invoke(parent, null);
-            repaint?.Invoke(parent, null);   // the second pass has the layout of the first
+            parent.GetType().GetMethod("RepaintImmediately", any)?.Invoke(parent, null);
+        }
+
+        internal static string Grab(EditorWindow w, string path)
+        {
+            Redraw(w);
+            Redraw(w);   // the second pass has the layout of the first
+            var parent = typeof(EditorWindow).GetField("m_Parent", any).GetValue(w);
             var rect = (Rect)parent.GetType().GetProperty("position").GetValue(parent);
             float ppp = EditorGUIUtility.pixelsPerPoint;
             int width = (int)(rect.width * ppp), height = (int)(rect.height * ppp);

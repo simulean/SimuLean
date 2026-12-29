@@ -1,0 +1,26 @@
+{
+  "name": "ShipEnds",
+  "description": "The ends and the upper works of the reference merchant ship (kit frame: length on Unity X with the bow to -X, breadth on Z, base on the pivot), round the middle body of ShipStages.json and Block_Side.json, whose length, depth and bilge they share. Size: the Bow_Port's; the other pieces' sizes are values <Piece>_<length|breadth|height>.",
+  "turn": 180,
+  "size": [14.4, 10.0, 12.0],
+  "size_tolerance": 0.05,
+  "base": 0.0,
+  "budget": {
+    "tris": [16000]
+  },
+  "values": {
+    "half_breadth": [12.0, 0.001],
+    "sheer": [1.6, 0.001],
+    "bulwark": [1.0, 0.001],
+    "stem_foot": [11.0, 0.001],
+    "stern_rise": [4.9, 0.001],
+    "hatch_deck": [0.5, 0.001],
+    "shaft_height": [1.75, 0.001],
+    "propeller_radius": [1.55, 0.001],
+    "tier": [2.4, 0.001],
+    "house_length": [9.6, 0.001],
+    "house_breadth": [12.0, 0.001],
+    "funnel_length": [3.6, 0.001],
+    "funnel_breadth": [4.4, 0.001]
+  }
+}

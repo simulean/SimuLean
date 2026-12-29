@@ -53,7 +53,7 @@ namespace SimuLean.Stochastics.Distributions
                 throw new ArgumentException("Standard deviation must be non-negative", nameof(stdDev));
         }
 
-        public double Mean => mean;
+        public override double Mean => mean;
         public double StdDev => stdDev;
 
         public void SetMean(double value)

@@ -25,6 +25,8 @@ namespace SimuLean.Serialization
         {
             IRandomSampler sampler = BuildRandomProcessCore(settings ?? new SamplerSettings(), element, prefix);
 
+            TimeCheck.Check(settings, sampler, owner ?? element, string.IsNullOrEmpty(prefix) ? purpose ?? "time" : prefix, clock);
+
             // One stream per element and purpose, derived from the model seed and the stream key
             // (not from the creation order), so adding or removing elements leaves the others alone.
             if (clock != null)
@@ -199,7 +201,7 @@ namespace SimuLean.Serialization
                     string owner = $"Element '{name}'";
                     if (string.IsNullOrWhiteSpace(o.Rule)) throw new FormatException($"{owner}: a Rule routing needs its {key}.rule (the rule's type name).");
                     var rule = (SimuLean.Rules.IRoutingRule)SimuLean.Rules.ChoiceRules.Create(o.Rule, SimuLean.Rules.RuleSite.Routing, settings?.Rule,
-                                                                                              SimuLean.Rules.ChoiceRules.RulesOf(settings), owner);
+                                                                                              SimuLean.Rules.ChoiceRules.NamedBy(settings), owner, settings?.RuleParametersOf);
                     return o.WhenBestFull == BestScoreFull.Wait ? new SimuLean.Rules.RuleWaitRoutingStrategy(rule, name)
                                                                 : new SimuLean.Rules.RuleRoutingStrategy(rule, name);
                 }

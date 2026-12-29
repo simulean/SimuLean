@@ -49,6 +49,10 @@ namespace SimuLean.Headless
         private readonly Dictionary<Element, List<string>> pushesTo = new Dictionary<Element, List<string>>();
         private readonly Dictionary<string, List<Element>> pullers = new Dictionary<string, List<Element>>();
         private readonly Dictionary<(Element, int), string> portList = new Dictionary<(Element, int), string>();
+        private readonly HashSet<(Element to, Element from)> sideInputs = new HashSet<(Element, Element)>();   // parts into a port or a stock
+        private readonly Dictionary<Element, Element> ownerOfPort = new Dictionary<Element, Element>();
+        // work asked of the teams and not done, read at each check: who asked, and whose loads are to be carried or on a stopped carrier
+        private readonly HashSet<Element> asked = new HashSet<Element>(), toCarry = new HashSet<Element>(), aboard = new HashSet<Element>();
         private readonly IReadOnlyList<Downtime.DowntimeGenerator> downtimes;
         private readonly IReadOnlyCollection<SimuLean.Resources.ResourceDispatcher> teams;
         private readonly bool stopWhenEmpty;
@@ -108,7 +112,11 @@ namespace SimuLean.Headless
                 if (!list.Contains(to)) list.Add(to);
                 if (!upstream.TryGetValue(to, out var ups)) upstream[to] = ups = new List<Element>();
                 if (!ups.Contains(from)) ups.Add(from);
+                if (c.ConnectionType == "PortInput" || c.ConnectionType == "StockInput") sideInputs.Add((to, from));
             }
+            foreach (var e in elements.Values)
+                if (e is IPortedElement ported)
+                    foreach (var p in ported.Ports) if (p.Value != null) ownerOfPort[p.Value] = e;
             // a storage publishing its stock to a list (publishTo: the list's id, else its name) supplies it as a push does
             foreach (var ec in config.Elements)
                 if (ec?.Type == "StorageSystem" && ec.Settings is StorageSystemSettings ss && !string.IsNullOrWhiteSpace(ss.PublishTo)
@@ -172,7 +180,8 @@ namespace SimuLean.Headless
             if (Flowing()) return;
             var waiting = Waiting(out var holding);
             double now = clock.GetSimulationTime();
-            if (waiting.Count == 0)
+            var stopped = waiting.Count == 0 ? StoppedCarriers() : null;
+            if (waiting.Count == 0 && stopped.Count == 0)
             {
                 if (holding.Count == 0 && !HoldsMaterial() && double.IsNaN(run.EmptyTime)) run.EmptyTime = now;
                 if (double.IsNaN(run.FinishTime))
@@ -194,6 +203,8 @@ namespace SimuLean.Headless
             run.Stalled = true;
             run.StallTime = now;
             foreach (var e in waiting) run.Waiting.Add(Describe(e));
+            if (stopped != null)
+                foreach (var m in stopped) run.Waiting.Add($"{m.Name}: {m.CurrentState}, {m.Carried.Count} item(s) aboard");
             foreach (var e in FullAtRest(holding)) run.Waiting.Add(FullText(e));
             bool blocked = waiting.Exists(ReadyToLeave);
             string t = run.StallTime.ToString("G6", CultureInfo.InvariantCulture);
@@ -274,6 +285,7 @@ namespace SimuLean.Headless
                 if (e is Sink) continue;
                 if (Held(e) > 0) holding.Add(e);
             }
+            ReadWorkAsked();
             return holding.FindAll(e => !AtRest(e) && !Starved(e) && !Surplus(e, new HashSet<Element>()));
         }
 
@@ -309,11 +321,13 @@ namespace SimuLean.Headless
         // Surplus: ready to leave, and every element downstream is empty (and not stopped) or holds surplus itself —
         // nothing will ever ask for these items. A downstream element holding items that are not surplus
         // (a full buffer at the end of the line, a station waiting for parts), a sink (it always takes: refusing is a real
-        // problem) or outputs to a list only (unknown demand) are obstacles: not surplus.
+        // problem) or outputs to a list only (unknown demand) are obstacles: not surplus. Nor are items that somebody
+        // has been asked to take on and are wanted further on (AskedFor).
         private bool Surplus(Element e, HashSet<Element> visiting)
         {
             if (!ReadyToLeave(e) || !downstream.TryGetValue(e, out var next) || next.Count == 0) return false;
             if (!visiting.Add(e)) return false;   // a cycle of full elements: not surplus
+            if (AskedFor(e, next)) return false;
             foreach (var d in next)
             {
                 // a sink or an element keeping items (an erection dock waiting for a block's predecessor) always means to
@@ -325,27 +339,117 @@ namespace SimuLean.Headless
             return true;
         }
 
+        // Work asked of the teams and not done: the requests that wait, and the tasks of members under a stop (a job paused, a
+        // walk to a station, a load aboard).
+        private void ReadWorkAsked()
+        {
+            asked.Clear(); toCarry.Clear(); aboard.Clear();
+            foreach (var team in teams)
+            {
+                foreach (var entry in team.Requests.Entries)
+                    if (entry.Value is SimuLean.Resources.ResourceRequest r && r.Requester != null && r.State == SimuLean.Resources.RequestState.Pending)
+                        asked.Add(Owner(r.Requester));
+                foreach (var m in team.Members)
+                {
+                    if (!m.IsDown || m.CurrentTask?.Requester == null) continue;
+                    var e = Owner(m.CurrentTask.Requester);
+                    asked.Add(e);
+                    if (m.CurrentTask.Type == SimuLean.Resources.TaskType.Transport) toCarry.Add(e);
+                    if (m.Carried.Count > 0) aboard.Add(e);
+                }
+            }
+            foreach (var e in elements.Values)
+                if (e.GetOutput() is SimuLean.Resources.ResourceTransportLink carriers && carriers.Requested > 0) { asked.Add(e); toCarry.Add(e); }
+        }
+
+        private Element Owner(Element e) => e != null && ownerOfPort.TryGetValue(e, out var owner) ? owner : e;
+
+        // The carriers under a stop with a load aboard that is wanted where it goes: no element holds it.
+        private List<SimuLean.Resources.TaskExecutor> StoppedCarriers()
+        {
+            var list = new List<SimuLean.Resources.TaskExecutor>();
+            if (aboard.Count == 0) return list;
+            foreach (var team in teams)
+                foreach (var m in team.Members)
+                    if (m.IsDown && m.Carried.Count > 0 && m.CurrentTask?.Requester != null
+                        && downstream.TryGetValue(Owner(m.CurrentTask.Requester), out var next) && AskedFor(Owner(m.CurrentTask.Requester), next)) list.Add(m);
+            return list;
+        }
+
+        // Somebody has already been asked to take items of the element on (a carrier, people for its work or for that of the
+        // next station, asked before it takes the item) and they are wanted further on: what is missing is who does it (a
+        // team off shift, a stopped vehicle), so they are not surplus.
+        private bool AskedFor(Element e, List<Element> next)
+        {
+            if (!asked.Contains(e) && !next.Exists(d => Held(d) == 0 && asked.Contains(d))) return false;
+            // the room of a receiver that has said yes to a carrier is already kept for the item
+            bool carried = toCarry.Contains(e);
+            return next.Exists(d => (carried || d.GetFreeCapacity() != 0) && WantedAt(d, e, new Dictionary<Element, bool> { [e] = true }));
+        }
+
+        // An item that goes from one element into another would go on to an end of the line, to a list or round a loop. Not into
+        // a full element, nor as a part for main items that are over: one more kit that nobody will ever take.
+        private bool WantedAt(Element e, Element from, Dictionary<Element, bool> known)
+        {
+            if (MainItemsOver(e, from)) return false;
+            if (known.TryGetValue(e, out bool wanted)) return wanted;
+            known[e] = true;   // back here, or to the first one: a loop
+            wanted = IsTerminal(e) || pushesTo.ContainsKey(e)
+                     || (downstream.TryGetValue(e, out var next) && next.Exists(d => (d.GetFreeCapacity() != 0 || known.ContainsKey(d)) && WantedAt(d, e, known)));
+            return known[e] = wanted;
+        }
+
+        // The element takes the items of the other as parts (a Combiner's components, a station's stock, a line's port), and
+        // no main item is in it or will come.
+        private bool MainItemsOver(Element e, Element from)
+        {
+            if (e is Combiner c)
+            {
+                if (HoldsMain(c)) return false;
+                var main = Owner(c.MainOrigin);
+                if (main != null) return main != from && SupplyExhausted(main, new HashSet<Element>());
+                return portList.TryGetValue((c, 0), out string list) && ListExhausted(list);
+            }
+            if (!sideInputs.Contains((e, from)) || Held(e) > 0 || fedByList.Contains(e)) return false;
+            var mains = upstream[e].FindAll(u => !sideInputs.Contains((e, u)));
+            return mains.Count > 0 && mains.TrueForAll(u => SupplyExhausted(u, new HashSet<Element>()));
+        }
+
+        // Nobody who pushes to the list has anything left for it (the items on a list are held by those who pushed them).
+        private bool ListExhausted(string list)
+        {
+            bool any = false;
+            foreach (var push in pushesTo)
+            {
+                if (!push.Value.Contains(list)) continue;
+                any = true;
+                if (!SupplyExhausted(push.Key, new HashSet<Element>())) return false;
+            }
+            return any;
+        }
+
         // Starved: a Combiner holding components only, whose main input's supply is exhausted — the element feeding
         // its main input and everything upstream of it hold nothing (at Idle no source will create more). A main input
         // fed by a list, or not wired, is an unknown supply: not starved.
         private bool Starved(Element e)
         {
             if (!(e is Combiner c) || !HoldsComponentsOnly(c)) return false;
-            var main = c.MainOrigin;
+            var main = Owner(c.MainOrigin);
             return main != null && SupplyExhausted(main, new HashSet<Element>());
         }
 
-        private static bool HoldsComponentsOnly(Combiner c)
+        private static bool HoldsComponentsOnly(Combiner c) => c.Assemblies != null && !HoldsMain(c);
+
+        private static bool HoldsMain(Combiner c)
         {
-            if (c.Assemblies == null) return false;
-            foreach (var a in c.Assemblies) if (a.Main != null) return false;
-            return true;
+            if (c.Assemblies != null) foreach (var a in c.Assemblies) if (a.Main != null) return true;
+            return false;
         }
 
         private bool SupplyExhausted(Element e, HashSet<Element> visited)
         {
             if (!visited.Add(e)) return true;
-            if (e.IsDown || fedByList.Contains(e) || Held(e) > 0) return false;
+            if (e.IsDown || fedByList.Contains(e) || Held(e) > 0 || aboard.Contains(e)) return false;
             if (upstream.TryGetValue(e, out var ups))
                 foreach (var u in ups) if (!SupplyExhausted(u, visited)) return false;
             return true;
@@ -497,6 +601,7 @@ namespace SimuLean.Headless
             var resource = ResourceWaits(e);
             if (resource.Count > 0) text += " → waits for " + string.Join(", ", resource);
             else if (e.CurrentState == ElementState.WAITING_FOR_RESOURCE) text += " → waits for a resource";
+            else if (e.GetOutput() is SimuLean.Resources.ResourceTransportLink moves && moves.Requested > 0) text += " → its carrier is on its way";
             else if (e.CurrentState == ElementState.BLOCKED || IsBuffer(e))
             {
                 var waitsFor = new List<string>();
@@ -510,6 +615,7 @@ namespace SimuLean.Headless
                 if (waitsFor.Count > 0)
                     text += (e.CurrentState == ElementState.BLOCKED ? " → no receiver has room (full, refusing or stopped): waits for " : " → waits for ")
                             + string.Join(", ", waitsFor);
+                else if (e.GetOutput() == null) text += " → nothing: it has no way out";
             }
             // items that timed out wait for the timeout target, which is wired outside the connections
             int timedOut = e is ItemsQueue q ? q.Reneging : e is MultiServer ms ? ms.ReroutingCount : 0;

@@ -1,0 +1,40 @@
+{
+  "name": "BlockWorkspace_FlatBlock",
+  "description": "The bay of the flat double-bottom block and its sub-blocks: a floor pad with markings and 12 stools in three rows along Unity X, under the centre girder and a longitudinal on each side, at the open frames and the inner floors. BlockSocket at the stools' top.",
+  "turn": 180,
+  "size": [
+    16.0,
+    1.2,
+    15.0
+  ],
+  "size_tolerance": 0.01,
+  "base": 0.0,
+  "sockets": {
+    "BlockSocket": [
+      0.0,
+      1.2,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      6500,
+      3500,
+      2000
+    ],
+    "renderers": [
+      1,
+      1,
+      1
+    ]
+  },
+  "values": {
+    "pad_length": 16.0,
+    "pad_breadth": 15.0,
+    "support_top": 1.2,
+    "footprint_length": 14.4,
+    "footprint_breadth": 12.0,
+    "stool_row": 4.125
+  }
+}

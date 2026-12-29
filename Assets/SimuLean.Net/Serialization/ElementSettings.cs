@@ -48,6 +48,12 @@ namespace SimuLean.Serialization
         /// <summary>The type name of a choice rule of the setting's site (<see cref="SettingAttribute.Logic"/>: Routing,
         /// Order = release, Dispatch; or <see cref="SettingAttribute.RuleKind"/>): a choice among the rules of that site.</summary>
         Rule,
+        /// <summary>The name of something the machine that runs the model has (a planner): any text may be tried, and one it does
+        /// not have fails the build there.</summary>
+        MachineName,
+        /// <summary>The element's own records by name, in an order (<c>first &gt; second</c>): varied by the orders given, or a search looks
+        /// for the best one.</summary>
+        Order,
     }
 
     /// <summary>

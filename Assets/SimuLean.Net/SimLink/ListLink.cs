@@ -161,7 +161,10 @@ namespace SimuLean
                 throw new System.ArgumentException($"'{puller.Name}': a list pull's max wait can only keep waiting (it holds nothing to give " +
                                                    $"back and no item to send elsewhere), not {limit.OnTimeout}.");
             if (pullLimits == null) pullLimits = new Dictionary<Element, WaitLimit>();
-            if (limit == null) pullLimits.Remove(puller); else pullLimits[puller] = limit;
+            puller.TimeoutListenersSwitched -= WatchPullTimer;
+            if (limit == null) { pullLimits.Remove(puller); return; }
+            pullLimits[puller] = limit;
+            puller.TimeoutListenersSwitched += WatchPullTimer;
         }
 
         // ── calls: entries chosen for a puller by someone else (a station calling the container its lines need) ──
@@ -250,7 +253,15 @@ namespace SimuLean
             if (!pending.ContainsKey(puller)) { PullWaitEnds(puller); return; }
             if (pullTimers != null && pullTimers.ContainsKey(puller)) return;
             var t = WaitTimer.Start(puller.GetSimClock(), limit, null, puller, puller, PullTimedOut);
-            if (t != null) (pullTimers ?? (pullTimers = new Dictionary<Element, WaitTimer>()))[puller] = t;
+            if (t == null) return;
+            (pullTimers ?? (pullTimers = new Dictionary<Element, WaitTimer>()))[puller] = t;
+            WatchPullTimer(puller);
+        }
+
+        // It only counts the wait: a run that ends when nothing is left does not wait for it, unless a reaction would hear it.
+        private void WatchPullTimer(Element puller)
+        {
+            if (pullTimers != null && pullTimers.TryGetValue(puller, out var t)) t.Handle.SetBackground(!puller.HasTimeoutListeners);
         }
 
         private void PullWaitEnds(Element puller)
@@ -279,6 +290,9 @@ namespace SimuLean
             foreach (var m in transports.Values) m.Reset();
             moving.Clear();
         }
+
+        /// <summary>The moves by carriers of the items pulled from it.</summary>
+        internal IEnumerable<Resources.TransportMoves> Moves => transports.Values;
 
         /// <summary>The items <paramref name="origin"/> hands to the pullers are carried by <paramref name="transport"/>; returns the moves (to set their load / travel / unload times).</summary>
         public Resources.TransportMoves SetTransport(Element origin, Resources.StationResources transport)

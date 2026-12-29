@@ -176,6 +176,14 @@ namespace SimuLean.Unity.Editor.Tests
                         Assert.AreEqual(part.Executor.Name, part.View.name);
                     }
                     Assert.IsTrue(state.Parts.Any(p => p.Executor.CurrentTask != null), "one member works at the press");
+
+                    // a picture of the team frames its members where they are now, not the team's place
+                    foreach (var v in views) v.transform.position += new Vector3(40f, 0f, 0f);
+                    var framed = ModelLayout.OfObjects(new[] { crew.gameObject });
+                    Assert.AreEqual(2, framed.Members, "both members framed");
+                    Assert.AreEqual(2, framed.Boxes.Count);
+                    Assert.IsTrue(framed.Boxes.All(b => b.center.x > 30f), "where their views stand");
+                    Assert.IsEmpty(framed.Points, "neither the team's place nor its home");
                 });
             }
         }
@@ -344,6 +352,9 @@ namespace SimuLean.Unity.Editor.Tests
             var inside = ViewStateCheck.Inside(team, walking, elements).ToList();
             Assert.AreEqual(1, inside.Count);
             CollectionAssert.AreEqual(new[] { "Crew", "Lathe" }, inside[0].Objects);
+            foreach (var e in elements) e.IsLoop = true;
+            Assert.IsEmpty(ViewStateCheck.Inside(team, walking, elements).ToList(), "in the middle of a sorter's loop");
+            foreach (var e in elements) e.IsLoop = false;
             walking.AtElements.Add("Lathe");
             Assert.IsEmpty(ViewStateCheck.Inside(team, walking, elements).ToList(), "the lathe it works at");
 
@@ -355,6 +366,44 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(1, away.Count);
             Assert.AreEqual(ViewStateCheck.ProblemKind.LoadDetached, away[0].Kind);
             Assert.AreEqual(LayoutCheck.Severity.Error, away[0].Severity);
+            carrier.SetDown = carrier.Carried[1];   // the second one, slid across onto a shelf before it is handed over
+            carrier.SetDownAt = new Vector3(6f, 0.2f, 0f);
+            Assert.IsEmpty(ViewStateCheck.Load(team, carrier).ToList(), "on the place it is set down at");
+            carrier.SetDownAt = new Vector3(-6f, 0.2f, 0f);
+            Assert.AreEqual(1, ViewStateCheck.Load(team, carrier).Count(), "not on the way to its place");
+        }
+
+        [Test]
+        public void VehiclesDrawnThroughEachOtherAreFoundButNotThoseSideBySide()
+        {
+            var lorries = new ViewStateCheck.TeamView { Name = "Lorries", Travel = "Network" };
+            ViewStateCheck.MemberView Lorry(string name, float x, float z = 0f)
+                => new ViewStateCheck.MemberView { Name = name, At = new Vector3(x, 0f, z), Body = Plan(x, z, 6f, 1.25f, top: 3f) };
+            lorries.Members.Add(Lorry("Lorry 1", 0f));
+            lorries.Members.Add(Lorry("Lorry 2", 3f));
+            lorries.Members.Add(Lorry("Lorry 3", 0f, 3f));                                                     // in the next lane
+            lorries.Members.Add(new ViewStateCheck.MemberView { Name = "Driver", At = Vector3.zero });         // a person has no body here
+            var snap = new ViewStateCheck.Snapshot();
+            snap.Teams.Add(lorries);
+
+            var found = ViewStateCheck.ThroughEachOther(snap).Single();
+            Assert.AreEqual(LayoutCheck.Severity.Info, found.Severity, "without traffic control the model lets them pass");
+            StringAssert.Contains("Lorry 1 and Lorry 2", found.Text);
+            StringAssert.StartsWith("1 pair ", found.Text);
+            CollectionAssert.AreEqual(new[] { "Lorries" }, found.Objects);
+            StringAssert.DoesNotContain("no problems", (string)ViewStateCheck.Answer(snap, null, "", false)["view"]);
+
+            var coming = lorries.Members[1];
+            coming.Body = new Footprint(new Vector2(3f, 0f), 180f, new Vector2(6f, 1.25f), 0f, 3f);
+            Assert.AreEqual(1, ViewStateCheck.ThroughEachOther(snap).Count(), "standing one in the other");
+            foreach (var m in lorries.Members) m.Route = new List<Vector3> { Vector3.zero, Vector3.right };
+            Assert.IsEmpty(ViewStateCheck.ThroughEachOther(snap).ToList(), "they meet and pass");
+            lorries.Members[1] = Lorry("Lorry 2", 3f);
+
+            lorries.Traffic = true;
+            Assert.AreEqual(LayoutCheck.Severity.Warning, ViewStateCheck.ThroughEachOther(snap).Single().Severity, "traffic control should keep them apart");
+            lorries.Members.RemoveAt(1);
+            Assert.IsEmpty(ViewStateCheck.ThroughEachOther(snap).ToList(), "side by side");
         }
 
         [Test]
@@ -422,6 +471,90 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         // ── trailers, fitted parts, order and motion over a span ────────────
+
+        [Test]
+        public void ALoadThatSticksOutOfItsCartIsFound()
+        {
+            var made = new List<GameObject>();
+            GameObject Solid(string name, Transform parent, Vector3 at, Vector3 size)
+            {
+                var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                go.name = name;
+                go.transform.SetParent(parent, false);
+                go.transform.localPosition = at;
+                go.transform.localScale = size;
+                made.Add(go);
+                return go;
+            }
+            Transform Node(string name, Transform parent, float z)
+            {
+                var t = new GameObject(name).transform;
+                t.SetParent(parent, false);
+                t.localPosition = new Vector3(0f, 0f, z);
+                made.Add(t.gameObject);
+                return t;
+            }
+            try
+            {
+                // a tractor and two carts, 1.4 m wide and 2.4 m long, the second one turned in a bend
+                var train = Node("Train", null, 0f);
+                Solid("Tractor", train, new Vector3(0f, 0.5f, 0f), new Vector3(1.4f, 1f, 2f));
+                Node("Hitch_Rear", train, -1f);
+                var own = new List<Renderer>();
+                var carts = new List<Transform>();
+                for (int k = 0; k < 2; k++)
+                {
+                    var cart = Node("Cart " + (k + 1), train, -2.7f - 3f * k);
+                    own.Add(Solid("Floor", cart, new Vector3(0f, 0.4f, 0f), new Vector3(1.4f, 0.2f, 2.4f)).GetComponent<Renderer>());
+                    Node("Hitch_Front", cart, 1.4f); Node("Hitch_Rear", cart, -1.4f);
+                    carts.Add(cart);
+                }
+                carts[1].rotation = Quaternion.Euler(0f, 40f, 0f);
+
+                var team = new ViewStateCheck.TeamView { Name = "Trains", Travel = "Network" };
+                var member = new ViewStateCheck.MemberView { Name = "Train 1", View = train.gameObject };
+                ViewStateCheck.ItemView Bags(string name, Transform cart, float x, float width)
+                {
+                    var load = Node(name, null, 0f);
+                    load.SetPositionAndRotation(cart.position, cart.rotation);
+                    Solid("Bag", load, new Vector3(x, 0.7f, 0f), new Vector3(width, 0.3f, 0.7f));
+                    var i = new ViewStateCheck.ItemView { Name = name, Visual = load.gameObject, Shown = true };
+                    member.Carried.Add(i);
+                    return i;
+                }
+                List<ViewStateCheck.Problem> Found()
+                {
+                    foreach (var i in member.Carried) { i.PastCart = 0f; i.Cart = null; }
+                    ViewStateCheck.PastTheirCarts(member, own);
+                    return ViewStateCheck.PastCarts(team, member).ToList();
+                }
+
+                Bags("Load#1", carts[0], 0.4f, 0.5f);
+                Bags("Load#2", carts[1], -0.45f, 0.5f);   // turned with its cart
+                Bags("Load#3", carts[1], 0f, 1.5f);       // 5 cm over each side
+                Assert.IsEmpty(Found(), "in their carts, the turned one too");
+
+                var wide = Bags("Load#4", carts[1], 0.7f, 0.5f);
+                var out25 = Found();
+                Assert.AreEqual(1, out25.Count);
+                Assert.AreEqual(ViewStateCheck.ProblemKind.LoadSticksOut, out25[0].Kind);
+                Assert.AreEqual(LayoutCheck.Severity.Warning, out25[0].Severity);
+                Assert.AreEqual(0.25f, out25[0].Amount, 1e-3f);
+                StringAssert.Contains("Load#4", out25[0].Text);
+                StringAssert.Contains("Cart 2", out25[0].Text);
+
+                member.Handling = wide;
+                Assert.IsEmpty(Found(), "on its way onto the cart");
+                member.Handling = null;
+
+                foreach (var h in train.GetComponentsInChildren<Transform>().Where(t => t.name == "Hitch_Front")) h.name = "Front";
+                Assert.IsEmpty(Found(), "no train: a pallet may be wider than the forks under it");
+            }
+            finally
+            {
+                foreach (var go in made) if (go != null) Object.DestroyImmediate(go);
+            }
+        }
 
         [Test]
         public void TrailersCoupledOneBehindTheOtherAreCarriedButOneLeftBehindIsNot()

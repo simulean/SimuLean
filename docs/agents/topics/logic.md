@@ -7,10 +7,13 @@ its `live` counters) before changing them.
 
 ## Routing (where an item goes)
 
-`outputStrategy.strategyType` = `FirstAvailable` (default), `ShortestQueue`, `RoundRobin`, `MostAvailableCapacity`,
-`PriorityBased`, `Parameterized` (`outputStrategy.parameterKey`: the label naming the output index), `Expression`
-(`outputStrategy.routingExpression`: the output number), `Probability` (`outputStrategy.weights`: one weight per output in connection order, comma-separated, normalised — `0.9,0.1`), `BestScore`, `Rule`.
+`outputStrategy.strategyType` = `FirstAvailable` (default; in connection order, so an exit after a sink is never used), `ShortestQueue`, `RoundRobin`, `MostAvailableCapacity`,
+`PriorityBased`, `Parameterized` (only from code: `outputStrategy.parameterKey` names a parameter of `SimContext.ModelParameters`; without it, the first available. For an output whose number a label holds use `Expression` with `item.x`; for a label that names the element to go to, `TowardDestination`), `Expression`
+(`outputStrategy.routingExpression`: the output number, from 0, in connection order; a text that is not a number is refused), `Probability` (`outputStrategy.weights`: one weight per output in connection order, comma-separated, normalised — `0.9,0.1`), `BestScore`, `Rule`, `TowardDestination`.
 
+- **To the element each item names:** `TowardDestination`: the item label `outputStrategy.destinationLabel` (default `dest`)
+  holds the element's name, and the item takes the output on the shortest route there. With several junctions on the way, set
+  it on each. `requireRoom = true` with `fallbackOutput` (a recirculation) for a loop; else the item waits for its best output.
 - **The best destination by a rule:** `BestScore` with `outputStrategy.scoreExpression` over `out.x` (the candidate:
   `out.content`, `out.name`, `get(out.name, 'orders')`) and `item.x`; highest wins, ties to the first;
   `outputStrategy.whenBestFull = Wait` waits for the best (else `Skip`). Never nested ternaries over the outputs.
@@ -20,7 +23,7 @@ its `live` counters) before changing them.
 - **`Probability` draws once per item and keeps the draw:** when the drawn output is full the item waits for it (the
   sender shows `BLOCKED`); `whenBestFull` does not apply to it (only to `BestScore` and `Rule`). The shares hold only
   if every output has room for its share: give them capacity, or route by `BestScore` / `FirstAvailable` when an item
-  must go elsewhere rather than wait.
+  must go elsewhere rather than wait. Without weights nothing leaves: the build warns (`… Probability routing has no weight above 0 …`).
 - The order of the outputs is the Next Elements' order (`simulean_reorder`).
 - Live counters: items per output and the last choice with its scores and the item's labels (the first four), e.g.
   `last → Cell B (10) for item 120 (P) {family=2, prio=3}` (data: `last`, `lastScores`, `lastItem` {id, name, labels}).
@@ -96,6 +99,10 @@ the sender's `BLOCKED` share grows, the conveyor is the bottleneck (raise `speed
 carrier is at the entry) — an item enters only as a free carrier passes, one per carrier (the lane holds
 ⌈length ÷ pitch⌉), at most one item every `entryPitch ÷ speed`. Lanes of one chain: each `entryPhase` = the first one's +
 the travel between their entries, so items keep their carriers.
+**A photo-eye:** `simulean_invoke object=<lane> action=AddPhotoEye` adds a child object `Eye 1` (the next, `Eye 2`…) halfway along the first lane;
+set on it (`object=<lane>/Eye 1` when several lanes have one) `distance` (m from the lane's entry), `lane`, `sensorName` (empty = the object's name) and `jamTime` (blocked this long = jammed; 0 = never). A reaction
+with the lane in `sources` hears `EyeBlocked`, `EyeCleared` and `EyeJammed` (`sensor` = one eye); in an expression
+`eye('Lane', 'Eye 1')` is 1 while it is blocked, else 0.
 
 ## Reactions (something changes when a signal comes)
 
@@ -105,7 +112,7 @@ the travel between their entries, so items keep their carriers.
 |---|---|
 | `sources` | the elements it listens to (names) |
 | `message` | with `signal` = `Message`: the message it listens to (sources / team = whom for; none = every message of that name); `signal.value` is what it carries |
-| `signal` | `ItemEntered`, `ItemExited`, `StateChanged` (`state` filter), `Stopped`, `Resumed`, `ProcessEnded`, `RunStarted`, `Every` (`period`, `firstTime`: -1, the default, = one period after the start; 0 = at the start too), `AtTime` (`atTime`), `AtTimes` (`atTimes`: a list of times, it fires at each in time order — the cut-offs), `WaitTimedOut`; for visual actions above all: `ProcessStarted` (`signal.stay` = the work's duration), `ItemReady` (a Delay's item reached its time), `ItemBlocked` (an item ready but refused, once per item), `Indexed` (a Paced Line, once per vehicle: `signal.pitch`, `signal.stay` = the takt). Of a team's members (`sourceTeam` = the team, beside or instead of `sources`): `Loading` / `Unloading` (a load / unload starts: the item, `signal.stay` = its time), `StateChanged`, `Stopped`, `Resumed`; their visual actions move the member's own parts. An entry into a Delay, a Multi-Server, a single-job station or a Paced Line carries `signal.stay` too. Of a continuous element: `LevelReached`, `Full`, `Empty`, `RateChanged` (on starting, stopping, reaching or leaving its max rate; [continuous.md](continuous.md)) |
+| `signal` | `ItemEntered`, `ItemExited`, `StateChanged` (`state` filter), `Stopped`, `Resumed`, `ProcessEnded`, `RunStarted`, `Every` (`period`, `firstTime`: -1, the default, = one period after the start; 0 = at the start too), `AtTime` (`atTime`), `AtTimes` (`atTimes`: a list of times, it fires at each in time order — the cut-offs), `WaitTimedOut`; for visual actions above all: `ProcessStarted` (`signal.stay` = the work's duration), `ItemReady` (a Delay's item reached its time; of any other element it is refused), `ItemBlocked` (an item ready but refused, once per item), `Indexed` (a Paced Line, once per vehicle: `signal.pitch`, `signal.stay` = the takt). Of a team's members (`sourceTeam` = the team, beside or instead of `sources`): `Loading` / `Unloading` (a load / unload starts: the item, `signal.stay` = its time), `StateChanged`, `Stopped`, `Resumed`; their visual actions move the member's own parts. An entry into a Delay, a Multi-Server, a single-job station or a Paced Line carries `signal.stay` too. Of a continuous element: `LevelReached`, `Full`, `Empty`, `RateChanged` (on starting, stopping, reaching or leaving its max rate; [continuous.md](continuous.md)) |
 | `condition` | an expression; the actions run only when it holds |
 | `timing` | `NextEvent` (default) or `Immediate` |
 | `reactionEnabled` | on / off (a study factor: `reaction:Open.reactionEnabled=true\|false`) |
@@ -150,7 +157,7 @@ the travel between their entries, so items keep their carriers.
   `MySlot`, `Next.Take`, or an expression — `item.bay`, `item.lane == 1 ? 'Slot_1' : 'Slot_2'`; `via`: `Path_*` or
   `A|B`, empty = straight; `motion` `Square`: across the element's flow onto the place's line, then along it — a ride-in
   from a bank lane beside the booth's axis — no via), `TurnItem` (`motion` `Flow`, `ToPlace` + `place`, or `Rotate` + `amount` degrees),
-  `AnimatePart` (`part`, `motion` `Rotate` / `Translate` + `amount` + `axis`, or `ToPlace` + `place`, or `Translate` +
+  `AnimatePart` (`part`, `motion` `Rotate` (degrees) / `Translate` (metres) + `amount` + `axis`, or `ToPlace` + `place`, or `Translate` +
   `place` + `axis` and no `amount` — along its axis only until the item it carries, else its pivot, is level with the
   place: a crane's travel / lift / forks to `MySlot`, the item's slot —; `place=Rest` = its rest pose; `returnAfter`),
   `AttachItem` / `DetachItem` / `ShowPart` / `HidePart` (`part`; instant), `Effect` (`effect`, `part`). Each timed one has
@@ -160,8 +167,9 @@ the travel between their entries, so items keep their carriers.
   key=actions[2].duration value=0.25`. **A reaction is either view only or a model reaction** — the build refuses a mix
   (split it in two on the same signal); a view-only reaction schedules no event of its own (it runs after a model
   reaction built before it on the same signal, so it reads that one's labels), and its visual actions are absent
-  headless (`fired` 0), so the model's results and event counts are identical. Their fields are never study factors. A part or
-  place the element's model lacks is warned when the run starts, listing the model's node names. How a look is built from
+  headless (`fired` 0), so the model's results and event counts are identical. Their fields are never study factors. They act on the
+  model of the element listened to — a part under another element needs a reaction of its own that listens to that one (`target` is not
+  used). A part or place that model lacks is told by `simulean_validate` and when the run starts, listing its node names. How a look is built from
   them, and checked: `topics/present.md`, *A look from visual reactions*.
 - Statistics `reaction:Open.fired`.
 
@@ -175,7 +183,8 @@ template (refused without a `why` naming the declarative form tried), then `simu
 Unity recompiles; `simulean_rule_show` lists who uses it, and with no name the project's rules. Shipped examples:
 `ShortestQueueRule` (routing, `FreeWeight`), `EarliestDueDateRule` (release, `DueLabel`), `HighestPriorityRule`
 (dispatch, `AgeWeight`) — each equals a declarative form at its defaults. Setting the rule fills its parameter list
-(change them as `FreeWeight = 0.5, DueLabel = due`; factors `<Element>.rule.<Field>`). **A rule is named by its class
+(change them as `FreeWeight = 0.5, DueLabel = due`; factors `<Element>.rule.<Field>`). A study may compare rules with
+different parameters: each takes those it has (a shared name shares its value; the others keep their defaults). **A rule is named by its class
 name** (or its full name when two share one; case-sensitive), e.g. `outputStrategy.rule = ShortestQueueRule`,
 `requestOrderName = rule:HighestPriorityRule`; the `[ChoiceRule]` label is only shown. A rule reads only; state changes
 stay in reactions.

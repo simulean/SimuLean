@@ -28,9 +28,11 @@ namespace SimuLean.Naval
     /// flat, curved, bow) differs from the previous block's at the same front (LabelChange), timed as a station's setup,
     /// by the machine alone, a crew of its own or the erection resources kept for the erection.</item>
     /// </list>
-    /// Flow statistics come from the link layer: a block enters when the dock takes it.
+    /// Flow statistics come from the link layer: a block enters when the dock takes it. Its own (<see cref="ReportMetrics"/>)
+    /// say how the hulls grow and how long the dock waited for its next block.
     /// </summary>
-    public sealed class ErectionDock : Element, IWorkStation, IResourceUser, IKeepsItems, IInterruptibleStation, ISetupStation, ISetupHost
+    public sealed class ErectionDock : Element, IWorkStation, IResourceUser, IKeepsItems, IInterruptibleStation, ISetupStation, ISetupHost,
+                                       IElementMetrics, INamesItems
     {
         public enum ErectionRule { Sequence, Precedence }
 
@@ -56,6 +58,10 @@ namespace SimuLean.Naval
         public string BlockLabel { get; set; } = "block";
         public string SequenceLabel { get; set; } = "erect_seq";
         public string PredecessorsLabel { get; set; } = "erect_after";
+        /// <summary>Label with a block's steel weight (<see cref="BlockBreakdown"/>'s <c>weight</c>).</summary>
+        public const string WeightLabel = "weight";
+        /// <summary>Label with a sub-block's number inside its block (<see cref="BlockBreakdown"/>'s <c>sub</c>).</summary>
+        public const string SubBlockLabel = "sub";
         /// <summary>Blocks of a complete hull (0 = unknown: the hull never leaves).</summary>
         public int ExpectedBlocks { get; set; }
         /// <summary>Item name (type) of a launched ship.</summary>
@@ -87,8 +93,44 @@ namespace SimuLean.Naval
         /// <summary>When the last block was erected (NaN: none yet).</summary>
         public double LastErectionTime { get; private set; } = double.NaN;
 
+        /// <summary>Blocks erected since the statistics began (every hull).</summary>
+        public int BlocksErected { get; private set; }
+        /// <summary>Their weight (0 when the blocks have no <c>weight</c> label).</summary>
+        public double SteelErected { get; private set; }
+
+        private double starved, idleAtLastBlock;
+
+        /// <summary>Time a begun hull stood still for want of its next block: every front free until the block reached the dock.
+        /// Stops do not count, nor the time between two hulls.</summary>
+        public double StarvedTime
+            => starved + (startedCount > 0 && startedCount < ExpectedBlocks ? GetTimeInState(ElementState.IDLE) - idleAtLastBlock : 0);
+
+        public void ReportMetrics(Action<string, double> set)
+        {
+            set(Results.ResultMetrics.BlocksErected, BlocksErected);
+            set(Results.ResultMetrics.SteelErected, SteelErected);
+            if (ExpectedBlocks > 0) set(Results.ResultMetrics.HullsErected, (double)BlocksErected / ExpectedBlocks);
+            set(Results.ResultMetrics.StarvedTime, StarvedTime);
+        }
+
+        /// <summary><c>Block 7</c>, whatever the item is called (an order, until it is assembled); its parts, <c>Sub-block 7.2</c>.</summary>
+        string INamesItems.NameOf(Item item)
+        {
+            if (!TryNumber(item.GetLabelValue(BlockLabel), out int block)) return null;
+            return TryNumber(item.GetLabelValue(SubBlockLabel), out int sub) ? $"Sub-block {block}.{sub}" : $"Block {block}";
+        }
+
+        private void ResetCounters()
+        {
+            BlocksErected = 0;
+            SteelErected = starved = idleAtLastBlock = 0;
+        }
+
         public int KeptCount => hull.Count;
         public double LastKeptTime => LastErectionTime;
+
+        /// <summary>The item labels it writes itself.</summary>
+        public override IEnumerable<string> OwnLabels => new[] { "ship", "blocks" };
 
         public override void Start()
         {
@@ -102,6 +144,7 @@ namespace SimuLean.Naval
             hull.Clear(); erected.Clear(); started.Clear();
             pendingShip = null; shipSeq = 0; startedCount = 0; ShipsLaunched = 0;
             LastErectionTime = double.NaN;
+            ResetCounters();
             Setup?.ResetStatistics();
             StatsCollector.CountSubItemsOnExit = true;   // a launched ship: each block leaves (content / stay balanced)
         }
@@ -109,6 +152,7 @@ namespace SimuLean.Naval
         public override void ResetStatistics()
         {
             base.ResetStatistics();
+            ResetCounters();
             if (fronts != null) foreach (var f in fronts) f.ResetStatistics();
             Setup?.ResetStatistics();
         }
@@ -152,6 +196,9 @@ namespace SimuLean.Naval
             var front = FreeFront();
             if (front == null || !Erectable(theItem)) return false;
             TryNumber(theItem.GetLabelValue(BlockLabel), out int number);
+            double idle = GetTimeInState(ElementState.IDLE);
+            if (startedCount > 0) starved += idle - idleAtLastBlock;
+            idleAtLastBlock = idle;
             started.Add(number);
             startedCount++;
             front.SetItem(theItem);
@@ -216,6 +263,8 @@ namespace SimuLean.Naval
             Resources?.ItemLeft(front.job);          // the block stays in the hull: its resources are free now
             front.job = null;
             hull.Add(block);
+            BlocksErected++;
+            SteelErected += block.GetLabelValue(WeightLabel) ?? 0;
             if (TryNumber(block.GetLabelValue(BlockLabel), out int number)) erected.Add(number);
             LastErectionTime = simClock.GetSimulationTime();
             SetFront(front, ElementState.IDLE);

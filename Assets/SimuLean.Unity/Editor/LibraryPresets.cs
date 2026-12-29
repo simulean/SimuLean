@@ -268,8 +268,11 @@ namespace SimuLean.Unity
             var go = NewObject(cmd, name);
             var element = AddElement<T>(go);
             setup?.Invoke(element);
-            AddModel(go, models);
-            go.AddComponent<MachineStateView>();
+            if (models.Length > 0)      // none: the element draws itself (a berth)
+            {
+                AddModel(go, models);
+                go.AddComponent<MachineStateView>();
+            }
             Select(go);
             return go;
         }
@@ -351,6 +354,9 @@ namespace SimuLean.Unity
             K("forklift", "Forklift.prefab", 2.5f, "fork lift", "lift truck"),
             K("pallet truck", "PalletTruckOperator.prefab", Push, "pallet jack"),
             K("tugger", "TuggerTrain/TowTractor.fbx", 2.0f, "tugger train", "tow tractor", "tractor"),
+            K("baggage train", "BaggageTrain.prefab", 2.0f),
+            K("lorry", "Lorry.prefab", 22.2f, "lorries", "truck", "delivery truck"),
+            K("map lorry", "MapLorry.prefab", 22.2f, "map lorries", "map truck"),   // a quarter of its size: seen on a map without covering it
             K("stacker crane", "StackerCrane.prefab", 2.0f, "asrs"),
             K("hall crane", "HallCrane.prefab", 1.0f, "crane", "overhead crane", "bridge crane"),
             K("goliath crane", "GoliathCrane.prefab", 0.6f, "gantry crane"),

@@ -146,6 +146,26 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void AFloorZone_IsPaintedOverTheWideFloorUnderIt_FromAnyAngle()
+        {
+            var floor = new GameObject("Floor");
+            var zone = new GameObject("Zone");
+            try
+            {
+                zone.transform.position = new Vector3(0f, 0.03f, 0f);
+                int OrderOf(GameObject go)
+                {
+                    go.AddComponent<UnityFloorZone>().Rebuild();
+                    return go.transform.Find(UnityFloorZone.VisualChild + "/Fill").GetComponent<MeshRenderer>().sortingOrder;
+                }
+                int under = OrderOf(floor), over = OrderOf(zone);
+                Assert.Less(under, over, "the lower slab first, whatever the distance to the camera");
+                Assert.Less(over, 0, "and both before the captions");
+            }
+            finally { Object.DestroyImmediate(floor); Object.DestroyImmediate(zone); }
+        }
+
+        [Test]
         public void APaintedZoneHasOnlyItsLineAndASignOverIt()
         {
             var go = new GameObject("Zone");

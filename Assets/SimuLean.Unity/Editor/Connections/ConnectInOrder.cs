@@ -12,7 +12,6 @@ namespace SimuLean.Unity.Editor
     /// </summary>
     public static class ConnectInOrder
     {
-        private const string MenuPath = "Tools/SimuLean/Connect Selection in Order";
 
         /// <summary>What a chain did: the connections made and, per skipped pair, why.</summary>
         public sealed class Result
@@ -64,23 +63,17 @@ namespace SimuLean.Unity.Editor
             return result;
         }
 
-        /// <summary>Connects the selection and says what happened (Scene view notification, the Connect overlay, and
+        /// <summary>Connects the selection and says what happened (Scene view notification, the Connect tool's line, and
         /// the console when pairs were skipped).</summary>
         public static Result ConnectSelection()
         {
             var result = Connect(SelectedElements());
             SimuLeanConnectTool.Status = result.Summary;
-            SceneView.lastActiveSceneView?.ShowNotification(new GUIContent(
-                result.Skipped.Count == 0 ? $"Connected {result.Connected} in order" : $"Connected {result.Connected}, skipped {result.Skipped.Count}"), 2.0);
+            Notice.InScene(result.Skipped.Count == 0 ? $"Connected {result.Connected} in order" : result.Summary);
             if (result.Skipped.Count > 0) Debug.LogWarning("[SimuLean] " + result.Summary);
             SceneView.RepaintAll();
             return result;
         }
 
-        [MenuItem(MenuPath, priority = 106)]
-        private static void ConnectSelectionMenu() => ConnectSelection();
-
-        [MenuItem(MenuPath, true)]
-        private static bool ConnectSelectionMenuValid() => SelectedElements().Count >= 2;
     }
 }

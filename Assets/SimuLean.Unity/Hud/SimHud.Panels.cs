@@ -301,11 +301,7 @@ namespace SimuLean.Unity
             SetLogo();
         }
 
-        private string ModelTitle()
-        {
-            string n = gameObject.scene.name;
-            return string.IsNullOrEmpty(n) ? "Model" : n.Replace('_', ' ');
-        }
+        private string ModelTitle() => OpenLayout.TitleOf(gameObject.scene);
 
         private void UpdateTopBar()
         {
@@ -319,7 +315,7 @@ namespace SimuLean.Unity
             double unitSeconds = simClock.TimeUnitSeconds > 0 ? simClock.TimeUnitSeconds : 1;
             string unit = ResultMetrics.TimeUnitName(unitSeconds);
             bool dated = !string.IsNullOrWhiteSpace(simClock.StartDateTime);
-            simTime.text = dated && simClock.clock != null && SimCalendar.TryParseDate(simClock.StartDateTime, out System.DateTime calendarStart)
+            simTime.text = dated && simClock.clock != null && simClock.TryGetModelStart(out System.DateTime calendarStart)
                 ? calendarStart.AddSeconds(t * unitSeconds).ToString("ddd dd MMM · HH:mm:ss", CultureInfo.InvariantCulture)
                 : "t = " + KpiDisplay.FormatNumber(t, "N0") + " " + unit;
             string progress = simClock.MaxTime > 0 ? (t / simClock.MaxTime * 100).ToString("0", CultureInfo.InvariantCulture) + " % of " +
@@ -1077,10 +1073,8 @@ namespace SimuLean.Unity
         // the run's members of a team (none outside a run or for a headless run's results)
         private IReadOnlyList<SimuLean.Resources.TaskExecutor> TeamMembers(string team)
         {
-            var model = simClock != null ? simClock.Model : null;
-            if (model == null || showingHeadless || !model.Teams.TryGetValue(team, out var d) || d == null)
-                return System.Array.Empty<SimuLean.Resources.TaskExecutor>();
-            return d.Members;
+            var d = simClock == null || simClock.clock == null || showingHeadless ? null : simClock.clock.Context.FindTeam(team);
+            return d != null ? d.Members : System.Array.Empty<SimuLean.Resources.TaskExecutor>();
         }
 
         /// <summary>Opens a resource team's statistics in the inspector (a click on its row in the Teams panel).</summary>

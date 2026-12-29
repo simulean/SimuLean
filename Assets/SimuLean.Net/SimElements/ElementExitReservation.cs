@@ -69,7 +69,7 @@ namespace SimuLean
         /// and the choice is kept — the item waits for room there; any other strategy chooses among the destinations with room
         /// beyond the promised ones. False = no place now: the job waits (told when the downstream frees a place, through its
         /// output link's notification, i.e. <see cref="Unblock"/>).</summary>
-        protected bool TryReserveExit(Item item) => ReserveExitFor(item, true);
+        protected bool TryReserveExit(Item item) => ReserveExitFor(item, true, out _);
 
         /// <summary>Reserves a place for <paramref name="item"/> at <paramref name="dest"/>, a destination the element chose
         /// itself (a <see cref="Transfer"/> decides its route when the item enters and keeps it): true when reserved there (now
@@ -89,17 +89,37 @@ namespace SimuLean
         [System.ThreadStatic] private static bool choosingAhead;
 
         /// <summary>True while an upstream element chooses the output of an item that reaches it only later (a
-        /// <see cref="Transfer"/>, its out-leg still to run): an element whose entry is covered only for a moment — a lane
-        /// whose last item has not yet moved its own length + gap off the entry — answers by its place, not by that cover.
+        /// <see cref="Transfer"/>, its out-leg still to run; a job that reserves its exit before it starts): an element whose entry is
+        /// covered only for a moment — a lane whose last item has not yet moved its own length + gap off the entry — answers
+        /// by its place, not by that cover.
         /// The hand-over itself still waits for the entry (the link's check at the hand-over). It is visible to everything
         /// the strategy reads during that one call (every output's <c>CanAccept</c> / <c>CheckAvailability</c>, its
         /// <c>Fits</c> and anything they ask in turn), so only room answers that hold for an item arriving later may read
         /// it; it is thread-static and restored when the call ends.</summary>
         protected static bool ChoosingAhead => choosingAhead;
 
+        // True while the choice ahead is made by the places alone (the second question of SelectOutputAhead).
+        [System.ThreadStatic] private static bool choosingByPlace;
+
+        /// <summary>True when no output takes the item with what it has now, and the choice is made again by the places: a
+        /// station that secures its resources before the part, which nobody has asked it for yet, answers by its free
+        /// places.</summary>
+        protected static bool ChoosingByPlace => choosingByPlace;
+
         /// <summary>The strategy's choice for an item that reaches the chosen output only later (<see cref="ChoosingAhead"/>
-        /// while it chooses).</summary>
+        /// while it chooses): one that takes it with what it has now, else, when some secure their resources before the part, by
+        /// their places (<see cref="ChoosingByPlace"/>).</summary>
         protected int SelectOutputAhead(IOutputStrategy strategy, List<Element> outputs, Item item, OutputStrategyContext context)
+        {
+            int i = SelectAhead(strategy, outputs, item, context);
+            if (i >= 0 || !AnyPrepares(outputs)) return i;
+            bool was = choosingByPlace;
+            choosingByPlace = true;
+            try { return SelectAhead(strategy, outputs, item, context); }
+            finally { choosingByPlace = was; }
+        }
+
+        private int SelectAhead(IOutputStrategy strategy, List<Element> outputs, Item item, OutputStrategyContext context)
         {
             bool was = choosingAhead;
             choosingAhead = true;
@@ -108,7 +128,11 @@ namespace SimuLean
         }
 
         /// <summary>The same check without reserving (a station securing its resources first, asks it before).</summary>
-        protected bool CouldReserveExit(Item item) => ReserveExitFor(item, false);
+        protected bool CouldReserveExit(Item item) => ReserveExitFor(item, false, out _);
+
+        /// <summary>The same check among the destinations <paramref name="with"/> agrees with, and the one the place would be at
+        /// (null = nothing is to be reserved).</summary>
+        protected bool CouldReserveExit(Item item, System.Predicate<Element> with, out Element at) => ReserveExitFor(item, false, out at, with);
 
         /// <summary>True when <see cref="ReserveExit"/> reserves a place for each item: the output names its destinations (not
         /// a list or a milk run, where nothing is reserved).</summary>
@@ -119,28 +143,31 @@ namespace SimuLean
              : output is Resources.ResourceTransportLink t ? t.Destinations
              : output is WalkLink w ? w.Destinations : null;
 
-        private bool ReserveExitFor(Item item, bool reserve)
+        private bool ReserveExitFor(Item item, bool reserve, out Element dest, System.Predicate<Element> with = null)
         {
+            dest = null;
             if (!ReserveExit || item == null) return true;
             if (exitReservations != null && exitReservations.ContainsKey(item)) return true;
             IReadOnlyList<Element> dests = ExitDestinations();
             if (dests == null || dests.Count == 0) return true;   // a list / milk run: nothing to reserve
-            Element dest = null;
             var strategy = GetOutputStrategy();
             if (strategy is IRuleRouting rule)
             {
                 var all = dests as List<Element> ?? new List<Element>(dests);
                 int r = rule.Route(all, item, this);
-                if (r >= 0 && r < dests.Count && ExitHasRoom(dests[r], item)) dest = dests[r];
+                if (r >= 0 && r < dests.Count && ExitHasRoom(dests[r], item) && (with == null || with(dests[r]))) dest = dests[r];
             }
             else
             {
                 exitCandidates.Clear();
-                foreach (var d in dests) if (ExitHasRoom(d, item)) exitCandidates.Add(d);
+                foreach (var d in dests) if (ExitHasRoom(d, item) && (with == null || with(d))) exitCandidates.Add(d);
                 if (exitCandidates.Count == 1) dest = exitCandidates[0];
                 else if (exitCandidates.Count > 1)
                 {
                     int i = strategy.SelectOutput(exitCandidates, item, this, exitContext.Set(this, exitCandidates));
+                    // none takes it now, only as their resources are asked for when an item comes: chosen by their places
+                    if (i < 0 && AnyPrepares(exitCandidates))
+                        i = SelectOutputAhead(strategy, exitCandidates, item, exitContext.Set(this, exitCandidates));
                     if (i >= 0 && i < exitCandidates.Count) dest = exitCandidates[i];
                 }
             }

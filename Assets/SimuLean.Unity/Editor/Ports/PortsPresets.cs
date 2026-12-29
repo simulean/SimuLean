@@ -508,6 +508,7 @@ namespace SimuLean.Unity.Editor.Ports
             delivery.emptiesDestination = roadOut;
             delivery.nextElements.Add(land);
             roadDelivery.nextElements.Add(delivery);
+            PresetGroup.Mark(root);
             Done(root);
             return root;
         }
@@ -545,6 +546,7 @@ namespace SimuLean.Unity.Editor.Ports
             pre.nextElements.Add(lanes);
             lanes.nextElements.Add(inGate);
             outGate.nextElements.Add(exit);
+            PresetGroup.Mark(root);
             Done(root);
             return root;
         }
@@ -582,6 +584,7 @@ namespace SimuLean.Unity.Editor.Ports
             loading.transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
             sources["Delivery Trucks"].nextElements.Add(loading);
             sources["Delivery Boxes"].nextElements.Add(loading);
+            PresetGroup.Mark(root);
             Done(root);
             return root;
         }

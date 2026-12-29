@@ -79,9 +79,13 @@ namespace SimuLean.Testing
                 Pair("finish_with_surplus", FinishWithSurplus()),
                 Pair("end_at_storage", EndAtStorage()),
                 Pair("storage_stock_list_pull", StorageStockListPull()),
+                Pair("cross_belt_sorter", CrossBeltSorterElement()),
                 Pair("quay_work_sequence", QuayWorkSequence()),
                 Pair("crossing_reroute", CrossingReroute()),
                 Pair("riding_follow", RidingFollow()),
+                Pair("fleet_planner", FleetPlanner()),
+                Pair("road_deliveries", RoadDeliveries()),
+                Pair("store_rounds", StoreRounds()),
                 Pair("zone_station_loop", ZoneStationLoop()),
                 Pair("line_side_unpacker", LineSideUnpacking()),
                 Pair("combiner_separator", CombinerSeparator()),
@@ -89,7 +93,7 @@ namespace SimuLean.Testing
                 Pair("pick_face_kanban", PickFaceKanban()),
                 Pair("base_stock_truck", BaseStockTruck()),
                 Pair("milk_run_two_tours", MilkRunTwoTours()),
-                Pair("milk_run_shuttle_line", MilkRunShuttleLine()),
+                Pair("shuttle_line", ShuttleLine()),
                 Pair("paced_line_starvation", PacedLineStarvation()),
                 Pair("call_off_buffer_line", CallOffBufferLine()),
                 Pair("sequencing_station_lot", SequencingStationLot()),
@@ -210,21 +214,21 @@ namespace SimuLean.Testing
             return c;
         }
 
-        /// <summary>A generic sample hull for the naval library (no yard data): 4 blocks, 7 sub-blocks, block 1 first, 2 and 3
-        /// on it, 4 on both; the work content per stage in hours (t_sba, t_ba).</summary>
+        /// <summary>A generic sample hull for the naval library (no yard data): 4 blocks, 7 sub-blocks, the double bottom 1 first,
+        /// the sides 2 and 3 on it, the next double bottom 4 after both; the work content per stage in hours (t_sba, t_ba).</summary>
         public static SimuLean.Naval.BlockBreakdown SampleHull()
         {
             string[] cols = { "block", "sub", "kind", "turn", "length", "breadth", "depth", "weight", "erect_seq", "erect_after",
-                              "hull_x", "hull_y", "hull_z", "t_sba", "t_ba" };
+                              "hull_x", "hull_y", "hull_z", "hull_turn", "t_sba", "t_ba", "block_kind", "block_depth" };
             string[][] rows =
             {
-                new[] { "1", "1", "flat",   "0", "12", "16", "1.6", "40", "1", "",    "0",  "0",  "0", "6", "16" },
-                new[] { "1", "2", "flat",   "0", "12", "16", "1.6", "38", "1", "",    "0",  "0",  "0", "6", "16" },
-                new[] { "2", "1", "curved", "1", "12", "8",  "5",   "55", "2", "1",   "12", "4",  "0", "8", "20" },
-                new[] { "2", "2", "curved", "0", "12", "8",  "5",   "50", "2", "1",   "12", "4",  "0", "7", "20" },
-                new[] { "3", "1", "curved", "1", "12", "8",  "5",   "54", "3", "1",   "12", "-4", "0", "8", "18" },
-                new[] { "4", "1", "flat",   "0", "12", "16", "2",   "45", "4", "2 3", "24", "0",  "5", "6", "16" },
-                new[] { "4", "2", "flat",   "0", "12", "16", "2",   "44", "4", "2 3", "24", "0",  "5", "6", "16" },
+                new[] { "1", "1", "bottom", "0", "14.4", "12", "0.6", "40", "1", "",    "0",    "0",  "0", "0",   "6", "16", "flat", "1.8" },
+                new[] { "1", "2", "flat",   "0", "14.4", "12", "1.2", "38", "1", "",    "0",    "0",  "0", "0",   "6", "16", "", "" },
+                new[] { "2", "1", "shell",  "1", "14.4", "6",  "0.6", "55", "2", "1",   "0",    "9",  "0", "0",   "8", "20", "curved", "7.2" },
+                new[] { "2", "2", "curved", "0", "14.4", "6",  "6.6", "50", "2", "1",   "0",    "9",  "0", "0",   "7", "20", "", "" },
+                new[] { "3", "1", "curved", "1", "14.4", "6",  "7.2", "54", "3", "1",   "0",    "-9", "0", "180", "8", "18", "", "" },
+                new[] { "4", "1", "bottom", "0", "14.4", "12", "0.6", "45", "4", "2 3", "14.4", "0",  "0", "0",   "6", "16", "flat", "1.8" },
+                new[] { "4", "2", "flat",   "0", "14.4", "12", "1.2", "44", "4", "2 3", "14.4", "0",  "0", "0",   "6", "16", "", "" },
             };
             var table = new Dictionary<string, List<string>>();
             for (int c = 0; c < cols.Length; c++)
@@ -1444,6 +1448,37 @@ namespace SimuLean.Testing
         }
 
         // ── published storage stock ────────────────────
+
+        /// <summary>
+        /// A cross-belt sorter given by its size (type <c>CrossBeltSorter</c>): straights of 9 m, a radius of 1.5 m, 39
+        /// carriers at 1.5 m/s, four chutes on each straight. Parcels every 1.5 s on average, 0.3 to 0.7 m long, one in 50
+        /// without a destination. Chutes 1 to 7 empty at once; chute 8 feeds a packer slower than its parcels come, so it
+        /// fills to its length, parcels go round again and some are rejected.
+        /// </summary>
+        public static SimulationConfig CrossBeltSorterElement()
+        {
+            var c = New(1031, 1800);
+            var src = Source("parcels", 1.5);
+            src.Set("createLabels", new List<string> { "route = floor(8 * rand()) + 1", "nodest = rand() < 0.02 ? 1 : 0", "length = 0.3 + 0.4 * rand()" });
+            Add(c, src);
+            var sorter = El("sorter", "CrossBeltSorter");
+            var s = sorter.SettingsAs<SimuLean.Intralogistics.CrossBeltSorterSettings>();
+            s.StraightLength = 9; s.CurveRadius = 1.5; s.InductionPosition = 1; s.ChutesPerStraight = 4; s.FirstChute = 3; s.ChuteSpacing = 1.25;
+            s.ChuteLength = 2.5; s.RejectLength = 2; s.MaxRounds = 2;
+            Add(c, sorter);
+            var packer = El("packer", "MultiServer");
+            packer.Set("delayStrategy.strategyType", "Constant");
+            packer.Set("delayStrategy.constantValue", 14.0);
+            Add(c, packer);
+            Add(c, Sink("sorted"));
+            Add(c, Sink("rejected"));
+            Connect(c, "parcels", "sorter");
+            for (int k = 1; k <= 8; k++)
+                c.Connections.Add(new ConnectionConfig("sorter", k < 8 ? "sorted" : "packer", "PortOutput") { Port = k.ToString(System.Globalization.CultureInfo.InvariantCulture) });
+            c.Connections.Add(new ConnectionConfig("sorter", "rejected", "PortOutput") { Port = "reject" });
+            Connect(c, "packer", "sorted");
+            return c;
+        }
 
         /// <summary>
         /// A storage publishes its stock to the list <c>stock</c>; a queue at node <c>face</c> (before a 100-per-item station)

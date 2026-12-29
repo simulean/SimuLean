@@ -1,0 +1,27 @@
+{
+  "name": "BaggageTractor",
+  "description": "Seated-driver electric baggage tractor with a cab roof and open cab sides and an open windscreen frame (BaggageTrain kit, one atlas with the BaggageCart). Vehicle frame: front = travel = Unity +Z (authored +Y, exported turned 180), pivot on the floor at the footprint centre. A BaggageCart's Hitch_Front goes on Hitch_Rear: the first cart's centre is then 4.05 behind the tractor's (cart_1_centre), its body 0.6 behind the 3.2 m tractor. DriverSocket is on the seat (2 cm above the cushion, as a wheelchair's RiderSocket); the cab floor is 0.42 below it. Steering range +-30 deg.",
+  "turn": 180,
+  "size": [1.40, 1.94, 3.20],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "Steer_FL": [-0.55, 0.27, 0.45],
+    "Steer_FR": [0.55, 0.27, 0.45],
+    "DriverSocket": [-0.30, 0.82, 0.28],
+    "Hitch_Rear": [0.0, 0.36, -1.55]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {"tris": [14000, 4000, 1200], "renderers": [8, 4, 1]},
+  "values": {
+    "length": [3.20, 0.02],
+    "width": [1.40, 0.02],
+    "roof_height": [1.86, 0.03],
+    "wheelbase": [1.55, 0.001],
+    "front_wheel_radius": [0.27, 0.001],
+    "rear_wheel_radius": [0.35, 0.001],
+    "hitch_height": [0.36, 0.001],
+    "cab_floor": [0.40, 0.005],
+    "cart_1_centre": [-4.05, 0.002]
+  }
+}

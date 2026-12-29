@@ -82,12 +82,18 @@ namespace SimuLean.Serialization
                 foreach (var l in source.createLabels)
                     if (!string.IsNullOrWhiteSpace(l)) labels.Add(l.Trim());
             config.Set("createLabels", labels);
-            config.Set("demandFactor", (double)source.demandFactor);   // always: a catalog parameter
+            config.Set("demandFactor", source.demandFactor.AsTyped());   // always: a catalog parameter
             config.Set("arrivalsOnStop", source.arrivalsOnStop.ToString());   // always: a Choice of the catalog
+
+            bool carriers = source.mode == SourceMode.Schedule && !string.IsNullOrWhiteSpace(source.carrierColumn);
+            if (carriers) config.Set("carrierColumn", source.carrierColumn.Trim());
 
             // the items' size from their 3D model, applied by the engine where the labels set none
             if (source.sizeFromModel)   // the keys of SourceHandler.Model*Key
+            {
                 ReplenishmentBuilders.EncodeModelSize(config, "", ItemVisuals.ModelSize(source.itemPrefab));
+                if (carriers) ReplenishmentBuilders.EncodeModelSize(config, ReplenishmentBuilders.CarrierSizePrefix, ItemVisuals.ModelSize(source.carrierPrefab));
+            }
         }
     }
 }

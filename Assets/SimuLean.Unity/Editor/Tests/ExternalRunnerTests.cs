@@ -21,7 +21,14 @@ namespace SimuLean.Unity.Editor.Tests
     /// </summary>
     public class ExternalRunnerTests
     {
-        static IEnumerable<string> Models() => new[] { "basic_line", "operator_pool", "downtime_mtbf", "transport", "storage_stock_list_pull", "milk_run_shuttle_line" };
+        // the EditMode runner waits for the build before it starts; a batch run has nothing else to do meanwhile
+        [OneTimeSetUp]
+        public void WaitForTheRunnerInABatchRun()
+        {
+            if (Application.isBatchMode) ExternalRunner.EnsureBuilt().Wait(System.TimeSpan.FromMinutes(4));
+        }
+
+        static IEnumerable<string> Models() => new[] { "basic_line", "operator_pool", "downtime_mtbf", "transport", "storage_stock_list_pull", "shuttle_line" };
 
         static ExternalRunner.Executor Runner()
         {
@@ -88,6 +95,35 @@ namespace SimuLean.Unity.Editor.Tests
             }
             Assert.AreNotEqual(ExternalRunner.RunnerState.Checking, state, "the look at the runner ends");
             if (!before) Assert.IsFalse(ExternalRunner.Preparing(out _, out _, out _), "the look downloads and builds nothing");
+        }
+
+        [Test]
+        public void TheLayoutsOfAStudyRunOutsideAsInTheEditor()
+        {
+            // the second layout has a buffer more, at the end
+            var second = ReferenceModels.MultiServer3();
+            var buffer = second.Clone().Elements.First(e => e.Name == "q");
+            buffer.Id = buffer.Name = "q2";
+            second.Elements.Add(buffer);
+            string station = second.Elements.First(e => e.Name == "ms").Id;
+            foreach (var c in second.Connections.Where(c => c.SourceId == station)) c.SourceId = "q2";
+            second.Connections.Add(new SimuLean.Serialization.ConnectionConfig { SourceId = station, TargetId = "q2", ConnectionType = "General" });
+            var study = new Study(ReferenceModels.MultiServer3()) { Threads = 2, RunTime = 400 }.WithReplications(3).WithSeed(11).Layout("Two buffers", second);
+            study.Metric("out", "ms.output").Metric("wait", "q.stay_avg").Metric("late", "q2.stay_avg").Factor(Study.LayoutFactor, Study.BaseLayout, "Two buffers");
+            var executor = Runner();
+            var inEditor = study.Run();
+            var outside = executor.Run(study);
+            Assert.AreEqual("runner", executor.RanIn, executor.Note);
+            Assert.AreEqual(6, outside.Runs.Count);
+            for (int i = 0; i < 6; i++)
+            {
+                var a = inEditor.Runs[i].Metrics;
+                var b = outside.Runs[i].Metrics;
+                CollectionAssert.AreEquivalent(a.Keys, b.Keys, "a layout without the buffer has no number for it");
+                foreach (var kv in a) Assert.IsTrue(Same(kv.Value, b[kv.Key]), $"{inEditor.Runs[i].Id} {kv.Key}: {kv.Value:R} / {b[kv.Key]:R}");
+            }
+            Assert.IsFalse(outside.Runs[0].Metrics.ContainsKey("late"));
+            Assert.IsTrue(outside.Runs[3].Metrics.ContainsKey("late"));
         }
 
         [TestCaseSource(nameof(Models))]

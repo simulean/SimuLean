@@ -8,7 +8,7 @@ description: Build, check, run, study, optimise and present a discrete-event sim
 1. Read [`AGENTS.md`](../../../AGENTS.md) (set-up, rules) and the core [`docs/agents/workflow.md`](../../../docs/agents/workflow.md)
    before the first call, then only the topic modules its index names for the task (`docs/agents/topics/`: resources,
    warehouse — also for conveyor lines: corners, junctions and transfers laid as Delays are (re-)laid by `simulean_connect` (`laneWidth=` sets the kit width),
-   joints checked by `simulean_model section=conveyors`, whose fixes are applied one by one until it reports none —, logic, setup-and-data, history — when the task replays a recorded history or forecasts from now —, present —
+   joints checked by `simulean_model section=conveyors`, whose fixes are applied one by one until it reports none (items jump a gap in no time) —, logic, setup-and-data, history — when the task replays a recorded history or forecasts from now —, present —
    only when the brief asks for camera views, a picture or a video). Look commands up in [`docs/agents/commands.md`](../../../docs/agents/commands.md)
    and errors in [`docs/agents/errors.md`](../../../docs/agents/errors.md); do not read them whole.
    If the MCP tools load on demand, load the ones the task needs in one call: `simulean_models`, `simulean_types`,
@@ -16,7 +16,8 @@ description: Build, check, run, study, optimise and present a discrete-event sim
    and `simulean_results`, plus any the brief names (the presentation commands only with the present topic); `simulean_models action=neutral` leaves the
    editor on the neutral scene when you are done.
 2. Orient with `simulean_model` (an existing scene; `section=logic` for what decides each routing, admission, order, dispatch and reaction) or `simulean_types` (an empty one).
-3. Build with `simulean_apply` (a JSON list of edits) and `simulean_repeat` (repeated cells); one `simulean_set` per
+3. Build with `simulean_apply` (a JSON list of edits); many alike (stations, reactions, tracks) with its `each` and a table
+   ([series](../../../docs/agents/topics/series.md)), never with a program that writes the list; `simulean_repeat` copies what is built; alternative layouts of one model are `simulean_layout`, not copies; one `simulean_set` per
    field only for a few changes. Express each decision at the lowest rung of
    [the escalation ladder](../../../docs/agents/topics/logic.md#the-escalation-ladder) (field → expression → query / order →
    reaction → choice rule); a rule only with a `Why` naming the declarative form tried.

@@ -31,6 +31,9 @@ namespace SimuLean.Resources
         private readonly Dictionary<Item, Element> onTheWay = new Dictionary<Item, Element>();   // item → its destination
         private readonly HashSet<Item> requested = new HashSet<Item>();
         private readonly TransportMoves moves;
+
+        /// <summary>The moves of its items (requests, carriers, times).</summary>
+        internal TransportMoves Moves => moves;
         private readonly List<Element> candidates = new List<Element>();                 // refilled on every choice
         private readonly OutputStrategyContext context = new OutputStrategyContext();
 
@@ -121,6 +124,9 @@ namespace SimuLean.Resources
         /// <summary>Items on their way (requested, loaded or waiting at a full destination).</summary>
         public int InTransit => onTheWay.Count;
 
+        /// <summary>The items a carrier was asked for that have not been loaded yet.</summary>
+        internal int Requested => requested.Count;
+
         /// <summary>True when a carrier was requested for <paramref name="item"/> and has not loaded it yet.</summary>
         public bool IsRequested(Item item) => item != null && requested.Contains(item);
 
@@ -164,7 +170,8 @@ namespace SimuLean.Resources
             if (requested.Contains(theItem) || source.IsOutputBlocked) return false;
 
             // a place reserved before its job: the same promise is taken over (PromiseRoom is per item: no double count)
-            Element dest = source.ReservedExitOf(theItem) ?? ChooseDestination(theItem, source);
+            Element reserved = source.ReservedExitOf(theItem);
+            Element dest = reserved ?? ChooseDestination(theItem, source);
             if (dest == null)                                // no room anywhere: the origin stays blocked
             {
                 Element.OfferForEntry(destinations, theItem, source, source.GetOutputStrategy());   // a station may prepare
@@ -173,23 +180,30 @@ namespace SimuLean.Resources
             source.ExitHandedOver(theItem);
 
             dest.PromiseRoom(theItem);                       // its place there, over every link into it
+            if (reserved == null) dest.SetsOffFor(theItem);
             onTheWay[theItem] = dest;
             requested.Add(theItem);
             // a carrier kept with it here carries it on: no request (here, or in the port it came through whole)
             var hold = moves.HeldIn(theItem, source)
                        ?? (source is ReturnsPort back && back.ReceivesFrom != null ? moves.HeldIn(theItem, back.ReceivesFrom) : null);
-            if (hold != null) moves.CarryOn(hold, theItem, dest, Deliver);
+            if (hold != null) { moves.Withdraw(theItem); moves.CarryOn(hold, theItem, dest, Deliver); }
             else moves.Request(theItem, dest, Deliver);
             return false;                                    // stays in the origin until loaded
         }
 
-        private bool HasRoom(Element d, Item item, Element source)
+        /// <summary>The team's planner wants to know of loads before they are ready (<see cref="AnnouncedWork"/>).</summary>
+        internal bool LooksAhead => Transport.Dispatcher?.Planning?.LooksAhead == true;
+
+        /// <summary>A load that will leave the origin is expected to be ready in <paramref name="readyIn"/>, at
+        /// <paramref name="place"/> (null = where the origin's loads are). A load whose carrier stays with it needs no other.</summary>
+        internal void Announce(Item item, Func<double> readyIn, string place, Func<bool> isComing)
         {
-            if (d.IsInputBlocked || !d.CheckAvailability(item) || !d.ValidateInput(item, source)) return false;
-            // room already promised to items on their way, by any link; a place promised to this very item (a list pull
-            // that matched it, its puller among these destinations) is its own
-            return d.IsRoomPromised(item) || d.HasRoomBeyondPromises(this);
+            if (item == null || requested.Contains(item) || moves.HeldIn(item, origin) != null) return;
+            moves.Announce(item, destinations.Count == 1 ? destinations[0] : null, readyIn, place, isComing);
         }
+
+        /// <summary>A load left the origin (with its carrier, or another way).</summary>
+        internal void Left(Item item) => moves.Withdraw(item);
 
         private Element ChooseDestination(Item item, Element source)
         {
@@ -199,11 +213,11 @@ namespace SimuLean.Resources
             if (source.GetOutputStrategy() is IRuleRouting rule)
             {
                 int r = rule.Route(destinations, item, source);
-                return r >= 0 && HasRoom(destinations[r], item, source) ? destinations[r] : null;
+                return r >= 0 && destinations[r].HasRoomFor(item, source, this) ? destinations[r] : null;
             }
             candidates.Clear();
             foreach (var d in destinations)
-                if (HasRoom(d, item, source)) candidates.Add(d);
+                if (d.HasRoomFor(item, source, this)) candidates.Add(d);
             if (candidates.Count == 0) return null;
             if (candidates.Count == 1) return candidates[0];
             int i = source.GetOutputStrategy().SelectOutput(candidates, item, source, context.Set(source, candidates));

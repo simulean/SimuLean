@@ -6,14 +6,14 @@ using UnityEngine;
 namespace SimuLean.Unity.Editor
 {
     /// <summary>
-    /// <i>Tools ▸ SimuLean ▸ Modelling Layout</i>: the editor arranged for modelling in one click — Unity's
+    /// <i>SimuLean ▸ Modelling Layout</i>: the editor arranged for modelling in one click — Unity's
     /// default layout (Scene and Game views, Hierarchy, Inspector, Project and Console below) with the SimuLean window
     /// docked in front of the Project browser, so the library is at hand to drag elements into the scene. It replaces
     /// the current arrangement (after asking); Unity's <i>Window ▸ Layouts</i> brings any other back.
     /// </summary>
     public static class SimuLeanLayout
     {
-        [MenuItem("Tools/SimuLean/Modelling Layout", priority = 2)]
+        [MenuItem(SimuLeanMenu.Root + "Modelling Layout", priority = SimuLeanMenu.Views + 2)]
         public static void Apply()
         {
             if (!EditorUtility.DisplayDialog("SimuLean modelling layout",

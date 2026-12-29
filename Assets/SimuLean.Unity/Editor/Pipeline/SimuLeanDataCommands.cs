@@ -21,11 +21,11 @@ namespace SimuLean.Unity.Editor
 
         [CliCommand("simulean_query", "The project database (SQLite): without arguments, its tables and their row counts; sql = run " +
                                       "a statement (rows of a SELECT, at most maxRows); import = load a CSV / Excel file into a " +
-                                      "table (replacing it unless append).", Tags = new[] { Tag })]
+                                      "table (replacing it unless append; a SimuLean export too, its sheets by name).", Tags = new[] { Tag })]
         public static object Query(
             [CliArg("sql", "A statement, e.g. SELECT * FROM arrivals WHERE day = 2.")] string sql = "",
             [CliArg("import", "A CSV / Excel file to load (absolute or relative to the project).")] string import = "",
-            [CliArg("table", "import: the table's name (empty = the file's name).")] string table = "",
+            [CliArg("table", "import: the table's name (empty = the file's name, with _ for what a table's name cannot have).")] string table = "",
             [CliArg("sheet", "import: the Excel sheet (empty = the first).")] string sheet = "",
             [CliArg("append", "import: add the rows to the table instead of replacing it.")] bool append = false,
             [CliArg("maxRows", "sql: at most this many rows in the answer.")] int maxRows = 50)
@@ -36,9 +36,14 @@ namespace SimuLean.Unity.Editor
                 {
                     string file = ProjectFile(import);
                     var columns = TableFiles.Read(file, string.IsNullOrWhiteSpace(sheet) ? null : sheet);
-                    string name = string.IsNullOrWhiteSpace(table) ? Path.GetFileNameWithoutExtension(file) : table.Trim();
+                    string name = string.IsNullOrWhiteSpace(table) ? SimuLeanWindow.TableNameOf(file) : table.Trim();
                     int rows = db.ImportTable(name, columns, !append);
-                    return new { imported = name, rows, columns = columns.Keys.ToList() };
+                    var quoted = columns.Keys.Where(c => !ProjectDatabase.PlainName(c)).ToList();
+                    return new
+                    {
+                        imported = name, rows, columns = columns.Keys.ToList(),
+                        note = quoted.Count == 0 ? null : $"In SQL these columns go between double quotes: {string.Join(", ", quoted.Take(5).Select(c => "\"" + c.Replace("\"", "\"\"") + "\""))}{(quoted.Count > 5 ? ", …" : "")}.",
+                    };
                 }
                 if (!string.IsNullOrWhiteSpace(sql))
                 {

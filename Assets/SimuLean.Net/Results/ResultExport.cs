@@ -57,13 +57,27 @@ namespace SimuLean.Results
 
         // ── CSV ──────────────────────────────────────────────────────────────
 
-        /// <summary>One <c>&lt;table&gt;.csv</c> per table in <paramref name="folder"/> (created; UTF-8, invariant culture).</summary>
+        /// <summary>One <c>&lt;table&gt;.csv</c> per table in <paramref name="folder"/> (created; UTF-8, invariant culture); a standard
+        /// table the set no longer has loses its file.</summary>
         public static string WriteCsv(ResultSet set, string folder)
         {
             Directory.CreateDirectory(folder);
+            // what an earlier export of the set wrote and it has no more (the warnings of a model corrected since); known by its
+            // header, so a file of the user's with that name stays
+            foreach (var t in set.StandardTables())
+            {
+                string old = Path.Combine(folder, FileName(t.Name) + ".csv");
+                if (t.RowCount == 0 && File.Exists(old) && StartsWithHeader(old, t)) File.Delete(old);
+            }
             foreach (var t in set.Tables())
                 File.WriteAllText(Path.Combine(folder, FileName(t.Name) + ".csv"), t.ToCsv(), new UTF8Encoding(false));
             return folder;
+        }
+
+        private static bool StartsWithHeader(string path, ResultTable t)
+        {
+            using (var reader = new StreamReader(path))
+                return (reader.ReadLine() ?? "").StartsWith(string.Join(",", t.Columns), StringComparison.Ordinal);
         }
 
         // ── SQLite ───────────────────────────────────────────────────────────
@@ -76,14 +90,55 @@ namespace SimuLean.Results
         public static void WriteSqlite(ResultSet set, ProjectDatabase db)
         {
             if (db == null) throw new ArgumentNullException(nameof(db));
-            var extra = new HashSet<ResultTable>(set.Extra);
+            // what the set had before and has no more: the warnings of a model corrected since would stay beside its new figures
+            foreach (var t in set.StandardTables())
+                if (t.RowCount == 0)
+                    foreach (string name in new[] { t.Name, "results_" + t.Name })
+                        if (db.TableExists(name) && KeyedBySet(db, name)) db.Execute($"DELETE FROM \"{name}\" WHERE \"result_set\" = ?", set.Name);
             foreach (var t in set.Tables())
             {
-                string name = extra.Contains(t) ? set.Source + "_" + t.Name : t.Name;
+                string name = SqliteName(set, t);
+                // the user's data tables live in the same database, and a plan may well be called "tasks"
+                if (db.TableExists(name) && !KeyedBySet(db, name))
+                {
+                    SimLog.Warning($"[SimuLean] The project database has a table '{name}' that is not of the results: they go to 'results_{name}'.");
+                    name = "results_" + name;
+                }
                 var keyed = WithSet(t, set.Name, name);
                 if (db.TableExists(name)) db.Execute($"DELETE FROM \"{name.Replace("\"", "\"\"")}\" WHERE \"result_set\" = ?", set.Name);
                 keyed.WriteTo(db, name, replace: false);
             }
+        }
+
+        private static string SqliteName(ResultSet set, ResultTable t) => set.Extra.Contains(t) ? set.Source + "_" + t.Name : t.Name;
+
+        private static bool KeyedBySet(ProjectDatabase db, string table)
+            => db.Query("SELECT 1 AS n FROM pragma_table_info(?) WHERE name = 'result_set'", table).Count > 0;
+
+        /// <summary>The tables <see cref="WriteSqlite"/> writes <paramref name="set"/> into.</summary>
+        public static List<string> SqliteTables(ResultSet set) => set.Tables().ConvertAll(t => SqliteName(set, t));
+
+        /// <summary>Whether <paramref name="db"/> has rows of a set named <paramref name="set"/> in one of <paramref name="tables"/>
+        /// (<see cref="SqliteTables"/>), which exporting it would replace.</summary>
+        public static bool InSqlite(string set, List<string> tables, ProjectDatabase db)
+            => tables.Exists(t => db.TableExists(t) && KeyedBySet(db, t)
+                                             && db.Query($"SELECT 1 AS n FROM \"{t.Replace("\"", "\"\"")}\" WHERE \"result_set\" = ? LIMIT 1", set).Count > 0);
+
+        /// <summary>Takes the rows of the set named <paramref name="set"/> out of <paramref name="tables"/> (those an export wrote,
+        /// <see cref="SqliteTables"/>), and drops those of <paramref name="created"/> (the ones that export made) left without
+        /// rows. Returns the tables it changed.</summary>
+        public static List<string> RemoveFromSqlite(string set, IEnumerable<string> tables, ICollection<string> created, ProjectDatabase db)
+        {
+            var changed = new List<string>();
+            foreach (string t in tables)
+            {
+                if (!db.TableExists(t) || !KeyedBySet(db, t)) continue;   // gone, or a table of the user's since
+                string quoted = "\"" + t.Replace("\"", "\"\"") + "\"";
+                db.Execute($"DELETE FROM {quoted} WHERE \"result_set\" = ?", set);
+                if (created.Contains(t) && db.Query($"SELECT 1 AS n FROM {quoted} LIMIT 1").Count == 0) db.Execute($"DROP TABLE {quoted}");
+                changed.Add(t);
+            }
+            return changed;
         }
 
         private static ResultTable WithSet(ResultTable t, string set, string name)
@@ -130,7 +185,7 @@ namespace SimuLean.Results
         /// The workbook: <c>Summary</c> (each metric per scenario with n, mean, std and the confidence interval),
         /// <c>Scenarios</c> (a row per scenario: parameters, metric means and intervals), a sheet per kind of object
         /// (mean per statistic and scenario, ± the interval's half-width with several replications), <c>Runs</c>
-        /// (parameters and metrics per run), the long tables (<c>Statistics</c> = <c>summary</c>, <c>Run statistics</c> =
+        /// (parameters and metrics per run), the long tables (<c>Warnings</c> = <c>warnings</c>, <c>Statistics</c> = <c>summary</c>, <c>Run statistics</c> =
         /// <c>results</c>, <c>Series</c> = <c>series</c>), the extra tables and <c>Metadata</c>.
         /// </summary>
         public static string WriteExcel(ResultSet set, string path)
@@ -150,7 +205,13 @@ namespace SimuLean.Results
                 var paramNames = ParameterNames(scenarios);
                 var header = new List<string> { "Scenario", "Replications" };
                 header.AddRange(paramNames);
-                foreach (string m in set.MetricNames) header.AddRange(new[] { m, m + " ±" });
+                // a metric without a value in some run says of how many runs its mean is
+                var partial = new HashSet<string>(set.MetricNames.FindAll(m => scenarios.Exists(s => ResultSet.ValuesOf(set.RunsOf(s.Name), m).Count < set.RunsOf(s.Name).Count)));
+                foreach (string m in set.MetricNames)
+                {
+                    header.AddRange(new[] { m, m + " ±" });
+                    if (partial.Contains(m)) header.Add(m + " (runs with a value)");
+                }
                 sheet.AddHeaderRow(header.ToArray());
                 foreach (var s in scenarios)
                 {
@@ -159,11 +220,10 @@ namespace SimuLean.Results
                     foreach (string p in paramNames) row.Add(Cell(Param(s, p)));
                     foreach (string m in set.MetricNames)
                     {
-                        var values = new List<double>();
-                        foreach (var r in runs) if (r.Metrics.TryGetValue(m, out double v)) values.Add(v);
-                        var st = StatSummary.Of(values, set.Confidence);
+                        var st = StatSummary.Of(ResultSet.ValuesOf(runs, m), set.Confidence);
                         row.Add(ResultSet.Num(st.Mean));
                         row.Add(st.HasInterval ? (object)st.HalfWidth : null);
+                        if (partial.Contains(m)) row.Add(st.N);
                     }
                     sheet.AddRow(row.ToArray());
                 }
@@ -174,14 +234,14 @@ namespace SimuLean.Results
             var runsSheet = xlsx.AddSheet("Runs");
             {
                 var paramNames = ParameterNames(scenarios);
-                var header = new List<string> { "Run", "Scenario", "Replication", "Seed", "Elapsed (s)" };
+                var header = new List<string> { "Run", "Scenario", "Replication", "Seed", "Generator", "Elapsed (s)" };
                 header.AddRange(paramNames);
                 header.AddRange(set.MetricNames);
                 runsSheet.AddHeaderRow(header.ToArray());
                 foreach (var r in set.Runs)
                 {
                     var s = scenarios.Find(x => x.Name == r.Scenario);
-                    var row = new List<object> { r.Id, r.Scenario, r.Replication, r.Seed, r.ElapsedSeconds };
+                    var row = new List<object> { r.Id, r.Scenario, r.Replication, r.Seed, r.Generator, r.ElapsedSeconds };
                     foreach (string p in paramNames) row.Add(Cell(s != null ? Param(s, p) : null));
                     foreach (string m in set.MetricNames) row.Add(r.Metrics.TryGetValue(m, out double v) ? ResultSet.Num(v) : null);
                     runsSheet.AddRow(row.ToArray());
@@ -189,7 +249,7 @@ namespace SimuLean.Results
             }
 
             // the long tables (sheet names distinct from the readable ones: Excel ignores case)
-            foreach (var (t, sheet) in new[] { (set.SummaryTable(), "Statistics"), (set.ResultsTable(), "Run statistics"), (set.SeriesTable(), "Series"), (set.TimelineTable(), "Timeline"), (set.JobsTable(), "Jobs"), (set.SegmentsTable(), "Segments"), (set.FootfallTable(), "Footfall") })
+            foreach (var (t, sheet) in new[] { (set.WarningsTable(), "Warnings"), (set.SummaryTable(), "Statistics"), (set.ResultsTable(), "Run statistics"), (set.SeriesTable(), "Series"), (set.TimelineTable(), "Timeline"), (set.JobsTable(), "Jobs"), (set.TasksTable(), "Tasks"), (set.TaskSummaryTable(), "Task summary"), (set.SegmentsTable(), "Segments"), (set.FootfallTable(), "Footfall"), (set.PlannersTable(), "Planners") })
                 if (t.RowCount > 0) xlsx.AddSheet(sheet).AddTable(t);
             foreach (var t in set.Extra) xlsx.AddSheet(t.Name).AddTable(t);
             xlsx.AddSheet("Metadata").AddTable(set.MetadataTable());

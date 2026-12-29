@@ -36,6 +36,9 @@ namespace SimuLean.Statistics
         /// keeps no stay times, e.g. a sink): what <c>count(element, label, value)</c> reads.</summary>
         public Dictionary<Item, double>.KeyCollection ItemsInside => _entryTimes.Keys;
 
+        /// <summary>When <paramref name="item"/> entered, if it is one of <see cref="ItemsInside"/> (read-only).</summary>
+        public bool EnteredAt(Item item, out double time) => _entryTimes.TryGetValue(item, out time);
+
         // Items that left before their entry was recorded, at _passTime: an element that forwards an item inside
         // the Receive that brought it (a queue with a free successor) makes the link call OnExit before OnEntry.
         // The entry that follows at the same time is a zero stay. Kept for one instant only (cleared when the

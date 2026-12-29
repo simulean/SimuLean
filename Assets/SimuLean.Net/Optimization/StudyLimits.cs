@@ -113,7 +113,7 @@ namespace SimuLean.Optimization
             else if (batchRuns > maxRuns) parts.Add($"{Count(batch)} candidates × {replications} replications = {Count(batchRuns)} runs in one iteration, over the limit of {Count(maxRuns)} runs");
             if (runs > maxRuns) parts.Add($"up to {Count(evaluations)} candidates × {replications} replications = {Count(runs)} runs in all, over the limit of {Count(maxRuns)} runs");
             return $"The search is too large ({algorithm}): {string.Join("; ", parts)}. Nothing was run. To reduce it: a smaller " +
-                   "population / batch, fewer generations or samples, maxEvaluations=, or fewer replications. " + HowToRaise;
+                   "population / batch, fewer generations or samples, narrower ranges, maxEvaluations=, or fewer replications. " + HowToRaise;
         }
     }
 
@@ -133,5 +133,12 @@ namespace SimuLean.Optimization
     {
         long LargestIteration { get; }
         long PlannedEvaluations { get; }
+    }
+
+    /// <summary>As <see cref="IPlannedSearch"/>, for an algorithm whose size depends on what is searched (every combination).</summary>
+    public interface IPlannedOverSpace
+    {
+        long LargestIterationOver(SearchSpace space);
+        long PlannedOver(SearchSpace space);
     }
 }

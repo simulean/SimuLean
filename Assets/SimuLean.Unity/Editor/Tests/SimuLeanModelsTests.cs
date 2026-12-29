@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
@@ -6,6 +7,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
 
 namespace SimuLean.Unity.Editor.Tests
 {
@@ -19,10 +21,20 @@ namespace SimuLean.Unity.Editor.Tests
         private const string Temp = "Assets/__SimuLeanModelsTest__";
         private const string Models = Temp + "/Models";
         private bool hosted;
+        private string made;                     // the list of the models made by the commands, kept through a test
+        private Func<string, bool> trash;
+        private EditorApplication.CallbackFunction later;   // what others left for later before a test
 
         [SetUp]
         public void SetUp()
         {
+            made = SessionState.GetString(AgentModels.Key, "");
+            SessionState.EraseString(AgentModels.Key);
+            later = EditorApplication.delayCall;
+            EditorApplication.delayCall = null;
+            // a test run sends nothing to the machine's trash
+            trash = SimuLeanModels.MoveToTrash;
+            SimuLeanModels.MoveToTrash = AssetDatabase.DeleteAsset;
             AssetDatabase.DeleteAsset(Temp);
             SimuLeanModels.EnsureFolder(Temp);
             SimuLeanModels.ModelsFolderOverride = Models;
@@ -35,7 +47,11 @@ namespace SimuLean.Unity.Editor.Tests
         [TearDown]
         public void TearDown()
         {
+            SessionState.SetString(AgentModels.Key, made);
+            EditorApplication.delayCall = later + EditorApplication.delayCall;
+            SimuLeanModels.MoveToTrash = trash;
             SimuLeanModels.ModelsFolderOverride = null;
+            AgentModels.InPlay = () => EditorApplication.isPlaying;
             for (int i = SceneManager.sceneCount - 1; i >= 0; i--)
             {
                 var s = SceneManager.GetSceneAt(i);
@@ -301,6 +317,544 @@ namespace SimuLean.Unity.Editor.Tests
                                       "the copied scene uses the copy of Used.mat (a new GUID): said, so it is never written back over the example");
         }
 
+        // a scene with a table file of its own folder, named twice, and one of another folder
+        private static void AddTables(Scene scene, string own, string elsewhere)
+        {
+            var go = new GameObject("Tables");
+            SceneManager.MoveGameObjectToScene(go, scene);
+            go.AddComponent<UnityDataTable>().fileName = own;
+            go.AddComponent<UnitySource>().tableSource = "naval:blocks;interval=13:" + own;
+            var other = new GameObject("Shared");
+            SceneManager.MoveGameObjectToScene(other, scene);
+            other.AddComponent<UnityDataTable>().fileName = elsewhere;
+        }
+
+        private static (string own, string source, string elsewhere) TablesOf(string scenePath)
+        {
+            var scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Additive);
+            try
+            {
+                GameObject Named(string n) => scene.GetRootGameObjects().First(g => g.name == n);
+                return (Named("Tables").GetComponent<UnityDataTable>().fileName, Named("Tables").GetComponent<UnitySource>().tableSource, Named("Shared").GetComponent<UnityDataTable>().fileName);
+            }
+            finally { EditorSceneManager.CloseScene(scene, true); }
+        }
+
+        [Test]
+        public void ACopiedExampleReadsItsOwnTables()
+        {
+            string exFolder = Temp + "/Examples of tables", exPath = exFolder + "/Ex.unity", elsewhere = Temp + "/Shared/Rates.csv";
+            SimuLeanModels.EnsureFolder(exFolder + "/Ex");
+            File.WriteAllText(exFolder + "/Ex/Blocks.csv", "block,t\nA,1\n");
+            AssetDatabase.ImportAsset(exFolder + "/Ex/Blocks.csv");
+            var ex = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            AddTables(ex, exFolder + "/Ex/Blocks.csv", elsewhere);
+            Assert.IsTrue(EditorSceneManager.SaveScene(ex, exPath));
+            EditorSceneManager.CloseScene(ex, true);
+            byte[] example = File.ReadAllBytes(exPath);
+
+            var copy = SimuLeanModels.CopyExample(exPath, "Mine", false, out var own);
+            string table = copy.Folder + "/Ex/Blocks.csv";
+            Assert.IsTrue(File.Exists(table));
+            var read = TablesOf(copy.ScenePath);
+            Assert.AreEqual(table, read.own);
+            Assert.AreEqual("naval:blocks;interval=13:" + table, read.source, "also inside a longer text");
+            Assert.AreEqual(elsewhere, read.elsewhere, "a file that was not copied is read where it is");
+            CollectionAssert.Contains(own, exFolder + "/Ex/Blocks.csv", "told as one of the files the copy has its own of");
+            CollectionAssert.AreEqual(example, File.ReadAllBytes(exPath), "the example is left as it was");
+        }
+
+        [Test]
+        public void ADuplicatedOrRenamedModelReadsItsOwnTables()
+        {
+            var a = SimuLeanModels.Create("Alpha", open: false);
+            File.WriteAllText(a.Folder + "/Rates.csv", "t\n1\n");
+            AssetDatabase.ImportAsset(a.Folder + "/Rates.csv");
+            string elsewhere = Temp + "/Shared/Rates.csv";
+            var scene = EditorSceneManager.OpenScene(a.ScenePath, OpenSceneMode.Additive);
+            AddTables(scene, a.Folder + "/Rates.csv", elsewhere);
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene));
+            EditorSceneManager.CloseScene(scene, true);
+
+            var b = SimuLeanModels.Duplicate(a, "Beta");
+            Assert.AreEqual((b.Folder + "/Rates.csv", "naval:blocks;interval=13:" + b.Folder + "/Rates.csv", elsewhere), TablesOf(b.ScenePath));
+            Assert.AreEqual(a.Folder + "/Rates.csv", TablesOf(a.ScenePath).own, "the model duplicated keeps its own");
+
+            var c = SimuLeanModels.Rename(b, "Gamma");
+            Assert.AreEqual((c.Folder + "/Rates.csv", "naval:blocks;interval=13:" + c.Folder + "/Rates.csv", elsewhere), TablesOf(c.ScenePath));
+
+            // renamed while it is open: its scene is saved with the new paths, not read again from its file
+            scene = EditorSceneManager.OpenScene(c.ScenePath, OpenSceneMode.Additive);
+            var d = SimuLeanModels.Rename(c, "Delta");
+            Assert.IsFalse(SceneManager.GetSceneByPath(d.ScenePath).isDirty);
+            Assert.AreEqual(d.Folder + "/Rates.csv", scene.GetRootGameObjects().First(g => g.name == "Tables").GetComponent<UnityDataTable>().fileName);
+            EditorSceneManager.CloseScene(scene, true);
+            Assert.AreEqual(d.Folder + "/Rates.csv", TablesOf(d.ScenePath).own);
+        }
+
+        // ── deleting ─────────────────────────────────────────────────────────
+
+        private static Newtonsoft.Json.Linq.JObject Command(string action, string model = "", string newName = "")
+            => Newtonsoft.Json.Linq.JObject.FromObject(SimuLeanCommands.Models(action, model, newName, open: false));
+
+        private static void AssertKept(string model, string why)
+        {
+            var e = Assert.Catch<Exception>(() => SimuLeanCommands.Models("delete", model));
+            StringAssert.Contains(why, e.Message);
+            StringAssert.Contains("nothing was deleted", e.Message);
+            Assert.IsNotNull(SimuLeanModels.Find(model), "kept: " + e.Message);
+        }
+
+        [Test]
+        public void DeleteTakesAwayAModelThatTheCommandsMade()
+        {
+            Command("new", "Alpha");
+            Command("duplicate", "Alpha", "Beta");
+            SimuLeanCommands.Card("represents", "A line.", "Alpha");   // what a command writes in it later is the commands' too
+            var gone = Command("delete", "Alpha");
+            Assert.AreEqual("Alpha", (string)gone["deleted"], gone.ToString());
+            StringAssert.Contains("trash", (string)gone["to"]);
+            Assert.IsFalse(Directory.Exists(Models + "/Alpha"));
+            Assert.IsTrue(File.Exists(Models + "/Beta/Beta.unity"), "only the one named");
+            // followed through a rename of the commands
+            Command("rename", "Beta", "Gamma");
+            Command("delete", "Gamma");
+            Assert.IsFalse(Directory.Exists(Models + "/Gamma"));
+        }
+
+        [Test]
+        public void DeleteRefusesAModelThatTheCommandsDidNotMake()
+        {
+            var m = SimuLeanModels.Create("Users", open: false);
+            AssertKept("Users", "was not made by simulean_models");
+            SimuLeanCommands.RecordAgentScene(m.ScenePath);   // opened by the commands, which saves it but does not make it theirs
+            AssertKept("Users", "having opened it does not count");
+            StringAssert.Contains("an example is never deleted", Assert.Throws<ArgumentException>(() => SimuLeanCommands.Models("delete", example: "01_MM1")).Message);
+            Assert.Throws<ArgumentException>(() => SimuLeanCommands.Models("delete"));
+            // a title is not a name: two models may have the same
+            Command("new", "Own");
+            SimuLeanModels.SetCardField(SimuLeanModels.Find("Own").Card, "displayName", "The line");
+            StringAssert.Contains("Give its name", Assert.Throws<ArgumentException>(() => SimuLeanCommands.Models("delete", "The line")).Message);
+            Assert.IsNotNull(SimuLeanModels.Find("Own"));
+        }
+
+        [Test]
+        public void DeleteDoesNotTrustAListLeftByAnotherSession()
+        {
+            Command("new", "Alpha");
+            var list = Newtonsoft.Json.Linq.JObject.Parse(SessionState.GetString(AgentModels.Key, ""));
+            list["owner"] = "another project or session";
+            SessionState.SetString(AgentModels.Key, list.ToString());
+            AssertKept("Alpha", "was not made by simulean_models");
+        }
+
+        [Test]
+        public void DeleteRefusesAnotherModelWithTheNameOfOneTheCommandsMade()
+        {
+            Command("new", "Alpha");
+            AssetDatabase.DeleteAsset(Models + "/Alpha");
+            // made again at the same path, Unity gives its files the identity of those deleted: their contents tell
+            SimuLeanModels.Create("Alpha", open: false);
+            AssertKept("Alpha", "2 files that these commands did not write");
+            // brought from elsewhere to that place, it has its own
+            AssetDatabase.DeleteAsset(Models + "/Alpha");
+            SimuLeanModels.Rename(SimuLeanModels.Create("Beta", open: false), "Alpha");
+            AssertKept("Alpha", "another one in its place");
+        }
+
+        [Test]
+        public void DeleteRefusesAModelRenamedOutsideTheCommands()
+        {
+            Command("new", "Alpha");
+            SimuLeanModels.Rename(SimuLeanModels.Get("Alpha"), "Beta");
+            AssertKept("Beta", "moved or renamed outside them");
+        }
+
+        [Test]
+        public void DeleteRefusesAModelWithSomebodysFileOrChange()
+        {
+            Command("new", "Alpha");
+            File.WriteAllText(Models + "/Alpha/Notes.txt", "mine");
+            AssertKept("Alpha", "a file that these commands did not write, or that changed since they did: Notes.txt");
+            Command("duplicate", "Alpha", "Beta");
+            // a rename does not make the file the commands'
+            Command("rename", "Alpha", "Gamma");
+            AssertKept("Gamma", "Notes.txt");
+
+            Command("new", "Delta");
+            var scene = EditorSceneManager.OpenScene(Models + "/Delta/Delta.unity", OpenSceneMode.Additive);
+            SceneManager.MoveGameObjectToScene(new GameObject("By hand"), scene);
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene));
+            EditorSceneManager.CloseScene(scene, true);
+            AssertKept("Delta", "Delta.unity");
+
+            // a folder that held somebody's data before the model was made in it
+            SimuLeanModels.EnsureFolder(Models + "/Orders");
+            File.WriteAllText(Models + "/Orders/Orders.csv", "t\n1\n");
+            AssetDatabase.ImportAsset(Models + "/Orders/Orders.csv");
+            Command("new", "Orders");
+            AssertKept("Orders", "Orders.csv");
+        }
+
+        // a model open and active, as beside a person: closed at the end without saving
+        private static void WithOpen(string model, Action<Scene> work)
+        {
+            var host = SceneManager.GetActiveScene();
+            var scene = EditorSceneManager.OpenScene($"{Models}/{model}/{model}.unity", OpenSceneMode.Additive);
+            try
+            {
+                SceneManager.SetActiveScene(scene);
+                work(scene);
+            }
+            finally
+            {
+                if (host.IsValid()) SceneManager.SetActiveScene(host);
+                EditorSceneManager.CloseScene(scene, true);
+            }
+        }
+
+        // what the editor does with a click and an edit of a person
+        private static void EditByHand(Scene scene) => EditByHand(scene, true);
+
+        private static void EditByHand(Scene scene, bool click)
+        {
+            if (click) Undo.IncrementCurrentGroup();
+            var go = new GameObject("By hand");
+            SceneManager.MoveGameObjectToScene(go, scene);
+            Undo.RegisterCreatedObjectUndo(go, "By hand");
+            EditorSceneManager.MarkSceneDirty(scene);
+        }
+
+        private const string ByHand = "was changed in the editor outside these commands";
+
+        [Test]
+        public void DeleteRefusesAModelWorkedOnInTheEditorAndSavedByACommand()
+        {
+            Command("new", "Alpha");
+            Command("list");   // the last command leaves another scene in front, as after action=neutral
+            WithOpen("Alpha", scene => { EditByHand(scene); Command("save"); });
+            AssertKept("Alpha", ByHand);
+            Command("rename", "Alpha", "Beta");
+            AssertKept("Beta", ByHand);
+        }
+
+        [Test]
+        public void DeleteRefusesAModelWorkedOnBetweenTheEditsOfTheCommands()
+        {
+            foreach (bool click in new[] { true, false })   // from a menu Unity may start no undo group
+            {
+                string model = click ? "Alpha" : "Beta";
+                Command("new", model);
+                WithOpen(model, scene =>
+                {
+                    SimuLeanCommands.AddElement("Source", "In");
+                    Assert.IsTrue(scene.isDirty, "left unsaved, as between two edits");
+                    EditByHand(scene, click);
+                    SimuLeanCommands.AddElement("Sink", "Out");
+                    Command("save");
+                });
+                AssertKept(model, ByHand);
+            }
+        }
+
+        [Test]
+        public void DeleteRefusesAModelWorkedOnAfterACommandInPlay()
+        {
+            Command("new", "Alpha");
+            Command("new", "Beta");
+            void Played(string model, Action<Scene> after) => WithOpen(model, scene =>
+            {
+                SimuLeanCommands.AddElement("Source", "In");
+                AgentModels.InPlay = () => true;
+                Command("list");
+                AgentModels.InPlay = () => EditorApplication.isPlaying;
+                after(scene);
+                Command("save");
+            });
+            Played("Alpha", EditByHand);
+            AssertKept("Alpha", ByHand);
+            Played("Beta", _ => { });
+            Command("delete", "Beta");
+            Assert.IsNull(SimuLeanModels.Find("Beta"), "nobody touched it: Play alone is no change");
+        }
+
+        [Test]
+        public void DeleteRefusesAModelWhoseCardWasBeingWritten()
+        {
+            Command("new", "Alpha");
+            var card = SimuLeanModels.Find("Alpha").Card;
+            card.assumptions = "Typed in the inspector, not saved yet.";
+            EditorUtility.SetDirty(card);
+            SimuLeanCommands.Card("represents", "A line.", "Alpha");   // saves the card, with the text typed
+            AssertKept("Alpha", ByHand);
+        }
+
+        [UnityTest]
+        public IEnumerator DeleteTakesAwayAModelEditedByCommandsOnly()
+        {
+            var edits = new Action[]
+            {
+                () => SimuLeanCommands.AddElement("Source", "In"),
+                () => SimuLeanCommands.AddElement("Sink", "Out"),
+                () => SimuLeanCommands.AddElement("Tank", "Vat", 5),   // its view sets the level's scale by itself
+                () => SimuLeanCommands.AddTeam("Crew", 2),             // and draws its members, which are not saved
+                () => SimuLeanCommands.Connect("In", "Out"),
+                () => Command("save"),
+                () => Command("save"),
+                () => SimuLeanCommands.Set("In", "itemsPerArrival", "2"),
+                () => SimuLeanRecordCommands.RecordShot(shot: "Wide", framing: "fixed", position: "0,20,-20", rotation: "45,0,0", seconds: "4"),   // it places a Recorder with a command of its own
+                () => SimuLeanEditCommands.Remove("Crew"),
+                () => SimuLeanCommands.Card("description", "A trial"),
+                () => Command("save"),
+            };
+            Command("new", "Alpha");
+            var host = SceneManager.GetActiveScene();
+            var scene = EditorSceneManager.OpenScene(Models + "/Alpha/Alpha.unity", OpenSceneMode.Additive);
+            SceneManager.SetActiveScene(scene);
+            for (int n = 0; n < edits.Length; n++)
+            {
+                edits[n]();
+                for (int i = 0; i < 6; i++) yield return null;   // the views follow in the next updates
+                if (n % 3 == 2) RunWhatIsLeftForLater();   // with the editor in the background it waits, for some or for all
+                Undo.SetCurrentGroupName("Edit " + n);           // Unity gives a command's undo group another name later
+            }
+            SceneManager.SetActiveScene(host);
+            EditorSceneManager.CloseScene(scene, true);
+            EditorUtility.UnloadUnusedAssetsImmediate();   // as opening another scene does
+            Command("delete", "Alpha");
+            Assert.IsNull(SimuLeanModels.Find("Alpha"));
+        }
+
+        // as Unity does at the next update, or when somebody comes back to an editor in the background
+        private static void RunWhatIsLeftForLater()
+        {
+            var calls = EditorApplication.delayCall;
+            EditorApplication.delayCall = null;
+            calls?.Invoke();
+        }
+
+        [Test]
+        public void DeleteKnowsWhatACommandLeftForLaterFromWhatSomebodyDidBeforeIt()
+        {
+            foreach (bool somebody in new[] { false, true })
+            {
+                string model = somebody ? "Beta" : "Alpha";
+                Command("new", model);
+                WithOpen(model, scene =>
+                {
+                    // as a component that builds its parts after a change in it
+                    EditorApplication.delayCall += () => EditByHand(scene, false);
+                    SimuLeanCommands.AddElement("Source", "In");
+                    if (somebody) EditByHand(scene, false);
+                    RunWhatIsLeftForLater();
+                    Command("save");
+                });
+                if (somebody) AssertKept(model, ByHand);
+                else Command("delete", model);
+            }
+            Assert.IsNull(SimuLeanModels.Find("Alpha"));
+        }
+
+        [Test]
+        public void DeleteRefusesAModelWhereSomebodyMadeTheSameAsTheCommandBefore()
+        {
+            Command("new", "Alpha");
+            WithOpen("Alpha", scene =>
+            {
+                SimuLeanCommands.AddElement("Source", "In");
+                string undo = Undo.GetCurrentGroupName();
+                EditByHand(scene, false);
+                Undo.SetCurrentGroupName(undo);   // the menu's item works in the same undo group, and calls it the same
+                SimuLeanCommands.AddElement("Sink", "Out");
+                Command("save");
+            });
+            AssertKept("Alpha", ByHand);
+        }
+
+        [Test]
+        public void DeleteRefusesAModelWhateverSomebodyChangedInIt()
+        {
+            var changes = new (string what, Action<GameObject> change)[]
+            {
+                ("moved", go => go.transform.position += Vector3.right),
+                ("a value", go => { var s = go.GetComponent<UnitySource>(); Undo.RecordObject(s, "Set"); s.itemsPerArrival++; Undo.FlushUndoRecordObjects(); }),
+                ("marked", go => EditorUtility.SetDirty(go.GetComponent<UnitySource>())),
+                ("removed", go => Undo.DestroyObjectImmediate(go)),
+                ("reordered", go => new GameObject("Other").transform.SetParent(go.transform.parent)),
+                ("switched off", go => { Undo.RecordObject(go, "Off"); go.SetActive(false); Undo.FlushUndoRecordObjects(); }),
+            };
+            for (int i = 0; i < changes.Length; i++)
+            {
+                string model = "Model " + i;
+                Command("new", model);
+                WithOpen(model, scene =>
+                {
+                    SimuLeanCommands.AddElement("Source", "In");
+                    changes[i].change(GameObject.Find("In"));
+                    Command("save");
+                });
+                var e = Assert.Catch<Exception>(() => SimuLeanCommands.Models("delete", model), changes[i].what);
+                StringAssert.Contains(ByHand, e.Message, changes[i].what);
+            }
+        }
+
+        // a model of the commands with a material of its own, copied from one of the user's
+        private static Material WithMaterial(string model)
+        {
+            if (SimuLeanModels.Find("Users") == null)
+            {
+                var users = SimuLeanModels.Create("Users", open: false);
+                AssetDatabase.CreateAsset(new Material(Shader.Find("Universal Render Pipeline/Lit")), users.Folder + "/Paint.mat");
+            }
+            Command("duplicate", "Users", model);
+            return AssetDatabase.LoadAssetAtPath<Material>($"{Models}/{model}/Paint.mat");
+        }
+
+        [Test]
+        public void DeleteRefusesAModelWithAnAssetChangedAndNotSaved()
+        {
+            var paint = WithMaterial("Alpha");
+            WithMaterial("Beta");
+            Undo.RecordObject(paint, "Colour");
+            paint.color = Color.red;
+            Undo.FlushUndoRecordObjects();
+            EditorUtility.SetDirty(paint);
+            AssertKept("Alpha", ByHand);
+            Command("delete", "Beta");
+            Assert.IsNull(SimuLeanModels.Find("Beta"), "nobody touched its material");
+        }
+
+        [Test]
+        public void DeleteRefusesAModelWhoseHudSomebodyKeptFromPlay()
+        {
+            Command("new", "Alpha");
+            WithOpen("Alpha", scene =>
+            {
+                var hud = scene.GetRootGameObjects().SelectMany(r => r.GetComponentsInChildren<SimHud>(true)).First();
+                SimHud.KeepProfile(hud);
+                typeof(HudProfileKeeper).GetMethod("OnPlayMode", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
+                                        .Invoke(null, new object[] { PlayModeStateChange.EnteredEditMode });
+                AgentModels.After(null);   // back from Play, what the components built is noted
+                Command("save");
+            });
+            AssertKept("Alpha", ByHand);
+        }
+
+        [Test]
+        public void DeleteRefusesAModelWithAnAssetChangedInPlay()
+        {
+            var paint = WithMaterial("Alpha");
+            AgentModels.InPlay = () => true;
+            paint.color = Color.red;
+            EditorUtility.SetDirty(paint);
+            Command("list");
+            AgentModels.InPlay = () => EditorApplication.isPlaying;
+            AssertKept("Alpha", ByHand);
+        }
+
+        [Test]
+        public void DeleteRefusesAnOpenModel()
+        {
+            Command("new", "Alpha");
+            WithOpen("Alpha", scene =>
+            {
+                AssertKept("Alpha", "is open: nothing was deleted. Close it first");
+                SimuLeanCommands.AddElement("Source", "In");
+                AssertKept("Alpha", "has unsaved changes");
+            });
+            Command("delete", "Alpha");
+            Assert.IsNull(SimuLeanModels.Find("Alpha"), "closed, it goes");
+        }
+
+        [Test]
+        public void DeleteRefusesAModelWhoseFilesAnotherOneUses()
+        {
+            Command("new", "Alpha");
+            var other = SimuLeanModels.Create("Reader", open: false);
+            SimuLeanModels.SetCardField(other.Card, "assumptions", $"Its rates are those of {Models}/Alpha/Rates.csv.");
+            AssertKept("Alpha", "'Reader' uses files of 'Alpha'");
+        }
+
+        [Test]
+        public void DeleteDoesNotTakeAModelForAnotherWhoseNameGoesOn()
+        {
+            Command("new", "Alpha");
+            Command("new", "Alpha 2");   // its card says where its scene is
+            Command("delete", "Alpha");
+            Assert.IsNull(SimuLeanModels.Find("Alpha"));
+            Assert.IsNotNull(SimuLeanModels.Find("Alpha 2"));
+            // the folder named and no more is the model's, with a longer name beside it too
+            Command("new", "Alpha");
+            var other = SimuLeanModels.Create("Reader", open: false);
+            SimuLeanModels.SetCardField(other.Card, "assumptions", $"Its rates are in {Models}/Alpha 2 and in {Models}/Alpha as they were.");
+            AssertKept("Alpha", "'Reader' uses files of 'Alpha'");
+            AssertKept("Alpha 2", "'Reader' uses files of 'Alpha 2'");
+        }
+
+        [Test]
+        public void APathIsFoundHoweverASceneWritesItsLetters()
+        {
+            const string from = "Assets/Modèles/Ligne Fenêtre", to = "Assets/Modèles/Œuvre";
+            var folders = new[] { (from, to) };
+            string Of(string text) => PathsInText.Repoint(text, folders);
+            Assert.AreEqual("fileName: \"Assets/Mod\\u00E8les/\\u0152uvre/T.csv\"", Of("fileName: \"Assets/Mod\\xE8les/Ligne Fen\\xEAtre/T.csv\""), "a scene");
+            Assert.AreEqual("\"Assets/Mod\\u00E8les/\\u0152uvre/T.csv\"", Of("\"Assets/Mod\\u00e8les/Ligne Fen\\u00eaTRE/T.csv\""), "a layout, in another case");
+            Assert.AreEqual(to + "/T.csv", Of(from + "/T.csv"), "the text as it is");
+            Assert.AreEqual("\"A\\nAssets/New/T.csv\"", PathsInText.Repoint("\"A\\nAssets/Old/T.csv\"", new[] { ("Assets/Old", "Assets/New") }), "after a line break written as an escape");
+            Assert.AreEqual("\"C:\\\\nAssets/Old/T.csv\"", PathsInText.Repoint("\"C:\\\\nAssets/Old/T.csv\"", new[] { ("Assets/Old", "Assets/New") }), "a folder called nAssets is another");
+            // a letter written as an escape goes on with the name: it is not a folder's end
+            var plan = new[] { ("Assets/Plan", "Assets/New") };
+            Assert.AreEqual("\"Assets/Plan\\xE8te/T.csv\"", PathsInText.Repoint("\"Assets/Plan\\xE8te/T.csv\"", plan));
+            Assert.AreEqual("\"Assets/Plan\\u00E8te/T.csv\"", PathsInText.Repoint("\"Assets/Plan\\u00E8te/T.csv\"", plan));
+            Assert.AreEqual("Assets/New\\xls/T.csv", PathsInText.Repoint("Assets/Plan\\xls/T.csv", plan), "a folder whose name starts by x");
+            Assert.IsFalse(PathsInText.Names("\"Assets/Plan\\xE8te/T.csv\"", "Assets/Plan"));
+            Assert.IsTrue(PathsInText.Names("Assets\\Plan\\T.csv", "Assets/Plan"));
+            Assert.IsTrue(PathsInText.Names("\"Assets/Mod\\xE8les/Ligne Fen\\xEAtre/T.csv\"", from));
+            Assert.IsFalse(PathsInText.Names("\"Assets/Mod\\xE8les/Ligne Fenetre/T.csv\"", from));
+        }
+
+        [Test]
+        public void AModelInAFolderWithAnAccentReadsItsOwnTablesWhenItIsCopied()
+        {
+            SimuLeanModels.ModelsFolderOverride = Temp + "/Modèles";
+            var a = SimuLeanModels.Create("Line", open: false);
+            File.WriteAllText(a.Folder + "/Rates.csv", "t\n1\n");
+            AssetDatabase.ImportAsset(a.Folder + "/Rates.csv");
+            var scene = EditorSceneManager.OpenScene(a.ScenePath, OpenSceneMode.Additive);
+            AddTables(scene, a.Folder + "/Rates.csv", Temp + "/Shared/Rates.csv");
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene));
+            EditorSceneManager.CloseScene(scene, true);
+            StringAssert.Contains("Mod\\xE8les/Line/Rates.csv", File.ReadAllText(a.ScenePath), "how Unity writes it");
+            var b = SimuLeanModels.Duplicate(a, "Line 2");
+            Assert.AreEqual(b.Folder + "/Rates.csv", TablesOf(b.ScenePath).own);
+            Assert.AreEqual(a.Folder + "/Rates.csv", TablesOf(a.ScenePath).own);
+            CollectionAssert.IsEmpty(SimuLeanModels.UsersOf(a), "the copy reads nothing of it");
+        }
+
+        [Test]
+        public void TheListOfModelsIsShortUnlessAskedInFull()
+        {
+            Command("new", "Alpha");
+            SimuLeanModels.SetCardField(SimuLeanModels.Find("Alpha").Card, "description", "A line of two stations. It is studied for its buffer.");
+            var list = Command("list");
+            var full = Newtonsoft.Json.Linq.JObject.FromObject(SimuLeanCommands.Models("list", detail: "full"));
+            Assert.AreEqual("A line of two stations.", (string)list["models"].Single()["description"]);
+            StringAssert.Contains("studied for its buffer", full["models"].ToString());
+            CollectionAssert.AreEquivalent(full["examples"].Select(e => (string)e["name"]), list["examples"].Select(e => (string)e["name"]), "every example is in it");
+            string text = list.ToString(Newtonsoft.Json.Formatting.None);
+            Assert.Less(text.Length, 12000, "an answer that a caller can read whole");
+            Assert.Throws<ArgumentException>(() => SimuLeanCommands.Models("list", detail: "long"));
+            Assert.Throws<ArgumentException>(() => SimuLeanCommands.Models("save", detail: "full"));
+        }
+
+        [Test]
+        public void ADescriptionIsCutAtItsFirstSentenceOrAWord()
+        {
+            Assert.AreEqual("Fills 1 L. bottles, e.g. of milk.", SimuLeanCommands.Start("Fills 1 L. bottles, e.g. of milk. Then packs them."));
+            Assert.AreEqual("No full stop", SimuLeanCommands.Start("No full stop"));
+            Assert.AreEqual("one two…", SimuLeanCommands.Start("one two three", 10));
+        }
+
         [Test]
         public void AnExamplesCardIsReadForItsSceneAndGoesWithACopy()
         {
@@ -337,6 +891,33 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void ATemplateIsKeptWithItsModelAndListedByTheCard()
+        {
+            var m = SimuLeanModels.Create("Kept", open: true);
+            File.WriteAllText(m.Folder + "/Lines.csv", "n,x\n1,4\n2,8\n");
+            string ops = "[{\"op\": \"each\", \"rows\": \"Lines.csv\", \"save\": \"Queues\", \"do\": [{\"op\": \"add\", \"type\": \"Queue\", " +
+                         "\"name\": \"Q${n}\", \"x\": \"${x}\", \"set\": {\"capacity\": 5}}]}]";
+            SimuLeanCommands.Apply(ops, true);
+            Assert.IsFalse(Directory.Exists(m.Folder + "/Templates"), "validateOnly keeps nothing");
+            var a = Newtonsoft.Json.Linq.JObject.FromObject(SimuLeanCommands.Apply(ops));
+            Assert.AreEqual(m.Folder + "/Templates/Queues.json", (string)a["templates"][0]["saved"], a.ToString());
+            var record = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(m.Folder + "/Templates/Queues.json"));
+            Assert.AreEqual("Templates/Queues.csv", (string)record["template"]["rows"], "the record has its own copy of the table");
+            Assert.AreEqual(File.ReadAllText(m.Folder + "/Lines.csv"), File.ReadAllText(m.Folder + "/Templates/Queues.csv"));
+            var card = Newtonsoft.Json.Linq.JObject.FromObject(SimuLeanCommands.Card());
+            Assert.AreEqual("Queues", (string)card["templates"][0]["name"], card.ToString());
+            Assert.AreEqual(2, (int)card["templates"][0]["objects"]);
+            // a joined list's table is kept too
+            File.WriteAllText(m.Folder + "/Parts.csv", "part\na\nb\n");
+            SimuLeanCommands.Apply("[{\"op\": \"each\", \"count\": 1, \"save\": \"Joined\", \"let\": {\"all\": {\"rows\": \"Parts.csv\", \"text\": \"${part}\"}}, " +
+                                   "\"do\": [{\"op\": \"add\", \"type\": \"Queue\", \"name\": \"J${all}\", \"x\": 20}]}]");
+            Assert.IsTrue(File.Exists(m.Folder + "/Templates/Joined_Parts.csv"));
+            StringAssert.Contains("Templates/Joined_Parts.csv", File.ReadAllText(m.Folder + "/Templates/Joined.json"));
+            // the record can be applied elsewhere as it is: its rows are found beside the model
+            Assert.AreEqual(2, EditTemplates.Expand(new Newtonsoft.Json.Linq.JArray(record["template"]), m.Folder).Uses[0].Rows);
+        }
+
+        [Test]
         public void TheCardRoundTrips()
         {
             var m = SimuLeanModels.Create("Alpha", open: false);
@@ -364,6 +945,36 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual("A line.", (string)second["previous"], "the overwritten text: " + second);
             Assert.IsNotNull(first["previous"]);
             Assert.AreEqual(Newtonsoft.Json.Linq.JTokenType.Null, Newtonsoft.Json.Linq.JObject.FromObject(SimuLeanCommands.Card(model: "Delta"))["previous"].Type, "a read replaces nothing");
+        }
+
+        /// <summary><c>simulean_models action=discard</c>: the open model back to its file, under the rule of <c>save</c>.</summary>
+        [Test]
+        public void DiscardRefusesWhatTheCommandsDidNotOpen()
+        {
+            var host = SceneManager.GetActiveScene();
+            StringAssert.Contains("not one of the project's models", Assert.Throws<InvalidOperationException>(() => SimuLeanCommands.Models("discard")).Message);
+            var m = SimuLeanModels.Create("Epsilon", open: false);
+            var scene = EditorSceneManager.OpenScene(m.ScenePath, OpenSceneMode.Additive);
+            try
+            {
+                SceneManager.SetActiveScene(scene);
+                var clean = Newtonsoft.Json.Linq.JObject.FromObject(SimuLeanCommands.Models("discard"));
+                Assert.IsFalse((bool)clean["discarded"], "nothing to discard: " + clean);
+                SceneManager.MoveGameObjectToScene(new GameObject("EpsilonEdit"), scene);
+                EditorSceneManager.MarkSceneDirty(scene);
+                SessionStateForget(m.ScenePath);
+                StringAssert.Contains("someone else's", Assert.Throws<InvalidOperationException>(() => SimuLeanCommands.Models("discard")).Message);
+                SimuLeanCommands.RecordAgentScene(m.ScenePath);
+                Assert.Throws<ArgumentException>(() => SimuLeanCommands.Models("discard", "Alpha"), "the open model only");
+                // another scene open beside it would close with it
+                StringAssert.Contains("other scenes", Assert.Throws<InvalidOperationException>(() => SimuLeanCommands.Models("discard")).Message);
+                Assert.IsTrue(scene.isDirty, "nothing was discarded");
+            }
+            finally
+            {
+                if (host.IsValid()) SceneManager.SetActiveScene(host);
+                SessionStateForget(m.ScenePath);
+            }
         }
 
         /// <summary><c>simulean_models action=save</c>: only the open model, only when the
@@ -403,6 +1014,29 @@ namespace SimuLean.Unity.Editor.Tests
             {
                 if (host.IsValid()) SceneManager.SetActiveScene(host);
                 SessionStateForget(m.ScenePath);
+            }
+        }
+
+        [Test]
+        public void ACopyOfAnExampleTakesItsNameFromNewNameToo()
+        {
+            const string exFolder = SimuLeanModels.ExamplesFolder + "/__SimuLeanCopyNameTest__", copy = "SimuLean Copy Name Test";
+            AssetDatabase.DeleteAsset(exFolder);
+            SimuLeanModels.EnsureFolder(exFolder);
+            var ex = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(ex, exFolder + "/CopyNameEx.unity"));
+                var two = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Models("copy_example", copy, copy + "2", "CopyNameEx", open: false));
+                StringAssert.Contains(copy + "2", two.Message, "two names for one copy");
+                SimuLeanCommands.Models("copy_example", newName: copy, example: "CopyNameEx", open: false);
+                Assert.IsTrue(SimuLeanModels.List().Any(m => m.Name == copy), "the name asked for");
+            }
+            finally
+            {
+                EditorSceneManager.CloseScene(ex, true);
+                AssetDatabase.DeleteAsset(exFolder);
+                AssetDatabase.DeleteAsset(SimuLeanModels.ModelsFolder + "/" + copy);
             }
         }
 

@@ -219,6 +219,45 @@ static partial class Program
         Check(!Shares(8).SequenceEqual(s1), "other counts for another seed");
     }
 
+    // No weight above 0 for the outputs there are: nothing leaves, and the build says so once, naming the element. A weight 0
+    // beside another above 0 is a choice, not a mistake.
+    static void TestProbabilityWithoutWeightsWarns()
+    {
+        (string[] warned, int arrived) Run(string weights, bool connected = true)
+        {
+            var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 20 };
+            var src = new SimuLean.Serialization.ElementConfig("src", "Source", "src");
+            src.Set("mode", "InterArrival");
+            src.Set("interArrivalDistribution.strategyType", "Constant");
+            src.Set("interArrivalDistribution.constantValue", 1.0);
+            src.Set("outputStrategy.strategyType", "Probability");
+            if (weights != null) src.Set("outputStrategy.weights", weights);
+            c.Elements.Add(src);
+            foreach (var n in new[] { "a", "b" })
+            {
+                c.Elements.Add(new SimuLean.Serialization.ElementConfig(n, "Sink", n));
+                if (connected) c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("src", n, "General"));
+            }
+            var clock = new SimClock(1);
+            var model = new SimuLean.Headless.HeadlessModelFactory(clock, enableLogging: false);
+            model.BuildModel(c);
+            model.StartModel();
+            clock.AdvanceClock(20.5);
+            return (clock.Context.ModelWarnings.Where(w => w.Contains("Probability routing")).ToArray(), new[] { "a", "b" }.Sum(n => (int)model.Find(n).GetStatsInputCount()));
+        }
+        foreach (string none in new[] { null, "0|0", "0|0|5" })   // the third weight has no output
+        {
+            var (warned, arrived) = Run(none);
+            Check(warned.Length == 1 && warned[0].Contains("'src'") && arrived == 0, $"weights {none ?? "missing"}: warned once, nothing arrives ({warned.Length}, {arrived})");
+        }
+        foreach (string some in new[] { "1|0", "3" })
+        {
+            var (warned, arrived) = Run(some);
+            Check(warned.Length == 0 && arrived > 0, $"weights {some}: no warning ({warned.Length}, {arrived})");
+        }
+        Check(Run(null, connected: false).warned.Length == 0, "no outputs: nothing to draw, no warning");
+    }
+
     // Referrals every 1 go to agenda A's list while it holds fewer than 5 (routing
     // content('A list') < 5 ? 0 : 1), else to agenda B's; each agenda sees one patient per 3. A's list never exceeds 5,
     // B takes the overflow. get / free read an element's properties; an unknown element fails naming it.

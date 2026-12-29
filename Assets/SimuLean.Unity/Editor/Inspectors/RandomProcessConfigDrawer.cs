@@ -6,8 +6,9 @@ using SimuLean.Unity.Editor;
 namespace SimuLean.Unity
 {
     /// <summary>
-    /// A distribution in two lines: the label, the type and its mean on the first; the
-    /// parameters of that type side by side on the second (rounded display). Every element's sampler uses it.
+    /// A distribution: the label and its type; the parameters of that type side by side, each under its name (rounded display); and
+    /// its shape with the mean marked (<see cref="DistributionCurve"/>), or what is wrong with the parameters. A constant takes one line.
+    /// Every element's sampler uses it.
     /// </summary>
     [CustomPropertyDrawer(typeof(RandomProcessConfig))]
     public class RandomProcessConfigDrawer : PropertyDrawer
@@ -81,6 +82,27 @@ namespace SimuLean.Unity
 
         private static float Line => EditorGUIUtility.singleLineHeight;
         private static float Gap => EditorGUIUtility.standardVerticalSpacing;
+        private const float NameLine = 14;
+
+        private static bool MixedParameters(SerializedProperty property, RandomProcessType type)
+        {
+            if (!property.hasMultipleDifferentValues) return false;
+            if (type == RandomProcessType.Discrete) return true;
+            foreach (var (f, _) in Parameters(type))
+                if (property.FindPropertyRelative(f)?.hasMultipleDifferentValues ?? false) return true;
+            return false;
+        }
+
+        // what goes under the parameters: the shape, or the problem; neither when several objects differ
+        private static float Under(SerializedProperty property, RandomProcessType type, out DistributionCurve curve, out string problem)
+        {
+            curve = null; problem = null;
+            if (MixedParameters(property, type)) return 0;
+            problem = DistributionCurve.Problem(property, type);
+            if (problem != null) return Line;
+            curve = DistributionCurve.Of(property, type);
+            return curve != null ? DistributionCurve.Height : 0;
+        }
 
         public override void OnGUI(Rect position, SerializedProperty property, GUIContent label)
         {
@@ -88,7 +110,7 @@ namespace SimuLean.Unity
             var typeProp = property.FindPropertyRelative("strategyType");
             var type = (RandomProcessType)typeProp.enumValueIndex;
 
-            // line 1: label | type | mean
+            // line 1: label | type | the value of a constant, or the mean when no shape shows it
             var r = new Rect(position.x, position.y, position.width, Line);
             var field = EditorGUI.PrefixLabel(r, label);
             int indent = EditorGUI.indentLevel;
@@ -97,19 +119,28 @@ namespace SimuLean.Unity
             // parameters show "—" and no mean
             bool mixedType = typeProp.hasMultipleDifferentValues;
             double mean = mixedType ? double.NaN : Mean(property, type);
-            bool mixedMean = false;
-            if (!mixedType && property.hasMultipleDifferentValues)
-                foreach (var (f, _) in Parameters(type))
-                    mixedMean |= property.FindPropertyRelative(f)?.hasMultipleDifferentValues ?? false;
-            float meanWidth = double.IsNaN(mean) ? 0 : Mathf.Min(110, field.width * 0.4f);
-            EditorGUI.PropertyField(new Rect(field.x, field.y, field.width - meanWidth - 4, Line), typeProp, GUIContent.none);
-            if (meanWidth > 0)
+            DistributionCurve curve = null;
+            string problem = null;
+            float under = mixedType ? 0 : Under(property, type, out curve, out problem);
+            bool constant = !mixedType && type == RandomProcessType.Constant;
+            bool mixedMean = !mixedType && MixedParameters(property, type);
+            float meanWidth = constant ? Mathf.Max(70, field.width * 0.45f) : double.IsNaN(mean) || under > 0 ? 0 : Mathf.Min(110, field.width * 0.4f);
+            EditorGUI.PropertyField(new Rect(field.x, field.y, field.width - (meanWidth > 0 ? meanWidth + 4 : 0), Line), typeProp, GUIContent.none);
+            if (constant)
+            {
+                var value = property.FindPropertyRelative("constantValue");
+                var unit = new GUIContent(SimuLeanGUI.TimeUnit);
+                float unitWidth = EditorStyles.miniLabel.CalcSize(unit).x;
+                SimuLeanGUI.Number(new Rect(field.xMax - meanWidth, field.y, meanWidth - unitWidth - 4, Line), value, GUIContent.none);
+                GUI.Label(new Rect(field.xMax - unitWidth, field.y, unitWidth, Line), unit, EditorStyles.miniLabel);
+            }
+            else if (meanWidth > 0)
                 GUI.Label(new Rect(field.xMax - meanWidth, field.y, meanWidth, Line),
                           mixedMean ? "mean —" : "mean " + SimuLeanGUI.Format(mean) + " " + SimuLeanGUI.TimeUnit, EditorStyles.miniLabel);
 
-            // line 2: the parameters side by side (or the expression)
+            // below: the parameters side by side (or the expression), then the shape
             var row = new Rect(field.x, position.y + Line + Gap, field.width, Line);
-            if (mixedType) { }
+            if (mixedType || constant) { }
             else if (type == RandomProcessType.Expression)
             {
                 var expr = property.FindPropertyRelative("expression");
@@ -134,21 +165,23 @@ namespace SimuLean.Unity
                 var ps = Parameters(type);
                 if (ps.Length > 0)
                 {
+                    row.height = NameLine + Line;
                     float w = row.width / ps.Length;
-                    float lw = EditorGUIUtility.labelWidth;
                     for (int i = 0; i < ps.Length; i++)
                     {
                         var q = property.FindPropertyRelative(ps[i].field);
                         if (q == null) continue;
-                        var cell = new Rect(row.x + i * w, row.y, w - 4, Line);
-                        EditorGUIUtility.labelWidth = Mathf.Min(48, w * 0.45f);
-                        var content = new GUIContent(ps[i].label, q.tooltip);
-                        if (q.propertyType == SerializedPropertyType.Float) SimuLeanGUI.Number(cell, q, content);
-                        else EditorGUI.PropertyField(cell, q, content);
+                        float width = i < ps.Length - 1 ? w - 4 : w;
+                        GUI.Label(new Rect(row.x + i * w, row.y, width, NameLine), new GUIContent(ps[i].label, q.tooltip), SimuLeanGUI.Dim);
+                        var cell = new Rect(row.x + i * w, row.y + NameLine, width, Line);
+                        if (q.propertyType == SerializedPropertyType.Float) SimuLeanGUI.Number(cell, q, GUIContent.none);
+                        else EditorGUI.PropertyField(cell, q, GUIContent.none);
                     }
-                    EditorGUIUtility.labelWidth = lw;
                 }
             }
+            var below = new Rect(row.x, row.yMax + Gap, row.width, under);
+            if (problem != null) GUI.Label(below, problem, SimuLeanGUI.Wrong);
+            else curve?.Draw(below, mean);
             EditorGUI.indentLevel = indent;
             EditorGUI.EndProperty();
         }
@@ -159,8 +192,9 @@ namespace SimuLean.Unity
             if (typeProp.hasMultipleDifferentValues) return Line;
             var type = (RandomProcessType)typeProp.enumValueIndex;
             if (type == RandomProcessType.Expression) return Line + Gap + EditorGUI.GetPropertyHeight(property.FindPropertyRelative("expression"), GUIContent.none);
-            if (type == RandomProcessType.Discrete) return Line * 2 + Gap;
-            return Parameters(type).Length > 0 ? Line * 2 + Gap : Line;
+            if (type == RandomProcessType.Constant || (type != RandomProcessType.Discrete && Parameters(type).Length == 0)) return Line;
+            float under = Under(property, type, out _, out _);
+            return Line + Gap + (type == RandomProcessType.Discrete ? 0 : NameLine) + Line + (under > 0 ? Gap + under : 0);
         }
     }
 }

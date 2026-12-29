@@ -7,8 +7,7 @@ namespace SimuLean.Serialization
 {
     /// <summary>
     /// Build side of the milk run (<see cref="MilkRun"/>, Unity wrapper <c>UnityMilkRun</c>) from its typed settings
-    /// (<see cref="MilkRunSettings"/>: stops, flows, tour types, legs, pick-ups, named orders and request fields
-    /// are typed records). Element references are config ids (or element names). The team is the element's Transport use
+    /// (<see cref="MilkRunSettings"/>: stops, flows, tour types and legs are typed records). Element references are config ids (or element names). The team is the element's Transport use
     /// (<c>transportBy.team</c>, <c>transportBy.requirements</c>); its <c>transportBy.loadTime</c> /
     /// <c>transportBy.unloadTime</c> are the default per-carrier times and <c>transportBy.travelTime</c> the default leg time.
     /// </summary>
@@ -21,6 +20,7 @@ namespace SimuLean.Serialization
             IReadOnlyDictionary<string, ResourceDispatcher> teams, SimClock clock)
         {
             ((MilkRun)element).Transport = ResourceBuild.TransportUse(config, teams, element);
+            ResourceBuild.WarnUnusedByOwnMoves(element, config, "a milk run's tours", clock);
             return false;
         }
 
@@ -48,32 +48,7 @@ namespace SimuLean.Serialization
             mr.TypeLabel = Null(s.TypeLabel);
             mr.Trains = Math.Max(1, s.Trains);
             mr.SymmetricLegs = s.SymmetricLegs;
-            mr.TourMode = s.TourMode;
-            mr.Policy = s.Policy;
-            mr.LoadTimeout = s.LoadTimeout;
-            // calculated fields of the requests: a formula over the request's fields, usable in the orders
-            var requestFieldNames = new List<string>();
-            var fields = new List<MilkRunRequestFieldSettings>();
-            foreach (var f in s.RequestFields ?? new List<MilkRunRequestFieldSettings>())
-            {
-                if (f == null) continue;
-                if (string.IsNullOrWhiteSpace(f.Name) || string.IsNullOrWhiteSpace(f.Formula))
-                    throw new FormatException($"Milk run '{config.Name}': request field '{f.Name}' needs a name and a formula.");
-                requestFieldNames.Add(f.Name.Trim());
-                fields.Add(f);
-            }
-            mr.RequestOrder = Order(config, s, s.RequestOrder, "requestOrder", requestFieldNames);
-            mr.DeliveryOrder = Order(config, s, s.DeliveryOrder, "deliveryOrder", requestFieldNames);
-            mr.Assignment = s.Assignment;
             mr.OriginAccess = s.OriginAccess;
-            mr.FillTimeout = s.FillTimeout;
-            mr.OneStopPerTrip = s.OneStopPerTrip;
-            if (s.OneStopPerTrip && s.TourMode != MilkRunTourMode.Dynamic)
-                SimLog.Warning($"[SimuLean] Milk run '{config.Name}': oneStopPerTrip acts on Dynamic tours only; its fixed tours carry what each tour's flows say.");
-            mr.Requests.FieldContext = SimuLean.Expressions.ExpressionContext.RequestField;
-            foreach (var f in fields)
-                mr.Requests.DefineFields(new[] { new SimuLean.Collections.ListFieldSpec(f.Name.Trim(),
-                    SimuLean.Collections.ListFieldKind.Expression, f.Formula.Trim(), monitor: false) });
 
             var tb = s.TransportBy;
             var load = SamplerOf(tb?.LoadTime, clock, owner, "transportLoad");
@@ -94,9 +69,7 @@ namespace SimuLean.Serialization
                 if (from.Length == 0 || to.Length == 0 || l.Time == null)
                     throw new FormatException($"Milk run '{config.Name}': a leg needs from, to and a time ('{from}' → '{to}').");
                 var sampler = ElementBuildHelpers.SamplerOf(l.Time, clock, owner, "leg:" + from + ">" + to, "legs[].time");
-                // a constant leg is also the "distance" of nearest-stop rules for abstract trains
-                double distance = (l.Time.StrategyType ?? "Constant") == "Constant" ? l.Time.ConstantValue ?? 5.0 : double.NaN;
-                mr.SetLegTime(from, to, () => SimuLean.Expressions.Samplers.Sample(sampler, null, mr), distance);
+                mr.SetLegTime(from, to, () => SimuLean.Expressions.Samplers.Sample(sampler, null, mr));
             }
             return mr;
         }
@@ -123,15 +96,6 @@ namespace SimuLean.Serialization
                 mr.Stops.Add(stop);
             }
 
-            foreach (var r in s.Pickups ?? new List<MilkRunPickupSettings>())
-            {
-                if (r == null) continue;
-                var stop = mr.Stop((r.Stop ?? "").Trim());
-                if (stop == null) throw new FormatException($"Milk run '{config.Name}': pick-ups at an unknown stop '{r.Stop}'.");
-                foreach (string o in r.Origins ?? new List<string>())
-                    if (!string.IsNullOrWhiteSpace(o)) stop.Pickups.Add(Resolve(created, o.Trim(), config.Name));
-            }
-
             foreach (var r in s.Flows ?? new List<MilkRunFlowSettings>())
             {
                 if (r == null) continue;
@@ -139,7 +103,7 @@ namespace SimuLean.Serialization
                 if (name.Length == 0 || string.IsNullOrWhiteSpace(r.Origin) || string.IsNullOrWhiteSpace(r.Destination))
                     throw new FormatException($"Milk run '{config.Name}': flow '{name}' needs a name, an origin, a stop and a destination.");
                 var stop = mr.Stop((r.Stop ?? "").Trim());
-                if (stop == null || (stop == mr.Depot && mr.TourMode == MilkRunTourMode.Fixed))
+                if (stop == null || stop == mr.Depot)
                     throw new FormatException($"Milk run '{config.Name}': flow '{name}' goes to an unknown stop '{(r.Stop ?? "").Trim()}'.");
                 var flow = new MilkRunFlow(name, Resolve(created, r.Origin.Trim(), config.Name), stop, Resolve(created, r.Destination.Trim(), config.Name));
                 if (r.MaxPerTour != 0) flow.MaxPerTour = r.MaxPerTour;
@@ -204,15 +168,6 @@ namespace SimuLean.Serialization
                 mr.TourTypes.Add(all);
             }
 
-            if (mr.TourMode == MilkRunTourMode.Dynamic)
-            {
-                foreach (var st in mr.AllStops())
-                    if (st.Location == null)
-                        st.Location = mr.Flows.Find(x => x.Stop == st)?.Destination.Location ?? (st.Pickups.Count > 0 ? st.Pickups[0].Location : null);
-                mr.Connect();
-                return;
-            }
-
             var pattern = Clean(s.Pattern);
             if (pattern.Count == 0) mr.Pattern.AddRange(mr.TourTypes);
             else
@@ -222,8 +177,9 @@ namespace SimuLean.Serialization
             // Locations: a stop without one stands where its destinations / empties origins stand; the depot where the origins do.
             foreach (var st in mr.Stops)
                 if (st.Location == null)
-                    st.Location = mr.Flows.Find(x => x.Stop == st)?.Destination.Location ?? (st.EmptiesOrigins.Count > 0 ? st.EmptiesOrigins[0].Location : null);
-            if (mr.Depot.Location == null && mr.Flows.Count > 0) mr.Depot.Location = mr.Flows[0].Origin.Location;
+                    st.Location = mr.Flows.Find(x => x.Stop == st)?.Destination.Location ?? (st.EmptiesOrigins.Count > 0 ? TakenAt(st.EmptiesOrigins[0]) : null);
+            if (mr.Depot.Location == null && mr.Flows.Count > 0) mr.Depot.Location = TakenAt(mr.Flows[0].Origin);
+            string TakenAt(Element origin) => origin.PickupLocation ?? origin.Location;
 
             foreach (var o in mr.Origins())
                 if (o.GetOutput() != null && !(o.GetOutput() is MilkRun))
@@ -251,24 +207,6 @@ namespace SimuLean.Serialization
                 (separator ? "empties carriers (its output hands out the pieces)" : "already sends its items on") +
                 ": the milk run would take over its output. Put a Queue at the stop, send the empty carriers there " +
                 $"(set '{o.Name}'.emptiesDestination to that queue{(separator ? "" : ", or route them to it")}) and list the queue in emptiesOrigins.");
-        }
-
-        /// <summary>An order: the name of one of the named orders, else a query text; empty = null.</summary>
-        private static SimuLean.Collections.ListQuery Order(ElementConfig config, MilkRunSettings s, string value, string key,
-                                                             IEnumerable<string> requestFields)
-        {
-            string text = (value ?? "").Trim();
-            if (text.Length == 0) return null;
-            foreach (var o in s.NamedOrders ?? new List<NamedOrderSettings>())
-                if (o != null && (o.Name ?? "").Trim() == text) { text = (o.Query ?? "").Trim(); break; }
-            if (text.Length == 0) return null;
-            var spec = SimuLean.Collections.ListQuerySpec.Decode(text);
-            // the request's fields, its calculated ones and item. / origin. / destination.
-            var known = new List<string>(SimuLean.Collections.ListFields.MilkRunRequest);
-            known.AddRange(SimuLean.Collections.SimList.BuiltInFields);
-            if (requestFields != null) known.AddRange(requestFields);
-            SimuLean.Collections.ListFields.Check(spec, text, known, SimuLean.Collections.ListFields.MilkRunRoots, false, $"Milk run '{config.Name}', {key}");
-            return spec.ToQuery();
         }
 
         private static Element Resolve(IReadOnlyDictionary<string, Element> created, string key, string owner)

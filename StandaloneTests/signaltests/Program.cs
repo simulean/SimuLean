@@ -35,11 +35,13 @@ static class Program
         Run("Process ended: once per item a station finished, with the item", TestProcessEnded);
         Run("Process ended, immediate: the item is still inside the station (a look set then shows on it there)", TestProcessEndedImmediateSeesItemInside);
         Run("Time signals: run started, every period (from its first time), at a time", TestTimeSignals);
+        Run("A time reaction that is off does not keep a run going; switched on during it, it fires at the times that are left", TestTimeSignalsOff);
         Run("A Stacker's open stacks released at the cut-offs (a list of times), one position by its number, or on a signal; errors; the logic report", TestStackerTimedRelease);
         Run("Team members: stopped at the start, one called back later; errors", TestTeamMembers);
         Run("Results: a reaction's firings in RunResults, studies' metrics, the warm-up", TestResults);
         Run("Stop groups: a resume ends only the stops of its group (orders vs an incident)", TestStopGroups);
         Run("Order: reactions on one signal run in build order; an action's 'only if' sees the actions before it", TestOrderAndOnlyIf);
+        Run("A queue is not released by a text; one that reads as a number is the number", TestReleaseOfATextIsRefused);
         Run("Release: a reaction releases a queue released on command (orders every period; one per item that leaves, kanban); errors", TestReleaseGate);
         Run("Admission reading a property a reaction sets: the write offers the refused parts again at once; a Retry action; the old recipes still work", TestAdmissionWakeUp);
         Run("Set Item Look: the item gets its colour / scale outside its labels; results identical to the model without the action; errors", TestSetItemLook);
@@ -52,6 +54,12 @@ static class Program
         Run("A team's members: Loading / Unloading per item they carry (signal.stay = the load / unload time); a view-only part animation on them gets its cues with identical results; errors", TestMemberLoadSignals);
         Run("A hand-over by waiting reactions: the carrier is held in its own state, the waits are answered by message or time out, counted; reproducible", TestHandoverByWaits);
         Run("Messages: to an element only its listeners hear it, to nobody every listener; a message that answers itself stops the run naming the loop", TestMessages);
+        Run("A message that comes after the wait for it ran out is told at the end, with how many and the limit; not one in time, nor one meant for nobody in particular", TestLateMessages);
+        Run("Looking for late messages costs little however many waits ran out, and the answers of others are not looked at", TestLateMessagesWork);
+        Run("A message taken by a later wait of the same reaction is not late", TestWaitsAgain);
+        Run("A late message is told for the reaction that no longer waited, though another one used it", TestLateForOneOnly);
+        Run("Looking for late messages tells nothing of the labels it reads, and stops no run", TestLateMessagesQuiet);
+        Run("A reaction to ItemReady of an element that never raises it is refused, naming what it raises", TestItemReadySources);
         Run("Waits, holds and messages: build errors name what is missing; a message nobody hears or nobody sends is warned", TestWaitBuildErrors);
         Run("Photo-eyes: blocked / cleared / jammed at the crossings of the lane's own travel and accumulation", TestEyeCrossingsFromTheLanesTravel);
         Run("Photo-eyes: a stop of the lane shifts its crossings", TestEyeStopShiftsTheCrossings);
@@ -585,6 +593,32 @@ static class Program
         return c;
     }
 
+    // how many a queue releases is a number: a text released none, without a word
+    static void TestReleaseOfATextIsRefused()
+    {
+        (string error, int left) Released(string value)
+        {
+            var c = Model();
+            c.Elements.Add(Source("src", 1));
+            var gate = Queue("gate"); gate.Set("gated", true);
+            c.Elements.Add(gate);
+            c.Elements.Add(El("sink", "Sink"));
+            Connect(c, "src", "gate"); Connect(c, "gate", "sink");
+            var r = new ReactionConfig("go"); r.Set("signal", "AtTime"); r.Set("atTime", 9.5);
+            r.AddAction("Release", target: "gate", value: value);
+            c.Reactions.Add(r);
+            var f = new HeadlessModelFactory(new SimClock(1), enableLogging: false);
+            string error = Fails(() => { f.BuildModel(c); f.StartModel(); f.Clock.AdvanceClock(9.9); });
+            return (error, (int)(f.GetElement("sink")?.GetStatsInputCount() ?? 0));
+        }
+        var typed = Released("'all'");
+        Check(typed.error != null && typed.error.Contains("'go'") && typed.error.Contains("the text 'all'") && !typed.error.Contains("t = "), "a constant text fails the build: " + typed.error);
+        var found = Released("now() > 0 ? 'all' : 1");
+        Check(found.error != null && found.error.Contains("'go'") && found.error.Contains("t = 9.5") && found.error.Contains("the text 'all'") && found.left == 0, "one worked out in the run stops it: " + found.error);
+        Check(Released("now() > 0 ? '3' : 1") == (null, 3), "the text '3' releases 3");
+        Check(Released("0") == (null, 0) && Released("now() > 0 ? 0 : 1") == (null, 0), "0, typed or worked out, stays as it was");
+    }
+
     static void TestStackerTimedRelease()
     {
         // without a release the stacks only leave full: nothing by 40
@@ -624,6 +658,21 @@ static class Program
         s.Reactions.Add(every);
         var (sm, _) = RunModel(s, 41);
         Check(((Stacker)sm.GetElement("st")).PartialStacksReleased >= 3, $"released on a signal ({((Stacker)sm.GetElement("st")).PartialStacksReleased})");
+
+        // a text is no position (it released position 0); one that reads as a number is
+        (string error, int released) Position(string value)
+        {
+            var m = StackerModel(2, "RoundRobin");
+            var r = new ReactionConfig("named"); r.Set("signal", "AtTime"); r.Set("atTime", 9.5);
+            r.AddAction("Release", target: "st", value: value);
+            m.Reactions.Add(r);
+            var f = new HeadlessModelFactory(new SimClock(1), enableLogging: false);
+            string error = Fails(() => { f.BuildModel(m); f.StartModel(); f.Clock.AdvanceClock(9.9); });
+            return (error, ((Stacker)f.GetElement("st")).PartialStacksReleased);
+        }
+        var word = Position("now() > 0 ? 'left' : 0");
+        Check(word.error != null && word.error.Contains("'named'") && word.error.Contains("the text 'left'") && word.released == 0, $"a text releases no stack ({word.released}): {word.error}");
+        Check(Position("now() > 0 ? '1' : 0") == (null, 1), "the text '1' is position 1");
 
         // errors: a position the stacker does not have, a fraction; the message names a Stacker as a release target
         string Build(SimulationConfig m) => Fails(() => new HeadlessModelFactory(new SimClock(1), enableLogging: false).BuildModel(m));
@@ -702,6 +751,54 @@ static class Program
         Check(e != null && e.Contains("no resource team 'nope'"), $"an unknown team: {e}");
     }
 
+    static void TestTimeSignalsOff()
+    {
+        // ten items of 60 at once: the station is done at 600, and the run ends when nothing is left
+        (double end, double busy, int fired) Ends(Action<ReactionConfig> set, bool on, (double at, bool on)? switched = null)
+        {
+            var c = Model();
+            c.MaxSimulationTime = 20000; c.StopWhenEmpty = true;
+            var src = El("src", "Source");
+            src.Set("mode", "Schedule");
+            src.Set("arrivalsTable", new Dictionary<string, List<string>> { ["Time"] = new List<string> { "0" }, ["Name"] = new List<string> { "a" }, ["Q"] = new List<string> { "10" } });
+            c.Elements.Add(src); c.Elements.Add(Queue("q")); c.Elements.Add(Server("m", 60)); c.Elements.Add(El("sink", "Sink"));
+            Connect(c, "src", "q"); Connect(c, "q", "m"); Connect(c, "m", "sink");
+            if (set != null)
+            {
+                var r = new ReactionConfig("late");
+                set(r);
+                r.Set("reactionEnabled", on);
+                r.AddAction("SetElementProperty", target: "sink", name: "n", value: 1);
+                c.Reactions.Add(r);
+            }
+            var clock = new SimClock(1);
+            var model = new HeadlessModelFactory(clock, enableLogging: false);
+            model.BuildModel(c);
+            model.StartModel();
+            if (switched is (double at, bool to)) clock.Schedule(() => model.ReactionsById["late"].Enabled = to, at);
+            clock.AdvanceClock(c.MaxSimulationTime);
+            return (clock.GetSimulationTime(), model.GetElement("m").GetTimeInState(ElementState.PROCESSING) / clock.GetSimulationTime(), set == null ? 0 : model.ReactionsById["late"].Fired);
+        }
+        void AtTime(ReactionConfig r) { r.Set("signal", "AtTime"); r.Set("atTime", 5000.0); }
+        void Times(ReactionConfig r) { r.Set("signal", "AtTimes"); r.Set("atTimes", new[] { 5000.0, 42.0, 120.0 }); }
+        void Every(ReactionConfig r) { r.Set("signal", "Every"); r.Set("period", 250.0); }
+        var none = Ends(null, false);
+        Check(none.end == 600 && Math.Abs(none.busy - 1) < 1e-9, $"without a reaction it ends at 600, busy all the time ({none})");
+        foreach (var (name, set) in new (string, Action<ReactionConfig>)[] { ("AtTime", AtTime), ("AtTimes", Times), ("Every", Every) })
+        {
+            var off = Ends(set, false);
+            Check(off == none, $"{name}, off: as without it ({off})");
+            var left = Ends(set, true, (130, false));
+            Check(left.end == 600 && left.fired == (name == "AtTimes" ? 2 : 0), $"{name}, switched off at 130: its times to come no longer count ({left})");
+        }
+        var on = Ends(AtTime, true);
+        Check(on.end == 5000 && on.fired == 1, $"on, the run waits for it ({on})");
+        var half = Ends(Times, false, (100, true));
+        Check(half.end == 5000 && half.fired == 2, $"switched on at 100: at 120 and 5000, and the run waits for them ({half})");
+        var every = Ends(Every, false, (300, true));
+        Check(every.fired == 79 && every.end == 20000, $"every 250, switched on at 300: from 500 on ({every})");
+    }
+
     static void TestResults()
     {
         var (model, _) = RunModel(SwitchModel(), 30.2);
@@ -740,7 +837,9 @@ static class Program
                     if (kv.Key.Contains("WAITING_HANDOVER") && kv.Value > 0) held = true;
         Check(held, "the held carriers' time is in their own state (WAITING_HANDOVER)");
         // slower than the same model without the hand-over, never faster
-        var (plain, _) = RunModel(SimuLean.Testing.ReferenceModels.ResourceTransport(), 2000);
+        var without = SimuLean.Testing.ReferenceModels.ResourceTransport();
+        without.Seed = c.Seed;   // the same arrivals
+        var (plain, _) = RunModel(without, 2000);
         double outHeld = model.GetElement("sink").GetStatsInputCount(), outPlain = plain.GetElement("sink").GetStatsInputCount();
         Check(outHeld > 0 && outHeld <= outPlain, $"the hand-over costs throughput ({outHeld} vs {outPlain})");
         var (again, _) = RunModel(SimuLean.Testing.ReferenceModels.ReactionHandover(), 2000);
@@ -753,6 +852,166 @@ static class Program
         var lone = alone.ReactionsById["handover_hold"];
         Check(lone.Fired > 50 && lone.TimedOut >= lone.Fired - 2 && alone.GetElement("sink").GetStatsInputCount() > 0,
               $"unanswered, every wait times out and the flow goes on ({lone.TimedOut} of {lone.Fired})");
+    }
+
+    static void TestLateMessages()
+    {
+        // each item at 'a' asks, and waits `limit` for the answer, which comes 3 later
+        List<string> Of(double limit, string until, double warmup = 0)
+        {
+            var c = new SimulationConfig { Seed = 3, WarmupTime = warmup };
+            c.Elements.Add(Source("src", 10.0)); c.Elements.Add(El("a", "Sink"));
+            Connect(c, "src", "a");
+            var ask = new ReactionConfig("ask", "a"); ask.Set("signal", "ItemEntered");
+            ask.AddAction("SendMessage", message: "question", value: "item.id");
+            ask.AddAction("WaitForSignal", waitSignal: "Message", message: "answer", until: until, duration: limit);
+            var answer = new ReactionConfig("answer"); answer.Set("signal", "Message"); answer.Set("message", "question");
+            answer.AddAction("WaitForSignal", waitSignal: "Message", message: "never", duration: 3);
+            answer.AddAction("SendMessage", message: "answer", value: "signal.value");
+            c.Reactions.Add(ask); c.Reactions.Add(answer);
+            var (m, _) = RunModel(c, 55);
+            SimuLean.Results.RunResults.Capture(m);
+            return SimuLean.Results.RunResults.Capture(m).Info.Warnings.Select(w => w.Text).Where(w => w.Contains("after the wait for")).ToList();
+        }
+        const string Mine = "signal.value == item.id";
+        var said = Of(2, Mine);
+        Check(said.Count == 1 && said[0].Contains("'ask'") && said[0].Contains("'answer'") && said[0].Contains("5 message") && said[0].Contains("duration = 2"), "each answer comes too late: " + string.Join(" | ", said));
+        Check(Of(2, null).Count == 1, "known by its item: " + string.Join(" | ", Of(2, null)));
+        Check(Of(5, Mine).Count == 0, "in time: " + string.Join(" | ", Of(5, Mine)));
+        Check(Of(0, Mine).Count == 0, "a wait without a limit");
+        Check(Of(2, "signal.value > 0").Count == 0 && Of(2, "item.id > 0").Count == 0, "meant for whoever waits then: " + string.Join(" | ", Of(2, "signal.value > 0").Concat(Of(2, "item.id > 0"))));
+        Check(Of(2, Mine, 25).Single().Contains("3 message"), "since the warm-up: " + Of(2, Mine, 25).Single());
+    }
+
+    // each station asks for its items, and one question in three is never answered
+    static (HeadlessModelFactory model, long looks) Unanswered(string until, double horizon, int stations = 5)
+    {
+        var c = new SimulationConfig { Seed = 3 };
+        for (int k = 0; k < stations; k++)
+        {
+            c.Elements.Add(Source("src" + k, 1.0)); c.Elements.Add(El("a" + k, "Sink")); Connect(c, "src" + k, "a" + k);
+            var ask = new ReactionConfig("ask" + k, "a" + k); ask.Set("signal", "ItemEntered");
+            ask.AddAction("SendMessage", message: "question", value: "item.id");
+            ask.AddAction("WaitForSignal", waitSignal: "Message", message: "answer", until: until, duration: 0.9);
+            c.Reactions.Add(ask);
+        }
+        var answer = new ReactionConfig("answer"); answer.Set("signal", "Message"); answer.Set("message", "question");
+        answer.Set("condition", "signal.value % 3 != 0");
+        answer.AddAction("WaitForSignal", waitSignal: "Message", message: "never", duration: 0.5);
+        answer.AddAction("SendMessage", message: "answer", value: "signal.value");
+        c.Reactions.Add(answer);
+        var (m, _) = RunModel(c, horizon);
+        return (m, m.ReactionsById.Values.Sum(r => r.LateLooks));
+    }
+
+    static List<string> LateNotes(HeadlessModelFactory m) => SimuLean.Results.RunResults.Capture(m).Info.Warnings.Select(w => w.Text).Where(w => w.Contains("after the wait for")).ToList();
+
+    static void TestLateMessagesWork()
+    {
+        foreach (string until in new[] { "signal.value == item.id", "item.id == signal.value && signal.value > 0", null })
+        {
+            var (m, looks) = Unanswered(until, 600);
+            Check(m.ReactionsById["ask0"].TimedOut > 100, "many waits ran out: " + m.ReactionsById["ask0"].TimedOut);
+            Check(LateNotes(m).Count == 0 && looks <= 10, $"{until}: {looks} looked at, for no late message: " + string.Join(" | ", LateNotes(m)));
+        }
+    }
+
+    static void TestWaitsAgain()
+    {
+        // the answer comes 3 later; the first wait lasts 2, and then the reaction waits `again`
+        List<string> Of(double again, string until = "signal.value == item.id")
+        {
+            var c = new SimulationConfig { Seed = 3 };
+            c.Elements.Add(Source("src", 10.0)); c.Elements.Add(El("a", "Sink")); Connect(c, "src", "a");
+            var ask = new ReactionConfig("ask", "a"); ask.Set("signal", "ItemEntered");
+            ask.AddAction("SendMessage", message: "question", value: "item.id");
+            ask.AddAction("WaitForSignal", waitSignal: "Message", message: "answer", until: until, duration: 2);
+            ask.AddAction("WaitForSignal", waitSignal: "Message", message: "answer", until: until, duration: again);
+            var answer = new ReactionConfig("answer"); answer.Set("signal", "Message"); answer.Set("message", "question");
+            answer.AddAction("WaitForSignal", waitSignal: "Message", message: "never", duration: 3);
+            answer.AddAction("SendMessage", message: "answer", value: "signal.value");
+            c.Reactions.Add(ask); c.Reactions.Add(answer);
+            return LateNotes(RunModel(c, 55).model);
+        }
+        foreach (string until in new[] { "signal.value == item.id", null })
+        {
+            Check(Of(5, until).Count == 0, $"{until}: taken by the second wait: " + string.Join(" | ", Of(5, until)));
+            var late = Of(0.5, until);
+            Check(late.Count == 1 && late[0].Contains("5 message") && late[0].Contains("duration = 0.5"), $"{until}: later than both, told once: " + string.Join(" | ", late));
+        }
+    }
+
+    static void TestLateForOneOnly()
+    {
+        // the first asks somebody else to wait for it when its own wait runs out: the answer is used there
+        var c = new SimulationConfig { Seed = 3 };
+        c.Elements.Add(Source("src", 10.0)); c.Elements.Add(El("a", "Sink")); Connect(c, "src", "a");
+        var ask = new ReactionConfig("ask", "a"); ask.Set("signal", "ItemEntered");
+        ask.AddAction("SendMessage", message: "question", value: "item.id");
+        ask.AddAction("WaitForSignal", waitSignal: "Message", message: "answer", until: "signal.value == item.id", duration: 2);
+        ask.AddAction("SendMessage", message: "again", value: "item.id");
+        var second = new ReactionConfig("second"); second.Set("signal", "Message"); second.Set("message", "again");
+        second.AddAction("WaitForSignal", waitSignal: "Message", message: "answer", duration: 5);
+        second.AddAction("SetElementProperty", target: "a", name: "used", value: "1");
+        var answer = new ReactionConfig("answer"); answer.Set("signal", "Message"); answer.Set("message", "question");
+        answer.AddAction("WaitForSignal", waitSignal: "Message", message: "never", duration: 3);
+        answer.AddAction("SendMessage", message: "answer", value: "signal.value");
+        c.Reactions.Add(ask); c.Reactions.Add(second); c.Reactions.Add(answer);
+        var m = RunModel(c, 55).model;
+        var said = LateNotes(m);
+        Check(m.GetAllElements()["a"].Properties.Has("used"), "the second reaction used it");
+        Check(said.Count == 1 && said[0].Contains("changed nothing in this reaction") && said[0].Contains("If they were meant to"), "what is said is true there too: " + string.Join(" | ", said));
+    }
+
+    static void TestLateMessagesQuiet()
+    {
+        // the label is given to the first items only once their wait is over (none: it is not read while they wait)
+        var c = new SimulationConfig { Seed = 3 };
+        c.Elements.Add(Source("src", 10.0)); c.Elements.Add(El("a", "Sink")); Connect(c, "src", "a");
+        var ask = new ReactionConfig("ask", "a"); ask.Set("signal", "ItemEntered");
+        ask.AddAction("WaitForSignal", waitSignal: "Message", message: "answer", until: "signal.value == item.order && 1 / item.order > 0", duration: 2);
+        var tell = new ReactionConfig("tell", "a"); tell.Set("signal", "ItemEntered");
+        tell.AddAction("WaitForSignal", waitSignal: "Message", message: "never", duration: 3);
+        tell.AddAction("SendMessage", message: "answer", value: "0");
+        c.Reactions.Add(ask); c.Reactions.Add(tell);
+        string stops = Fails(() =>
+        {
+            var m = RunModel(c, 55).model;
+            var said = SimuLean.Results.RunResults.Capture(m).Info.Warnings;
+            Check(said.Count == 0, "nothing told: " + string.Join(" | ", said.Select(w => w.Text)));
+        });
+        Check(stops == null, "the run goes on: " + stops);
+    }
+
+    static void TestItemReadySources()
+    {
+        string Refused(ElementConfig source, string next = "sink")
+        {
+            var c = new SimulationConfig { Seed = 3 };
+            c.Elements.Add(Source("src", 10.0)); c.Elements.Add(source); c.Elements.Add(El("sink", "Sink"));
+            Connect(c, "src", source.Id); Connect(c, source.Id, "sink");
+            var r = new ReactionConfig("ready", source.Id); r.Set("signal", "ItemReady");
+            r.AddAction("SetElementProperty", target: "sink", name: "n", value: "1");
+            c.Reactions.Add(r);
+            return Fails(() => RunModel(c, 55));
+        }
+        var lane = El("lane", "LengthLimitedQueue");
+        string text = Refused(lane);
+        Check(text != null && text.Contains("'ready'") && text.Contains("'lane' does not raise ItemReady") && text.Contains("ItemExited") && text.Contains("ItemEntered") && !text.Contains("Eye"), "a lane: " + text);
+        text = Refused(Server("srv", 2));
+        Check(text != null && text.Contains("'srv' does not raise ItemReady") && text.Contains("ProcessEnded"), "a station: " + text);
+        text = Refused(El("buffer", "Queue"));
+        Check(text != null && text.Contains("'buffer' does not raise ItemReady") && !text.Contains("ProcessEnded"), "a queue: " + text);
+        Check(Refused(DelayEl("d", 2, 3)) == null, "a Delay raises it: " + Refused(DelayEl("d", 2, 3)));
+
+        var waits = new SimulationConfig { Seed = 3 };
+        waits.Elements.Add(Source("src", 10.0)); waits.Elements.Add(El("buffer", "Queue"));
+        Connect(waits, "src", "buffer");
+        var w = new ReactionConfig("w", "buffer"); w.Set("signal", "ItemEntered");
+        w.AddAction("WaitForSignal", target: "buffer", waitSignal: "ItemReady", duration: 3);
+        waits.Reactions.Add(w);
+        text = Fails(() => RunModel(waits, 55));
+        Check(text != null && text.Contains("'buffer' does not raise ItemReady"), "waited for: " + text);
     }
 
     static void TestMessages()
@@ -804,6 +1063,22 @@ static class Program
         var (m3, _) = RunModel(c3, 55);
         Check(m3.ReactionsById["ask"].Waiting == 0 && Convert.ToDouble(m3.GetElement("b").Properties.Get("answered")) == 0
               && m3.ReactionsById["ask"].Fired == 5, "every question answered; after the wait signal.waitedValue is the answer's value");
+        // the time given to a wait goes with it: once the answer is there, nothing is left to happen for it
+        foreach (bool answered in new[] { true, false })
+        {
+            ask.Settings.Actions[1].Duration = 1000;
+            answer.Set("reactionEnabled", answered);
+            var three = El("src", "Source");
+            three.Set("mode", "Schedule");
+            three.Set("arrivalsTable", new Dictionary<string, List<string>>
+                { ["Time"] = new List<string> { "10", "20", "30" }, ["Name"] = new List<string> { "P", "P", "P" }, ["Q"] = new List<string> { "1", "1", "1" } });
+            c3.Elements[0] = three;
+            c3.StopWhenEmpty = true;
+            var (m4, k4) = RunModel(c3, 5000);
+            var w = m4.ReactionsById["ask"];
+            Check(w.Fired == 3 && w.TimedOut == (answered ? 0 : 3) && w.Waiting == 0, $"answered {answered}: {w.TimedOut} of {w.Fired} waits ran out");
+            Check(k4.IsStopped && (answered ? k4.StopTime < 100 : k4.StopTime > 1000 && k4.StopTime < 1100), $"answered {answered}: the run ends at {k4.StopTime}");
+        }
         string loop = Fails(() => RunModel(c2, 10));
         Check(loop != null && loop.Contains("ping") && loop.Contains("loop"), "a message loop stops the run: " + loop);
     }

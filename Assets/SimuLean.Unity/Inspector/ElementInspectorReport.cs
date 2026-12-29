@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using SimuLean.Results.Charts;
 using SimuLean.Storage;
+using UnityEngine;
 
 namespace SimuLean.Unity
 {
@@ -20,11 +21,14 @@ namespace SimuLean.Unity
                                           Dictionary<Element, ElementLiveHistory.PeriodStates> stateCache = null)
         {
             string state = e.CurrentState.Name;
+            c.Observed = c.ObservedOf(e);
+            bool part = IsPart(e, c.Owner);   // a sorter's lane or chute: made by the build, known to nobody by its name
+            string owner = c.Owner != null ? SceneName(c.Owner) : null;
             var v = new InspectorView
             {
-                Title = e.Name,
-                Subtitle = ((object)e).GetType().Name + (c.Owner != null && c.Owner.name != e.Name ? " · " + c.Owner.name : ""),
-                StateText = InspectorPalette.StateText(state),
+                Title = part ? owner : e.Name,
+                Subtitle = TypeName(e, c) + (part ? " · its part " + e.Name : owner != null && owner != e.Name ? " · " + owner : ""),
+                StateText = HasState(e) ? InspectorPalette.StateText(state) : null,
                 StateColor = InspectorPalette.StateColor(state),
             };
             Kpis(e, c, v.Kpis);
@@ -43,6 +47,72 @@ namespace SimuLean.Unity
             return v;
         }
 
+        // ── words ────────────────────────────────────────────────────────────
+
+        // a sink is "processing" from its first item to the end of the run: only a stop is a state to show
+        private static bool HasState(Element e) => !(e is Sink) || e.IsDown;
+
+        private static bool IsPart(Element e, GameObject owner)
+        {
+            var composite = owner != null ? owner.GetComponent<ICompositeElement>() : null;
+            return composite != null && composite.HasPart(e);
+        }
+
+        /// <summary>The name the user knows <paramref name="e"/> by: of a sorter's part, the sorter's.</summary>
+        public static string NameOf(Element e)
+        {
+            if (e.vElement is SElement) return e.Name;
+            foreach (var se in UnityCompat.FindAll<SElement>())
+                if (se is ICompositeElement composite && composite.HasPart(e)) return SceneName(se.gameObject);
+            return e.Name;
+        }
+
+        /// <summary>An object's name without the "(Clone)" Unity adds to a copy of a prefab.</summary>
+        public static string SceneName(GameObject go)
+        {
+            const string clone = "(Clone)";
+            string name = go.name;
+            while (name.EndsWith(clone, StringComparison.Ordinal)) name = name.Substring(0, name.Length - clone.Length).TrimEnd();
+            return name;
+        }
+
+        /// <summary>What an element is, in the words the user placed it with: its type's name in the Library, or the team a
+        /// member is of; the engine's type for one with neither (built by code).</summary>
+        public static string TypeName(Element e, ElementInspectorContext c)
+        {
+            if (e is SimuLean.Resources.TaskExecutor member)
+            {
+                string team = TeamOf(member, c);
+                return team != null ? "Member of " + team : "Team member";
+            }
+            var view = c.Owner != null ? c.Owner.GetComponent<SElement>() : null;
+            if (view == null) view = e.vElement as SElement;
+            var library = view != null ? (SimuLeanElementAttribute)Attribute.GetCustomAttribute(view.GetType(), typeof(SimuLeanElementAttribute), false) : null;
+            return library != null ? library.DisplayName : ((object)e).GetType().Name;
+        }
+
+        /// <summary>The name of the team <paramref name="member"/> is of, or null.</summary>
+        public static string TeamOf(SimuLean.Resources.TaskExecutor member, ElementInspectorContext c)
+        {
+            var context = c.Clock?.Context;
+            if (context == null) return null;
+            foreach (string name in context.TeamNames)
+            {
+                var team = context.FindTeam(name);
+                if (team != null && team.Members.Contains(member)) return team.Name;
+            }
+            return null;
+        }
+
+        // the loads by name, a few of them
+        private static string Loads(IReadOnlyList<Item> carried)
+        {
+            const int named = 3;
+            if (carried.Count == 0) return null;
+            string text = string.Join(", ", carried.Take(named).Select(ItemInspectorReport.Title));
+            return carried.Count > named ? text + " and " + ElementInspectorContext.N(carried.Count - named) + " more" : text;
+        }
+
         // ── KPIs ─────────────────────────────────────────────────────────────
 
         private static void Kpis(Element e, ElementInspectorContext c, List<InspectorRow> k)
@@ -51,8 +121,12 @@ namespace SimuLean.Unity
             var st = e.StatsCollector;
             string state = e.CurrentState.Name;
 
-            k.Add(InspectorRow.H("Now"));
-            k.Add(new InspectorRow("State", InspectorPalette.StateText(state), null, InspectorPalette.StateColor(state)));
+            bool sink = e is Sink;   // it holds nothing: no state, content or utilisation of its own, but its items' time in system
+            if (HasState(e))
+            {
+                k.Add(InspectorRow.H("Now"));
+                k.Add(new InspectorRow("State", InspectorPalette.StateText(state), null, InspectorPalette.StateColor(state)));
+            }
             if (e.IsDown)
                 foreach (var stop in e.ActiveStops)
                 {
@@ -60,7 +134,11 @@ namespace SimuLean.Unity
                     k.Add(new InspectorRow("Active stop", InspectorPalette.StateText(stop.State.Name) + (what.Length > 0 ? " · " + what : ""),
                                            "since " + c.Instant(stop.StartTime) + " (" + c.Duration(now - stop.StartTime) + ")", InspectorPalette.Down));
                 }
-            k.Add(new InspectorRow("Content", ElementInspectorContext.N(e.GetQueueLength()) + " items"));
+            // a member of a team holds no items as an element does: it carries loads
+            var member = e as SimuLean.Resources.TaskExecutor;
+            if (member != null) k.Add(new InspectorRow("Carrying", ElementInspectorContext.N(member.Carried.Count) + (member.Carried.Count == 1 ? " load" : " loads"),
+                                                         Loads(member.Carried)));
+            else if (!sink) k.Add(new InspectorRow("Content", ElementInspectorContext.N(e.GetQueueLength()) + " items"));
             if (e is LengthLimitedQueue lane)
             {
                 k.Add(new InspectorRow("Occupied length", ElementInspectorContext.N(lane.TotalUsedLength, "N1") + " of " + ElementInspectorContext.N(lane.TotalLength, "N1"),
@@ -71,19 +149,24 @@ namespace SimuLean.Unity
                                                ElementInspectorContext.N(lane.UsedLength(i), "N1") + " / " + ElementInspectorContext.N(lane.LaneLengths[i], "N1")));
             }
             else if (e is StorageSystem store) StorageRows(store, k);
-            else if (!(e is Sink))
+            else if (!sink && member == null)
             {
                 int free = e.GetFreeCapacity();
                 if (free >= 0 && free < int.MaxValue / 2) k.Add(new InspectorRow("Free capacity", ElementInspectorContext.N(free)));
             }
 
-            if (st != null)
+            if (st != null && member == null)
             {
                 k.Add(InspectorRow.H("Totals"));
                 k.Add(new InspectorRow("Input", ElementInspectorContext.N(st.TotalInput), c.Rate(st.TotalInput)));
                 k.Add(new InspectorRow("Output", ElementInspectorContext.N(st.TotalOutput), c.Rate(st.TotalOutput)));
-                k.Add(new InspectorRow("Content avg (time-weighted)", ElementInspectorContext.N(st.ContentAvgTimeWeighted, "N2"),
-                                       "max " + ElementInspectorContext.N(st.ContentMax)));
+                if (sink)
+                {
+                    if (st.TotalInput > 0 && SimuLean.Results.ElementMetrics.TryRead(e, SimuLean.Results.ResultMetrics.TisAvg, out double tis))
+                        k.Add(new InspectorRow("Time in system avg", c.Duration(tis)));
+                }
+                else k.Add(new InspectorRow("Content avg (time-weighted)", ElementInspectorContext.N(st.ContentAvgTimeWeighted, "N2"),
+                                            "max " + ElementInspectorContext.N(st.ContentMax)));
                 if (st.TotalOutput > 0)
                     k.Add(new InspectorRow("Stay time avg", c.Duration(st.AvgStayTime), "min " + c.Duration(st.MinStayTime) + " · max " + c.Duration(st.MaxStayTime)));
             }
@@ -91,15 +174,27 @@ namespace SimuLean.Unity
             var snap = e.GetStateSnapshot();
             // the results' definition (an Erection Dock was shown as its PROCESSING share)
             double util = SimuLean.Results.ResultMetrics.UtilizationOf(e);
-            if (now > 0 && snap.Count > 0)
+            if (sink)
+            {
+                if (e.StopCount > 0) k.Add(new InspectorRow("Stops", ElementInspectorContext.N(e.StopCount)));
+                // how long it was stopped, by kind of stop: the time it was not says nothing of a sink
+                TimePerState(snap, c, k, "Time stopped", s => s != ElementState.IDLE.Name && s != ElementState.PROCESSING.Name);
+            }
+            else if (now > 0 && snap.Count > 0)
             {
                 k.Add(new InspectorRow("Utilisation", ElementInspectorContext.N(100 * util, "N1") + " %", "processing"));
                 if (e.StopCount > 0) k.Add(new InspectorRow("Stops", ElementInspectorContext.N(e.StopCount)));
-                k.Add(InspectorRow.H("Time per state"));
-                foreach (string s in Ordered(snap.Keys))
-                    if (snap.TryGetValue(s, out double x) && x > 0)
-                        k.Add(new InspectorRow(InspectorPalette.StateText(s), ElementInspectorContext.Pct(x, now), c.Duration(x), InspectorPalette.StateColor(s)));
+                TimePerState(snap, c, k, "Time per state");
             }
+        }
+
+        private static void TimePerState(Dictionary<string, double> snap, ElementInspectorContext c, List<InspectorRow> k, string header, Func<string, bool> of = null)
+        {
+            var shown = Ordered(snap.Keys).Where(s => (of == null || of(s)) && snap.TryGetValue(s, out double x) && x > 0).ToList();
+            if (shown.Count == 0) return;
+            k.Add(InspectorRow.H(header));
+            foreach (string s in shown)
+                k.Add(new InspectorRow(InspectorPalette.StateText(s), ElementInspectorContext.Pct(snap[s], c.Observed), c.Duration(snap[s]), InspectorPalette.StateColor(s)));
         }
 
         /// <summary>A storage's occupancy (positions used of all its lanes', lanes full / empty), its moves since the warm-up
@@ -186,7 +281,7 @@ namespace SimuLean.Unity
             if (c.Owner != null)
             {
                 var se = c.Owner.GetComponent<SElement>();
-                d.Add(new InspectorRow("Scene object", c.Owner.name, se != null ? se.GetType().Name : null));
+                d.Add(new InspectorRow("Scene object", SceneName(c.Owner), se != null ? se.GetType().Name : null));
             }
             if (e is LengthLimitedQueue lane)
             {
@@ -219,6 +314,7 @@ namespace SimuLean.Unity
         private static void Charts(Element e, ElementInspectorContext c, List<ChartData> charts,
                                    Dictionary<Element, ElementLiveHistory.PeriodStates> cache)
         {
+            if (e is Sink) return;   // always "processing", and its content only counts what arrived
             StateCharts(e, c, charts, cache);
             ContentCharts(e, c, charts);
         }
@@ -242,8 +338,8 @@ namespace SimuLean.Unity
                 int color = ChartPalette.StateColor(s);
                 spec.Series.Add(new ChartSeries { Name = InspectorPalette.StateText(s), Color = color, Values = byPeriod[s].ToArray() });
                 double tot = snap.TryGetValue(s, out double x2) ? x2 : 0;
-                bars.Series.Add(new ChartSeries { Name = InspectorPalette.StateText(s), Color = color, Values = new[] { c.Now > 0 ? tot / c.Now : 0 },
-                                                  Note = ElementInspectorContext.Pct(tot, c.Now) + "  ·  " + c.Duration(tot) });
+                bars.Series.Add(new ChartSeries { Name = InspectorPalette.StateText(s), Color = color, Values = new[] { c.Observed > 0 ? tot / c.Observed : 0 },
+                                                  Note = ElementInspectorContext.Pct(tot, c.Observed) + "  ·  " + c.Duration(tot) });
             }
             int n = spec.Series.Count == 0 ? 0 : spec.Series[0].Values.Length;
             if (n > 0)
@@ -303,6 +399,7 @@ namespace SimuLean.Unity
         {
             double Read(string metric) => SimuLean.Results.TeamMetrics.TryRead(team, metric, c.Now, out double v) ? v : double.NaN;
             double busy = Read(SimuLean.Results.TeamMetrics.Busy), members = team.Members.Count;
+            if (members > 0) c.Observed = c.ObservedOf(team.Members[0]);
             var v = new InspectorView
             {
                 Title = team.Name,
@@ -315,6 +412,8 @@ namespace SimuLean.Unity
             k.Add(new InspectorRow("Busy", ElementInspectorContext.N(busy), null, InspectorPalette.Busy));
             k.Add(new InspectorRow("Free", ElementInspectorContext.N(Read(SimuLean.Results.TeamMetrics.Free)), null, InspectorPalette.Idle));
             k.Add(new InspectorRow("Requests waiting", ElementInspectorContext.N(Read(SimuLean.Results.TeamMetrics.Waiting))));
+            // before the totals and a long list of members: what each does next is looked at while it runs
+            if (team.Planning != null) PlanRows(team, c, k);
             k.Add(InspectorRow.H("Totals"));
             k.Add(new InspectorRow("Utilisation", ElementInspectorContext.N(100 * Read(SimuLean.Results.ResultMetrics.Utilization), "N1") + " %", "mean of the members"));
             k.Add(new InspectorRow("Requests served", ElementInspectorContext.N(Read(SimuLean.Results.ResultMetrics.Served)), c.Rate(Read(SimuLean.Results.ResultMetrics.Served))));
@@ -337,8 +436,40 @@ namespace SimuLean.Unity
             d.Add(InspectorRow.H("Team"));
             d.Add(new InspectorRow("Members", ElementInspectorContext.N(members)));
             d.Add(new InspectorRow("Pre-emptive", team.Preemptive ? "yes" : "no"));
-            foreach (var m in team.Members) d.Add(new InspectorRow(m.Name, ((object)m).GetType().Name, m.Mode.ToString()));
+            foreach (var m in team.Members) d.Add(new InspectorRow(m.Name, m.Mode.ToString()));
             return v;
         }
+
+        // the planner, and what is left of its last plan: each member's next step, and those after it under it
+        private static void PlanRows(SimuLean.Resources.ResourceDispatcher team, ElementInspectorContext c, List<InspectorRow> k)
+        {
+            var planning = team.Planning;
+            k.Add(InspectorRow.H("Plan"));
+            k.Add(new InspectorRow("Planner", planning.Name, ElementInspectorContext.N(planning.Plans) + (planning.Plans == 1 ? " plan" : " plans")));
+            var plan = planning.Told();
+            if (plan != null && !double.IsNaN(plan.NoPlanAt)) k.Add(new InspectorRow("Last answer", "no plan", "at " + c.Instant(plan.NoPlanAt)));
+            if (plan == null || double.IsNaN(plan.MadeAt)) { k.Add(new InspectorRow("Last plan", "none yet")); return; }
+            k.Add(new InspectorRow("Last plan", c.Instant(plan.MadeAt), double.IsNaN(plan.TakesEffectAt) ? null : "takes effect at " + c.Instant(plan.TakesEffectAt)));
+            int kept = SimuLean.Resources.RequestWait.Kept(team);
+            if (kept > 0) k.Add(new InspectorRow("Kept for later", ElementInspectorContext.N(kept), "waiting requests that it gives to nobody"));
+            foreach (var m in plan.Members)
+                k.Add(new InspectorRow(m.Name, m.Next.Count > 0 ? m.Next[0] : "nothing left of it",
+                                       m.Next.Count > 1 || m.More > 0 ? "then " + m.Text(1) : null));
+        }
+
+        /// <summary>That the planner of <paramref name="team"/> keeps <paramref name="request"/> for later, as a row (null: it does not):
+        /// what <c>simulean_diagnose</c> gives as <c>heldBy</c>.</summary>
+        internal static InspectorRow KeptRow(SimuLean.Resources.ResourceDispatcher team, SimuLean.Resources.ResourceRequest request)
+            => SimuLean.Resources.RequestWait.KeptBy(team, request) is string planner ? new InspectorRow("Kept for later", "by the planner " + planner + " of " + team.Name) : null;
+
+        /// <summary>When the destination of <paramref name="request"/> starts to take its load, as a row (null: it does already): a fact
+        /// (<c>opensAt</c> in <c>simulean_diagnose</c>), not why the load waits.</summary>
+        internal static InspectorRow OpensRow(SimuLean.Resources.ResourceRequest request, ElementInspectorContext c)
+        {
+            double opens = SimuLean.Resources.RequestWait.OpensAt(request, c.Now);
+            return double.IsNaN(opens) ? null : new InspectorRow("Destination opens", c.Instant(opens), request.Destination != null ? NameOf(request.Destination) : null);
+        }
+
+        private static string NameOf(Element e) => ElementInspectorReport.NameOf(e);
     }
 }

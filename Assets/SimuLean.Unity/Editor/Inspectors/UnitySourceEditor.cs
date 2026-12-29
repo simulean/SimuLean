@@ -20,11 +20,27 @@ namespace SimuLean.Unity.Editor
         protected override string[] DrawnFields => new[]
         {
             "mode", "interArrivalDistribution", "itemsPerArrival", "ratePeriods", "dataTable", "tableSource", "tableDatabase", "demandFactor", "arrivalsOnStop", "createLabels",
-            "itemPrefab", "sizeFromModel", "itemPosition", "separation",
+            "itemPrefab", "carrierColumn", "carrierPrefab", "carrierFloor", "sizeFromModel", "itemPosition", "separation",
         };
 
         // the loaded copy of the schedule table (set by its Load button)
         protected override string[] HiddenFields => new[] { "serializedData" };
+
+        protected override string[] MoreFields => new[] { "demandFactor", "arrivalsOnStop" };
+        protected override string[] VisualFields => new[] { "itemPrefab", "sizeFromModel", "separation" };
+        protected override string LabelOf(string field)
+        {
+            switch (field)
+            {
+                case "interArrivalDistribution": return "Time between arrivals";
+                case "itemsPerArrival": return "Items per arrival";
+                case "arrivalsOnStop": return "On stop";
+                case "createLabels": return "Item labels";
+                default: return null;
+            }
+        }
+
+        protected override string TimeField => Mode == SourceMode.InterArrival ? "interArrivalDistribution" : null;
 
         protected override void DrawParameters()
         {
@@ -55,16 +71,25 @@ namespace SimuLean.Unity.Editor
                 if (source.ratePeriods == null || source.ratePeriods.Count == 0) DrawSchedule();
             }
             else DrawSchedule();
+            EditorGUILayout.PropertyField(Prop("createLabels"),
+                new GUIContent("Item labels", "Labels every created item gets, 'name = expression' (e.g. prio = 5, sku = 'A-07'; text in quotes)."), true);
+        }
+
+        protected override void DrawMore()
+        {
             EditorGUILayout.PropertyField(Prop("demandFactor"), new GUIContent("Demand factor",
                 "1 = as given; 1.2 = 20 % more arrivals. A study parameter (demand scenarios)."));
             EditorGUILayout.PropertyField(Prop("arrivalsOnStop"), new GUIContent("On stop", Prop("arrivalsOnStop").tooltip));
-            EditorGUILayout.PropertyField(Prop("createLabels"),
-                new GUIContent("Item labels", "Labels every created item gets, 'name = expression' (e.g. prio = 5, sku = 'A-07'; text in quotes)."), true);
         }
 
         protected override void DrawVisual()
         {
             EditorGUILayout.PropertyField(Prop("itemPrefab"), new GUIContent("Item prefab", "The visual of each created item."));
+            if (((UnitySource)target).mode == SourceMode.Schedule && !string.IsNullOrWhiteSpace(((UnitySource)target).carrierColumn))
+            {
+                EditorGUILayout.PropertyField(Prop("carrierPrefab"), new GUIContent("Carrier prefab", Prop("carrierPrefab").tooltip));
+                EditorGUILayout.PropertyField(Prop("carrierFloor"), new GUIContent("Carrier floor", Prop("carrierFloor").tooltip));
+            }
             EditorGUILayout.PropertyField(Prop("sizeFromModel"), new GUIContent("Size from model", Prop("sizeFromModel").tooltip));
             EditorGUILayout.PropertyField(Prop("itemPosition"), new GUIContent("Item position", "Where items appear."));
             SimuLeanGUI.Field(Prop("separation"), new GUIContent("Item spacing", "Spacing of the items waiting to leave."));
@@ -93,6 +118,7 @@ namespace SimuLean.Unity.Editor
         private void DrawSchedule()
         {
             var source = (UnitySource)target;
+            EditorGUILayout.PropertyField(Prop("carrierColumn"), new GUIContent("Carrier column", Prop("carrierColumn").tooltip));
             EditorGUILayout.PropertyField(Prop("tableSource"), new GUIContent("Table source",
                 "Read when a run starts: 'sql:SELECT …' (project database) or a block breakdown part 'naval:blocks:block_breakdown'. Empty = the data table."));
             if (!string.IsNullOrWhiteSpace(source.tableSource))
@@ -121,8 +147,7 @@ namespace SimuLean.Unity.Editor
                 float w = (r.width - 4) / 3;
                 GUI.Label(new Rect(r.x, r.y, w, r.height), $"{source.GetItemCount()} rows · {cols.Count} columns", EditorStyles.miniLabel);
                 if (GUI.Button(new Rect(r.x + w + 2, r.y, w, r.height), "Reload")) source.LoadDataInEditor();
-                if (GUI.Button(new Rect(r.x + 2 * w + 4, r.y, w, r.height), "Clear")
-                    && EditorUtility.DisplayDialog("Clear data", "Clear the loaded table?", "Clear", "Cancel")) source.ClearData();
+                if (GUI.Button(new Rect(r.x + 2 * w + 4, r.y, w, r.height), "Clear")) source.ClearData();
                 showDataPreview = EditorGUILayout.Foldout(showDataPreview, "Preview", true);
                 if (showDataPreview) DrawDataPreview(source);
             }

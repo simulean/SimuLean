@@ -22,7 +22,7 @@ namespace SimuLean
         private readonly List<Entry> heap;
         private long seqCounter;
         private int deadCount;
-        private int backgroundLive;   // live entries whose event is an IBackgroundEvent
+        private int backgroundLive;   // live entries that are in the background (EventHandle.IsBackground)
 
         public DoubleMinBinaryHeap(int n)
         {
@@ -38,7 +38,7 @@ namespace SimuLean
             return heap.Count - deadCount;
         }
 
-        /// <summary>Number of live entries that can move items (not <see cref="IBackgroundEvent"/>s).</summary>
+        /// <summary>Number of live entries that can move items (not <see cref="EventHandle.IsBackground"/>).</summary>
         public int ForegroundCount() => heap.Count - deadCount - backgroundLive;
 
         /// <summary>Time of the earliest live entry (0 if empty).</summary>
@@ -55,7 +55,7 @@ namespace SimuLean
         public EventHandle Add(double key, IEvent content)
         {
             var handle = new EventHandle(this, content, key);
-            if (content is IBackgroundEvent) backgroundLive++;
+            if (handle.IsBackground) backgroundLive++;
             heap.Add(new Entry { Time = key, Seq = seqCounter++, Handle = handle });
             SiftUp(heap.Count - 1);
             return handle;
@@ -77,7 +77,7 @@ namespace SimuLean
 
             EventHandle first = heap[0].Handle;
             RemoveRoot();
-            if (first.Event is IBackgroundEvent) backgroundLive--;
+            if (first.IsBackground) backgroundLive--;
             return first.Event;
         }
 
@@ -87,13 +87,16 @@ namespace SimuLean
         internal void NotifyCanceled(EventHandle handle)
         {
             deadCount++;
-            if (handle.Event is IBackgroundEvent) backgroundLive--;
+            if (handle.IsBackground) backgroundLive--;
 
             // Rebuild when the majority of entries are dead to bound memory in
             // cancel-heavy models (breakdowns, preemption, reneging).
             if (deadCount > heap.Count / 2)
                 Rebuild();
         }
+
+        /// <summary>Called by <see cref="EventHandle.SetBackground"/> of a live entry.</summary>
+        internal void NotifyBackground(bool on) => backgroundLive += on ? 1 : -1;
 
         private void Rebuild()
         {

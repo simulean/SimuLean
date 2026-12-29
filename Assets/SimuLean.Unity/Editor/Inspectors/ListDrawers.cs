@@ -43,9 +43,7 @@ namespace SimuLean.Unity.Editor
                 case ListFieldKind.Expression:
                 {
                     source.stringValue = EditorGUI.TextField(rSource, source.stringValue);
-                    // a milk run's request fields read the request (origin, destination), a list's its entry
-                    var check = ExpressionField.Check(source.stringValue,
-                        property.propertyPath.IndexOf("request", System.StringComparison.OrdinalIgnoreCase) >= 0 ? "requestField" : "listField");
+                    var check = ExpressionField.Check(source.stringValue, "listField");
                     string error = check.Severity == ExpressionField.Severity.Error || check.Severity == ExpressionField.Severity.Warning ? check.Message : null;
                     if (string.IsNullOrEmpty(source.stringValue))
                         EditorGUI.LabelField(rSource, "formula, e.g. prio * 10 + age", EditorStyles.centeredGreyMiniLabel);

@@ -1,5 +1,6 @@
 ﻿// Run control: end conditions, finished versus deadlocked models, stalls and lack of progress, diagnosis at the end.
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using SimuLean;
@@ -50,6 +51,196 @@ static partial class Program
         Check(!resumed.Deadlocked && resumed.Waiting.Count == 0, $"a stop with a pending end is not a stall ({string.Join(" | ", resumed.Waiting)})");
     }
 
+    static SimuLean.Serialization.ElementConfig Part(string id, string type, params (string key, object value)[] set)
+    {
+        var e = new SimuLean.Serialization.ElementConfig(id, type, id);
+        foreach (var (key, value) in set) e.Set(key, value);
+        return e;
+    }
+
+    // src: rows of (time, quantity), then the elements in line, then a sink; it ends when nothing is left, or at 100000.
+    static SimuLean.Serialization.SimulationConfig LineThatEnds((double at, int q)[] rows, params SimuLean.Serialization.ElementConfig[] line)
+    {
+        var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 100000, StopWhenEmpty = true };
+        string Num(double x) => x.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        c.Elements.Add(Part("src", "Source", ("mode", "Schedule"), ("arrivalsTable", new System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<string>>
+        {
+            ["Time"] = rows.Select(r => Num(r.at)).ToList(), ["Name"] = rows.Select(r => "a").ToList(), ["Q"] = rows.Select(r => Num(r.q)).ToList(),
+        })));
+        c.Elements.AddRange(line);
+        c.Elements.Add(Part("sink", "Sink"));
+        for (int i = 1; i < c.Elements.Count; i++)
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig(c.Elements[i - 1].Id, c.Elements[i].Id, "General"));
+        return c;
+    }
+
+    static SimuLean.Serialization.ElementConfig Machine(double time)
+        => Part("m", "MultiServer", ("capacity", 1), ("delayStrategy.strategyType", "Constant"), ("delayStrategy.constantValue", time));
+
+    static (SimuLean.Results.RunInfo info, double last, SimuLean.Headless.HeadlessModelFactory model) RunLine(SimuLean.Serialization.SimulationConfig c)
+    {
+        var clock = new SimClock(1);
+        var model = new SimuLean.Headless.HeadlessModelFactory(clock, enableLogging: false);
+        model.BuildModel(c);
+        model.StartModel();
+        clock.AdvanceClock(c.MaxSimulationTime);
+        return (SimuLean.Results.RunResults.Capture(model).Info, ((Sink)model.Find("sink")).StatsCollector.LastEntryTime, model);
+    }
+
+    static void TestFinishedRunWaitsForNothing()
+    {
+        var ten = new[] { (0.0, 10) };
+        void EndsAtLastExit(string what, SimuLean.Serialization.SimulationConfig c)
+        {
+            var r = RunLine(c);
+            Check(r.info.EndReason == "Empty" && r.info.EndTime == r.last && r.last < 2000, $"{what}: it ends with the last exit ({r.info.EndReason}, {r.info.EndTime}, last {r.last})");
+        }
+
+        // a photo-eye: the jam check goes when the beam clears
+        EndsAtLastExit("a jam time of 5000", LineThatEnds(ten, Part("q", "Queue", ("capacity", 100)), Machine(60),
+            Part("belt", "LengthLimitedQueue", ("speed", 1.0),
+                 ("sensors", new System.Collections.Generic.List<SimuLean.Serialization.LaneSensorSettings> { SimuLean.Serialization.LaneSensorSettings.Of("eye", 5, 0, 5000) }))));
+
+        // rows that bring nothing: neither typed ones nor those a demand factor rounds to nothing
+        EndsAtLastExit("a last row of 0", LineThatEnds(new[] { (0.0, 10), (50000.0, 0) }, Part("q", "Queue", ("capacity", 100)), Machine(60)));
+        var less = LineThatEnds(new[] { (0.0, 10), (40000.0, 1), (50000.0, 1) }, Part("q", "Queue", ("capacity", 100)), Machine(60));
+        less.Elements[0].Set("demandFactor", 0.3);
+        EndsAtLastExit("rows of 1 at a demand factor of 0.3", less);
+        var later = RunLine(LineThatEnds(new[] { (0.0, 10), (3000.0, 0), (4000.0, 0), (5000.0, 1), (6000.0, 0) }, Part("q", "Queue", ("capacity", 100)), Machine(60)));
+        Check(later.info.EndTime == 5060 && later.model.Find("sink").GetStatsInputCount() == 11, $"a row of 0 before one that brings an item: it waits for that one ({later.info.EndTime})");
+        var carried = LineThatEnds(new[] { (0.0, 10), (4000.0, 1), (5000.0, 1) }, Part("q", "Queue", ("capacity", 100)), Machine(60));
+        carried.Elements[0].Set("demandFactor", 0.5);
+        var half = RunLine(carried);
+        Check(half.info.EndTime == 5060 && half.model.Find("sink").GetStatsInputCount() == 6, $"two rows of a half bring one item, with the second ({half.info.EndTime})");
+
+        // a resequencing bank: the wait of a front goes with it; one that a front still waits for does not
+        SimuLean.Serialization.SimulationConfig Bank(double wait, params (double, int)[] rows) => LineThatEnds(rows,
+            Part("bank", "ResequencingBuffer", ("lanes", 2), ("laneCapacity", 10), ("releaseRule", "GroupRuns"), ("maxWait", wait)), Machine(60));
+        EndsAtLastExit("a bank's longest wait of 5000", Bank(5000, ten));
+        var stock = Bank(3000, (0.0, 2));
+        stock.Elements[1].Set("minStock", 5);
+        var kept = RunLine(stock);
+        Check(kept.model.Find("sink").GetStatsInputCount() == 2 && kept.info.EndTime == kept.last && kept.last > 3000, $"two items kept for a stock of 5 leave when their wait is over ({kept.info.EndTime})");
+
+        // a paced line: empty, it goes on indexing, and the run does not wait for it; a vehicle that comes later is
+        SimuLean.Serialization.SimulationConfig Paced(params (double, int)[] rows) => LineThatEnds(rows, Part("q", "Queue", ("capacity", 100)),
+            Part("line", "PacedLine", ("positions", 3), ("takt.strategyType", "Constant"), ("takt.constantValue", 60.0)));
+        EndsAtLastExit("a paced line", Paced(ten));
+        var gap = RunLine(Paced((0.0, 1), (1000.0, 1)));
+        Check(gap.model.Find("sink").GetStatsInputCount() == 2 && gap.info.EndTime == gap.last && gap.last > 1000, $"a vehicle at 1000 is waited for ({gap.info.EndTime})");
+        var refused = Paced((0.0, 1), (0.0, 1));
+        refused.Elements[2].Set("inputStrategy.strategyType", "Condition");
+        refused.Elements[2].Set("inputStrategy.condition", "now() > 3000");
+        var late = RunLine(refused);
+        Check(late.model.Find("sink").GetStatsInputCount() == 2 && late.info.EndTime == late.last && late.last > 3000, $"vehicles that its entry takes from 3000 on are waited for ({late.info.EndTime}, {late.info.EndReason})");
+        // a stop that lets the takt end, at 1010 with the line empty: the vehicle of 1050 waits for it, which is no stall
+        var stopped = Paced((0.0, 1), (1050.0, 1));
+        stopped.Elements[2].Set("takt.constantValue", 200.0);
+        var clock = new SimClock(1);
+        var model = new SimuLean.Headless.HeadlessModelFactory(clock, enableLogging: false);
+        model.BuildModel(stopped);
+        model.StartModel();
+        var line = model.Find("line");
+        clock.Schedule(() => line.Stop(new StopRequest(ElementState.BREAKDOWN) { Mode = StopMode.AfterCurrent })
+            .WhenEffective(t => clock.Schedule(() => line.Resume(t), 500)), 1010);
+        clock.AdvanceClock(stopped.MaxSimulationTime);
+        Check(model.Find("sink").GetStatsInputCount() == 2 && clock.Context.Run.EndReason == RunEndReason.Empty && !clock.Context.Run.Stalled,
+              $"a stop that waits for the takt of the empty line is not a stall ({clock.Context.Run.EndReason}, {clock.GetSimulationTime()})");
+        var on = Paced(ten);
+        on.StopWhenEmpty = false; on.MaxSimulationTime = 6000;
+        Check(((PacedLine)RunLine(on).model.Find("line")).IndexCount == 100, "a run to its horizon goes on indexing");
+
+        // the longest wait of a pull: nothing comes any more, so nobody waits for its end, unless a reaction hears it
+        SimuLean.Serialization.SimulationConfig Pull(double wait, params (double, int)[] rows)
+        {
+            var c = LineThatEnds(rows, Part("q", "Queue", ("capacity", 100)), Machine(60));
+            c.Connections.RemoveAll(x => x.SourceId == "q");
+            c.Lists.Add(new SimuLean.Serialization.ListConfig { Id = "L", Name = "L" });
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("q", "L", "PushToList"));
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("L", "m", "PullFromList") { Query = "" });
+            c.Elements[2].Set("pullMaxWait", wait.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return c;
+        }
+        EndsAtLastExit("a pull's longest wait of 5000", Pull(5000, ten));
+        var between = RunLine(Pull(300, (0.0, 1), (1000.0, 1)));
+        Check(between.model.Find("m").Timeouts == 1 && between.info.EndTime == 1060, $"while something else is to come it is counted ({between.model.Find("m").Timeouts}, {between.info.EndTime})");
+        var heard = Pull(5000, ten);
+        var tell = new SimuLean.Serialization.ReactionConfig("tell", "m");
+        tell.Set("signal", "WaitTimedOut");
+        tell.AddAction("SetElementProperty", target: "sink", name: "n", value: 1);
+        heard.Reactions.Add(tell);
+        var told = RunLine(heard);
+        Check(told.info.EndTime == 5600 && told.model.ReactionsById["tell"].Fired == 1, $"a reaction hears it: it is waited for ({told.info.EndTime})");
+        // switched off it hears nothing; switched during the wait, what counts is whether it is on
+        tell.Set("reactionEnabled", false);
+        EndsAtLastExit("a pull's longest wait of 5000 with a reaction that is off", heard);
+        var looks = Pull(5000, ten);
+        var look = new SimuLean.Serialization.ReactionConfig("look", "m");
+        look.Set("signal", "WaitTimedOut");
+        look.AddAction("SetItemLook", color: "red");
+        looks.Reactions.Add(look);
+        EndsAtLastExit("a pull's longest wait of 5000 with a reaction that only draws", looks);
+        foreach (bool on2 in new[] { false, true })
+        {
+            tell.Set("reactionEnabled", !on2);
+            var c = new SimClock(1);
+            var m = new SimuLean.Headless.HeadlessModelFactory(c, enableLogging: false);
+            m.BuildModel(heard);
+            m.StartModel();
+            c.Schedule(() => { }, 2000);
+            c.Schedule(() => m.ReactionsById["tell"].Enabled = on2, 1000);
+            c.AdvanceClock(heard.MaxSimulationTime);
+            Check(c.GetSimulationTime() == (on2 ? 5600 : 2000) && m.ReactionsById["tell"].Fired == (on2 ? 1 : 0),
+                  $"switched {(on2 ? "on" : "off")} at 1000, during the wait ({c.GetSimulationTime()}, fired {m.ReactionsById["tell"].Fired})");
+        }
+    }
+
+    static void TestStopDoesNotWaitForAFrontThatLeft()
+    {
+        // the bank is empty from 540 on; a stop at 560 that lets the work in hand finish has nothing to wait for
+        (double end, double from, double exits) Stopped(double wait, int minStock)
+        {
+            var cfg = LineThatEnds(new[] { (0.0, 10), (700.0, 5) },
+                Part("bank", "ResequencingBuffer", ("lanes", 2), ("laneCapacity", 10), ("releaseRule", "GroupRuns"), ("maxWait", wait), ("minStock", minStock)), Machine(60));
+            var clock = new SimClock(1);
+            var model = new SimuLean.Headless.HeadlessModelFactory(clock, enableLogging: false);
+            model.BuildModel(cfg);
+            model.StartModel();
+            double from = -1;
+            clock.Schedule(() => model.Find("bank").Stop(new StopRequest(ElementState.BREAKDOWN) { Mode = StopMode.AfterCurrent })
+                .WhenEffective(t => { from = clock.GetSimulationTime(); clock.Schedule(() => model.Find("bank").Resume(t), 400); }), 560);
+            clock.AdvanceClock(cfg.MaxSimulationTime);
+            return (clock.GetSimulationTime(), from, model.Find("sink").GetStatsInputCount());
+        }
+        foreach (double wait in new[] { 0.0, 300, 5000 })
+        {
+            var r = Stopped(wait, 0);
+            Check(r.from == 560 && r.end == 1260 && r.exits == 15, $"longest wait {wait}: stopped from {r.from}, the end at {r.end}, {r.exits} out");
+        }
+        var held = Stopped(1000, 3);   // two items stay for the minimum stock: their wait is still work in hand
+        Check(held.from > 1000 && held.exits == 15, $"it waits for a front that is still there ({held.from}, {held.exits})");
+    }
+
+    static void TestBackgroundKeepsTheOrder()
+    {
+        var clock = new SimClock(1);
+        string log = "";
+        double idle = -1;
+        clock.Idle += () => { if (idle < 0) idle = clock.GetSimulationTime(); };
+        clock.Schedule(() => log += "a", 5);
+        var b = clock.Schedule(() => log += "b", 5);
+        clock.Schedule(() => log += "c", 5);
+        var d = clock.Schedule(() => log += "d", 9);
+        b.SetBackground(true); d.SetBackground(true); d.SetBackground(true);
+        Check(clock.ForegroundEventCount == 2 && clock.PendingEventCount == 4, "two of the four count");
+        b.SetBackground(false); b.SetBackground(true);
+        clock.AdvanceClock(6);
+        Check(log == "abc" && idle == 5, $"the same turn among those of its time; idle after the last that counts ({log}, {idle})");
+        d.Cancel(); d.SetBackground(false);
+        b.SetBackground(false);
+        Check(clock.ForegroundEventCount == 0 && clock.PendingEventCount == 0, "one that fired or was cancelled counts no more, whatever is said of it after");
+    }
+
     static void TestEndCountAndRunningStop()
     {
         var cfg = SimuLean.Testing.ReferenceModels.EndAtSinkCount();   // stop when the sink has received 500
@@ -95,6 +286,192 @@ static partial class Program
               $"no stall or deadlock reported at a shift end ({r.Info.EndReason}; {string.Join(" | ", run.Waiting)})");
         // 8 jobs a day from Monday 06:00: the 20th ends Wednesday 10:00 = 52 h after the start
         Near(clock.GetSimulationTime(), 52 * 60, "the run ends when the last job is done", 1e-6);
+    }
+
+    // Three loads and a team that goes off shift before they are done: vehicles carry them to the station, or operators
+    // work on them.
+    static SimuLean.Serialization.SimulationConfig OffShiftModel(bool vehicles, bool comesBack = true)
+    {
+        var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 20000, StopWhenEmpty = true, StartDateTime = "2027-01-04 15:58", TimeUnitSeconds = 60 };
+        SimuLean.Serialization.ElementConfig El(string id, string type, params (string, object)[] kv)
+        {
+            var e = new SimuLean.Serialization.ElementConfig(id, type, id);
+            foreach (var (k, v) in kv) e.Set(k, v);
+            c.Elements.Add(e);
+            return e;
+        }
+        El("src", "Source", ("mode", "Schedule"), ("arrivalsTable", new Dictionary<string, List<string>> { ["Time"] = new List<string> { "20", "40", "60" }, ["Name"] = new List<string> { "P", "P", "P" }, ["Q"] = new List<string> { "1", "1", "1" } }));
+        var rack = El("rack", "Queue", ("capacity", 100));
+        var st = El("st", "MultiServer", ("capacity", 1), ("delayStrategy", "Constant~10"));
+        El("buf", "Queue", ("capacity", 100));
+        var team = new SimuLean.Serialization.ResourceTeamConfig { Id = "team", Name = "team" };
+        team.Members.Add(new SimuLean.Serialization.ResourceMemberConfig { Name = "member" });
+        c.ResourceTeams.Add(team);
+        if (vehicles) { rack.Set("transportBy.team", "team"); rack.Set("transportBy.loadTime", "Constant~2"); }
+        else st.Set("processBy.team", "team");
+        c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("src", "rack", "General"));
+        c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("rack", "st", "General"));
+        c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("st", "buf", "General"));
+        El("last", "MultiServer", ("capacity", 1), ("delayStrategy", "Constant~10"));
+        El("sink", "Sink");
+        c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("buf", "last", "General"));
+        c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("last", "sink", "General"));
+        if (comesBack)
+        {
+            var shift = new SimuLean.Serialization.DowntimeConfig("shift", "Shift", "team");
+            shift.Set("shiftPattern", "Mon-Sun 08:00-16:00");
+            shift.Set("mode", "Immediate");
+            c.Downtimes.Add(shift);
+        }
+        return c;
+    }
+
+    static void TestWorkAskedForIsNotSurplus()
+    {
+        foreach (bool vehicles in new[] { true, false })
+        {
+            string who = vehicles ? "vehicles" : "operators";
+            var (r, clock, _) = RunConfig(OffShiftModel(vehicles));
+            double done = r.Find(SimuLean.Results.ResultScope.Element, "sink")[SimuLean.Results.ResultMetrics.Input];
+            Check(done == 3 && r.Info.EndReason == "Empty" && !clock.Context.Run.Stalled,
+                  $"{who} off shift: the loads that asked for them are done the next day ({done} of 3, {r.Info.EndReason} at {clock.GetSimulationTime()})");
+            Check(clock.GetSimulationTime() > 962, $"{who}: the run waited for the shift that starts at 962 ({clock.GetSimulationTime()})");
+
+            // stopped for good: nobody will come, and that is a stall, not a finished run
+            var c = OffShiftModel(vehicles, comesBack: false);
+            var clock2 = new SimClock(c.Seed);
+            var model = new SimuLean.Headless.HeadlessModelFactory(clock2);
+            model.BuildModel(c);
+            model.StartModel();
+            foreach (var m in model.Teams["team"].Members) m.Stop(new SimuLean.StopRequest());
+            var oldSink = SimLog.WarningSink;
+            SimLog.WarningSink = w => { };
+            try { clock2.AdvanceClock(c.MaxSimulationTime); } finally { SimLog.WarningSink = oldSink; }
+            var run = clock2.Context.Run;
+            Check(run.Stalled && run.EndReason != SimuLean.RunEndReason.Finished && run.Waiting.Exists(w => w.Contains(vehicles ? "rack" : "team")),
+                  $"{who} stopped for good: the loads are told as waiting ({run.EndReason}: {string.Join(" | ", run.Waiting)})");
+        }
+
+        // a station that asks for its operator before it takes the load, and an unlimited receiver after it
+        foreach (string what in new[] { "acquire before entry", "a Delay without limit after it" })
+        {
+            var c = OffShiftModel(vehicles: false);
+            if (what[0] == 'a' && what[1] == 'c') c.Elements.Find(e => e.Id == "st").Set("processBy.acquireBeforeEntry", true);
+            else
+            {
+                c.Elements.RemoveAll(e => e.Id == "buf");
+                var delay = new SimuLean.Serialization.ElementConfig("buf", "Delay", "buf");
+                delay.Set("delayStrategy", "Constant~10");
+                c.Elements.Add(delay);
+            }
+            var (r, clock, _) = RunConfig(c);
+            double done = r.Find(SimuLean.Results.ResultScope.Element, "sink")[SimuLean.Results.ResultMetrics.Input];
+            Check(done == 3 && r.Info.EndReason == "Empty", $"operators off shift, {what}: all done the next day ({done} of 3, {r.Info.EndReason} at {clock.GetSimulationTime()})");
+        }
+
+        // the only load is aboard a vehicle when its shift ends (no element holds it), or its operator's job is paused
+        foreach (bool vehicle in new[] { true, false })
+        {
+            var c = OffShiftModel(vehicle);
+            var src = (SimuLean.Serialization.SourceSettings)c.Elements.Find(e => e.Id == "src").Settings;
+            src.ArrivalsTable = new Dictionary<string, List<string>> { ["Time"] = new List<string> { "0.5" }, ["Name"] = new List<string> { "P" }, ["Q"] = new List<string> { "1" } };
+            var rack = c.Elements.Find(e => e.Id == "rack");
+            if (vehicle) { rack.Set("transportBy.loadTime", "Constant~1"); rack.Set("transportBy.unloadTime", "Constant~5"); }
+            else { c.Elements.Find(e => e.Id == "st").Set("processBy.preemption", "Resume"); c.ResourceTeams[0].JobOnMemberStop = ResourceStopPolicy.WaitForSame; }
+            var (r, clock, _) = RunConfig(c);
+            double done = r.Find(SimuLean.Results.ResultScope.Element, "sink")[SimuLean.Results.ResultMetrics.Input];
+            Check(done == 1 && r.Info.EndReason == "Empty" && clock.GetSimulationTime() > 962,
+                  $"{(vehicle ? "a load aboard at the end of the shift" : "a job paused by the end of the shift")}: done the next day ({done}, {r.Info.EndReason} at {clock.GetSimulationTime()})");
+        }
+        var alone = OffShiftModel(vehicles: true, comesBack: false);
+        alone.Elements.Find(e => e.Id == "rack").Set("transportBy.unloadTime", "Constant~5");
+        var one = (SimuLean.Serialization.SourceSettings)alone.Elements.Find(e => e.Id == "src").Settings;
+        one.ArrivalsTable = new Dictionary<string, List<string>> { ["Time"] = new List<string> { "20" }, ["Name"] = new List<string> { "P" }, ["Q"] = new List<string> { "1" } };
+        var k = new SimClock(alone.Seed);
+        var f = new SimuLean.Headless.HeadlessModelFactory(k);
+        f.BuildModel(alone);
+        f.StartModel();
+        k.Schedule(() => f.Teams["team"].Members[0].Stop(new SimuLean.StopRequest()), 24);
+        k.AdvanceClock(alone.MaxSimulationTime);
+        Check(k.Context.Run.Stalled && k.Context.Run.EndReason == SimuLean.RunEndReason.Stalled && k.Context.Run.Waiting.Exists(w => w.Contains("1 item(s) aboard")),
+              $"a vehicle stopped for good with the only load aboard is told ({k.Context.Run.EndReason}: {string.Join(" | ", k.Context.Run.Waiting)})");
+    }
+
+    // The yard whose kits come from an unlimited source, with a cutter that needs an operator before the rack.
+    static SimuLean.Serialization.SimulationConfig YardWithCutter(int rack, bool toTheCell = false)
+    {
+        var yard = SimuLean.Testing.ReferenceModels.FinishWithSurplus();
+        yard.Elements.Find(e => e.Id == "rack").Set("capacity", rack);
+        var cut = new SimuLean.Serialization.ElementConfig("cut", "MultiServer", "cut");
+        cut.Set("capacity", 1);
+        cut.Set("delayStrategy", "Constant~5");
+        cut.Set("processBy.team", "team");
+        yard.Elements.Add(cut);
+        yard.Connections.Find(x => x.SourceId == "kits").TargetId = "cut";
+        if (toTheCell)
+        {
+            yard.Elements.RemoveAll(e => e.Id == "rack");
+            yard.Connections.Find(x => x.SourceId == "rack").SourceId = "cut";
+            yard.Elements.Find(e => e.Id == "assembly").Set("inputOrder", new List<string> { "blocks", "cut" });
+        }
+        else yard.Connections.Add(new SimuLean.Serialization.ConnectionConfig("cut", "rack", "General"));
+        var crew = new SimuLean.Serialization.ResourceTeamConfig { Id = "team", Name = "team" };
+        crew.Members.Add(new SimuLean.Serialization.ResourceMemberConfig { Name = "cutter" });
+        yard.ResourceTeams.Add(crew);
+        return yard;
+    }
+
+    static void TestKitsNobodyWantsStaySurplus()
+    {
+        // the 4 blocks are done and the operator leaves for good while the cutter asks for more kits
+        foreach (var (rack, cell, leaves) in new[] { (3, false, 38.0), (100, false, 32.0), (100, false, 44.0), (3, true, 28.0) })
+        {
+            var yard = YardWithCutter(rack, cell);
+            var clock = new SimClock(yard.Seed);
+            var model = new SimuLean.Headless.HeadlessModelFactory(clock);
+            model.BuildModel(yard);
+            model.StartModel();
+            clock.Schedule(() => model.Teams["team"].Members[0].Stop(new SimuLean.StopRequest()), leaves);
+            clock.AdvanceClock(yard.MaxSimulationTime);
+            bool asks = false;
+            foreach (var q in model.Teams["team"].Requests.Entries) asks |= q.Value is ResourceRequest rq && rq.State == RequestState.Pending;
+            var r = SimuLean.Results.RunResults.Capture(model);
+            double hull = r.Find(SimuLean.Results.ResultScope.Element, "hull1")[SimuLean.Results.ResultMetrics.Input] + r.Find(SimuLean.Results.ResultScope.Element, "hull2")[SimuLean.Results.ResultMetrics.Input];
+            var run = clock.Context.Run;
+            Check(hull == 4 && run.EndReason == SimuLean.RunEndReason.Finished && !run.Stalled && (asks || cell),
+                  $"{(cell ? "straight to the cell" : "rack of " + rack)}, operator gone at {leaves}: kits left over are a finished run (blocks {hull}, asks {asks}, {run.EndReason} at {clock.GetSimulationTime()})");
+        }
+
+        // the blocks come from a list: over when nobody who pushes to it has any
+        var listed = YardWithCutter(100);
+        listed.Lists.Add(new SimuLean.Serialization.ListConfig { Id = "L", Name = "L" });
+        listed.Elements.Add(new SimuLean.Serialization.ElementConfig("stock", "Queue", "stock"));
+        listed.Elements.Find(e => e.Id == "stock").Set("capacity", 10);
+        listed.Elements.Find(e => e.Id == "assembly").Set("inputOrder", new List<string> { "", "rack" });
+        listed.Connections.Find(x => x.SourceId == "blocks").TargetId = "stock";
+        listed.Connections.Add(new SimuLean.Serialization.ConnectionConfig("stock", "L", "PushToList"));
+        listed.Connections.Add(new SimuLean.Serialization.ConnectionConfig("L", "assembly", "PullFromList") { Input = 0 });
+        var kl = new SimClock(listed.Seed);
+        var fl = new SimuLean.Headless.HeadlessModelFactory(kl);
+        fl.BuildModel(listed);
+        fl.StartModel();
+        kl.Schedule(() => fl.Teams["team"].Members[0].Stop(new SimuLean.StopRequest()), 44);
+        kl.AdvanceClock(listed.MaxSimulationTime);
+        Check(kl.Context.Run.EndReason == SimuLean.RunEndReason.Finished && !kl.Context.Run.Stalled,
+              $"blocks from a list, all taken: kits left over are a finished run ({kl.Context.Run.EndReason} at {kl.GetSimulationTime()}; {string.Join(" | ", kl.Context.Run.Waiting)})");
+
+        // and a night is not waited for, only to cut kits that nobody will take
+        var shifted = YardWithCutter(100);
+        shifted.StartDateTime = "2027-01-04 15:22";
+        shifted.TimeUnitSeconds = 60;
+        shifted.MaxSimulationTime = 20000;
+        var s = new SimuLean.Serialization.DowntimeConfig("shift", "Shift", "team");
+        s.Set("shiftPattern", "Mon-Sun 08:00-16:00");
+        s.Set("mode", "Immediate");
+        shifted.Downtimes.Add(s);
+        var night = RunConfig(shifted);
+        Check(night.results.Info.EndReason == "Finished" && night.clock.GetSimulationTime() < 100,
+              $"the run does not go on the next day for them ({night.results.Info.EndReason} at {night.clock.GetSimulationTime()})");
     }
 
     // ── stalls beside generators that always have a next event ───────────
@@ -292,7 +669,7 @@ static partial class Program
         }
         string warned = null;
         var oldSink = SimLog.WarningSink;
-        SimLog.WarningSink = w => warned = w;
+        SimLog.WarningSink = w => { if (!w.Contains("no way out")) warned = w; };   // its hull is a stock: told at the build
         try
         {
             var done = Run(SimuLean.Testing.ReferenceModels.FinishWithSurplus());

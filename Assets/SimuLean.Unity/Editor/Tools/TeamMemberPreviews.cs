@@ -77,10 +77,12 @@ namespace SimuLean.Unity.Editor
             {
                 var p = PointOf(team, i);
                 sb.Append('|').Append(p == team.transform ? "team" : UnityCompat.ObjectId(p)).Append('@').Append(p.position);
+                if (team.ViewOf(i) != null) sb.Append(" view ").Append(UnityCompat.ObjectId(team.ViewOf(i)));
             }
             // a crane is fitted around the points it works at: moving one of them changes the preview
             if (FittedCrane(team))
                 foreach (var r in team.ReachPoints()) sb.Append('|').Append(r);
+            if (team.craneView != null && team.craneView.loadGear != null) sb.Append("|gear ").Append(UnityCompat.ObjectId(team.craneView.loadGear));
             // on the rail: the rail and the members' homes place each crane
             if (FittedCrane(team) && team.CranesFollowRail)
             {
@@ -119,6 +121,7 @@ namespace SimuLean.Unity.Editor
             for (int i = 0; i < n; i++)
             {
                 if (team.craneRigs != null && i < team.craneRigs.Count && team.craneRigs[i] != null) continue;
+                if (team.ViewOf(i) != null) continue;   // an object of the scene stands for it
                 var spawn = PointOf(team, i);
                 Vector3 position = spawn.position;
                 if (spawn == common && !onRail) position += team.transform.right * ((k++ - (shared - 1) * 0.5f) * Spacing);
@@ -186,6 +189,7 @@ namespace SimuLean.Unity.Editor
         {
             RemoveAll();
             Undo.RevertAllDownToGroup(group);
+            ModelHierarchy.LeaveRestored();
             RefreshNow();
         }
 

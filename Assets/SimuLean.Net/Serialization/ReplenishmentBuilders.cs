@@ -17,6 +17,8 @@ namespace SimuLean.Serialization
     {
         /// <summary>Prefix of the pieces' model size settings (<c>pieceModelWidth</c>…); the loads' have none.</summary>
         public const string PieceSizePrefix = "piece";
+        /// <summary>The prefix of the size of a source's carriers (<c>carrierModelWidth</c>…).</summary>
+        public const string CarrierSizePrefix = "carrier";
 
         /// <summary>The path of one side of a model size: <c>modelWidth</c>, or <c>pieceModelWidth</c> with a prefix
         /// (<paramref name="side"/> 0 = width, 1 = height, 2 = length, 3 = load floor: a walled container's inside floor).</summary>

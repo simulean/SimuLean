@@ -24,15 +24,17 @@ namespace SimuLean.Transport
 
     /// <summary>
     /// Shared per-track parameters, referenced by many tracks (edit in one
-    /// place). Every field is reserved (drawn and saved, not simulated yet): travel
-    /// times use the moving resource's own speed.
+    /// place): a class of tracks — a kind of road, a slow zone.
     /// </summary>
     public class TrackProfile
     {
         public string Name;
 
-        /// <summary>Reserved: a speed cap in m/s for vehicles on this track (&lt;= 0 = uncapped); not applied yet.</summary>
+        /// <summary>The highest speed of a vehicle on its tracks, in distance per unit of model time (0 = no limit).</summary>
         public double MaxSpeed;
+
+        /// <summary>Multiplies the limit of its tracks, their own or its own: 0.8 = a fifth slower.</summary>
+        public double SpeedFactor = 1;
 
         // ── reserved for conveyors ──
         public double ItemSeparation;
@@ -65,10 +67,18 @@ namespace SimuLean.Transport
         /// <summary>Traffic: vehicles it holds at once (either direction); 0 = the network's segment capacity.</summary>
         public int Capacity { get; set; }
 
+        /// <summary>The highest speed of a vehicle on it, in distance per unit of model time: its own, else its profile's,
+        /// times the profile's factor (0 = no limit).</summary>
+        public double MaxSpeed { get; }
+
+        /// <summary>The time a vehicle of <paramref name="speed"/> takes over it.</summary>
+        public double TimeAt(double speed) => Length / (MaxSpeed > 0 && MaxSpeed < speed ? MaxSpeed : speed);
+
         public Track(string fromId, string toId, double length,
                      bool bidirectional = true,
                      TrackType type = TrackType.TravelPath,
-                     TrackProfile profile = null)
+                     TrackProfile profile = null,
+                     double maxSpeed = 0)
         {
             if (string.IsNullOrEmpty(fromId) || string.IsNullOrEmpty(toId))
                 throw new ArgumentException("Track endpoints must be non-empty node ids.");
@@ -83,6 +93,8 @@ namespace SimuLean.Transport
             Bidirectional = bidirectional;
             Type = type;
             Profile = profile;
+            double limit = maxSpeed > 0 ? maxSpeed : profile?.MaxSpeed ?? 0;
+            MaxSpeed = Math.Max(0, limit * (profile?.SpeedFactor ?? 1));
         }
 
         public override string ToString()

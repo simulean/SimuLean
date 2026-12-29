@@ -27,6 +27,9 @@ namespace SimuLean.Unity.Editor
         private Vector2 modelsScroll;
         private static GUIStyle modelName, modelNote;
 
+        // the open layout is asked about first: the scene is not saved while it shows one
+        internal static bool MayLeaveScene() => LayoutActions.Leave() && EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo();
+
         private void RefreshModels()
         {
             try { modelList = SimuLeanModels.List(); exampleList = SimuLeanModels.ExamplesWithNotInstalled(); modelsError = null; }
@@ -51,35 +54,40 @@ namespace SimuLean.Unity.Editor
             modelsSearch = EditorGUILayout.TextField(modelsSearch, EditorStyles.toolbarSearchField);
             if (GUILayout.Button("✕", EditorStyles.miniButton, GUILayout.Width(22))) { modelsSearch = ""; GUI.FocusControl(null); }
             if (GUILayout.Button(new GUIContent("↻", "Read the models folder again."), EditorStyles.miniButton, GUILayout.Width(22))) RefreshModels();
+            DrawFoldAll();
             EditorGUILayout.EndHorizontal();
             string folder;
             try { folder = SimuLeanModels.ModelsFolder; } catch (Exception e) { folder = null; modelsError = e.Message; }
             EditorGUILayout.LabelField(folder != null ? $"Models folder: {folder} (Settings ▸ Models)" : "Models folder: not usable", EditorStyles.miniLabel);
             if (modelsError != null) EditorGUILayout.HelpBox(modelsError, MessageType.Warning);
             if (modelEdit == ModelEdit.New) DrawModelNameField(null);
+            DrawTourOffer();
 
             modelsScroll = EditorGUILayout.BeginScrollView(modelsScroll);
             string active = EditorSceneManager.GetActiveScene().path;
             var mine = modelList.Where(m => ModelMatches(m.DisplayName, m.Name, m.Description)).ToList();
-            GroupHeader("My models", "Flow", modelList.Count.ToString());
-            if (modelList.Count == 0)
-                EditorGUILayout.LabelField("None yet: make one with New model, or open an example (it opens as your own copy).", EditorStyles.wordWrappedMiniLabel);
+            bool searching = !string.IsNullOrEmpty(modelsSearch);
             SimuLeanModels.Model act = null; string action = null;
-            foreach (var m in mine)
+            // a name being asked for is asked in its model's row
+            if (Fold("Models.Mine", "My models", GroupColor("Flow"), searching ? $"{mine.Count} of {modelList.Count}" : modelList.Count.ToString(),
+                     found: searching && mine.Count > 0 || modelEdit == ModelEdit.Rename || modelEdit == ModelEdit.Duplicate))
             {
-                string a = DrawModelRow(m, m.ScenePath == active);
-                if (a != null) { act = m; action = a; }
+                if (modelList.Count == 0)
+                    EditorGUILayout.LabelField("None yet: make one with New model, or open an example (it opens as your own copy).", EditorStyles.wordWrappedMiniLabel);
+                foreach (var m in mine)
+                {
+                    string a = DrawModelRow(m, m.ScenePath == active);
+                    if (a != null) { act = m; action = a; }
+                }
             }
 
-            GroupHeader("Examples", "Presets", "open as a copy");
             foreach (var group in exampleList.Where(e => ModelMatches(e.Name, e.Category, e.DisplayName)).GroupBy(e => e.Category))
             {
-                EditorGUILayout.BeginHorizontal();
-                EditorGUILayout.LabelField(group.Key, EditorStyles.miniBoldLabel);
+                // the first steps are open; the rest is a heading until it is asked for
+                if (!Fold("Models." + group.Key, "Examples · " + group.Key, GroupColor("Presets"), $"{group.Count()} · open as a copy", open: group.Key == "Tutorials", found: searching)) continue;
                 if (group.Key == "Showcases" && group.Any(e => e.MissingPacks.Count > 0)
                     && GUILayout.Button(new GUIContent("Choose showcases…", "Tick the showcases you want to see: the packs they need are installed together."),
                                         EditorStyles.miniButton, GUILayout.Width(130))) ShowcasePicker.Open();
-                EditorGUILayout.EndHorizontal();
                 foreach (var e in group) DrawExampleRow(e);
             }
             EditorGUILayout.EndScrollView();
@@ -128,13 +136,24 @@ namespace SimuLean.Unity.Editor
         private void DrawExampleRow(SimuLeanModels.Example e)
         {
             int copies = modelList.Count(m => m.CopiedFrom == e.ScenePath);
-            var r = EditorGUILayout.GetControlRect();
+            EditorGUILayout.Space(4);
+            var r = EditorGUILayout.GetControlRect(false, 24);
+            EditorGUI.DrawRect(r, SimuLeanGUI.CardColor);
+            // the colour of its pack, with its name where there is room
+            string field = e.Field;
+            if (field != SimuLeanPacks.Core)
+            {
+                EditorGUI.DrawRect(new Rect(r.x, r.y, 4, r.height), PackColor(field));
+                if (r.width >= 420) GUI.Label(new Rect(r.xMax - 184, r.y + 3, 92, 18), new GUIContent(field, $"An example of the {field} pack."), FieldStyle(field));
+            }
+            r = new Rect(r.x, r.y + 3, r.width - 4, 18);
+            bool tagged = field != SimuLeanPacks.Core && r.width >= 416;
             // an example that lacks a pack is greyed and says which; its button offers the install
             bool lacks = e.MissingPacks.Count > 0;
             using (new EditorGUI.DisabledScope(lacks))
-            GUI.Label(new Rect(r.x + 10, r.y, r.width * 0.55f, r.height),
-                      new GUIContent(e.DisplayName, string.IsNullOrWhiteSpace(e.Description) ? e.ScenePath : e.Description + "\n" + e.ScenePath));
-            GUI.Label(new Rect(r.x + 10 + r.width * 0.55f, r.y, r.width * 0.45f - 90, r.height),
+            GUI.Label(new Rect(r.x + 10, r.y, (copies == 0 ? r.width - 100 : r.width * 0.55f) - (tagged ? 96 : 0), r.height),
+                      new GUIContent(e.DisplayName, string.IsNullOrWhiteSpace(e.Description) ? e.ScenePath : e.Description + "\n" + e.ScenePath), modelName);
+            GUI.Label(new Rect(r.x + 10 + r.width * 0.55f - (tagged ? 96 : 0), r.y, r.width * 0.45f - 90, r.height),
                       copies == 0 ? "" : copies == 1 ? "you have a copy" : $"you have {copies} copies", EditorStyles.miniLabel);
             if (GUI.Button(new Rect(r.xMax - 80, r.y, 80, r.height),
                            new GUIContent(lacks ? "Install…" : "Open", lacks
@@ -142,9 +161,24 @@ namespace SimuLean.Unity.Editor
                                : "Opens your copy of the example (made the first time): the example itself is never edited."), EditorStyles.miniButton))
                 OpenExample(e);
             if (lacks)
-                GUILayout.Label("Needs " + PackInstaller.NameWithSize(e.MissingPacks) + ".", new GUIStyle(modelNote) { padding = new RectOffset(10, 0, 0, 0) });
+                GUILayout.Label("Needs " + PackInstaller.NameWithSize(e.MissingPacks) + ".", new GUIStyle(modelNote) { padding = new RectOffset(10, 0, 2, 0) });
             if (!string.IsNullOrWhiteSpace(e.Description))
-                GUILayout.Label(e.Description, new GUIStyle(modelNote) { padding = new RectOffset(10, 0, 0, 2) });
+                GUILayout.Label(e.Description, new GUIStyle(modelNote) { padding = new RectOffset(10, 0, 2, 4) });
+        }
+
+        /// <summary>Shows the models and examples with a text, as when it is typed.</summary>
+        internal void SearchModels(string text) => modelsSearch = text;
+
+        private static readonly Dictionary<string, GUIStyle> fieldStyles = new Dictionary<string, GUIStyle>();
+        private static GUIStyle FieldStyle(string pack)
+        {
+            if (!fieldStyles.TryGetValue(pack, out var style) || style == null)
+            {
+                // lighter on the dark skin and darker on the light one, to be read as text
+                var ink = Color.Lerp(PackColor(pack), EditorGUIUtility.isProSkin ? Color.white : Color.black, 0.35f);
+                fieldStyles[pack] = style = new GUIStyle(EditorStyles.miniLabel) { alignment = TextAnchor.MiddleRight, normal = { textColor = ink } };
+            }
+            return style;
         }
 
         private void StartModelEdit(ModelEdit edit, SimuLeanModels.Model target, string text)
@@ -184,7 +218,7 @@ namespace SimuLean.Unity.Editor
                 {
                     case ModelEdit.New:
                         SimuLeanModels.CheckNewName(name);
-                        if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+                        if (!MayLeaveScene()) return;
                         SimuLeanModels.Create(name, open: true);
                         break;
                     case ModelEdit.Duplicate:
@@ -195,7 +229,7 @@ namespace SimuLean.Unity.Editor
                         break;
                 }
             }
-            catch (Exception e) { EditorUtility.DisplayDialog("SimuLean", e.Message, "OK"); StartModelEdit(edit, target, name); }
+            catch (Exception e) { told.Say(e.Message, MessageType.Error); StartModelEdit(edit, target, name); }
             RefreshModels();
             Repaint();
         }
@@ -208,7 +242,7 @@ namespace SimuLean.Unity.Editor
                 case "rename": StartModelEdit(ModelEdit.Rename, m, m.Name); return;
                 case "card":
                     if (m.Card != null) { Selection.activeObject = m.Card; EditorGUIUtility.PingObject(m.Card); }
-                    else EditorUtility.DisplayDialog("SimuLean", $"'{m.Name}' has no model card ({m.CardPath}).", "OK");
+                    else told.Say($"'{m.Name}' has no model card ({m.CardPath}).", MessageType.Info);
                     return;
             }
             EditorApplication.delayCall += () =>
@@ -220,7 +254,7 @@ namespace SimuLean.Unity.Editor
                         // a copy of an example takes its models from the same packs as the example
                         bool go = PackInstaller.OfferForScene(m.DisplayName, SimuLeanModels.MissingPacksOf(m.CopiedFrom), canOpenWithout: true);
                         ExamplesChanged();
-                        if (go && EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) SimuLeanModels.Open(m);
+                        if (go && MayLeaveScene()) SimuLeanModels.Open(m);
                     }
                     else if (action == "delete")
                     {
@@ -228,13 +262,13 @@ namespace SimuLean.Unity.Editor
                                                          "Move to trash", "Cancel")) return;
                         if (EditorSceneManager.GetActiveScene().path == m.ScenePath || UnityEngine.SceneManagement.SceneManager.GetSceneByPath(m.ScenePath).IsValid())
                         {
-                            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+                            if (!MayLeaveScene()) return;
                             EditorSceneManager.OpenScene(SimuLeanTestRunner.NeutralScene, OpenSceneMode.Single);
                         }
                         SimuLeanModels.Delete(m);
                     }
                 }
-                catch (Exception e) { EditorUtility.DisplayDialog("SimuLean", e.Message, "OK"); }
+                catch (Exception e) { told.Say(e.Message, MessageType.Error); }
                 RefreshModels();
                 Repaint();
             };
@@ -272,11 +306,11 @@ namespace SimuLean.Unity.Editor
                         if (pick == 1) return;
                         newCopy = pick == 2;
                     }
-                    if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+                    if (!MayLeaveScene()) return;
                     if (newCopy) SimuLeanModels.CopyExample(e.ScenePath, null, open: true);
                     else SimuLeanModels.Open(mine);
                 }
-                catch (Exception x) { EditorUtility.DisplayDialog("SimuLean", x.Message, "OK"); }
+                catch (Exception x) { told.Say(x.Message, MessageType.Error); }
                 RefreshModels();
                 Repaint();
             };

@@ -1,5 +1,7 @@
+using System.Linq;
 using System.Reflection;
 using NUnit.Framework;
+using SimuLean.Results.Charts;
 using UnityEngine;
 
 namespace SimuLean.Unity.Editor.Tests
@@ -52,9 +54,25 @@ namespace SimuLean.Unity.Editor.Tests
         [Test]
         public void AStoppedElementIsNotDrawnAsWorking()
         {
-            Assert.AreNotEqual(HierarchyBadges.StateColor("PROCESSING"), HierarchyBadges.StateColor("BREAKDOWN"));
-            Assert.AreNotEqual(HierarchyBadges.StateColor("PROCESSING"), HierarchyBadges.StateColor("BLOCKED"));
-            Assert.AreNotEqual(HierarchyBadges.StateColor("PROCESSING"), HierarchyBadges.StateColor("IDLE"));
+            foreach (string state in new[] { "BREAKDOWN", "BLOCKED", "IDLE" })
+            {
+                Assert.AreNotEqual(ChartPalette.StateColor("PROCESSING"), ChartPalette.StateColor(state));
+                Assert.AreNotEqual(ChartPalette.StateSymbol("PROCESSING"), ChartPalette.StateSymbol(state));
+            }
+        }
+
+        [Test]
+        public void EveryStateOfTheEngineAndItsModulesHasAColourAndASymbol()
+        {
+            var missing = System.AppDomain.CurrentDomain.GetAssemblies()
+                .Where(a => a.GetName().Name.StartsWith("SimuLean."))
+                .SelectMany(a => a.GetTypes())
+                .SelectMany(t => t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly))
+                .Where(f => f.IsInitOnly && f.FieldType == typeof(ElementState))
+                .Select(f => ((ElementState)f.GetValue(null)).Name)
+                .Where(n => n != null && ChartPalette.StateSymbol(n) == "").Distinct().ToList();
+
+            Assert.IsEmpty(missing, "states without a row in ChartPalette");
         }
     }
 }

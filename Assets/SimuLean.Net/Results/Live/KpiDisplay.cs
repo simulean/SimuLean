@@ -214,11 +214,11 @@ namespace SimuLean.Results.Live
         public const string TrafficPrefix = "traffic.";
 
         /// <summary>A team's statistics a path can name (<c>state:NAME</c> on top): its own, the preemption counts, its
-        /// members' fleet distances and its energy — the study metrics' <c>MetricCatalog.TeamMetricStatistics</c>, which
+        /// members' fleet distances, its energy and its planner's counts — the study metrics' <c>MetricCatalog.TeamMetricStatistics</c>, which
         /// this namespace cannot reference (<c>livetests</c> keeps the two equal).</summary>
         public static readonly IReadOnlyList<string> TeamStatistics = System.Linq.Enumerable.ToList(System.Linq.Enumerable.Distinct(
             System.Linq.Enumerable.Concat(System.Linq.Enumerable.Concat(System.Linq.Enumerable.Concat(System.Linq.Enumerable.Concat(ResultMetrics.Team,
-                new[] { ResultMetrics.Preemptions, ResultMetrics.Interruptions }), ResultMetrics.Fleet), ResultMetrics.TeamEnergy), System.Linq.Enumerable.Concat(ResultMetrics.Rerouting, ResultMetrics.Following))));
+                new[] { ResultMetrics.Preemptions, ResultMetrics.Interruptions }), ResultMetrics.Fleet), ResultMetrics.TeamEnergy), System.Linq.Enumerable.Concat(System.Linq.Enumerable.Concat(ResultMetrics.Rerouting, ResultMetrics.Following), System.Linq.Enumerable.Concat(ResultMetrics.Planning, System.Linq.Enumerable.Concat(ResultMetrics.Lateness, ResultMetrics.RoundStatistics))))));
 
         /// <summary>The path of <paramref name="name"/>: a KPI of <paramref name="kpiNames"/> is <c>model.kpi:name</c>.</summary>
         public static bool TryParse(string name, ICollection<string> kpiNames, out MetricPath path)
@@ -276,8 +276,8 @@ namespace SimuLean.Results.Live
             if (o == null) return double.NaN;
             if (o.TryGet(Metric, out double v)) return v;
             // traffic on a network that does not reserve its nodes drove past no idle vehicle
-            if (Scope == ResultScope.Traffic && (Metric == ResultMetrics.IdlePasses || Metric == ResultMetrics.UncertifiedEntries || Metric == ResultMetrics.WaitMax)) return 0;
-            // a team that does not move, preempt or charge: its distances, preemptions and charges are 0, as a study
+            if (Scope == ResultScope.Traffic && (Metric == ResultMetrics.IdlePasses || Metric == ResultMetrics.UncertifiedEntries)) return 0;
+            // a team that does not move, preempt, charge or have a planner: its distances, preemptions, charges and plans are 0, as a study
             // metric reads them (its mean charge stays NaN: 0 would read as a flat battery)
             if (Scope == ResultScope.Team && Metric != ResultMetrics.ChargeAvg && !System.Linq.Enumerable.Contains(ResultMetrics.Team, Metric)
                 && System.Linq.Enumerable.Contains(TeamStatistics, Metric)) return 0;

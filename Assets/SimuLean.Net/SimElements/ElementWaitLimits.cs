@@ -39,6 +39,15 @@ namespace SimuLean
         /// <summary>Raised on every timeout of a wait of this element, whatever its action (before the action).</summary>
         public event Action<Element, WaitTimeout> WaitTimedOut;
 
+        /// <summary>Something would react to its timeouts now (a reaction that is on, or code): one may set off work.</summary>
+        internal bool HasTimeoutListeners
+            => WaitTimedOut != null && (WaitTimedOut.GetInvocationList().Length > 1
+                                        || simClock.Context.Signals.Hears(this, SimuLean.Signals.SignalKind.WaitTimedOut) != false);
+
+        /// <summary>A reaction to its timeouts was switched on or off: who runs its waits looks at <see cref="HasTimeoutListeners"/> again.</summary>
+        internal event Action<Element> TimeoutListenersSwitched;
+        internal void TimeoutListenerSwitched() => TimeoutListenersSwitched?.Invoke(this);
+
         /// <summary>A wait of this element timed out: counted, then <see cref="WaitTimedOut"/>.</summary>
         public void RecordTimeout(WaitKind kind, Item item, double waited, TimeoutAction action)
         {

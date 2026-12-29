@@ -99,24 +99,29 @@ namespace SimuLean.Data
 
         // ── reading ──────────────────────────────────────────────────────────
 
-        /// <summary>Parses JSON text. Throws <see cref="FormatException"/> on malformed input.</summary>
-        public static object Parse(string json)
+        /// <summary>Parses JSON text. Throws <see cref="FormatException"/> on malformed input. A key an object says twice keeps
+        /// the last; with <paramref name="keysOnce"/> it is malformed.</summary>
+        public static object Parse(string json, bool keysOnce = false)
         {
             if (json == null) throw new ArgumentNullException(nameof(json));
             int pos = 0;
-            object v = ReadValue(json, ref pos);
+            object v = ReadValue(json, ref pos, 0, keysOnce);
             SkipWs(json, ref pos);
             if (pos != json.Length) throw new FormatException($"Unexpected data at {pos}.");
             return v;
         }
 
-        private static object ReadValue(string s, ref int p)
+        // Deeper than any real text: a stack that overflows ends the whole program, and no caller can catch it.
+        private const int MaxDepth = 400;
+
+        private static object ReadValue(string s, ref int p, int depth, bool keysOnce)
         {
+            if (depth > MaxDepth) throw new FormatException($"Nested more than {MaxDepth} deep at {p}.");
             SkipWs(s, ref p);
             if (p >= s.Length) throw new FormatException("Unexpected end of JSON.");
             char c = s[p];
-            if (c == '{') return ReadObject(s, ref p);
-            if (c == '[') return ReadArray(s, ref p);
+            if (c == '{') return ReadObject(s, ref p, depth + 1, keysOnce);
+            if (c == '[') return ReadArray(s, ref p, depth + 1, keysOnce);
             if (c == '"') return ReadString(s, ref p);
             if (c == 't') { Expect(s, ref p, "true"); return true; }
             if (c == 'f') { Expect(s, ref p, "false"); return false; }
@@ -124,7 +129,7 @@ namespace SimuLean.Data
             return ReadNumber(s, ref p);
         }
 
-        private static Dictionary<string, object> ReadObject(string s, ref int p)
+        private static Dictionary<string, object> ReadObject(string s, ref int p, int depth, bool keysOnce)
         {
             var d = new Dictionary<string, object>(StringComparer.Ordinal);
             p++; SkipWs(s, ref p);
@@ -132,11 +137,13 @@ namespace SimuLean.Data
             while (true)
             {
                 SkipWs(s, ref p);
+                if (p >= s.Length) throw new FormatException("Unterminated object.");
                 string key = ReadString(s, ref p);
+                if (keysOnce && d.ContainsKey(key)) throw new FormatException($"'{key}' is said twice in one object.");
                 SkipWs(s, ref p);
                 if (p >= s.Length || s[p] != ':') throw new FormatException($"':' expected at {p}.");
                 p++;
-                d[key] = ReadValue(s, ref p);
+                d[key] = ReadValue(s, ref p, depth, keysOnce);
                 SkipWs(s, ref p);
                 if (p >= s.Length) throw new FormatException("Unterminated object.");
                 if (s[p] == ',') { p++; continue; }
@@ -145,14 +152,14 @@ namespace SimuLean.Data
             }
         }
 
-        private static List<object> ReadArray(string s, ref int p)
+        private static List<object> ReadArray(string s, ref int p, int depth, bool keysOnce)
         {
             var list = new List<object>();
             p++; SkipWs(s, ref p);
             if (p < s.Length && s[p] == ']') { p++; return list; }
             while (true)
             {
-                list.Add(ReadValue(s, ref p));
+                list.Add(ReadValue(s, ref p, depth, keysOnce));
                 SkipWs(s, ref p);
                 if (p >= s.Length) throw new FormatException("Unterminated array.");
                 if (s[p] == ',') { p++; continue; }

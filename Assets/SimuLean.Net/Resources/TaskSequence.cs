@@ -78,15 +78,15 @@ namespace SimuLean.Resources
 
         /// <summary>Productive work (state PROCESSING) lasting <paramref name="duration"/>.</summary>
         public TaskSequence Process(Func<double> duration) => Add(new TaskStep(StepKind.Process, duration));
-        public TaskSequence Process(double duration) => Process(() => duration);
+        public TaskSequence Process(double duration) => Process(() => duration).Expecting(duration);
 
         /// <summary>Setup work (state SETUP).</summary>
         public TaskSequence Setup(Func<double> duration) => Add(new TaskStep(StepKind.Setup, duration));
-        public TaskSequence Setup(double duration) => Setup(() => duration);
+        public TaskSequence Setup(double duration) => Setup(() => duration).Expecting(duration);
 
         /// <summary>Assigned but waiting (state WAITING) for <paramref name="duration"/>.</summary>
         public TaskSequence Delay(Func<double> duration) => Add(new TaskStep(StepKind.Delay, duration));
-        public TaskSequence Delay(double duration) => Delay(() => duration);
+        public TaskSequence Delay(double duration) => Delay(() => duration).Expecting(duration);
 
         // A timed step shown in its own state (charging): a Delay whose state is not WAITING.
         internal TaskSequence Work(Func<double> duration, ElementState state)
@@ -130,6 +130,11 @@ namespace SimuLean.Resources
         public TaskSequence HoldUntil(Func<bool> done, ElementState? state = null, string approach = null)
             => Add(new TaskStep(StepKind.Hold, null) { HoldState = state, Ready = done, Approach = approach });
 
+        /// <summary>A hold that ends at <paramref name="time"/> (absolute; nothing when it has passed): what is waited for comes
+        /// when it comes, also while the executor is stopped. <see cref="TaskExecutor.Continue"/> ends it earlier.</summary>
+        internal TaskSequence WaitUntil(double time, ElementState state)
+            => Add(new TaskStep(StepKind.Hold, null) { HoldState = state, Until = time });
+
         // a travel before the running step (a member approaching the place its held work starts at)
         internal void InsertTravelBefore(int index, string node) => steps.Insert(index, new TaskStep(StepKind.Travel, null) { Node = node });
 
@@ -139,6 +144,33 @@ namespace SimuLean.Resources
         /// state change of its own.</summary>
         public TaskSequence Expand(Action<TaskSequence> addSteps)
             => Add(new TaskStep(StepKind.Callback, null) { Expansion = addSteps ?? throw new ArgumentNullException(nameof(addSteps)) });
+
+        private TaskStep last;   // the step added last: what Expecting tells about
+
+        /// <summary>Tells how long the step just added is expected to take (NaN = unknown) — for whoever plans ahead of the
+        /// member (a team's planner); the step itself takes the time its own function gives. A fixed time, a load or unload
+        /// at the member's own time and a travel by its travel model need not be told; the others count as unknown.</summary>
+        public TaskSequence Expecting(double time)
+        {
+            if (last == null) throw new InvalidOperationException($"Task '{Name}' has no step yet.");
+            last.ExpectedTime = time;
+            last.IsTold = true;
+            return this;
+        }
+
+        /// <summary>As <see cref="Expecting(double)"/>, asked when somebody plans: it must change nothing and draw nothing. For
+        /// a hold under way, the time still expected.</summary>
+        public TaskSequence Expecting(Func<double> time)
+        {
+            if (last == null) throw new InvalidOperationException($"Task '{Name}' has no step yet.");
+            last.Expected = time ?? throw new ArgumentNullException(nameof(time));
+            last.IsTold = true;
+            return this;
+        }
+
+        // The step just added is expected to pass at once (a hold that waits only when something is in the way, an expansion
+        // that adds steps only then); while it does hold, for how long is unknown.
+        internal TaskSequence Passing() { last.PassesAtOnce = true; return this; }
 
         private int insertAt = -1;
 
@@ -150,8 +182,12 @@ namespace SimuLean.Resources
             finally { insertAt = -1; }
         }
 
+        // Inside an expansion: the steps after the running one are not to be done; it adds others in their place.
+        internal void DropRest() => steps.RemoveRange(CurrentStep + 1, steps.Count - CurrentStep - 1);
+
         private TaskSequence Add(TaskStep step)
         {
+            last = step;
             if (insertAt >= 0) { steps.Insert(insertAt++, step); return this; }
             if (CurrentStep >= 0) throw new InvalidOperationException($"Task '{Name}' already started: no more steps.");
             steps.Add(step);
@@ -159,6 +195,14 @@ namespace SimuLean.Resources
         }
 
         public override string ToString() => $"{Name} ({Type}, {steps.Count} steps)";
+    }
+
+    /// <summary>An owner of tasks that knows how long their steps are expected to take, asked only when somebody plans.</summary>
+    internal interface IStepEstimate
+    {
+        /// <summary>The expected time of a step of one of its tasks (a hold under way: what is still expected); NaN =
+        /// unknown.</summary>
+        double ExpectedOf(TaskStep step);
     }
 
     public enum StepKind { Process, Setup, Delay, Travel, Load, Unload, Callback, Hold }
@@ -178,10 +222,18 @@ namespace SimuLean.Resources
         public Func<bool> Ready { get; internal set; }
         /// <summary>A travel's place, asked when the step starts (null: <see cref="Node"/>).</summary>
         public Func<string> Target { get; internal set; }
+        /// <summary>The time a hold ends by itself (NaN: it does not).</summary>
+        public double Until { get; internal set; } = double.NaN;
         /// <summary>A hold's place to wait at: the member travels there first when it has to wait (null: where it is).</summary>
         public string Approach { get; internal set; }
         /// <summary>Adds steps after this one when it is reached (<see cref="TaskSequence.Expand"/>).</summary>
         public Action<TaskSequence> Expansion { get; internal set; }
+
+        // how long it is expected to take, when whoever built it told (else its task's owner may know: IStepEstimate)
+        internal bool IsTold;
+        internal double ExpectedTime = double.NaN;
+        internal Func<double> Expected;
+        internal bool PassesAtOnce;
 
         public override string ToString() => Kind + (Node != null ? " → " + Node : "") + (Item != null ? " " + Item.GetId() : "");
     }

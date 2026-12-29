@@ -61,7 +61,7 @@ namespace SimuLean.Unity.Editor
         {
             var scene = SceneManager.GetActiveScene();
             var hud = UnityCompat.FindInScene<SimHud>(scene)
-                      ?? throw new ArgumentException("The scene has no runtime HUD: Tools ▸ SimuLean ▸ Set Up Scene adds it with the clock.");
+                      ?? throw new ArgumentException("The scene has no runtime HUD: SimuLean ▸ Set Up Scene adds it with the clock.");
             var clock = hud.simClock != null ? hud.simClock : UnityCompat.FindInScene<UnitySimClock>(scene);
             bool change = new[] { preset, kind, panels, pins, display, theme, badges, bottleneck, levers, scenarios }.Any(a => !string.IsNullOrWhiteSpace(a))
                           || replications >= 0;
@@ -304,16 +304,7 @@ namespace SimuLean.Unity.Editor
                 if (model.Kpis != null) kpiNames.AddRange(model.Kpis.Names);
             }
             catch (Exception e) { problems.Add("the model does not build: " + e.Message); model = null; }
-            if (model != null)
-            {
-                foreach (string pin in p.pinnedKpis)
-                {
-                    string why = KpiDisplayCheck.Problem(pin, model);
-                    if (why != null) problems.Add("pin " + why);
-                }
-                foreach (string e in p.pinnedElements)
-                    if (model.Find(e) == null) problems.Add($"pinned element '{e}': no such element.");
-            }
+            if (model != null) problems.AddRange(PinCheck.Problems(p, model));
             var panels = new Dictionary<string, bool>
             {
                 ["topBar"] = p.topBar, ["kpiStrip"] = p.kpiStrip, ["flow"] = p.flow, ["queues"] = p.queues, ["teams"] = p.teams,

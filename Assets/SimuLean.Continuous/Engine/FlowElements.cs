@@ -683,6 +683,8 @@ namespace SimuLean.Continuous
         public override bool RaisesFlowSignal(SignalKind kind)
             => base.RaisesFlowSignal(kind) || kind == SignalKind.Full || kind == SignalKind.Empty || kind == SignalKind.LevelReached && Thresholds.Count > 0;
 
+        public override IEnumerable<string> LevelThresholdNames { get { foreach (var t in Thresholds) yield return t.Name; } }
+
         /// <summary>A sudden quantity (a pour at once, <see cref="Discharge"/>): in at once, above its capacity at most, of
         /// <paramref name="blend"/> on spec for <paramref name="grade"/>.</summary>
         internal void Jump(double quantity, Blend blend, string grade)

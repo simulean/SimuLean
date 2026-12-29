@@ -44,7 +44,7 @@ namespace SimuLean.Resources
     /// general model <c>time = A + B · distance + C · loaded</c> on the <see cref="Estimate"/> model's distance — which
     /// still holds when the layout changes (the estimate is recomputed, e.g. the walk grid's A*). Deterministic (means).
     /// </summary>
-    public sealed class CalibratedTravel : ITravelModel
+    public sealed class CalibratedTravel : ITravelModel, ITravelTimes
     {
         private readonly Dictionary<string, PairStat> pairs = new Dictionary<string, PairStat>();
 
@@ -76,6 +76,10 @@ namespace SimuLean.Resources
             if (double.IsPositiveInfinity(d)) return double.PositiveInfinity;
             return Math.Max(0, A + B * d + (loaded ? C : 0));
         }
+
+        public double TimeOf(string from, string to, bool loaded) => Time(from, to, loaded, out _);
+
+        public bool SameTimesAs(ITravelModel other) => ReferenceEquals(other, this);
 
         public TravelPlan Plan(TaskExecutor executor, string from, string to)
         {

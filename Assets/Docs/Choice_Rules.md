@@ -75,13 +75,19 @@ for its release rule (`ruleParameters`) and the routing's (`outputStrategy.ruleP
 or a name its rule lacks, is a warning (`simulean_set`, `simulean_apply`, `simulean_validate`, the scene extraction). The rule itself is a choice of the site's
 rules (`outputStrategy.rule`, `offerRule`); `strategyType = Rule` sits beside the declarative modes.
 
+A study can compare rules with different parameters, or a rule with a declarative form (routing: `strategyType`; dispatch: a
+named order), and cross them with a parameter that only one has: each rule takes the parameters it has. A value given, in the
+model or by a factor, goes to every rule with a parameter of that name (and must be in its range): use different names when
+it means something else in each. The study offers the parameters of the model's own rule; the other rules run with their
+initial values.
+
 ## Checking and showing
 
 - `simulean_rule_check name=X [object=Element]`: compiled, site, contract scan, parameters, source hash; with an element
   or team that uses it, the model builds and two seeded runs make the same decisions.
 - `simulean_rule_show name=X`: site, `Why`, reads, parameters with their catalog keys, the source file and its hash, the
   elements that use it. Empty name lists every rule.
-- `simulean_model section=logic` and *Tools ▸ SimuLean ▸ Model Logic* show a rule as `rule: X (source 1a2b3c4d)` with its
+- `simulean_model section=logic` and *SimuLean ▸ Model Map* show a rule as `rule: X (source 1a2b3c4d)` with its
   parameters and declared reads; a rule writes nothing. In Play they add its counters: calls, errors and the last score
   with the item it scored and that item's first labels (`last score 0.5 for item 27 (P) {family=2, prio=1}`; on a
   routing line that already names the item, just the score). An admission counts `entered` (items) apart from its
@@ -102,4 +108,4 @@ the engine; the runner's fingerprint covers those sources, so a runner built bef
 the declarative forms they mirror: each declares it (`[ChoiceRule(Equivalent = …)]`, valid with its parameters at their
 initial values), and `simulean_validate` warns when a model uses one so.
 
-**Try it:** open `Assets/Scenes/Tutorials/02_ChoiceLogic.unity`, then *Tools ▸ SimuLean ▸ Model Logic* — the *Pack Queue* routes by `ShortestQueueRule` (with `FreeWeight = 0.5`, so not at its `Equivalent`), next to the declarative forms of the other rungs; select its card `Assets/Scenes/Tutorials/02_ChoiceLogic/ModelCard.asset` to see the rule under *Scripts / Logic*.
+**Try it:** open `Assets/Scenes/Tutorials/02_ChoiceLogic.unity`, then *SimuLean ▸ Model Map* — choose the *Pack Queue*: it routes by `ShortestQueueRule` (with `FreeWeight = 0.5`, so not at its `Equivalent`), next to the declarative forms of the other rungs; select its card `Assets/Scenes/Tutorials/02_ChoiceLogic/ModelCard.asset` to see the rule under *Scripts / Logic*.

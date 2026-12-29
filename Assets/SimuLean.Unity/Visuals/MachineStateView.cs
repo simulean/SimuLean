@@ -17,7 +17,7 @@ namespace SimuLean.Unity
     ///
     /// <para><b>Motions</b>, found by node name (pivots and axes in each model's script docstring,
     /// <c>Tools/Blender/assets</c>): <c>Spindle</c> / <c>Turntable</c> spin, <c>Head</c> / <c>Table</c> /
-    /// <c>Tilt</c> / <c>Screwdriver</c> cycle, <c>Lights</c> flash while working; doors (<c>Door_L/R</c> slide,
+    /// <c>Tilt</c> / <c>Screwdriver</c> cycle, <c>Lights</c> flash while working; a cutting table's <c>Portal</c> passes over its bed; doors (<c>Door_L/R</c> slide,
     /// <c>Door_In/Out</c> roll up) and the <c>Curtain</c> are open while the element waits and closed while it
     /// works. The motions run on screen time while the simulation clock advances. (The palletizer's arm, <c>Slew</c> ›
     /// <c>Lift</c> › <c>Reach</c>, is not one of them: its combiner carries each case with it, <see cref="ColumnArm"/>.)</para>
@@ -88,6 +88,8 @@ namespace SimuLean.Unity
                 if (nodes.TryGetValue(lampNodes[i], out var n))
                     lamps[i].AddRange(n.GetComponentsInChildren<Renderer>(true));
             Motion.Build(nodes, motions);
+            if (nodes.TryGetValue(PortalNode, out var portal) && nodes.TryGetValue(PlateNode, out var plate) && portal.parent != null)
+                motions.Add(new Travel(portal, PortalTravel(portal, plate), PortalPeriod));
             hasPusher = false;
             if (nodes.TryGetValue("Pusher", out var pusher) && nodes.TryGetValue("RejectSocket", out var reject) && pusher.parent != null)
             {
@@ -99,6 +101,22 @@ namespace SimuLean.Unity
                     hasPusher = true;
                 }
             }
+        }
+
+        // ------------------------------------------------------------------ the portal of a cutting table
+
+        /// <summary>The cutting table's nodes (<c>Tools/Blender/assets/shipyard_shop.py</c>): the portal, parked at one end of
+        /// the bed, and the middle of the bed. Only a model with both moves its portal (others name a fixed frame so).</summary>
+        public const string PortalNode = "Portal", PlateNode = "PlatePoint";
+
+        /// <summary>One pass over the bed and back (s of screen time).</summary>
+        public const float PortalPeriod = 40f;
+
+        /// <summary>The portal's way in its parent's frame: from where it is parked to the same place past the middle of the bed.</summary>
+        public static Vector3 PortalTravel(Transform portal, Transform plate)
+        {
+            Vector3 toMiddle = portal.parent.InverseTransformPoint(plate.position) - portal.localPosition;
+            return new Vector3(2f * toMiddle.x, 0f, 0f);
         }
 
         // ------------------------------------------------------------------ the reject pusher (inspection station)
@@ -249,6 +267,23 @@ namespace SimuLean.Unity
                 float a = 2f * Mathf.PI * phase / period;
                 float k = working ? (both ? Mathf.Sin(a) : 0.5f - 0.5f * Mathf.Cos(a)) : 0f;
                 t.localPosition = Vector3.Lerp(t.localPosition, pos0 + offset * k, working ? 1f : Mathf.Min(1f, dt * 4f));
+            }
+        }
+
+        // a portal over its bed: to the far end and back while working; when the work ends it drives back to its park place
+        private class Travel : Motion
+        {
+            private readonly Vector3 way; private readonly float period, speed;
+            private float at;       // seconds into the pass
+            public Travel(Transform t, Vector3 way, float period) : base(t)
+            { this.way = way; this.period = period; speed = way.magnitude / 5f; }
+            public override void Update(bool working, float phase, float dt)
+            {
+                if (dt <= 0f) return;
+                Vector3 target = pos0;
+                if (working) { at += dt; target += way * Mathf.PingPong(2f * at / period, 1f); }
+                else at = 0f;
+                t.localPosition = Vector3.MoveTowards(t.localPosition, target, speed * dt);
             }
         }
 

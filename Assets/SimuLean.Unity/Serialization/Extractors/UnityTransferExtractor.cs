@@ -14,8 +14,8 @@ namespace SimuLean.Serialization
         public override void ExtractParameters(SElement element, ElementConfig config)
         {
             if (!(element is UnityTransfer t)) return;
-            config.Set("speed", (double)t.speed);
-            config.Set("liftAngle", (double)t.liftAngle);
+            config.Set("speed", t.speed.AsTyped());
+            config.Set("liftAngle", t.liftAngle.AsTyped());
             if (t.liftTime != null) ExtractorHelpers.ExtractRandomProcessConfig(t.liftTime, config, "liftTime");
             var outs = t.OutputPorts();
             SetNumbers(config, "outputLegs", Legs(t, outs));
@@ -40,7 +40,7 @@ namespace SimuLean.Serialization
             if (!(element is UnityTransfer t) || config == null) return;
             var feeders = new List<SElement>();
             foreach (var kv in ids)
-                if (kv.Key != null && kv.Key != t && kv.Key.nextElements != null && kv.Key.nextElements.Contains(t)) feeders.Add(kv.Key);
+                if (kv.Key != null && kv.Key != t && kv.Key.SendsTo(t)) feeders.Add(kv.Key);
             var ins = t.InputPorts(feeders);
             var order = new List<string>();
             foreach (var p in ins) order.Add(ids.TryGetValue(p.element, out string id) ? id : "");

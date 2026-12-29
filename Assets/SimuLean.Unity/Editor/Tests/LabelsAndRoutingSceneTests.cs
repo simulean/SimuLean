@@ -39,6 +39,52 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void ARoutingTowardTheItemsDestinationIsSetInTheSceneAndBuilt()
+        {
+            var go = new GameObject("Junction");
+            try
+            {
+                var q = go.AddComponent<UnityQueue>();
+                q.outputStrategy.strategyType = OutputStrategyType.TowardDestination;
+                q.outputStrategy.destinationLabel = "dock";
+                q.outputStrategy.loadWeight = 0.1f;
+                var config = SceneExtractor.ExtractElement(q);
+                Assert.AreEqual(0.1, config.Get<double>("outputStrategy.loadWeight"), 0.0, "0.1f is exported as 0.1");
+
+                TowardDestinationStrategy Built(ElementConfig c)
+                {
+                    var model = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1));
+                    model.BuildModel(new SimulationConfig
+                    {
+                        Elements = { c, new ElementConfig("near", "Sink", "near"), new ElementConfig("round", "Sink", "round") },
+                        Connections = { new ConnectionConfig(c.Id, "near"), new ConnectionConfig(c.Id, "round") },
+                    });
+                    return model.Find("Junction").GetOutputStrategy() as TowardDestinationStrategy;
+                }
+                var waits = Built(config);
+                Assert.IsNotNull(waits);
+                Assert.AreEqual("dock", waits.DestinationLabel);
+                Assert.AreEqual(0.1, waits.LoadWeight, 0.0);
+                Assert.AreEqual(-1, waits.FallbackOutput);
+                Assert.IsFalse(waits.RequireRoom);
+
+                q.outputStrategy.requireRoom = true;
+                q.outputStrategy.fallbackOutput = 1;
+                var recirculates = Built(SceneExtractor.ExtractElement(q));
+                Assert.IsTrue(recirculates.RequireRoom);
+                Assert.AreEqual(1, recirculates.FallbackOutput);
+            }
+            finally { Object.DestroyImmediate(go); }
+        }
+
+        [Test]
+        public void EveryRoutingOfTheEngineIsOfferedInTheScene()
+        {
+            var engine = typeof(SimulationConfig).Assembly.GetType("SimuLean.Serialization.HeadlessOutputStrategyType", throwOnError: true);
+            CollectionAssert.AreEquivalent(System.Enum.GetNames(engine), System.Enum.GetNames(typeof(OutputStrategyType)));
+        }
+
+        [Test]
         public void ASourcesCreationLabelsAreRecordsExtractedAndBuilt()
         {
             var go = new GameObject("Orders");

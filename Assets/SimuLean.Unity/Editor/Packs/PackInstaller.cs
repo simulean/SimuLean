@@ -553,8 +553,7 @@ namespace SimuLean.Unity.Editor
             {
                 Debug.Log($"[SimuLean] The {pack} pack is installed ({PackRelease.Version}).");
                 // the bar closes on success as on a cancel: the outcome is said, not left to the Console
-                EditorUtility.DisplayDialog("SimuLean — " + pack + " pack",
-                    $"The {pack} pack ({PackRelease.Version}) is installed.\n\nIts models and presets are in the Library.", "OK");
+                Notice.Here($"The {pack} pack ({PackRelease.Version}) is installed: its models and presets are in the Library.");
                 return true;
             }
             if (error != "cancelled")

@@ -48,7 +48,7 @@ namespace SimuLean.Unity
         public ResultSet ResultSet { get; private set; }
         public Exception Error { get; private set; }
 
-        private readonly string modelName, projectRoot;
+        private readonly string modelName, projectRoot, layout;
         private readonly DateTime startedAt = DateTime.Now;
 
         /// <summary>Interval of the recorded time series (0 = none).</summary>
@@ -59,6 +59,7 @@ namespace SimuLean.Unity
         private HeadlessSceneRun(SimulationConfig config, double seriesInterval)
         {
             modelName = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;   // main thread
+            layout = OpenLayout.NameIn(UnityEngine.SceneManagement.SceneManager.GetActiveScene());
             projectRoot = ResultsOutput.ProjectRoot;
             SeriesInterval = Math.Max(0, seriesInterval);
             MaxTime = config.MaxSimulationTime > 0 ? config.MaxSimulationTime : 100.0;
@@ -114,7 +115,7 @@ namespace SimuLean.Unity
                 if (only == null || only.Error != null) throw new InvalidOperationException(only?.Error ?? "the run did not complete");
                 Results = only.Results;
                 Volatile.Write(ref simTime, Results.Info.EndTime);
-                ResultSet = ResultsOutput.SingleRun(Results, modelName, startedAt, watch.Elapsed.TotalSeconds);
+                ResultSet = ResultsOutput.SingleRun(Results, modelName, startedAt, watch.Elapsed.TotalSeconds, layout);
                 ResultSet.Metadata.Add(new KeyValuePair<string, string>("ran_in", executor.Description));
                 ResultsOutput.Publish(ResultSet, projectRoot);
                 watch.Stop();
@@ -134,10 +135,11 @@ namespace SimuLean.Unity
 
         /// <summary>The scene's model as a headless run extracts it (its <see cref="UnityModelExtractor"/>'s root when there is
         /// one). Main thread.</summary>
-        public static SimulationConfig Extract()
+        /// <param name="oneRun">It is run once, as in Play (<see cref="SceneExtractor.ExtractForRun"/>); false for the runs of a study.</param>
+        public static SimulationConfig Extract(bool oneRun = true)
         {
             var existing = UnityCompat.FindAny<UnityModelExtractor>();
-            return SceneExtractor.Extract(existing != null ? existing.modelRoot : null).Config;
+            return SceneExtractor.ExtractForRun(existing != null ? existing.modelRoot : null, oneRun: oneRun).Config;
         }
 
         private void Execute(SimulationConfig config)
@@ -145,7 +147,7 @@ namespace SimuLean.Unity
             try
             {
                 var clock = new SimClock(Seed);
-                var factory = new HeadlessModelFactory(clock, enableLogging: false);
+                using var factory = new HeadlessModelFactory(clock, enableLogging: false);
                 factory.BuildModel(config);
                 if (recordTimeline) JobRecorder.Attach(factory);   // the job Gantt
                 factory.StartModel();
@@ -166,7 +168,7 @@ namespace SimuLean.Unity
                 var results = RunResults.Capture(factory, modelName, recordTimeline, footfall: true);
                 recorder?.AddTo(results);
                 Results = results;
-                ResultSet = ResultsOutput.SingleRun(results, modelName, startedAt, watch.Elapsed.TotalSeconds);
+                ResultSet = ResultsOutput.SingleRun(results, modelName, startedAt, watch.Elapsed.TotalSeconds, layout);
                 ResultsOutput.Publish(ResultSet, projectRoot);
                 watch.Stop();
                 state = RunState.Finished;

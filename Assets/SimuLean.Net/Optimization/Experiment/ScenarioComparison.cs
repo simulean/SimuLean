@@ -111,7 +111,9 @@ namespace SimuLean.Optimization
             var levels = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (string p in paths)
                 levels[p] = ExperimentCheck.BaseOf(model, p)
-                            ?? throw new ArgumentException($"'{p}': the model has no value of its own to compare with (set it in every scenario).");
+                            // (a key of another type of its distribution has none in the scenarios that keep the model's)
+                            ?? (paths.Exists(t => t != p && DistributionKeys.SameDistribution(t, p) && DistributionKeys.TypePathOf(t) == null) ? Study.NotApplicable
+                                : throw new ArgumentException($"'{p}': the model has no value of its own to compare with (set it in every scenario)."));
 
             var config = model;
             if (current != null && current.Tables.Count > 0)
@@ -125,7 +127,20 @@ namespace SimuLean.Optimization
                 Name = "Comparison", Replications = Math.Max(1, replications), BaseSeed = baseSeed,
                 RecordStatistics = false, SeriesInterval = 0, RecordTimeline = false,
             };
-            var rows = chosen.Select(x => (x.name, values: paths.Select(p => x.values.Find(kv => kv.Key == p).Value ?? levels[p]).ToArray())).ToList();
+            var rows = chosen.Select(x =>
+            {
+                SimulationConfig own = null;
+                string Level(string p)
+                {
+                    string given = x.values.Find(kv => kv.Key == p).Value;
+                    if (DistributionKeys.Idle(p, type => paths.Contains(type) ? x.values.Find(kv => kv.Key == type).Value ?? levels[type] : null)) return Study.NotApplicable;
+                    if (given != null || x.values.Count == 0 || !OfARule(p, model)) return given ?? levels[p];
+                    // the parameter of a rule or a planner: what it is worth with those of this scenario, as when it runs alone
+                    if (own == null) ExperimentSelection.ApplyValues(own = config.Clone(), x.values);
+                    return ExperimentCheck.BaseOf(own, p) ?? levels[p];
+                }
+                return (x.name, values: paths.Select(Level).ToArray());
+            }).ToList();
             // each factor with every level its scenarios take (a data set's options are its levels)
             for (int i = 0; i < paths.Count; i++) study.Factor(paths[i], rows.Select(r => r.values[i]).Distinct(StringComparer.Ordinal).ToArray());
             foreach (var (name, values) in rows) study.Scenario(name, values);
@@ -138,6 +153,12 @@ namespace SimuLean.Optimization
             }
             study.EnsureSize();
             return study;
+        }
+
+        private static bool OfARule(string path, SimulationConfig model)
+        {
+            string key = Study.Split(path, model).key;
+            return key.StartsWith(SimuLean.Rules.ChoiceRules.Key + ".", StringComparison.Ordinal) || key.StartsWith("plannerParameters.", StringComparison.Ordinal);
         }
 
         /// <summary>The study's metric name of a KPI display name (a metric name is an identifier: <c>sink.input</c> →

@@ -201,10 +201,11 @@ namespace SimuLean.Optimization
             }).ToList();
             if (tables.Count > 0) d["tables"] = tables;
             // the transport network: its nodes with their positions, its tracks with their lengths, the teams
-            // that travel on it; with only = "network" or one of its nodes, the network alone
-            bool networkWanted = only == null || string.Equals(only, NetworkKey, StringComparison.OrdinalIgnoreCase)
-                                 || (model.Network?.Nodes.Any(n => n != null && n.Id == only) ?? false);
-            var network = networkWanted ? NetworkOf(model, Named, full, parameters) : null;
+            // that travel on it; with only = "network" the network alone, with one of its nodes that node, its tracks and what
+            // is located there
+            bool wholeNetwork = only == null || string.Equals(only, NetworkKey, StringComparison.OrdinalIgnoreCase);
+            string node = !wholeNetwork && (model.Network?.Nodes.Any(n => n != null && n.Id == only) ?? false) ? only : null;
+            var network = wholeNetwork || node != null ? NetworkOf(model, Named, full, parameters, node) : null;
             if (network != null) d[NetworkKey] = network;
             if (only != null && ((IList)d["elements"]).Count == 0 && teams.Count == 0 && lists.Count == 0 && downtimes.Count == 0
                 && reactions.Count == 0 && tables.Count == 0 && network == null)
@@ -254,9 +255,11 @@ namespace SimuLean.Optimization
         /// <c>A → B</c> one-way; the straight distance when no length is given, its type when not a travel path) and the
         /// <c>teams</c> that use it (Network travel on the tracks; Straight travel in straight lines between the nodes'
         /// positions). Compact: the scene's automatic points (an element's own position, a team's start) are left out and each
-        /// list stops after <see cref="NetworkShown"/> items. Null when the model has no node.
+        /// list stops after <see cref="NetworkShown"/> items. With <paramref name="only"/> (a node's id) that node and the
+        /// tracks that meet at it, all of them; the rest is counted. Null when the model has no node.
         /// </summary>
-        private static Dictionary<string, object> NetworkOf(SimulationConfig model, Func<string, string> named, bool full, bool parameters = true)
+        private static Dictionary<string, object> NetworkOf(SimulationConfig model, Func<string, string> named, bool full, bool parameters = true,
+                                                            string only = null)
         {
             var net = model.Network;
             if (net == null || net.Nodes.Count == 0) return null;
@@ -273,33 +276,46 @@ namespace SimuLean.Optimization
                         list.Add(e.Name ?? e.Id);
                     }
             string Num(double v) => Math.Round(v, 2).ToString("0.##", CultureInfo.InvariantCulture);
-            var nodes = byId.Values.Where(n => full || !Auto(n.Id))
+            var nodes = byId.Values.Where(n => only != null ? n.Id == only : full || !Auto(n.Id))
                 .Select(n => $"{named(n.Id)} ({Num(n.X)}, {Num(n.Z)})" + (located.TryGetValue(n.Id, out var els) ? ": " + string.Join(", ", els) : ""))
                 .ToList();
-            var tracks = net.Tracks.Where(t => t != null).Select(t =>
+            var shownTracks = net.Tracks.Where(t => t != null && (only == null || t.From == only || t.To == only)).ToList();
+            var tracks = shownTracks.Select(t =>
             {
                 double length = t.Length;
                 if (length < 0 && byId.TryGetValue(t.From ?? "", out var a) && byId.TryGetValue(t.To ?? "", out var b))
                     length = Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y) + (a.Z - b.Z) * (a.Z - b.Z));
                 return $"{named(t.From)} {(t.Bidirectional ? "–" : "→")} {named(t.To)}: {(length >= 0 ? Num(length) : "?")}" +
-                       (t.Type != SimuLean.Transport.TrackType.TravelPath ? $" ({t.Type})" : "");
+                       (t.Type != SimuLean.Transport.TrackType.TravelPath ? $" ({t.Type})" : "") +
+                       (string.IsNullOrEmpty(t.Profile) ? "" : $" [{t.Profile}]") + (t.MaxSpeed > 0 ? $" max {Num(t.MaxSpeed)} m/s" : "");
             }).ToList();
             var teams = model.ResourceTeams.Where(t => t != null && (t.Travel == TravelKind.Network || t.Travel == TravelKind.Straight
                                                                      || t.CalibrationBase == TravelKind.Network))
                 .Select(t => $"{t.Name ?? t.Id} ({t.Travel}" + (t.Travel == TravelKind.Straight ? ": straight lines between the node positions, not the tracks" : "") +
                              (string.IsNullOrEmpty(t.HomeNode) ? "" : ", home " + named(t.HomeNode)) +
-                             $", speed {Num(t.Speed)} {(t.Units == ResourceUnits.Physical ? "m/s" : "per time unit")}" + (t.Traffic ? ", traffic control" + (t.TrafficDeadlocks == SimuLean.Resources.TrafficDeadlocks.Avoid ? " avoiding deadlocks" : "") : "") + ")")
+                             $", speed {Num(t.Speed)} {(t.Units == ResourceUnits.Physical ? "m/s" : "per time unit")}" + (t.RouteBy == SimuLean.Resources.RouteCriterion.Time ? ", by the fastest way" : "") + (t.Traffic ? ", traffic control" + (t.TrafficDeadlocks == SimuLean.Resources.TrafficDeadlocks.Avoid ? " avoiding deadlocks" : "") : "") + ")")
                 .ToList();
             if (!full && nodes.Count == 0 && tracks.Count == 0) return null;   // only the automatic points of Straight travel
             var d = new Dictionary<string, object>();
             object Capped(List<string> items, string what)
-                => full || items.Count <= NetworkShown ? (object)items
+                => full || only != null || items.Count <= NetworkShown ? (object)items
                    : items.Take(NetworkShown).Concat(new[] { $"… {items.Count - NetworkShown} more {what} (detail=full lists them)" }).ToList();
             d["nodes"] = Capped(nodes, "nodes");
-            if (!full && nodes.Count < byId.Count) d["automaticPoints"] = $"{byId.Count - nodes.Count} (the elements' own positions and the teams' starts, for Straight travel: detail=full lists them)";
+            if (only != null)
+            {
+                int otherNodes = byId.Keys.Count(id => !Auto(id) && id != only), otherTracks = net.Tracks.Count(t => t != null) - tracks.Count;
+                if (otherNodes + otherTracks > 0)
+                    d["rest"] = $"{otherNodes} other node{(otherNodes == 1 ? "" : "s")}, {otherTracks} other track{(otherTracks == 1 ? "" : "s")} (object={NetworkKey} describes them)";
+            }
+            else if (!full && nodes.Count < byId.Count) d["automaticPoints"] = $"{byId.Count - nodes.Count} (the elements' own positions and the teams' starts, for Straight travel: detail=full lists them)";
             bool onTracks = model.ResourceTeams.Any(t => t != null && (t.Travel == TravelKind.Network || t.CalibrationBase == TravelKind.Network));
             d["tracks"] = tracks.Count > 0 ? Capped(tracks, "tracks")
+                        : only != null ? "none meets at it"
                         : onTracks ? "none (Network travel needs tracks: simulean_connect between two nodes)" : (object)"none";
+            var classes = (net.Profiles ?? new List<NetworkProfileConfig>()).Where(p => p != null && (only == null || shownTracks.Exists(t => t.Profile == p.Id))).Select(p =>
+                $"{p.Id}: {(p.MaxSpeed > 0 ? "max " + Num(p.MaxSpeed) + " m/s" : "no limit")}" + (p.SpeedFactor != 1 ? $" × {Num(p.SpeedFactor)}" : "") +
+                $", {net.Tracks.Count(t => t != null && t.Profile == p.Id)} tracks").ToList();
+            if (classes.Count > 0) d["profiles"] = Capped(classes, "profiles");
             d["teams"] = teams;
             if (model.ResourceTeams.Any(t => t != null && t.Traffic))
             {
@@ -312,7 +328,8 @@ namespace SimuLean.Optimization
             {
                 var p = Catalog(ModelParameterCatalog.ForNetwork(model));
                 p["<node>.capacity"] = "network:<node id>.capacity (0 = nodeCapacity)";
-                p["<From>-<To>.capacity"] = "network:<From>-<To>.capacity / length / bidirectional / type (0 capacity = segmentCapacity)";
+                p["<From>-<To>.capacity"] = "network:<From>-<To>.capacity / length / bidirectional / type / maxSpeed (0 capacity = segmentCapacity; maxSpeed in m/s, 0 = its profile's)";
+                if (classes.Count > 0) p["<profile>.speedFactor"] = "network:<profile id>.speedFactor / maxSpeed (every track of the class)";
                 d["parameters"] = p.ToDictionary(kv => kv.Key.StartsWith("<", StringComparison.Ordinal) ? kv.Key : "network:" + ModelParameterCatalog.NetworkOwner + "." + kv.Key,
                                                  kv => (object)kv.Value);
             }

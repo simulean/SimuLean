@@ -92,6 +92,7 @@ namespace SimuLean
             : base(line.Name + "." + station.Name, clock)
         {
             this.line = line;
+            PortOf = line;
             Station = station;
             SetOutput(ConsumeLink.Instance);
         }
@@ -247,7 +248,7 @@ namespace SimuLean
             ports.Add(new KeyValuePair<string, Element>(station.Name, station.Port));
             if (station.CallOffPosition >= 0)
             {
-                station.Family.Port = new OutboundPort(Name + "." + station.Name + CallOffSuffix, simClock, generates: true);
+                station.Family.Port = new OutboundPort(Name + "." + station.Name + CallOffSuffix, simClock, generates: true) { PortOf = this };
                 ports.Add(new KeyValuePair<string, Element>(station.Name + CallOffSuffix, station.Family.Port));
             }
             return station;
@@ -307,12 +308,15 @@ namespace SimuLean
             }
         }
 
+        /// <summary>The item labels it writes itself.</summary>
+        public override IEnumerable<string> OwnLabels => new[] { SequenceLabel };
+
         public override void Start()
         {
             base.Start();
             Array.Clear(pitch, 0, pitch.Length);
             indexDue = false; starvedOpen = false; checkPending = false; seq = 0; workHeld = false;
-            taktWork = null; blockedVehicle = null;
+            taktWork = null; blockedVehicle = null; entryRefused = false;
             IndexCount = 0; EmptyPitches = 0; LineStops = 0; WorkStops = 0; LastIndexTime = double.NaN;
             WorkWait.Reset(); WorkWait.Update(0, simClock.GetSimulationTime());
             foreach (var st in stations)
@@ -341,6 +345,7 @@ namespace SimuLean
             seq++;
             if (!string.IsNullOrEmpty(SequenceLabel) && !theItem.HasLabel(SequenceLabel)) theItem.SetLabelValue(SequenceLabel, seq);
             pitch[0] = theItem;
+            WatchTakt();
             vElement.LoadItem(theItem);
             VehicleEntered?.Invoke(this, theItem);
             EmitCallOffs(0, theItem);
@@ -420,6 +425,19 @@ namespace SimuLean
             if (!(t > 0)) throw new InvalidOperationException($"Paced line '{Name}': the takt must be positive (got {t}).");
             CurrentTakt = t;
             taktWork = ScheduleWork(new ActionEvent(OnTakt), t);
+            WatchTakt();
+        }
+
+        // With no vehicle on it the line goes on indexing, but a run that ends when nothing is left does not wait for that.
+        // (A vehicle that its entry condition refuses is offered again at each index: it is waited for.)
+        private void WatchTakt() => taktWork?.SetBackground(GetQueueLength() == 0 && !entryRefused);
+        private bool entryRefused;   // since the last index
+
+        public override bool ValidateInput(Item theItem, Element origin = null)
+        {
+            if (base.ValidateInput(theItem, origin)) return true;
+            if (!entryRefused) { entryRefused = true; WatchTakt(); }
+            return false;
         }
 
         private WorkHandle taktWork;
@@ -529,6 +547,7 @@ namespace SimuLean
 
             Indexed?.Invoke(this);
             vElement.ReportState("Indexed");
+            entryRefused = false;
             StartTakt();
             if (ItemIndexedHooked)
                 for (int i = 0; i < pitch.Length; i++)

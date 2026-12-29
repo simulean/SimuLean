@@ -51,7 +51,7 @@ namespace SimuLean
         private readonly bool updateRequirementsEnabled;
         private readonly List<string> updateLabels;
         private Assembly[] assemblies;
-        private readonly Queue<Assembly> blocked = new Queue<Assembly>();   // finished, waiting to leave (in that order)
+        private readonly List<Assembly> blocked = new List<Assembly>();   // finished, waiting to leave (in that order)
         private double totalServiceTime;
         private int completedJobs;
 
@@ -137,6 +137,10 @@ namespace SimuLean
 
         /// <summary>The first assembly's job slot (single-assembly views); null before <see cref="Start"/>.</summary>
         public ServerProcess ActiveProcess => assemblies?[0].Process;
+
+        /// <summary>The item labels it writes itself.</summary>
+        public override IEnumerable<string> OwnLabels
+            => StockFromComponents ? new[] { HeightLabel, StockLabelPrefix + "*" } : new[] { HeightLabel };
 
         public override void Start()
         {
@@ -269,6 +273,18 @@ namespace SimuLean
                 if (a.Gathering && a.Parts[input].Count < a.Requirements[input]
                     && (!matching || a.Match.Admits(inputs[input], item, origin)))
                     return a;
+            return null;
+        }
+
+        /// <summary>The assembly that has <paramref name="item"/> among its components or would take it now (its matching admits it
+        /// and it still needs one), or null: where a carrier brings it to. Changes nothing.</summary>
+        public Assembly AssemblyFor(Item item)
+        {
+            if (assemblies == null || item == null) return null;
+            foreach (var a in assemblies)
+                foreach (var parts in a.Parts) if (parts.Contains(item)) return a;
+            for (int i = 0; i < inputs.Length; i++)
+                if (TargetFor(i, item, InputOrigin(i + 1), true) is Assembly a) return a;
             return null;
         }
 
@@ -556,6 +572,20 @@ namespace SimuLean
             else BeginProcess(assemblies[slot.Index]);
         }
 
+        internal override double ExpectedWorkTime(Item item)
+        {
+            if (assemblies != null && item != null)
+                foreach (var a in assemblies) if (a.Process.GetItem() == item) return a.Process.ExpectedLeft();
+            return double.NaN;
+        }
+
+        internal override bool WorksOn(Item item)
+        {
+            if (assemblies != null && item != null)
+                foreach (var a in assemblies) if (a.Process.GetItem() == item) return true;
+            return false;
+        }
+
         void IWorkStation.StartProcessing(ServerProcess p)
         {
             var a = assemblies[p.Index];
@@ -605,7 +635,8 @@ namespace SimuLean
             {
                 // Output blocked (or others wait before it): the resources stay held until Unblock() sends the job.
                 SetSlot(a, ElementState.BLOCKED);
-                blocked.Enqueue(a);
+                blocked.Add(a);
+                if (blocked.Count > 1 && GetOutput() is IAdvertisingLink list) list.Advertise(p.GetItem(), this);
                 RaiseItemBlocked(p.GetItem());
             }
         }
@@ -623,9 +654,20 @@ namespace SimuLean
                 StartJob(w);
             }
             if (blocked.Count == 0) return started;
-            var a = blocked.Peek();
+            var a = blocked[0];
             if (!SendOut(a.Process.GetItem())) return started;
-            blocked.Dequeue();
+            blocked.Remove(a);
+            JobLeft(a);
+            OfferNext(blocked.Count > 0 ? blocked[0].Process.GetItem() : null);
+            return true;
+        }
+
+        /// <summary>Hands over a specific finished job (pulled from a list), whichever assembly holds it.</summary>
+        public override bool SendHeldItem(Item item)
+        {
+            var a = item == null ? null : blocked.Find(b => b.Process.GetItem() == item);
+            if (a == null || !SendOut(item)) return false;
+            blocked.Remove(a);
             JobLeft(a);
             return true;
         }

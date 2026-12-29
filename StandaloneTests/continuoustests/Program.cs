@@ -58,6 +58,8 @@ static class Program
         Run("FlowFiller: fills each container to its capacity (what it held counts); a stop pauses; AfterCurrent finishes the item", TestFiller);
         Run("Signals: a threshold's band, full and empty, rate changes; nothing raised by the initial level", TestSignals);
         Run("Reactions: level-band control with SetRate", TestSetRateBand);
+        Run("A reaction that names a threshold its tank does not have is warned about, with the names there are", TestUnknownThresholdWarned);
+        Run("A yield above 1 is told by the build; one up to 1 is not", TestYieldAboveOne);
         Run("Reactions: SetFractions and Bypass", TestFractionsAndBypass);
         Run("Reactions and thresholds: build errors name the reaction, the element and why", TestControlBuildErrors);
         Run("The batch line: batches into a continuous line, level-band control, blow held for room", TestBatchLine);
@@ -990,6 +992,34 @@ static class Program
         Near(((Tank)b3["tank"]).Content, 65, "from JSON: the same level");
     }
 
+    static void TestYieldAboveOne()
+    {
+        List<string> Warned(double yield)
+        {
+            var c = BandModel();
+            Add(c, "unit", "FlowStation", ("maxRate", 5.0), ("yield", yield)).Set("outputs", new List<string> { "draw" });
+            c.Elements.Find(e => e.Id == "tank").Set("outputs", new List<string> { "unit" });
+            return Build(c).clock.Context.ModelWarnings.Where(w => w.Contains("yield")).ToList();
+        }
+        var w = Warned(1.5);
+        Check(w.Count == 1 && w[0].Contains("'unit'") && w[0].Contains("1.5"), "it is said: " + string.Join(" | ", w));
+        Check(Warned(1).Count == 0 && Warned(0.9).Count == 0, "a loss, or none: in silence");
+    }
+
+    static void TestUnknownThresholdWarned()
+    {
+        List<string> Warned(string condition)
+        {
+            var c = BandModel();
+            c.Reactions[0].Set("condition", condition);
+            return Build(c).clock.Context.ModelWarnings.Where(w => w.Contains("signal.threshold")).ToList();
+        }
+        var w = Warned("signal.threshold == 'hihg' && signal.rising == 1");
+        Check(w.Count == 1 && w[0].Contains("'fast'") && w[0].Contains("'hihg'") && w[0].Contains("(thresholds: high)"), "the misspelt name is said: " + string.Join(" | ", w));
+        Check(Warned("signal.rising == 1 && ('hihg' == signal.threshold || signal.level > 90)").Count == 1, "written the other way round, inside a longer condition, too");
+        Check(Warned("signal.threshold == 'high' && signal.rising == 1").Count == 0 && Warned("signal.rising == 1").Count == 0, "a name the tank has, or none: no warning");
+    }
+
     static void TestFractionsAndBypass()
     {
         var c = new SimulationConfig { UseFixedSeed = true, Seed = 7, MaxSimulationTime = 10 };
@@ -1067,6 +1097,41 @@ static class Program
         Check(e6 != null && e6.Contains("'t'") && e6.Contains("falling"), "a threshold without a band refused: " + e6);
         string e7 = BuildError(Small(c => At(c, "r").AddAction("Bypass", target: "b")));
         Check(e7 != null && e7.Contains("Bypass") && e7.Contains("'b'"), "Bypass of a sink refused: " + e7);
+        // a text is no rate (it held the element at 0): a constant one at build, any other in the run; '1' is one
+        string typed = BuildError(Small(c => At(c, "r").AddAction("SetRate", target: "src", value: "'fast'")));
+        Check(typed != null && typed.Contains("'r'") && typed.Contains("the text 'fast'"), "a rate that is a text refused: " + typed);
+        (string error, double flow) Rate(string value)
+        {
+            var (clock, _, b) = Build(Small(c => At(c, "r").AddAction("SetRate", target: "src", value: value)));
+            string error = null;
+            try { clock.AdvanceClock(1.5); } catch (Exception e) { error = e.Message; }
+            return (error, Metrics((FlowSource)b["src"])[FlowMetrics.FlowOut]);
+        }
+        var word = Rate("now() > 0 ? 'fast' : 1");
+        Check(word.error != null && word.error.Contains("'r'") && word.error.Contains("the rate") && word.error.Contains("the text 'fast'"), "a text worked out in the run stops it: " + word.error);
+        var one = Rate("now() > 0 ? '1' : 5");
+        Check(one.error == null, "the text '1' is the rate 1: " + one.error);
+        Near(one.flow, 2 * 1 + 1 * 0.5, "2/h for 1 h (the split's branch of 1/h limits it), then 1/h");
+        // the batcher writes its quantity in a label: a source that gives its own items a text there refuses nothing
+        SimulationConfig Batches(string label)
+        {
+            var c = new SimulationConfig { UseFixedSeed = true, Seed = 7, MaxSimulationTime = 100 };
+            Add(c, "flow", "FlowSource", ("maxRate", 1.0)).Set("outputs", new List<string> { "batcher" });
+            Add(c, "batcher", "FlowBatcher", ("batchSize", 1.0), ("maxRate", 1.0));
+            var q = Add(c, "q", "Queue");
+            q.Set("outputStrategy.strategyType", "Expression"); q.Set("outputStrategy.routingExpression", $"item.{label}");
+            Add(c, "a", "Sink"); Add(c, "b", "Sink");
+            var s = Add(c, "s", "Source"); s.Set("mode", "Schedule");
+            s.Set("arrivalsTable", new Dictionary<string, List<string>> { ["Time"] = new List<string> { "5" }, ["Name"] = new List<string> { "p" }, ["Q"] = new List<string> { "10" } });
+            s.Set("createLabels", new List<string> { label + " = 'big'" });
+            Add(c, "k", "Sink");
+            foreach (var (from, to) in new[] { ("batcher", "q"), ("q", "a"), ("q", "b"), ("s", "k") }) c.Connections.Add(new ConnectionConfig(from, to, "General"));
+            return c;
+        }
+        var (bc, _, bb) = Build(Batches("quantity"));
+        bc.AdvanceClock(10.5);
+        Check(((Element)bb["a"]).GetStatsInputCount() == 0 && ((Element)bb["b"]).GetStatsInputCount() == 10, "routed by the quantity of the batcher, 1");
+        Check(BuildError(Batches("size"))?.Contains("'big'") == true, "a label only the source writes is refused");
         // a split by priority takes no fractions
         string e8 = BuildError(Small(c => { c.Elements.Find(x => x.Name == "split").Set("mode", "Priority"); var r = At(c, "r"); r.AddAction("SetFractions", target: "split"); r.Set("actions[0].fractions", new[] { 1.0, 2.0 }); }));
         Check(e8 != null && e8.Contains("priority"), "fractions of a priority split refused: " + e8);

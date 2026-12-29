@@ -208,6 +208,12 @@ namespace SimuLean.Optimization
             catch (ArgumentException e) { status.Errors.Add(e.Message); return; }
             if (!text)
             {
+                if (ModelParameterCatalog.InactiveSamplerKey(model, scope, parts.owner, parts.key) is string used)
+                {
+                    status.Errors.Add($"'{parts.key}' belongs to another distribution: '{parts.owner}' uses {used}, and a lever moves the keys of the distribution that the model has. " +
+                                      "Give the model that type, or write the type and its keys in a scenario.");
+                    return;
+                }
                 try { info = ConfigParameter.Of(model, scope, parts.owner, parts.key).Info; }
                 catch (ArgumentException e) { status.Errors.Add(e.Message); return; }
             }
@@ -222,6 +228,11 @@ namespace SimuLean.Optimization
                 status.Kind = LeverKind.Number;
                 status.Integer = info.Kind == VariableKind.Integer;
                 CheckNumber(model, status);
+                if (Study.ClassFactor(path, out string id, out string of))
+                {
+                    if (NetworkCheck.Unused(model.Network, id, of) is string unused) status.Warnings.Add($"it changes nothing: {unused}.");
+                    else if (NetworkCheck.PartlyUsed(model.Network, id, of) is string some) status.Warnings.Add(some + ".");
+                }
                 return;
             }
             if (info != null && info.Length > 1)
@@ -234,7 +245,20 @@ namespace SimuLean.Optimization
             IReadOnlyList<string> options = lever.Options;
             if (options.Count == 0)
             {
-                if (info != null && info.Kind == VariableKind.Choice) options = info.Options;
+                if (info != null && info.Kind == VariableKind.Choice)
+                {
+                    options = info.Options;
+                    if (ModelParameterCatalog.IsDistributionType(model, scope, parts.owner, parts.key))
+                    {
+                        // of a distribution's types, those whose numbers the model has: another would run with numbers nobody gave
+                        const string Way = "To try one, write it with its numbers in a scenario.";
+                        options = DistributionKeys.TypesHeld(model, scope, parts.owner, parts.key);
+                        if (options.Count == 0) { status.Errors.Add($"the model has the numbers of no distribution to change '{status.Base}' for, and a lever moves the type alone. {Way}"); return; }
+                        var left = info.Options.Except(options).ToList();
+                        if (left.Count > 0)
+                            status.Warnings.Add($"it offers {string.Join(", ", options)}; left out, because the model does not have their numbers: {string.Join(", ", left)}. {Way}");
+                    }
+                }
                 else if (info != null && info.Kind == VariableKind.Binary) options = new[] { "false", "true" };
                 else { status.Errors.Add($"a text setting needs its options (options=a|b; now '{status.Base}')."); return; }
             }
@@ -352,8 +376,16 @@ namespace SimuLean.Optimization
                     status.Errors.Add($"'{path}': a scenario picks a data set (data:{path.Substring(5)}.from=<table>), it does not load a table.");
                     continue;
                 }
-                string problem = Levels(model, path, new[] { value });
-                if (problem != null) { status.Errors.Add(problem); continue; }
+                // a distribution's type and the keys of that type are read together; what the type does not use, not at all
+                bool Idle(string p) => DistributionKeys.Idle(p, type => status.Values.Where(v => v.Key == type).Select(v => v.Value).FirstOrDefault());
+                if (Idle(path))
+                {
+                    string type = DistributionKeys.TypePathOf(path);
+                    status.Warnings.Add($"its distribution ({status.Values.First(v => v.Key == type).Value}) does not use {path}, so the value is not used.");
+                    continue;
+                }
+                string problem = Levels(model, path, new[] { value }, status.Values.Where(v => v.Key != path && DistributionKeys.SameDistribution(v.Key, path) && !Idle(v.Key)));
+                if (problem != null) { if (!status.Errors.Contains(problem)) status.Errors.Add(problem); continue; }
                 if (path.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
                 {
                     try
@@ -380,9 +412,14 @@ namespace SimuLean.Optimization
         // ── shared ───────────────────────────────────────────────────────────
 
         // the levels read as a study factor reads them (the catalog's own errors: a structural key, did you mean…)
-        private static string Levels(SimulationConfig model, string path, IEnumerable<string> levels)
+        private static string Levels(SimulationConfig model, string path, IEnumerable<string> levels, IEnumerable<KeyValuePair<string, string>> beside = null)
         {
-            try { return Study.Reading(model).Factor(path, levels.ToArray()).Validate(); }
+            try
+            {
+                var study = Study.Reading(model).Factor(path, levels.ToArray());
+                foreach (var kv in beside ?? new KeyValuePair<string, string>[0]) study.Factor(kv.Key, kv.Value);
+                return study.Validate();
+            }
             catch (Exception e) when (e is ArgumentException || e is FormatException || e is InvalidOperationException) { return e.Message; }
         }
 

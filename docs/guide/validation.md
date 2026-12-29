@@ -10,11 +10,11 @@ Ten replications (seeds 1–10, 18 000 observed minutes each):
 
 | Measure | Metric path | Simulated (mean ± 95 % half-width) | Theory |
 |---|---|---|---|
-| Wq — waiting time in the queue | `Queue.stay_avg` | 3.96 ± 0.17 | 4 |
-| Lq — number in the queue | `Queue.content_avg` | 3.18 ± 0.15 | 3.2 |
-| W — time in the system | `Exit.tally:time_in_system:mean` | 4.95 ± 0.17 | 5 |
-| L — number in the system | derived `Lq + rho` | 3.98 ± 0.15 | 4 |
-| ρ — server utilisation | `Server.utilization` | 0.801 ± 0.006 | 0.8 |
+| Wq — waiting time in the queue | `Queue.stay_avg` | 4.01 ± 0.22 | 4 |
+| Lq — number in the queue | `Queue.content_avg` | 3.20 ± 0.18 | 3.2 |
+| W — time in the system | `Exit.tally:time_in_system:mean` | 5.01 ± 0.22 | 5 |
+| L — number in the system | derived `Lq + rho` | 4.00 ± 0.19 | 4 |
+| ρ — server utilisation | `Server.utilization` | 0.801 ± 0.005 | 0.8 |
 
 Every theoretical value is inside its interval. To repeat it through an agent:
 

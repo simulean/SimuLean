@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace SimuLean.Unity
@@ -6,7 +7,8 @@ namespace SimuLean.Unity
     /// The floor of a modelling scene: a horizontal quad with a grid of 1 m lines and a heavier line every
     /// <see cref="gridCell"/> metres, laid on the world's metres whatever its size and position (the texture's tiling and
     /// offset follow the quad, per renderer). Created by <i>Set Up Scene</i> (100 × 100 m) and resized to the model by
-    /// <i>Tools ▸ SimuLean ▸ Fit Floor to Model</i>; decoration only — no collider, nothing reads it.
+    /// <i>SimuLean ▸ Fit Floor to Model</i>; decoration only — no collider, nothing reads it.
+    /// Where something goes under the ground (<see cref="FloorOpenings"/>: a building dock) the floor is drawn without that part.
     /// </summary>
     [ExecuteAlways]
     [RequireComponent(typeof(MeshRenderer))]
@@ -25,13 +27,20 @@ namespace SimuLean.Unity
 
         private MaterialPropertyBlock block;
         private Vector3 appliedScale, appliedPosition;
+        private Quaternion appliedRotation;
 
-        private void OnEnable() => Apply();
-        private void OnValidate() => Apply();
+        private void OnEnable()
+        {
+            FloorOpenings.Changed += Apply;
+            Apply();
+        }
+
+        private void OnDisable() => FloorOpenings.Changed -= Apply;
+        private void OnValidate() => appliedScale = Vector3.zero;   // drawn again at the next update: objects cannot be made here
 
         private void Update()
         {
-            if (transform.lossyScale != appliedScale || transform.position != appliedPosition) Apply();
+            if (transform.lossyScale != appliedScale || transform.position != appliedPosition || transform.rotation != appliedRotation) Apply();
         }
 
         /// <summary>Size of the floor on the ground (x, z) in metres: the quad is 1 × 1 m, laid flat.</summary>
@@ -43,6 +52,7 @@ namespace SimuLean.Unity
             if (r == null) return;
             appliedScale = transform.lossyScale;
             appliedPosition = transform.position;
+            appliedRotation = transform.rotation;
             Vector2 size = Size;
             float cell = Mathf.Max(1f, gridCell);
             // the quad's UV (0,0) is its corner at −x, −z: offsetting by that corner puts the lines on world multiples
@@ -66,7 +76,46 @@ namespace SimuLean.Unity
                 block.SetVector("_MainTex_ST", st);
             }
             r.SetPropertyBlock(block);
+            DrawOpenings(r);
         }
+
+        private const string CutName = "Floor With Openings";
+        private MeshRenderer cut;
+
+        // a floor with openings is drawn by a child that is never saved: the floor's own quad, its size and the scene's file
+        // stay as they are
+        private void DrawOpenings(MeshRenderer r)
+        {
+            if (!isActiveAndEnabled) return;
+            var parts = FloorOpenings.Cut(FloorOpenings.In(this));
+            if (cut == null)
+            {
+                var had = transform.Find(CutName);      // after a reload, or in a copy of a floor: then its mesh is the first one's
+                cut = had != null ? had.GetComponent<MeshRenderer>() : null;
+                if (cut != null) cut.GetComponent<MeshFilter>().sharedMesh = NewMesh();
+            }
+            r.forceRenderingOff = parts != null;
+            if (parts == null)
+            {
+                if (cut != null) cut.enabled = false;
+                return;
+            }
+            if (cut == null)
+            {
+                var go = new GameObject(CutName, typeof(MeshFilter), typeof(MeshRenderer)) { hideFlags = HideFlags.HideAndDontSave };
+                go.transform.SetParent(transform, false);
+                cut = go.GetComponent<MeshRenderer>();
+                go.GetComponent<MeshFilter>().sharedMesh = NewMesh();
+            }
+            cut.enabled = true;
+            cut.sharedMaterial = r.sharedMaterial;
+            cut.shadowCastingMode = r.shadowCastingMode;
+            cut.SetPropertyBlock(block);
+
+            FloorOpenings.Fill(cut.GetComponent<MeshFilter>().sharedMesh, parts);
+        }
+
+        private static Mesh NewMesh() => new Mesh { name = CutName, hideFlags = HideFlags.HideAndDontSave };
 
         private static float Frac(float v) => v - Mathf.Floor(v);
 

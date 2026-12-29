@@ -21,8 +21,9 @@ Before any view, read where things stand — one call, as text:
   element, decoration inside an element, a wall or column of the building standing in an element, gaps narrower than
   an aisle between elements the flow does not link. That is
   all by default: decide from it.
-- The rows when you need them: `fields=at,footprint` (`fields=all` every field), `objects='A;B'` (`objects=network`
-  the transport nodes) or `detail=full`. One row per object: `type`, `at` [x, z], `rotY` and `y` when not 0,
+- The rows when you need them: `fields=at,footprint` (`fields=all` every field), `objects='A;B'` (names or paths;
+  `objects=network` the transport nodes; a wall or a column of the building too — a wall's place is its start, and
+  `runs` says to where) or `detail=full`. One row per object: `type`, `at` [x, z], `rotY` and `y` when not 0,
   `footprint` [length along the object's own X, depth along its own Z, height] (m, to the cm — turned with it by
   `rotY`), `model` (its 3D model), `stage` (its place along the flow, 0 = a start); teams with `members` and `home`, a
   storage with its `lanes` and `laneEnds`; the transport nodes in short; the decoration only with `detail=full` or by
@@ -211,6 +212,15 @@ The dressing is decoration: a run is the same with or without it. Refused in Pla
   parts of the chosen model, at any depth — a booth's or tunnel's roof and panes so the item inside shows from the
   camera above, a fixture the line already brings; kept when it is rebuilt; a part goes with all its levels of detail;
   a name that picks nothing warns with the model's parts);
+- an element that is only data (no model on the floor): `simulean_set object=<element> key=look value=None` — its own
+  renderers and its stand-in go at once (`hiddenParts` hides nothing of a stand-in); `look=Virtual`: a marker on the floor;
+- a look is a view, with one exception: a Straight or Grid team walks to where a person stands at the station, and that place is
+  the look's (its staff point). Give the looks before the runs you report, or give the station a location node, which fixes the
+  place;
+- the items ride on the `LoadSocket` of the model shown at that moment: a reaction that changes an item's look
+  (`SetItemModel`) needs the socket in the new model too, and what a Combiner joined before keeps its first place;
+- a load that a station holds while its vehicle waits (a Multi-Server with `transportBy`) is drawn at the station's
+  `inItemPosition`, not on the vehicle: put that point at the height of the vehicle's deck;
 - part of a placed model (decoration, kit pieces) hidden the same way: `simulean_place_model asset=<model> …
   hiddenParts=Roof,Glazing`, or later `simulean_set object=<placed object> key=hiddenParts value=["Roof"]` (kept in the
   scene; `value=""` shows them again) — also a piece placed under a station (a dip tank's modules under its element):
@@ -226,6 +236,9 @@ The dressing is decoration: a run is the same with or without it. Refused in Pla
   `simulean_set key=visibleAtStart value=true` for a take (off by default; key T in Play) and `key=statistic`
   (`Occupancy`, `Waits`, `WaitTime`, `CurrentOccupancy`); tracks green → red, red at the busiest tracks of the moment
   (the legend's red end gives that value; `key=scaleMax` fixes it), a legend bottom left;
+- the way each vehicle on that network has ahead: `simulean_add_element type="Vehicle Ways"`, then `simulean_set
+  key=visibleAtStart value=true`, or `views='Vehicle Ways'` for one picture (off by default; key Y in Play);
+  `key=vehicleFilter` keeps some of them (`*` `?` `|`);
 - where people walk as a heat map in a run (a model with a walk grid: a team whose travel is `Grid`, or items that walk
   on it): `simulean_add_element type="Footfall Map"`, then for a picture `simulean_capture at=<time> views='Footfall Map'`
   (shown for that picture only; a shot's `views=` for a take), or `simulean_set key=visibleAtStart value=true` to have
@@ -242,10 +255,10 @@ The dressing is decoration: a run is the same with or without it. Refused in Pla
   and set `laneHeading = true` on the storage (the `Pod Storage Field` preset does); a pod stands with its cell's
   heading until lifted. A load model with a `CarrySocket` child rests that point on the robot's `LoadSocket`.
 - a milk run's train: a spatial team's members draw it; an abstract team's needs `key=tractorPrefab` (a tugger) — with
-  neither, nothing is drawn and the run warns. A lift (a milk run whose stops are levels) is drawn by its own model's
-  carriage: `simulean_set object=<lift> key=vehicleView value=ModelPart` (`vehiclePart` = `Carriage` by default,
-  `vehicleVerticalOnly` on): the carriage rises and falls to each stop's height over the leg time, the depot being its
-  rest pose, and the totes ride its `Place_1` / `Place_2` (with `carrierView=OnBoard`).
+  neither, nothing is drawn and the run warns.
+- a lift, or any vehicle that is a part of a placed model: the member moves that part, `simulean_set object=<team>
+  key=members[0].view value=<the object>` (e.g. the model's `Carriage`); the model stands where the home node is. Loads of a round ride each on
+  its own place if the model has them (`Place_1`, `Place_2`), else on one another.
 - a vehicle walked by a person (a pallet truck whose child has an Operator Appearance): its vehicle animator's *Walker*
   `Pulls` puts the person ahead of the leading end (`Pushes`: behind the trailing end), facing the motion, whenever it
   drives its other end first on a two-way track; `None` (default) leaves it as built. The library's
@@ -318,11 +331,13 @@ Every scene has a runtime HUD (set up with the clock). Set it up for the model i
   by itself, and each shot can change it (below).
 - `panels="charts=off;teams=on"`, `theme=Light`, `badges=All`, `bottleneck=Off` adjust the rest.
 - **See and drive it in Play** — pause the run at a moment (`simulean_capture at=… check=true exitPlay=false`), then
-  `simulean_capture screen=true` is the Game view as the user sees it (HUD, badges, overlays; a camera picture has none),
+  `simulean_capture screen=true` is the Game view as the user sees it (HUD, badges, overlays; a camera picture has none;
+  the height follows the view's proportions, and `gameView` says when it is not the one asked),
   and `simulean_hud_interact` drives it as a user does: `action=select object=Pick_1` (a click: the drawer opens; a team
   member by its object name, `item@Element` for an item inside — a stored load opens its storage first, as a click),
-  `action=menu name=views|customize|kpis|run|seed|help`, `action=workspace name=data`, `action=close`; every answer gives
-  the workspace, the open menu, the selection and the drawer. `simulean_capture cancel=true` leaves Play.
+  `action=menu name=views|customize|kpis|run|seed|help`, `action=tab name=kpis|charts|detail` (the drawer's tab),
+  `action=workspace name=data`, `action=close`; every answer gives the workspace, the open menu, the selection, the drawer
+  and what it shows as text (`drawerShows`: title, state, the tab's rows). `simulean_capture cancel=true` leaves Play.
 
 ## Levers and scenarios for the model's user (`simulean_hud levers= scenarios= replications=`)
 
@@ -403,7 +418,8 @@ What the runtime interface lets its user try is kept on the clock; a run never r
    what E holds at that frame.
 6. **The shot's HUD:** a take shows the runtime HUD (the Recorder's `hudPreset`, Presentation by default). Per shot:
    `kpis='oee;jobs_per_hour'` puts those tiles first, `charts='jobs_per_hour;Oven.content'` draws their trend bottom
-   right (KPI names or metric paths; the clock must record series: `SeriesInterval`), `focus='Weld 1;Weld 2'` rings
+   right (KPI names or metric paths; the clock must record series: `SeriesInterval`; or the charts of the scene's Dashboard by
+   name, `charts='BlocksOverTime'`: a Gantt of the run growing beside the picture, which needs the clock's `recordTimeline`), `focus='Weld 1;Weld 2'` rings
    and names the elements the shot is about and dims the rest, `hud=none` films a clean picture (`hud=Minimal` another
    preset). `auto=tour` sets each area's elements as its focus. A name that does not resolve is a **problem** (the take
    is refused); more than 3 charts, or charts without series, a warning. The Recorder's `endCardSeconds` (0 = none)
@@ -485,16 +501,19 @@ fields by reflection.
 - **People figures:** when the run draws people (patients, staff, operators), the moment and the span also answer
   `people` — `totals` and `byObject` (per element for items, per team for members; `detail=full` every one), each figure
   summed over the samples: `inObstacle` (in a blocked walk-grid cell, else in a wall), `piles` (at rest closer than
-  0.4 m), `stacked` (an item on another item, not its container, with no carrier), `offPlace` / `overflow` (at rest in
+  0.4 m), `stacked` (an item on another item, not its container, with no carrier: any item, not only people), `offPlace` / `overflow` (at rest in
   an element with seats or sockets but away from them, and the people beyond them), `poseMismatch` (should lie and
   drawn otherwise, or seated with no seat), `jumps` (over a span: a drawn move past 40 m, or over 1 m faster than
   2.5 m per model second — `seen` gives the model seconds a frame, so a smaller `every` measures walks) and `standIn`
   (items at an element drawn as a generic workstation), `lyingUnsupported` (lying with nothing under it),
-  `headReversed` (lying against its place's head end), `inFurniture` (standing well inside furniture, away from every
+  `headReversed` (lying against its place's head end), `inFurniture` (standing, or in a wheelchair, well inside furniture, away from every
   place), `floating` (not lying, more than 0.25 m above the floor with no place under it) and `carriersOverlap` (two
   carriers on one spot); `verdict` is `pass` or `fail:` with each figure over its limit per sample (a showcase meets
-  them; `stacked` and `overflow` have none). Fix people views by these numbers and keep captures for the
+  them; `stacked` and `overflow` have none), `incomplete:` when a label hides people (they are not checked: show them) or a team with `travel = Abstract` works away from its stations (place it there or give it `Straight`), and `nothing checked:` when nobody is drawn. Fix people views by these numbers and keep captures for the
   final review; compare figures only for the same window and step.
+- **Vehicles through each other:** without traffic control (`traffic = true`) nothing keeps vehicles apart, neither in the picture nor in the times. The check
+  notes vehicles drawn one inside the other, on the way or parked on one point (give them parking nodes), except two that meet and pass; with traffic control
+  on a network that reserves its nodes it is a warning: their `vehicleLength` is too short.
 - **Now, in Play** (also paused, e.g. after `exitPlay=false`): `simulean_model section=view` answers a summary line (the
   time, items held and drawn, teams) and the problems; `objects='A;B'` or `detail=full` add rows: per element its
   `content`, `drawn` (and `inContainers`: parts drawn by their carrier), `top` (how high its items pile above it, m),
@@ -512,7 +531,8 @@ its element (its centre over 0.25 m outside the footprint and off the places its
 5 cm on every axis and a fifth of the smaller; a part and its carrier are not compared); a **pile** over 2 m above
 its station's top; a member **off its way** (over 2 m from its route, or from its node or station while standing),
 **inside an element** it does not work at; a **load** drawn over 0.5 m from its carrier, or not shown (a tugger
-train's trailers are a chain: each within 0.5 m plus the train's trailer gap of the unit before it); a part **fitted**
+train's trailers are a chain: each within 0.5 m plus the train's trailer gap of the unit before it); on a train in one model (*Baggage Trains*), a load that
+**sticks out** of its cart by over 0.1 m (other carriers are not looked at); a part **fitted**
 to an item (a paced line's station) **poking out** of the item's own body by over 0.3 m and a quarter of its size (not
 its carrier, nor wheels a little below the sills); a container
 standing **askew** (one a robot keeping its load's heading has lifted, over 1° off a square heading — one that shows a

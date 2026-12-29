@@ -81,6 +81,26 @@ namespace SimuLean.Unity.Editor.Tests
             finally { Object.DestroyImmediate(mesh); }
         }
 
+        [Test]
+        public void ARaisedBedStandsOnAPairOfLegsWithTheFloorFreeBetweenThem()
+        {
+            var spec = new RollerConveyorSpec { width = 0.6f, bedHeight = 0.8f };
+            // the incline's legs and those of the level bed after it, all along +Z
+            var mesh = ConveyorSweepMesh.Build(spec, new List<ConveyorSegment> { ConveyorSegment.Incline(2f, 0.5f), ConveyorSegment.Straight(3f) }, ConveyorSurface.Belt);
+            try
+            {
+                int onFloor = 0;
+                foreach (var v in mesh.vertices)
+                {
+                    if (v.y > 1e-3f) continue;
+                    onFloor++;
+                    Assert.That(Mathf.Abs(v.x), Is.EqualTo(0.3f).Within(1e-3f).Or.EqualTo(0.3f - spec.legSize).Within(1e-3f), "a leg's edge, at one side of the bed");
+                }
+                Assert.Greater(onFloor, 0, "it stands on the floor");
+            }
+            finally { Object.DestroyImmediate(mesh); }
+        }
+
         private UnityLengthLimitedQueue LaneWithBed(List<ConveyorSegment> segments, out UnityRollerConveyor bed)
         {
             var go = new GameObject("Lane");

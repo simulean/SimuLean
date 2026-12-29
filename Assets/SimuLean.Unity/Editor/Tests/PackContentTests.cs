@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UnityEditor;
 
@@ -42,6 +44,24 @@ namespace SimuLean.Unity.Editor.Tests
             }
             Assert.IsEmpty(wrong, "a pack's content used outside it (rerun Tools/Packs/classify.py --write, or hoist the " +
                                   "asset to the core): " + string.Join("; ", wrong.Take(20)));
+        }
+
+        /// <summary>An element made again as another type leaves a shot with no target, and nothing tells it until a take is asked.
+        /// Read from the scenes' text: opening them all takes minutes.</summary>
+        [Test]
+        public void EveryShotOfAnExampleStillHasWhatItFrames()
+        {
+            var shot = new Regex(@"\n  - name: ([^\n]*)\n    framing: (\d+)\n(.*?)\n    distance:", RegexOptions.Singleline);
+            var lost = new List<string>();
+            foreach (var s in PackContents.Read().assets.Where(a => a.path.EndsWith(".unity", StringComparison.Ordinal) && File.Exists(a.path)))
+                foreach (Match m in shot.Matches(File.ReadAllText(s.path).Replace("\r\n", "\n")))
+                {
+                    var framing = (SimRecorder.ShotFraming)int.Parse(m.Groups[2].Value);
+                    bool needsTarget = framing == SimRecorder.ShotFraming.Element || framing == SimRecorder.ShotFraming.Orbit;
+                    if ((needsTarget && m.Groups[3].Value.Contains("target: {fileID: 0}")) || m.Groups[3].Value.Contains("- {fileID: 0}"))
+                        lost.Add($"{s.path}: {m.Groups[1].Value}");
+                }
+            Assert.IsEmpty(lost, "shots whose target is gone");
         }
 
         [Test]

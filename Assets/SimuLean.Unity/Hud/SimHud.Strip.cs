@@ -64,7 +64,7 @@ namespace SimuLean.Unity
             stripStatus.text = dashboard.Status ?? "";
 
             float aspect = dashboard.chartSize.y > 0 ? dashboard.chartSize.x / dashboard.chartSize.y : 1.6f;
-            float cardH = dashboard.expanded ? ChartCardHeight : 0, cardW = Mathf.Round(ChartCardHeight * aspect);
+            float cardW = Mathf.Round(ChartCardHeight * aspect);
             float scale = Mathf.Max(1f, Screen.height / 1080f);
             dashboard.TargetSize = new Vector2Int(Mathf.RoundToInt(cardW * scale), Mathf.RoundToInt(ChartCardHeight * scale));
             float width = strip.layout.width > 0 ? strip.layout.width - 24 : 1920 - left - right - 24;
@@ -83,7 +83,7 @@ namespace SimuLean.Unity
                 var card = new Image { scaleMode = ScaleMode.ScaleToFit, pickingMode = PickingMode.Ignore };
                 card.AddToClassList("sl-strip__card");
                 card.style.width = cardW;
-                card.style.height = cardH;
+                card.style.height = ChartCardHeight;   // folded, the strip hides them all: a card made then has its height when it opens
                 // the dashboard draws into the same texture again: the card shows each refresh without being rebuilt
                 card.schedule.Execute(() => { var t = dashboard != null && index < dashboard.Textures.Count ? dashboard.Textures[index] : null; if (card.image != t) card.image = t; }).Every(250);
                 stripCards.Add(card);

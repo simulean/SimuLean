@@ -57,5 +57,8 @@
         }
 
         public override bool CheckAvailability(Item theItem) => true;   // admission: the input strategy, checked by the link (CanAccept)
+
+        /// <summary>It never lacks room for an item (no limit of places): always.</summary>
+        public override bool AlwaysHasRoom => true;
     }
 }

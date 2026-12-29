@@ -29,7 +29,7 @@ namespace SimuLean.Stochastics.Fitting
         public static List<double> Collect(SimulationConfig config, string elementName, RunQuantity quantity, double runTime, int seed)
         {
             var clock = new SimClock(seed);
-            var model = new HeadlessModelFactory(clock);
+            using var model = new HeadlessModelFactory(clock);
             model.BuildModel(config);
             var element = model.GetAllElements().Values.FirstOrDefault(e => e.Name == elementName)
                           ?? throw new ArgumentException($"No element '{elementName}' in the model.");

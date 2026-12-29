@@ -88,11 +88,12 @@ units in front are re-homed first — and its transport team (forklifts) carries
 **Pick faces with kanban**: a Pick Face per SKU (`positions = 2`, `reorderPoint = 1`: one pallet open, one in reserve)
 pulling from the stock list; it hands out single pieces and sends the empty pallets out of its `empties` port.
 
-**A cross-belt sorter**: a loop of conveyors with carriers (`entryPitch`, phases one lane's travel apart) cut at the
-chutes; the lane at the induction serves the loop first (`inputStrategy.priority`) and counts `rounds`; each chute is a
-Delay that admits its `route`, the reject chute the items with 3 rounds or no destination; a full chute's items go
-round. Built by `CrossBeltSorter.AddTo` ([architecture §3.26](../architecture.md)); the Carrier Chain View moves the
-carriers with the ring.
+**A cross-belt sorter**: the *Cross-Belt Sorter* preset, one element given by its straights, radius, carriers and chutes;
+what is drawn follows those sizes. Its Next Elements are its chutes' in order; an item goes down the chute of its
+`route`, one with 3 rounds or no destination down the reject chute, and a full chute's items go round. A chute of length 0 is no chute: straight into
+the next element, or round again. In a model file it
+is the element type `CrossBeltSorter`; in both, the model runs it as a loop of conveyors with carriers, cut at the chutes
+([architecture §3.26](../architecture.md)).
 
 **Trucks of what was consumed**: a Base-Stock Replenisher in front of the storage (SKU table with pieces per pallet and
 initial pallets, `truckloadSize`, `leadTime`, optional `unloadingWindows`): every pallet retrieved from the storage is
@@ -197,6 +198,40 @@ fictitious lines and the leasing pool `LSE`) and `reefer` (0 / 1): a view-only r
 blocks' halves and the delivery boxes colours them — a *Set Item Look* action per line (*Only if* `item.line == 'AZR'`,
 the variant `'White'` tinted with the line's colour), `'Grey'` for `LSE`, `'White'` untinted for the reefers last.
 
+**A baggage hall from the Airport presets** (`simulean_types pack=Airport`; switch the pack on in the Library tab). The showcase
+`Airport_Baggage` is the whole of it: a day of 90 departures. The presets are its pieces, with generic values.
+
+| Preset | Places | Keys it sets |
+|---|---|---|
+| `Check-In Desk` | a Multi-Server on the desk model | one party, log-normal 110 s (SD 45 s); add the agents' team in `processBy` |
+| `Baggage Screening Machine` | a Conveyor as long as the machine's belt, and a view-only reaction on its lamps | 0.30 m/s, `entryPitch` 1.60 m (675 bags an hour), `entryLabels` `alarm = rand() < 0.2` |
+| `Two-Level Screening` | the machine, a Separator that copies the image of a marked bag, a decision belt of 23.5 m beside the clear line, two operators and two reactions | 44 s to decide while the bag travels; a review takes 22 s (SD 8 s) and clears 60 %; an image not taken in time is dropped |
+| `Make-Up Carousel` | the cross-belt sorter with plates, and its slide | 34 places at 0.5 m/s, `routeLabel` `side`: 0 = the far pick-up point (`chutePositions` 22 m), 1 = the near one (7 m), both measured along the loop from the start of its first straight (the bags land at 2.7 m); no limit of rounds; the slide admits a bag while fewer than 30 are on it |
+| `Baggage Tractors` | a team drawn as electric tractors | 2 m/s |
+| `Baggage Trains` | a team whose members are a tractor and three carts | 2 m/s, `capacity` 3 with `rounds = SamePickUp`: a load on each cart. The three carts are part of the member's model, not a setting: for another number build the train ([resources](../agents/topics/resources.md), *A tractor with carts*) and set `capacity` to match |
+
+1. **Arrivals.** A Source on a schedule makes the parties, from a table with the flight, its departure and the bags of each party.
+   A Delay gives each party its own time before the departure: it is a real time, so its items are hidden, not left out.
+   For travellers with their cases beside them, join both in a Combiner (`visualMode=Attach`), the main item with the prefab
+   `Prefabs/Items/Traveller` of the Airport pack, which has its load on the floor at its side (its `LoadSocket`), and the cases with an upright model
+   (`Suitcases/Suitcase_Cabin_Upright`, `…Medium_Upright`, `…Large_Upright`). Any other person carries what is joined to them on top, unless given such a child object.
+2. **Check-in.** A Queue in a serpentine → the desks → a Line-Side Unpacker that takes the bags out of the party → the collector belts.
+3. **Screening.** The belts → one `Two-Level Screening` per machine. *Clear Bags* goes on to the sorter; *To Next Check* to a belt, a Queue
+   and a Multi-Server of search officers, and from there back to the line. Set the share of alarms in the machine's `entryLabels`, the
+   share cleared in *Image Split*'s, and the operators in *Image Review*'s `capacity`.
+4. **Sorter.** A `Cross-Belt Sorter` (Intralogistics) with the look `TiltTray`; a label written on the main line, `route`, says the outlet: the
+   carousel of the flight, the store when it is not open yet, manual coding when the tag was not read.
+5. **Early bags.** The store of the `Shuttle AS-RS Aisle` preset: a retrieval list pulls each bag when its flight opens.
+6. **Make-up.** One outlet → the *Slide* of a `Make-Up Carousel`. Its *Loop* gives the bags of `side` 0 and 1 to its two Next Elements, a
+   Stacker each, whose handlers (`processBy`) load the carts. What stands at a point decides by its admission which bags it takes, such as
+   those of the flight it has open; the others go on turning. Set `nodest` to 1 on what must leave as left over.
+7. **Trains.** Release the Stacker when the flight closes and give its Queue `transportBy.team` = the `Baggage Trains`, on a one-way
+   Transport Network. With traffic control set `vehicleLength` = 16.1, the length of the train. The carts follow the tractor in the bends.
+
+Three things to know. **A full loop cannot turn**: every bag waits for the next place, so keep some free, as the slide does.
+**A decision taken on the move** needs the bag to be on its belt a little longer than the decision may take. **A bag and its image**
+are told apart by when they were made: `item.created >= item.shown` holds for the copy only.
+
 Kit supply to the line, with teams: trucks as a Source (24 bins every 24 min, `part = id % 4`) → a receiving dock Queue
 (24, `transportBy.team` = a forklift team) → an inbound `Pallet Rack` (Storage, carried by the same forklifts) that
 publishes its stock to a list → a supermarket put-away Multi-Server (2 at once, 30 s, `processBy.team` = two pickers)
@@ -255,3 +290,6 @@ serves, the resources and what they do.
 
 **Compare designs**: one call with `factors=Buf.capacity=2|4|8;team:Operators.members=2|3`, a `where` to drop combinations,
 or hand-picked `scenarios`. **Find the best**: `simulean_optimize_start` with the parameter ranges and a fitness.
+
+**In which order do the works go, and with how many crews?** One Assembly Station with the plan, `factors=Site.taskOrder=*;team:masons.members=1..3`, `metrics=end=model.makespan`,
+`fitness=-end_p80` for the end that 80 of each 100 runs do not pass. Compare it with the simple rules (`Site.taskRule`) on other seeds before you believe it.

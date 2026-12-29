@@ -85,7 +85,7 @@ namespace SimuLean.Unity
             if (matrix != null) ec.Set("setup.matrix", matrix.TableName);
             ec.Set("setup.keepForProcess", keepForProcess);
             if (after) ec.Set("setup.after", true);
-            if (after && readyAhead > 0) ec.Set("setup.readyAhead", (double)readyAhead);
+            if (after && readyAhead > 0) ec.Set("setup.readyAhead", readyAhead.AsTyped());
         }
 
         /// <summary>Writes the crew's keys with the team's model id (nothing without a rule or a team).</summary>

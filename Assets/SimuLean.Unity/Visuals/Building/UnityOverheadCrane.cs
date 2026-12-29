@@ -68,6 +68,10 @@ namespace SimuLean.Unity
         /// <summary>The columns' cap above the rail top (m), as the kit's column of a 6 m rail.</summary>
         public const float ColumnAboveRail = 1.6f;
 
+        [Tooltip("What hangs from the hook to hold long, wide loads: a load gear model such as the Shipbuilding pack's SpreaderBeam " +
+                 "(a load's top hangs at its LoadSocket, its slings reach the load's lugs). With one, the crane is worked by radio: no pendant. Empty = the bare hook (default).")]
+        public GameObject loadGear;
+
         [Header("Pose")]
         [Tooltip("Bridge position along the runway (local Z, m from the centre).")]
         public float bridgePosition;
@@ -90,6 +94,7 @@ namespace SimuLean.Unity
         public event Action<UnityOverheadCrane> Arrived;
 
         [SerializeField, HideInInspector] Transform bridge, trolley, drum, ropes, hookBlock, hookSocket, pendantCable, pendant;
+        [SerializeField, HideInInspector] CraneLoadGear gear;
         [SerializeField, HideInInspector] Transform[] wheels = new Transform[0];
         [SerializeField, HideInInspector] float[] wheelSigns = new float[0];
         [SerializeField, HideInInspector] Quaternion[] wheelRest = new Quaternion[0];
@@ -105,6 +110,8 @@ namespace SimuLean.Unity
         public Transform Trolley => trolley;
         /// <summary>Attach point for the carried load (child of the hook block).</summary>
         public Transform HookSocket => hookSocket;
+        /// <summary>The load gear on the hook; null for a bare hook.</summary>
+        public CraneLoadGear LoadGear => gear;
         public bool IsMoving => driving;
 
         public float BridgeLimit => Mathf.Max(0f, bridgeLimit);
@@ -218,6 +225,10 @@ namespace SimuLean.Unity
             hookSocket = ModularKit.FindDeep(trolley, "HookSocket");
             pendantCable = ModularKit.FindDeep(trolley, "PendantCable");
             pendant = ModularKit.FindDeep(trolley, "Pendant");
+            gear = CraneLoadGear.Mount(loadGear, hookSocket);
+            // under a load gear the crane is worked by radio: the pendant's cable would hang through the wide loads
+            if (pendantCable) pendantCable.gameObject.SetActive(gear == null);
+            if (pendant) pendant.gameObject.SetActive(gear == null);
             if (drum) drumRest = drum.localRotation;
             if (ropes) ropesRest = ropes.localScale;
             if (hookBlock) hookRest = hookBlock.localPosition;          // pose at 1 m of rope
@@ -310,22 +321,25 @@ namespace SimuLean.Unity
 
         bool ICraneRig.HasHead => hookSocket != null;
 
-        /// <summary>The hook socket's height (crane frame y) with the rope at its shortest.</summary>
-        public float RestCup => SocketHeightFor(MinDrop);
+        float GearDrop => gear != null ? gear.Drop : 0f;
+
+        /// <summary>Where a load's top hangs (crane frame y) with the rope at its shortest: the hook socket, less the load gear.</summary>
+        public float RestCup => SocketHeightFor(MinDrop) - GearDrop;
 
         Vector2 ICraneRig.Plan => hookSocket != null ? PlanOf(hookSocket.position) : new Vector2(trolleyPosition, bridgePosition);
 
-        Vector3 ICraneRig.CupWorld => hookSocket != null ? hookSocket.position
+        Vector3 ICraneRig.CupWorld => hookSocket != null ? hookSocket.position + Vector3.down * GearDrop
             : transform.TransformPoint(new Vector3(trolleyPosition, SocketHeightFor(hookDrop), bridgePosition));
 
         public Vector2 PlanOf(Vector3 world) { var p = transform.InverseTransformPoint(world); return new Vector2(p.x, p.z); }
 
         public float HeightOf(Vector3 world) => transform.InverseTransformPoint(world).y;
 
-        /// <summary>Jumps to the pose that puts the hook socket at plan (trolley x, bridge z) and height <paramref name="cup"/>.</summary>
+        /// <summary>Jumps to the pose that puts the load point (the hook socket, or under its load gear) at plan (trolley x, bridge z)
+        /// and height <paramref name="cup"/>.</summary>
         public void SetHead(Vector2 plan, float cup)
         {
-            float drop = DropForSocketHeight(cup);
+            float drop = DropForSocketHeight(cup + GearDrop);
             SetPose(plan.y, plan.x, drop);
             if (hookSocket == null) return;
             // the hook does not hang exactly under the trolley's origin: move the axes by the socket's offset
@@ -353,10 +367,15 @@ namespace SimuLean.Unity
             railHeight = Mathf.Max(railHeight, maxY - transform.position.y + 4f);
             runwayLength = Mathf.Max(4f, along + 2f * margin);
             Rebuild();
+            // the gear takes height from the hook: the rails go up to leave room for a load over another one
+            if (gear != null) railHeight = Mathf.Max(railHeight, maxY - transform.position.y + 4f + gear.Drop + LoadOverLoad);
             runwayLength += 2f * Mathf.Max(0f, runwayLength * 0.5f - BridgeLimit);   // room for the end trucks and stops
             ClearColumnRows();
             Rebuild();
         }
+
+        /// <summary>Extra height under a load gear, for one load to pass over another (m).</summary>
+        const float LoadOverLoad = 3.2f;
 
         /// <summary>A column's half width (HEB300) plus the free space kept around it (m).</summary>
         const float ColumnBand = 1.15f;   // 0.15 m half flange + 1 m free

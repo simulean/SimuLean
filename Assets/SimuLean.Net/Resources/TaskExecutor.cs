@@ -11,7 +11,7 @@ namespace SimuLean.Resources
     /// their <see cref="TravelModel"/> (asynchronous: a planned duration, or open-ended until <see cref="Arrive"/>),
     /// exposing the move as <see cref="CurrentLeg"/> for views.
     /// </summary>
-    public class TaskExecutor : Resource
+    public partial class TaskExecutor : Resource
     {
         /// <summary>A task in progress is work an AfterCurrent stop (shift end, break) waits for, also while it holds the
         /// resource in a process or walks open-ended (no timed work then).</summary>
@@ -80,6 +80,9 @@ namespace SimuLean.Resources
         /// <summary>True while it charges or goes to charge (its own work between tasks, not a task).</summary>
         public bool IsCharging => ownWork != null && ownWork.Kind != OwnWorkKind.Park && ownWork.Kind != OwnWorkKind.Turnaround;
 
+        /// <summary>True while it drives home or to parking: no work waits for it.</summary>
+        internal bool GoesToPark => CurrentTask != null && (CurrentTask == homeTrip || (CurrentTask == ownTask && ownWork?.Kind == OwnWorkKind.Park));
+
         /// <summary>Its turnaround after each task it completes (null: free at once): its team's <c>turnaround.*</c>.</summary>
         public MemberTurnaround Turnaround { get; set; }
 
@@ -91,6 +94,9 @@ namespace SimuLean.Resources
         /// and wait (<see cref="ResourceStates.ZONE_WAIT"/>) while a neighbour holds it.</summary>
         public RailZone Rail { get; internal set; }
 
+        // The team that gives it its work (null: none).
+        internal ResourceDispatcher Team { get; set; }
+
         // its travel step waits for its stretch of rail (the rail tells it when it may go: RailGo)
         private bool railWaiting;
 
@@ -100,6 +106,8 @@ namespace SimuLean.Resources
         /// <summary>The step it is on (null when free) — for views: what it is loading / unloading, and when.</summary>
         public TaskStep CurrentStep
             => CurrentTask != null && CurrentTask.CurrentStep >= 0 && !CurrentTask.IsDone ? CurrentTask.Steps[CurrentTask.CurrentStep] : null;
+
+        internal double WaitsUntil => CurrentStep?.Until ?? double.NaN;   // the time its wait ends by itself (NaN: it is not in one)
 
         /// <summary>Start / end (simulation time) of the current timed step (travel, load, unload, process…); NaN
         /// for instant or holding steps. Shifted by a stop like <see cref="CurrentLeg"/>.</summary>
@@ -171,7 +179,7 @@ namespace SimuLean.Resources
             if (!IsAvailable) throw new InvalidOperationException($"Resource '{Name}' is not available (busy or stopped).");
             if (task.CurrentStep >= 0) throw new InvalidOperationException($"Task '{task.Name}' already ran.");
             if (CurrentTask != null) YieldOwnWork();   // its own work gives way (available: it yields now)
-            if (task != homeTrip && task != ownTask) Parking?.Release(this);   // leaves its parking place for the task
+            if (task != homeTrip && task != ownTask) { Parking?.Release(this); KeptFor = null; }   // leaves its parking place for the task
             Begin(task);
         }
 
@@ -205,6 +213,7 @@ namespace SimuLean.Resources
             while (true)
             {
                 task.CurrentStep++;
+                ForgetHoldEnd();
                 if (task.IsDone) { Finish(task); return; }
                 var step = task.Steps[task.CurrentStep];
                 switch (step.Kind)
@@ -216,6 +225,7 @@ namespace SimuLean.Resources
                         continue;
                     case StepKind.Hold:
                         if (step.Ready != null && step.Ready()) continue;   // already done: no hold
+                        if (step.Until <= simClock.GetSimulationTime()) continue;
                         string approach = ApproachOf(task, step);
                         if (approach != null)
                         {
@@ -225,6 +235,7 @@ namespace SimuLean.Resources
                             continue;
                         }
                         SetState(step.HoldState ?? ResourceStates.HELD);
+                        if (!double.IsNaN(step.Until)) EndHoldAt(task, step);
                         return;
                     case StepKind.Travel:
                     {
@@ -244,8 +255,9 @@ namespace SimuLean.Resources
                         double now = simClock.GetSimulationTime();
                         CurrentLeg = new TravelLeg
                         {
-                            From = Location, To = to, Route = plan.Route, Path = plan.Path, Distance = plan.Distance,
+                            From = Location, To = to, Route = plan.Route, Path = plan.Path, Distance = plan.Distance, NodeTimes = plan.NodeTimes,
                             StartTime = now, EndTime = now + plan.Duration, Carried = CarriedSnapshot(),
+                            PausedAt = Frozen ? now : double.NaN,   // begun while stopped: it stands until it runs
                         };
                         TravelStarted?.Invoke(this, CurrentLeg);
                         if (double.IsNaN(plan.Duration))
@@ -291,6 +303,35 @@ namespace SimuLean.Resources
             }
         }
 
+        // The time comes whether it works or is stopped: not a work of its own.
+        private void EndHoldAt(TaskSequence task, TaskStep step)
+            => holdEnd = simClock.Schedule(() =>
+            {
+                if (CurrentTask != task || task.IsDone || task.Steps[task.CurrentStep] != step) return;
+                if (Frozen) endedHold = step;   // what comes next, however short, is done when it runs
+                else Continue();
+            }, step.Until - simClock.GetSimulationTime());
+
+        // The time its wait ends: one that is over before leaves none behind, which would do nothing but keep a run that ends
+        // when nothing is left going.
+        private EventHandle holdEnd;
+
+        private void ForgetHoldEnd()
+        {
+            holdEnd?.Cancel();
+            holdEnd = null;
+        }
+
+        private TaskStep endedHold;   // a wait whose time came while it was stopped
+
+        private void AfterEndedHold()
+        {
+            if (endedHold == null || Frozen) return;
+            var step = endedHold;
+            endedHold = null;
+            if (CurrentTask != null && !CurrentTask.IsDone && CurrentTask.CurrentStep >= 0 && CurrentTask.Steps[CurrentTask.CurrentStep] == step) Continue();
+        }
+
         // A defined time (abstract transport) wins; else the travel model to the step's location.
         private TravelPlan PlanTravel(TaskStep step)
         {
@@ -302,7 +343,7 @@ namespace SimuLean.Resources
                 throw new InvalidOperationException($"Spatial resource '{Name}' has no travel model.");
             if (Location == null)
                 throw new InvalidOperationException($"Spatial resource '{Name}' has no location (set its home node).");
-            return TravelModel.Plan(this, Location, node);
+            return PlanAlongWay(node) ?? TravelModel.Plan(this, Location, node);
         }
 
         // The step takes `time`: its end is a StepEnd holding the task, the step and (a travel) its destination node.
@@ -398,15 +439,17 @@ namespace SimuLean.Resources
         // A stop mid-way freezes the move's position (its timed work is paused by Element.Stop); the resume shifts it.
         protected override void OnStopped(StopToken token)
         {
+            bool busy = CurrentTask != null;
             // its own work that gives way gives way to a stop too (a break is not delayed by a drive to parking or an
             // opportunity charge): a move ends at its next node, a charge stops where it is
             if (CurrentTask != null && CurrentTask == ownTask && CurrentTask.YieldsNow)
             {
-                YieldOwnWork();
+                YieldOwnWork(byStop: true);
                 if (!draining) AfterWorkCompleted();
             }
             base.OnStopped(token);
             if (token.Mode == StopMode.Immediate) InterruptByStop();
+            if (busy && CurrentTask == null && !draining && !IsAvailable) RestStopped();   // the stop took its work: it stands here
             if (IsWorkPaused) Freeze();
         }
 
@@ -427,9 +470,15 @@ namespace SimuLean.Resources
             var leg = CurrentLeg;
             if (leg != null && !double.IsNaN(leg.PausedAt))
             {
-                double shift = simClock.GetSimulationTime() - leg.PausedAt;
+                double now = simClock.GetSimulationTime(), shift = now - leg.PausedAt;
                 leg.StartTime += shift;
                 leg.EndTime += shift;
+                if (leg.SegmentEndTime > leg.PausedAt)
+                {
+                    // the track it is on, which it may have been given while it was stopped
+                    double still = now - Math.Max(leg.PausedAt, leg.SegmentStartTime - leg.SegmentTurnTime);
+                    leg.SegmentStartTime += still; leg.SegmentEndTime += still;
+                }
                 leg.PausedAt = double.NaN;
             }
             if (!double.IsNaN(stepPausedAt))
@@ -463,6 +512,7 @@ namespace SimuLean.Resources
             if (groupHolds == 0 || --groupHolds > 0) return;
             ReleaseAllWork();
             Unfreeze();
+            AfterEndedHold();
         }
 
         protected override void OnResumed(StopToken token)
@@ -476,23 +526,63 @@ namespace SimuLean.Resources
                 waitingForMe = null;
                 if (CurrentTask == task) task.Interruption.Paused(task, this, false);
             }
+            AfterEndedHold();
             // back from a stop under its team's threshold: it charges before it is free (nothing without a battery)
             if (CurrentTask == null && !draining && !IsDown && !IsInputBlocked && NeedsCharge()) StartCharge(OwnWorkKind.Charge);
             base.OnResumed(token);
+            chargedTo = double.NaN; usedToPark = 0;   // a stop is long: it may top up again
+            if (!IsDown && !IsInputBlocked && !(Team?.GivesWorkLater ?? false) && GoHomeOwed()) return;
             StartIdleWork();
+        }
+
+        // The stop began when its work ended: home now, if there is no work for it (a team that gives it out at its times, or
+        // asks a planner, has looked first).
+        internal bool GoHomeOwed()
+        {
+            if (!homeOwed) return false;
+            homeOwed = false;
+            return CurrentTask == null && !draining && KeptFor == null && IsAvailable && GoHome();
         }
 
         // An interrupted open-ended move: the distance along its route up to the node it now ends at (NaN = not draining).
         private double drainedDistance = double.NaN;
 
+        // One step of a route: on a network, the length of the track it takes, as it is now (empty or loaded).
+        private double StepLength(string from, string to)
+            => TravelModel is TrafficNetworkTravel t ? t.Network.StepLength(from, to, Carried.Count > 0)
+             : TravelModel is NetworkTravel n ? n.StepLength(from, to, Carried.Count > 0) : TravelModel.Distance(from, to);
+
+        /// <summary>How far it has come on the move it is making, which its distances do not count yet: a move counts when it ends.
+        /// 0 when it makes none, or one that something outside the model drives.</summary>
+        internal double DistanceUnderWay()
+        {
+            var leg = CurrentLeg;
+            if (leg == null || Mode != ResourceMode.Spatial || TravelModel == null) return 0;
+            double now = double.IsNaN(leg.PausedAt) ? simClock.GetSimulationTime() : leg.PausedAt;
+            var r = leg.Route;
+            int at = leg.SegmentIndex;
+            double part;
+            if (leg.IsOpenEnded)
+            {
+                double step = leg.SegmentEndTime - leg.SegmentStartTime;
+                part = step > 0 ? Math.Max(0, Math.Min(1, (now - leg.SegmentStartTime) / step)) : 1;   // (before it: it turns)
+            }
+            else if (r == null || !leg.StepAt(now, out at, out part)) return leg.Distance * leg.Fraction(now);   // at an even pace
+            if (r == null || at < 0) return 0;
+            double far = 0;
+            for (int i = 0; i < at && i + 1 < r.Count; i++) far += StepLength(r[i], r[i + 1]);
+            return at + 1 < r.Count ? far + part * StepLength(r[at], r[at + 1]) : far;
+        }
+
         private double DistanceAlong(TravelLeg leg)
         {
             var r = leg.Route;
             if (r == null || r.Count < 2 || TravelModel == null || leg.To == null) return double.NaN;
+            if (leg.SegmentIndex <= 0 && r[0] == leg.To) return 0;   // it waited where it stood: it never left
             double cum = 0;
             for (int i = 1; i < r.Count; i++)
             {
-                cum += TravelModel.Distance(r[i - 1], r[i]);
+                cum += StepLength(r[i - 1], r[i]);
                 if (r[i] == leg.To && i > leg.SegmentIndex) return cum;
             }
             return double.NaN;
@@ -516,7 +606,7 @@ namespace SimuLean.Resources
             moves.Add(new MoveRecord
             {
                 From = leg.From, To = leg.To, Loaded = leg.Carried != null && leg.Carried.Count > 0,
-                Start = leg.StartTime, End = simClock.GetSimulationTime(), Distance = leg.Distance,
+                Start = leg.StartTime, End = simClock.GetSimulationTime(), Distance = distance,
             });
         }
 
@@ -530,6 +620,7 @@ namespace SimuLean.Resources
                 homeTrip = null;   // back home: free now (the walk was busy time, not a task)
                 SetState(ElementState.IDLE);
                 AfterWorkCompleted();
+                if (NeedsCharge() && !IsDown && !IsInputBlocked) { StartCharge(OwnWorkKind.Charge); return; }   // the walk used it
                 BecomeAvailable();
                 StartIdleWork();   // an opportunity charge (nothing without a battery)
                 return;
@@ -543,12 +634,17 @@ namespace SimuLean.Resources
                 SetState(ElementState.IDLE);
                 AfterWorkCompleted();
                 if (work.Kind == OwnWorkKind.Turnaround) { AfterTask(); return; }   // turned round: on as after any task
+                aheadTo = null;
                 bool charge = work.Kind == OwnWorkKind.Charge || work.Kind == OwnWorkKind.OpportunityCharge;
-                if (charge) Energy?.Leave(this, true);
+                if (charge) { chargedTo = battery.Fraction; Energy?.Leave(this, true); }
+                if (work.Kind == OwnWorkKind.Park && !double.IsNaN(chargedTo)) usedToPark = chargedTo - battery.Fraction;
                 BecomeAvailable();
+                if (work.Kind == OwnWorkKind.Ahead) { if (KeptFor == null && CurrentTask == null) OnItsOwn(); return; }   // there: it waits, unless it is kept no longer
                 if (work.Kind != OwnWorkKind.Park) StartIdleWork();   // after a charge or a drive aside on its rail
                 return;
             }
+            ways = null;
+            chargedTo = double.NaN; usedToPark = 0;
             RecordUsage(task.Requester?.Name, now - Math.Max(task.StartTime, StatsFrom));   // clipped at the warm-up
             if (!task.Withdrawn) TasksDone++;   // a job that gave up its wait did not complete its task
             SetState(ElementState.IDLE);
@@ -576,19 +672,23 @@ namespace SimuLean.Resources
                 StartCharge(OwnWorkKind.Charge);   // under its team's threshold: it charges before its next task
                 return;
             }
-            if (ReturnHome && Mode == ResourceMode.Spatial && IsAvailable && !ParkWhenIdle)
-            {
-                // the nearest free parking place (its team's), else home
-                string back = Parking == null ? HomeNode : Parking.Claim(this) ?? Parking.Fallback(this);
-                if (back != null && Location != back)
-                {
-                    homeTrip = new TaskSequence(TaskType.Other, null, Parking?.NodeOf(this) != null ? "Park" : "Return home").Travel(back);
-                    Execute(homeTrip);   // free only once there
-                    return;
-                }
-            }
+            homeOwed = IsDown || IsInputBlocked;
+            if (IsAvailable && GoHome()) return;
             BecomeAvailable();
             StartIdleWork();
+        }
+
+        private bool homeOwed;   // it was stopped when it would have gone home
+
+        // To the nearest free parking place (its team's), else home; false: it stays where it is. It is free only once there.
+        private bool GoHome()
+        {
+            if (!ReturnHome || Mode != ResourceMode.Spatial || ParkWhenIdle) return false;
+            string back = Parking == null ? HomeNode : Parking.Claim(this) ?? Parking.Fallback(this);
+            if (back == null || Location == back) return false;
+            homeTrip = new TaskSequence(TaskType.Other, null, Parking?.NodeOf(this) != null ? "Park" : "Return home").Travel(back);
+            Execute(homeTrip);
+            return true;
         }
 
         // Its turnaround as its own work: the crew asked (the member waits for it, not busy), the time (SETUP), the crew
@@ -623,13 +723,17 @@ namespace SimuLean.Resources
             Execute(ownTask);
         }
 
+        // Charged, and given no work since (NaN: not so): what its drive to parking used does not count for another opportunity
+        // charge. Members taking turns at a charger would drive between it and their places for ever.
+        private double chargedTo = double.NaN, usedToPark;
+
         /// <summary>A free member, under its team's opportunity threshold, starts an opportunity charge when a charger is
-        /// free (false otherwise).</summary>
+        /// free (false otherwise). What it used to park after its last charge does not count.</summary>
         internal bool TryOpportunityCharge()
         {
             if (battery == null || Energy == null || CurrentTask != null || !IsAvailable) return false;
             // something to charge (a charge of no time would end at once and start again)
-            if (!(battery.Fraction < Energy.OpportunityBelow) || !(battery.TimeToCharge(Energy.ChargeTo) > 0)) return false;
+            if (!(battery.Fraction + usedToPark < Energy.OpportunityBelow) || !(battery.TimeToCharge(Energy.ChargeTo) > 0)) return false;
             if (!Energy.TryClaim(this)) return false;   // no free charger it can reach: it does not queue for one
             StartCharge(OwnWorkKind.OpportunityCharge, true);
             return true;
@@ -648,15 +752,20 @@ namespace SimuLean.Resources
             task.Expand(t => { string at = Energy.Chargers?.NodeOf(this); if (at != null) t.Travel(at); });
             if (opportunity)
             {
-                task.Work(() => ChargeTime(work, Energy.ReleaseAbove), ResourceStates.CHARGING)
-                    .Callback(() => { if (work.Yielding) return; work.Yielding = true; BecomeAvailable(); });
+                ChargeTo(task, work, () => Energy.ReleaseAbove);
+                task.Callback(() => { if (work.Yielding) return; work.Yielding = true; BecomeAvailable(); });
             }
-            task.Work(() => ChargeTime(work, Energy.ChargeTo), ResourceStates.CHARGING);
+            ChargeTo(task, work, () => Energy.ChargeTo);
             ownWork = work;
             ownTask = task;
             Execute(task);
             if (work.Yielding) BecomeAvailable();
         }
+
+        // Charging until it has it: a stop meanwhile, when it goes on using some, leaves it short of what the first time gave.
+        private void ChargeTo(TaskSequence t, OwnWork work, Func<double> fraction)
+            => t.Work(() => ChargeTime(work, fraction()), ResourceStates.CHARGING)
+                .Expand(x => { if (battery.TimeToCharge(fraction()) > 1e-9 * (1 + simClock.GetSimulationTime())) ChargeTo(x, work, fraction); });
 
         // The time to charge to `fraction`; the first charging step with time counts the charge.
         private double ChargeTime(OwnWork work, double fraction)
@@ -675,7 +784,7 @@ namespace SimuLean.Resources
 
         // A request takes it while its own work gives way: the work ends where it is — a move goes on to the next node of
         // its route (or stops where it starts, if it has not left), a charge stops at the charge reached.
-        private void YieldOwnWork()
+        private void YieldOwnWork(bool byStop = false)
         {
             var task = CurrentTask;
             if (task == null || task != ownTask) return;
@@ -683,8 +792,9 @@ namespace SimuLean.Resources
             double now = simClock.GetSimulationTime();
             var step = task.CurrentStep >= 0 && !task.IsDone ? task.Steps[task.CurrentStep] : null;
             var leg = CurrentLeg;
-            if (step != null && step.Kind == StepKind.Travel && leg != null && pending != null && now > leg.StartTime) DrainToNextNode(now);
-            else if (step != null && step.Kind == StepKind.Travel && leg != null && pending == null && leg.IsOpenEnded) DrainOpenEnded();
+            if (draining) { }   // it has not begun: the move cut short before it goes on to its node
+            else if (step != null && step.Kind == StepKind.Travel && leg != null && pending != null && now > leg.StartTime) DrainToNextNode(now);
+            else if (step != null && step.Kind == StepKind.Travel && leg != null && pending == null && leg.IsOpenEnded && !TakenBack(now)) DrainOpenEnded();
             else
             {
                 pending?.Cancel();
@@ -696,17 +806,18 @@ namespace SimuLean.Resources
             task.WasInterrupted = true;
             task.EndTime = now;
             // still on it while its charger goes to another member: nothing starts its own work again meanwhile
-            task.Interruption.Interrupted(task, this, PreemptMode.None, false);
+            task.Interruption.Interrupted(task, this, PreemptMode.None, byStop);
             CurrentTask = null;
         }
 
         // Its own work ended before its end (a request took it): it leaves its charger and its place in the line.
-        internal void OwnWorkEnded(OwnWork work)
+        internal void OwnWorkEnded(OwnWork work, bool byStop)
         {
             if (work != ownWork) return;
             ownTask = null;
             ownWork = null;
-            if (work.Kind == OwnWorkKind.Charge || work.Kind == OwnWorkKind.OpportunityCharge) Energy?.Leave(this, false);   // a request is being served: the line only
+            aheadTo = null;
+            if (work.Kind == OwnWorkKind.Charge || work.Kind == OwnWorkKind.OpportunityCharge) Energy?.Leave(this, byStop);   // else a request is being served: the line only
         }
 
         /// <summary>A dispatcher serves a request with it while its own work gives way: the work ends now, before the
@@ -728,17 +839,25 @@ namespace SimuLean.Resources
             homeTrip = null;
             ownTask = null;
             ownWork = null;
+            chargedTo = double.NaN; usedToPark = 0;
+            aheadTo = null;
+            KeptFor = null;
+            ways = null;
             Turnaround?.Reset();
             Energy?.Forget(this);
             draining = false;
             railWaiting = false;
             drainedDistance = double.NaN;
+            endedHold = null;
+            ForgetHoldEnd();
+            homeOwed = false;
             waitingForMe = null;
             groupHolds = 0;
             InterruptedRemaining = InterruptedDuration = double.NaN;
             Preemptions = Interruptions = 0;
             DistanceLoaded = DistanceEmpty = 0;
             EmptyTrips = 0;
+            Reroutes = Retargets = 0;
             base.Start();
             Parking?.TakeStartingPlace(this);   // after base.Start: it stands at its home now
             Energy?.Add(this);
@@ -867,8 +986,8 @@ namespace SimuLean.Resources
             // what was left of a timed step, and its whole time (a resource's own time at a station goes on with another)
             InterruptedRemaining = pending != null ? pending.GetRemaining(now) : double.NaN;
             InterruptedDuration = pending != null && !double.IsNaN(StepStartTime) ? StepEndTime - StepStartTime : double.NaN;
-            if (step.Kind == StepKind.Travel && CurrentLeg != null && pending != null) DrainToNextNode(now);
-            else if (step.Kind == StepKind.Travel && CurrentLeg != null && CurrentLeg.IsOpenEnded) DrainOpenEnded();
+            if (step.Kind == StepKind.Travel && CurrentLeg != null && pending != null && now > CurrentLeg.StartTime) DrainToNextNode(now);
+            else if (step.Kind == StepKind.Travel && CurrentLeg != null && pending == null && CurrentLeg.IsOpenEnded && !TakenBack(now)) DrainOpenEnded();
             else
             {
                 pending?.Cancel();
@@ -877,7 +996,9 @@ namespace SimuLean.Resources
                 CurrentLeg = null;
                 SetState(ElementState.IDLE);
             }
+            ForgetHoldEnd();
             CurrentTask = null;
+            ways = null;
             task.WasInterrupted = true;
             task.EndTime = now;
             RecordUsage(task.Requester?.Name, now - Math.Max(task.StartTime, StatsFrom));
@@ -906,6 +1027,10 @@ namespace SimuLean.Resources
         // An open-ended move (traffic, physics) interrupted: under traffic it ends at the next node of its route (the end
         // of the segment it is on, or at once where it waits for one); a move driven from outside (physics) ends where it
         // was going. Arrive() then ends it (Drained).
+        // An open-ended move of this very instant is not made: it has not left.
+        private bool TakenBack(double now)
+            => !(now > CurrentLeg.StartTime) && TravelModel is IDrivenTravel driven && driven.TakeBack(this, CurrentLeg);
+
         private void DrainOpenEnded()
         {
             draining = true;
@@ -923,35 +1048,55 @@ namespace SimuLean.Resources
             var leg = CurrentLeg;
             pending.Cancel();
             pending = null;
-            double duration = leg.EndTime - leg.StartTime;
-            double done = duration > 0 ? Math.Max(0, Math.Min(1, (now - leg.StartTime) / duration)) * leg.Distance : 0;
-            string node = leg.To;
-            double at = leg.EndTime;
-            var r = leg.Route;
-            if (r != null && r.Count > 2 && leg.Distance > 0 && TravelModel != null)
+            if (NextNode(leg, now, out string node, out double at, out int last, out double distance))
             {
-                double cum = 0;
-                for (int i = 1; i < r.Count - 1; i++)
+                var route = new List<string>(last + 1);
+                for (int k = 0; k <= last; k++) route.Add(leg.Route[k]);
+                CurrentLeg = new TravelLeg
                 {
-                    cum += TravelModel.Distance(r[i - 1], r[i]);
-                    if (cum < done - 1e-12) continue;
-                    node = r[i];
-                    at = leg.StartTime + duration * cum / leg.Distance;
-                    var route = new List<string>(i + 1);
-                    for (int k = 0; k <= i; k++) route.Add(r[k]);
-                    CurrentLeg = new TravelLeg
-                    {
-                        From = leg.From, To = node, Route = route, Distance = cum,
-                        StartTime = leg.StartTime, EndTime = at, Carried = leg.Carried,
-                    };
-                    TravelStarted?.Invoke(this, CurrentLeg);
-                    break;
-                }
+                    From = leg.From, To = node, Route = route, Distance = distance, NodeTimes = Until(leg.NodeTimes, last),
+                    StartTime = leg.StartTime, EndTime = at, Carried = leg.Carried,
+                };
+                TravelStarted?.Invoke(this, CurrentLeg);
             }
             if (node != null) Location = node;   // where its next task starts (planned from there)
             StepEndTime = at;
             draining = true;
             pending = ScheduleWork(new LegEnd(this, node), Math.Max(0, at - now));
+        }
+
+        private static double[] Until(IReadOnlyList<double> times, int last)
+        {
+            if (times == null) return null;
+            var kept = new double[last + 1];
+            for (int i = 0; i <= last; i++) kept[i] = times[i];
+            return kept;
+        }
+
+        // The next node on the way of a timed move, and when it gets there: false = the end of the move (no node in between).
+        private bool NextNode(TravelLeg leg, double now, out string node, out double at, out int index, out double distance)
+        {
+            double duration = leg.EndTime - leg.StartTime;
+            double done = duration > 0 ? Math.Max(0, Math.Min(1, (now - leg.StartTime) / duration)) * leg.Distance : 0;
+            node = leg.To;
+            at = leg.EndTime;
+            index = -1;
+            distance = leg.Distance;
+            var r = leg.Route;
+            if (r == null || r.Count <= 2 || !(leg.Distance > 0) || TravelModel == null) return false;
+            double cum = 0;
+            var times = leg.NodeTimes;   // (at an even pace unless a limit holds it back on some track)
+            for (int i = 1; i < r.Count - 1; i++)
+            {
+                cum += StepLength(r[i - 1], r[i]);
+                if (times != null ? leg.StartTime + times[i] < now - 1e-12 : cum < done - 1e-12) continue;
+                node = r[i];
+                at = times != null ? leg.StartTime + times[i] : leg.StartTime + duration * cum / leg.Distance;
+                index = i;
+                distance = cum;
+                return true;
+            }
+            return false;
         }
 
         // The interrupted move reached its node: the task given meanwhile starts here, or the executor is free.
@@ -964,11 +1109,20 @@ namespace SimuLean.Resources
             CurrentLeg = null;
             if (node != null) Location = node;
             Rail?.Arrived(this);
-            if (CurrentTask != null) { Next(); return; }
+            if (CurrentTask != null)
+            {
+                Next();
+                MoveCutShort?.Invoke(this);
+                return;
+            }
             SetState(ElementState.IDLE);
             AfterWorkCompleted();
             BecomeAvailable();
         }
+
+        /// <summary>The move it was taken from ended at its node, and the work it was taken for begins (its dispatcher looks
+        /// whether more urgent work came meanwhile).</summary>
+        internal event Action<TaskExecutor> MoveCutShort;
 
         private sealed class LegEnd : IEvent
         {

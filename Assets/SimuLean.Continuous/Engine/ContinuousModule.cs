@@ -320,6 +320,9 @@ namespace SimuLean.Continuous
                 MaxRate = Positive(s.MaxRate, "the max rate", name), Yield = Positive(s.Yield, "the yield", name),
                 HoldUp = Math.Max(0, s.HoldUp), SecondFraction = s.SecondFraction, Bypass = s.Bypass,
             };
+            if (s.Yield > 1 + 1e-9)
+                clock.Context.Warn($"[SimuLean] '{name}': its yield {s.Yield.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} gives out more than it takes in. " +
+                                   "A yield is a share (0.95 for a loss of 5 %); feed what the station adds, such as water, to it as another input.");
             var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (var c in s.Consumption ?? new List<ConsumableSettings>())
             {

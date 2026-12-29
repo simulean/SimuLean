@@ -17,6 +17,7 @@ namespace SimuLean.Unity.Editor
 
         public override void OnInspectorGUI()
         {
+            using var rows = SimuLeanGUI.RoomyRows.Begin();
             var list = (UnitySimList)target;
             serializedObject.Update();
             EditorGUILayout.PropertyField(serializedObject.FindProperty("listName"));

@@ -70,19 +70,22 @@ namespace SimuLean
         protected void ResetArrivals()
         {
             LostArrivals = 0;
+            nextArrival?.Cancel();   // (the previous run's, when it starts again on the same clock)
             nextArrival = null;
         }
 
         /// <summary>A new item: its id first (the creation labels may read its id and type), the creation labels, then
-        /// <paramref name="ownLabels"/> (they win), the model size where the labels set none, and its view.</summary>
-        protected Item NewItem(double now, string name, int number, Action<Item> ownLabels = null)
+        /// <paramref name="ownLabels"/> (they win), the model size where the labels set none, and its view. With a
+        /// <paramref name="load"/> it is a carrier, of its own <paramref name="size"/> and without the creation labels, that comes with those items inside.</summary>
+        protected Item NewItem(double now, string name, int number, Action<Item> ownLabels = null, double[] size = null, List<Item> load = null)
         {
             var item = new Item(now);
             item.SetId(name, number, 0);
-            CreateLabels?.Apply(item, this);
+            if (load == null) CreateLabels?.Apply(item, this);   // (they are of what it brings)
             ownLabels?.Invoke(item);
-            item.SetSizeWhereMissing(ModelSize);   // after the labels: they win
-            item.vItem = vElement.GenerateItem(item.GetId());
+            item.SetSizeWhereMissing(load != null ? size : ModelSize);   // after the labels: they win
+            item.subItems = load;
+            item.vItem = load == null ? vElement.GenerateItem(item.GetId()) : (vElement as IVCarriers)?.GenerateCarrier(item);
             return item;
         }
 
@@ -160,6 +163,16 @@ namespace SimuLean
         
         // Counter for assigning unique IDs
         private int itemCounter = 0;
+
+        /// <summary>
+        /// The table's column that says on which carrier the items of a row come (<c>lorry</c>; null / empty = on none). The items of
+        /// consecutive rows of the same time and the same value come inside one item (<see cref="Item.subItems"/>), whose type
+        /// is the column's name and whose label of that name is the value; a row without a value brings its items loose. A <see cref="Separator"/> takes them out.
+        /// </summary>
+        public string CarrierColumn { get; set; }
+
+        /// <summary>Size (width, height, length) of the carriers where their labels set none; null = none.</summary>
+        public double[] CarrierModelSize { get; set; }
         
         /// <summary>
         /// Public property to access the data dictionary for optimization purposes.
@@ -254,6 +267,7 @@ namespace SimuLean
         {
             itemCounter = 0;
             demandCarry = 0;
+            bringsFrom = -1;
             currentRowIndex = 0;
             emittingRowIndex = 0;
             itemsInQueue.Clear();     // a restart on the same clock sent the previous run's held items
@@ -288,6 +302,8 @@ namespace SimuLean
             return sentAny;
         }
 
+        protected override IEnumerable<Item> LineToOffer() => itemsInQueue;
+
         /// <summary>Hands over a specific held item (pulled from a list), wherever it is in the backlog.</summary>
         public override bool SendHeldItem(Item item)
         {
@@ -316,7 +332,7 @@ namespace SimuLean
             // overtake them. Pushing to a list, every item is advertised (the pullers choose).
             bool toList = GetOutput() is IAdvertisingLink;
             if (!toList && itemsInQueue.Count > 0) Unblock();
-            Item newItem = CreateItem();
+            Item newItem = CarrierOf(emittingRowIndex) != null ? CreateCarrier() : CreateItem();
             while (newItem != null)
             {
                 if ((!toList && itemsInQueue.Count > 0) || !SendOut(newItem))
@@ -327,7 +343,10 @@ namespace SimuLean
             }
 
             if (itemsInQueue.Count > 0)
+            {
                 SetState(ElementState.BLOCKED); // items could not be forwarded
+                PrepareLine();
+            }
             else
                 SetState(ElementState.IDLE);    // all items sent — waiting for next arrival
 
@@ -348,6 +367,31 @@ namespace SimuLean
             string itemName = GetStringValue("Name", emittingRowIndex) ?? "Default";
             itemCounter++;
             return NewItem(simClock.GetSimulationTime(), itemName, itemCounter, ApplyColumns);
+        }
+
+        private string CarrierOf(int row)
+        {
+            string v = string.IsNullOrEmpty(CarrierColumn) ? null : GetStringValue(CarrierColumn, row);
+            return string.IsNullOrWhiteSpace(v) ? null : v;
+        }
+
+        // The carrier of the row being emitted with its items and those of the rows that come with it, which are emitted too (null = they bring none).
+        private Item CreateCarrier()
+        {
+            string which = CarrierOf(emittingRowIndex);
+            double now = simClock.GetSimulationTime(), time = GetDoubleValue("Time", emittingRowIndex, now);   // (the table's: the clock may round it)
+            var load = new List<Item>();
+            while (true)
+            {
+                for (Item i = CreateItem(); i != null; i = CreateItem()) load.Add(i);
+                if (currentRowIndex >= arrivalsTable.Values.First().Count || CarrierOf(currentRowIndex) != which
+                    || GetDoubleValue("Time", currentRowIndex, time) > time) break;
+                currentPendingQ = QuantityOf(currentRowIndex, ref demandCarry);
+                emittingRowIndex = currentRowIndex++;
+            }
+            if (load.Count == 0) return null;
+            itemCounter++;
+            return NewItem(now, CarrierColumn, itemCounter, c => c.SetLabelValue(CarrierColumn, which), CarrierModelSize, load);
         }
 
         // every value of its table's label columns (all but Time, Name, Q)
@@ -392,25 +436,53 @@ namespace SimuLean
 
             // Get data for current row
             double arrivalTime = GetDoubleValue("Time", currentRowIndex, simClock.GetSimulationTime());
-            currentPendingQ = GetIntValue("Q", currentRowIndex, 1);
-            if (DemandFactor != 1.0)
-            {
-                double scaled = currentPendingQ * DemandFactor + demandCarry;
-                int n = (int)Math.Floor(scaled + 1e-9);
-                demandCarry = Math.Max(0, scaled - n);
-                currentPendingQ = n;
-            }
+            currentPendingQ = QuantityOf(currentRowIndex, ref demandCarry);
 
             // Calculate delay
             double delay = Math.Max(0, arrivalTime + timetableShift - simClock.GetSimulationTime());   // Pause: delayed by the stops
 
             // Schedule event
-            nextArrival = simClock.ScheduleEvent(this, delay);
+            rowMatters = currentPendingQ > 0 || BringsAfter(currentRowIndex);
+            ScheduleRow(delay);
 
             // The event emits this row; move on to the next one
             emittingRowIndex = currentRowIndex;
             currentRowIndex++;
         }
+
+        // The row's items, by the demand factor (`carry`: the fraction left from the rows before).
+        private int QuantityOf(int row, ref double carry)
+        {
+            int q = GetIntValue("Q", row, 1);
+            if (DemandFactor == 1.0) return q;
+            double scaled = q * DemandFactor + carry;
+            int n = (int)Math.Floor(scaled + 1e-9);
+            carry = Math.Max(0, scaled - n);
+            return n;
+        }
+
+        // The event of the pending row. When neither it nor any row after it brings an item it is a background event: a run
+        // that ends when nothing is left does not wait for it.
+        private void ScheduleRow(double delay)
+        {
+            nextArrival = simClock.ScheduleEvent(this, delay);
+            nextArrival.SetBackground(!rowMatters);
+        }
+        private bool rowMatters;
+
+        // Does a row after `row`, which brings nothing, bring an item? The first that does is kept: a long table is read once.
+        private bool BringsAfter(int row)
+        {
+            int rows = arrivalsTable.Values.First().Count;
+            if (bringsFrom <= row)
+            {
+                double carry = demandCarry;
+                bringsFrom = row + 1;
+                while (bringsFrom < rows && QuantityOf(bringsFrom, ref carry) <= 0) bringsFrom++;
+            }
+            return bringsFrom < rows;
+        }
+        private int bringsFrom;   // (−1: not looked for yet)
 
         // the first stop pauses the timetable
         protected override void PauseArrivals(double now, double? pendingTime)
@@ -423,7 +495,7 @@ namespace SimuLean
         protected override void ResumeArrivals(double now)
         {
             timetableShift += now - pauseStart;
-            if (pausedRemaining >= 0) nextArrival = simClock.ScheduleEvent(this, pausedRemaining);
+            if (pausedRemaining >= 0) ScheduleRow(pausedRemaining);
             pausedRemaining = -1;
         }
 
@@ -493,6 +565,8 @@ namespace SimuLean
             SendPending();
             return pending.Count < before;
         }
+
+        protected override IEnumerable<Item> LineToOffer() => pending;
 
         // sends the held items in order; all gone = idle and the next arrival drawn, else blocked with the rest
         private void SendPending()

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using SimuLean.Expressions;
 
 namespace SimuLean.Collections
 {
@@ -17,26 +18,36 @@ namespace SimuLean.Collections
     {
         /// <summary>A team's request: the fields of <see cref="SimuLean.Resources.ResourceRequest"/>; <c>origin.x</c> = the
         /// requesting element, <c>item.x</c> = the load it is for, <c>destination.x</c> = where that load goes.</summary>
-        public static readonly IReadOnlyList<string> Request = new[] { "priority", "requestTime", "count", "oldestItemTime", "distance", "location", "taskType", "skill" };
+        public static readonly IReadOnlyList<string> Request = new[] { "priority", "turn", "age", "requestTime", "count", "oldestItemTime", "dueTime", "distance", "location", "taskType", "skill" };
         /// <summary>A team's member (<see cref="SimuLean.Resources.Resource"/>): these, and its properties by name.</summary>
         public static readonly IReadOnlyList<string> Member = new[] { "idleTime", "utilization", "tasks", "capacity", "distance", "name", "location" };
-        /// <summary>A milk run's request (<see cref="SimuLean.Resources.MilkRunRequest"/>): these, its calculated request
-        /// fields; <c>item.x</c>, <c>origin.x</c>, <c>destination.x</c>.</summary>
-        public static readonly IReadOnlyList<string> MilkRunRequest = new[] { "distance", "onBoard", "originFill", "kind", "stop" };
-
         /// <summary>The roots each kind serves.</summary>
         public static readonly IReadOnlyList<string> ListRoots = new[] { "item", "origin" };
         public static readonly IReadOnlyList<string> RequestRoots = new[] { "origin", "item", "destination", "lane" };
         public static readonly IReadOnlyList<string> MemberRoots = new string[0];
-        public static readonly IReadOnlyList<string> MilkRunRoots = new[] { "item", "origin", "destination" };
+
+        private static void CheckFormula(string formula, string text, List<string> known, ExpressionContext context, string where)
+        {
+            Expression ex;
+            try { ex = Expression.Parse(formula, context); }
+            catch (FormatException e) { throw new FormatException($"{where}: '{formula}' in '{text}': {e.Message}", e); }
+            foreach (string r in ex.References)
+            {
+                string name = r.StartsWith("entry.", StringComparison.Ordinal) ? r.Substring(6) : r;
+                if (name.IndexOf('.') > 0 || known.Contains(name)) continue;
+                throw new FormatException($"{where}: unknown field '{name}' in '{formula}'." + SimuLean.Serialization.NameSuggestions.DidYouMean(name, known) +
+                                          $" Fields: {string.Join(", ", known)}.");
+            }
+        }
 
         /// <summary>
         /// Checks the fields of <paramref name="query"/> (written as <paramref name="text"/> in <paramref name="where"/>):
         /// a root not in <paramref name="roots"/>, or — unless <paramref name="bareIsDynamic"/> — a bare name not in
-        /// <paramref name="known"/>, throws <see cref="FormatException"/>.
+        /// <paramref name="known"/>, throws <see cref="FormatException"/>. An order key may be a formula in
+        /// <paramref name="formulas"/> (null = field names only), whose bare names are the same fields.
         /// </summary>
         public static void Check(ListQuerySpec query, string text, IEnumerable<string> known, IReadOnlyList<string> roots,
-                                 bool bareIsDynamic, string where)
+                                 bool bareIsDynamic, string where, ExpressionContext formulas = null)
         {
             if (query == null) return;
             var names = new List<string>();
@@ -46,10 +57,11 @@ namespace SimuLean.Collections
             foreach (string f in names)
             {
                 // a key / condition written as an expression: a list of items evaluates it over the entry (checked when
-                // parsed and at build, as any expression); other entries (requests, members, milk-run requests) have no scope
+                // parsed and at build, as any expression), and so does a team over its request; members have no scope
                 if (ListQuerySpec.IsExpression(f))
                 {
                     if (bareIsDynamic) continue;
+                    if (formulas != null && query.OrderKeys().Any(k => k.Key == f)) { CheckFormula(f, text, knownList, formulas, where); continue; }
                     throw new FormatException($"{where}: '{f}' in '{text}' is an expression; here order keys and conditions are field names " +
                                               "(expressions in a list of items only)." + (knownList.Count > 0 ? $" Fields: {string.Join(", ", knownList)}." : "") +
                                               (f.Contains("||") ? " Conditions separated by ';' must all hold; for either of two kinds, give the " +

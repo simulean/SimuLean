@@ -24,27 +24,39 @@ namespace SimuLean.Unity
                 ResourceOrder = !string.IsNullOrWhiteSpace(team.resourceOrderName) ? team.resourceOrderName.Trim() : OrderSpec(team.resourceOrder),
                 NamedOrders = NamedOrders(team.namedOrders),
                 Rule = RuleParameterValue.Merge(null, team.ruleParameters),
-                Travel = ExtractionRules.EngineTravel(travel), Speed = team.speed, SpeedLoaded = team.speedLoaded,
+                Travel = ExtractionRules.EngineTravel(travel), Speed = team.speed.AsTyped(), SpeedLoaded = team.speedLoaded.AsTyped(),
                 HomeNode = ExtractionRules.HomeNode(travel, team.homeNode != null ? team.homeNode.NodeId : null, id),
                 ReturnHome = travel != TeamTravel.Abstract && team.returnHome,
                 Matrix = ExtractionRules.UsesMatrix(travel, team.physicsEstimate) ? matrixId : null,
                 WalkGrid = ExtractionRules.UsesWalkGrid(travel, team.physicsEstimate) ? gridId : null,
+                RouteBy = team.routeBy,
                 Traffic = travel == TeamTravel.Network && team.traffic,
-                TrafficDeadlocks = team.trafficDeadlocks, TurnTime = team.turnTime,
+                TrafficDeadlocks = team.trafficDeadlocks, TurnTime = team.turnTime.AsTyped(),
                 Bidirectional = travel == TeamTravel.Network && team.bidirectional,
-                VehicleLength = travel == TeamTravel.Network ? team.vehicleLength : 0,
-                VehicleGap = travel == TeamTravel.Network ? team.vehicleGap : 0,
+                VehicleLength = travel == TeamTravel.Network ? team.vehicleLength.AsTyped() : 0,
+                VehicleGap = travel == TeamTravel.Network ? team.vehicleGap.AsTyped() : 0,
                 RerouteAtCrossings = travel == TeamTravel.Network && team.rerouteAtCrossings,
-                RerouteRetry = travel == TeamTravel.Network ? team.rerouteRetry : 0,
-                AxisSpeed = new double[] { team.axisSpeed.x, team.axisSpeed.y, team.axisSpeed.z },
-                AxisAccel = new double[] { team.axisAccel.x, team.axisAccel.y, team.axisAccel.z },
+                RerouteRetry = travel == TeamTravel.Network ? team.rerouteRetry.AsTyped() : 0,
+                AxisSpeed = new double[] { team.axisSpeed.x.AsTyped(), team.axisSpeed.y.AsTyped(), team.axisSpeed.z.AsTyped() },
+                AxisAccel = new double[] { team.axisAccel.x.AsTyped(), team.axisAccel.y.AsTyped(), team.axisAccel.z.AsTyped() },
                 AxesSequential = team.axesSequential,
                 Units = team.units,
                 JobOnMemberStop = team.jobOnMemberStop,
                 Assignment = team.assignment,
-                BatchPeriod = team.assignment == SimuLean.Resources.AssignmentMode.Batch ? team.batchPeriod : 0,
+                // what only a batch reads is kept in any mode: a study that turns one on finds it set
+                BatchPeriod = team.batchPeriod.AsTyped(),
                 AssignmentRule = team.assignment == SimuLean.Resources.AssignmentMode.Batch && !string.IsNullOrWhiteSpace(team.assignmentRule)
                     ? team.assignmentRule.Trim() : "",
+                Planner = UsesPlanner(team) ? team.planner.Trim() : "",
+                // the planner it names without using it: the check says so, and another one in a study takes only those of its
+                // parameters that it has
+                PlannerParameters = string.IsNullOrWhiteSpace(team.planner) ? null : RuleParameterValue.Merge(null, team.plannerParameters),
+                PlannerParametersOf = UsesPlanner(team) || string.IsNullOrWhiteSpace(team.planner) ? "" : team.planner.Trim(),
+                LongestWait = team.longestWait.AsTyped(),
+                PlanLatency = team.planLatency.AsTyped(),
+                AnnouncementError = team.announcementError.AsTyped(),
+                Capacity = team.capacity.AsTyped(), Rounds = team.rounds, FillWait = team.fillWait.AsTyped(), OneDrop = team.oneDrop,
+                WaitAtEachPickUp = team.waitAtEachPickUp, DropOrder = team.dropOrder, MaxDetour = team.maxDetour.AsTyped(),
                 ParkingNodes = OnNodes(travel) ? ParkingNodes(team.parkingNodes) : null,
                 ParkWhenIdle = OnNodes(travel) && team.parkWhenIdle,
                 ApproachBeforeStart = travel != TeamTravel.Abstract && team.approachBeforeStart,
@@ -69,9 +81,9 @@ namespace SimuLean.Unity
             if (team.useRail && team.rail != null)
             {
                 var r = team.rail;
-                tc.Rail = new RailSettings { Axis = r.axis, Gap = r.gap, AssignByZone = r.assignByZone, StartInZone = r.startInZone, Crossings = ParkingNodes(r.crossings), Legs = Numbers(r.legs),
+                tc.Rail = new RailSettings { Axis = r.axis, Gap = r.gap.AsTyped(), AssignByZone = r.assignByZone, StartInZone = r.startInZone, Crossings = ParkingNodes(r.crossings), Legs = Numbers(r.legs),
                                              LaneKey = string.IsNullOrWhiteSpace(r.laneKey) ? null : r.laneKey.Trim() };
-                if (r.to > r.from) { tc.Rail.From = RailOrigin(team) + r.from; tc.Rail.To = RailOrigin(team) + r.to; }
+                if (r.to > r.from) { tc.Rail.From = RailOrigin(team) + r.from.AsTyped(); tc.Rail.To = RailOrigin(team) + r.to.AsTyped(); }
             }
             for (int i = 0; i < team.members.Count; i++)
             {
@@ -79,15 +91,15 @@ namespace SimuLean.Unity
                 var mc = new ResourceMemberConfig
                 {
                     Name = ExtractionRules.MemberName(m?.name, team.TeamName, i),
-                    LoadTime = m?.loadTime ?? 0, UnloadTime = m?.unloadTime ?? 0,
+                    LoadTime = m?.loadTime.AsTyped() ?? 0, UnloadTime = m?.unloadTime.AsTyped() ?? 0,
                     HomeNode = ExtractionRules.MemberHomes(travel) && m?.homeNode != null ? m.homeNode.NodeId : null,
-                    VehicleLength = travel == TeamTravel.Network && m != null ? m.vehicleLength : 0,
+                    VehicleLength = travel == TeamTravel.Network && m != null ? m.vehicleLength.AsTyped() : 0,
                     Legs = tc.Rail != null ? Numbers(m?.legs) : null,
                 };
                 if (tc.Rail != null && m != null && m.zoneTo > m.zoneFrom)
                 {
-                    mc.ZoneFrom = RailOrigin(team) + m.zoneFrom;
-                    mc.ZoneTo = RailOrigin(team) + m.zoneTo;
+                    mc.ZoneFrom = RailOrigin(team) + m.zoneFrom.AsTyped();
+                    mc.ZoneTo = RailOrigin(team) + m.zoneTo.AsTyped();
                 }
                 if (m?.properties != null)   // name = expression records (LabelAssignments)
                     foreach (var l in m.properties)
@@ -96,6 +108,9 @@ namespace SimuLean.Unity
             }
             return tc;
         }
+
+        private static bool UsesPlanner(UnityResourceTeam team)
+            => team.assignment == SimuLean.Resources.AssignmentMode.Batch && !string.IsNullOrWhiteSpace(team.planner);
 
         // where the team stands along its rail's axis: the rail's and the zones' positions are measured from there
         private static double RailOrigin(UnityResourceTeam team)
@@ -109,7 +124,7 @@ namespace SimuLean.Unity
         {
             if (values == null || values.Length == 0) return null;
             var d = new double[values.Length];
-            for (int i = 0; i < values.Length; i++) d[i] = values[i];
+            for (int i = 0; i < values.Length; i++) d[i] = values[i].AsTyped();
             return d;
         }
 
@@ -130,10 +145,10 @@ namespace SimuLean.Unity
             e = e ?? new TeamEnergySpec();
             return new EnergySettings
             {
-                Capacity = e.capacity, Initial = e.initial,
-                UsePerDistanceEmpty = e.usePerDistanceEmpty, UsePerDistanceLoaded = e.usePerDistanceLoaded,
-                UsePerHourIdle = e.usePerHourIdle, UsePerHourBusy = e.usePerHourBusy, ChargeRate = e.chargeRate,
-                ChargeBelow = e.chargeBelow, ChargeTo = e.chargeTo, OpportunityBelow = e.opportunityBelow, ReleaseAbove = e.releaseAbove,
+                Capacity = e.capacity.AsTyped(), Initial = e.initial.AsTyped(),
+                UsePerDistanceEmpty = e.usePerDistanceEmpty.AsTyped(), UsePerDistanceLoaded = e.usePerDistanceLoaded.AsTyped(),
+                UsePerHourIdle = e.usePerHourIdle.AsTyped(), UsePerHourBusy = e.usePerHourBusy.AsTyped(), ChargeRate = e.chargeRate.AsTyped(),
+                ChargeBelow = e.chargeBelow.AsTyped(), ChargeTo = e.chargeTo.AsTyped(), OpportunityBelow = e.opportunityBelow.AsTyped(), ReleaseAbove = e.releaseAbove.AsTyped(),
                 Chargers = onNodes ? ParkingNodes(e.chargers) : null,
             };
         }

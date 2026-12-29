@@ -15,12 +15,49 @@ namespace SimuLean.Unity.Editor
             "timeoutTarget", "ridesOn", "rideNodes", "rideSockets", "rideHandOver", "rideLifter", "layoutMode", "separation", "gridArea", "itemPosition", "lineLength", "showFootprint",
         };
 
+        protected override string[] MoreFields => new[] { "offerRule", "ruleParameters", "gated", "slotLabel", "groupBySetup", "groupLimit", "offerScan", "maxWait", "onTimeout", "timeoutTarget", "ridesOn", "rideNodes" };
+        protected override string[] VisualFields => new[] { "rideSockets", "rideHandOver", "rideLifter", "layoutMode", "separation", "gridArea", "lineLength", "showFootprint" };
+        protected override string LabelOf(string field)
+        {
+            switch (field)
+            {
+                case "offerOrder": return "Release order";
+                case "offerSort": return "Offer by";
+                case "offerRule": return "Offer by rule";
+                case "gated": return "Release on command";
+                case "groupBySetup": return "Group by setup";
+                case "groupLimit": return "Most in a row";
+                case "offerScan": return "Items looked at";
+                default: return null;
+            }
+        }
+
+
         protected override void DrawParameters()
         {
             EditorGUILayout.PropertyField(Prop("capacity"), new GUIContent("Capacity", "Items it can hold."));
             var release = Prop("offerOrder");
             EditorGUILayout.PropertyField(release, new GUIContent("Release order", release.tooltip));
             EditorGUILayout.PropertyField(Prop("offerSort"), new GUIContent("Offer by", Prop("offerSort").tooltip));
+        }
+
+        protected override bool IsUsed(string field)
+        {
+            switch (field)
+            {
+                case "ruleParameters": return !string.IsNullOrWhiteSpace(Prop("offerRule").stringValue);
+                case "groupLimit": return Prop("groupBySetup").boolValue;
+                case "offerScan": return Prop("groupBySetup").boolValue || Prop("offerOrder").enumValueIndex == (int)OfferOrder.AnyAccepted;
+                case "onTimeout": return !string.IsNullOrWhiteSpace(Prop("maxWait").stringValue);
+                case "timeoutTarget": return IsUsed("onTimeout") && Prop("onTimeout").enumValueIndex != (int)SimuLean.TimeoutAction.KeepWaiting;
+                case "rideNodes": return !string.IsNullOrWhiteSpace(Prop("ridesOn").stringValue);
+                default: return true;
+            }
+        }
+
+        protected override void DrawMore()
+        {
+            var release = Prop("offerOrder");
             EditorGUILayout.PropertyField(Prop("offerRule"), new GUIContent("Offer by rule", Prop("offerRule").tooltip));
             if (!string.IsNullOrWhiteSpace(Prop("offerRule").stringValue))
                 EditorGUILayout.PropertyField(Prop("ruleParameters"), new GUIContent("Rule parameters", Prop("ruleParameters").tooltip), true);

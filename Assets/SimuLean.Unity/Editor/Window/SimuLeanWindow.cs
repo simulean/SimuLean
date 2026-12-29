@@ -10,7 +10,7 @@ using SimuLean.Results.Live;
 namespace SimuLean.Unity.Editor
 {
     /// <summary>
-    /// The SimuLean window (<i>Tools ▸ SimuLean ▸ Open SimuLean</i>, Ctrl+Shift+L): the one entry point of the
+    /// The SimuLean window (<i>SimuLean ▸ Open SimuLean</i>, Ctrl+Shift+L): the one entry point of the
     /// modelling interface. Tabs:
     /// <list type="bullet">
     /// <item><b>Models</b> — the project's models (<see cref="SimuLeanModels"/>: new, open, duplicate, rename, delete, the
@@ -18,7 +18,7 @@ namespace SimuLean.Unity.Editor
     /// <item><b>Library</b> — what is placed to build a model (elements, resources, lists, transport, downtimes and the
     /// GameObject ▸ SimuLean presets), as colour-coded tiles: click to place at the view's centre, drag into the Scene
     /// view to place there.</item>
-    /// <item><b>Model</b> — what the open scenes hold, by the hierarchy's groups (counts, problems, select / remove) and
+    /// <item><b>Model</b> — the layouts of the scene, and what the open scenes hold, by the hierarchy's groups (counts, problems, select / remove) and
     /// their connections.</item>
     /// <item><b>Data</b> — the project database: its tables, CSV / Excel import, an SQL console, the scene's
     /// data tables.</item>
@@ -35,6 +35,26 @@ namespace SimuLean.Unity.Editor
         private static readonly string[] Tabs = { "Models", "Library", "Model", "Data", "Fit", "Experiments", "Results", "Settings" };
         private const string PrefTab = "SimuLean.Window.Tab";
 
+        // the tabs by what one is doing; those that go together share a section and are chosen under it
+        private static readonly (GUIContent name, string[] tabs)[] Sections =
+        {
+            (new GUIContent("Models", "Your models and the examples"), new[] { "Models" }),
+            (new GUIContent("Build", "The library to build with, and what the open model has"), new[] { "Library", "Model" }),
+            (new GUIContent("Data", "Tables and files, and distributions fitted to them"), new[] { "Data", "Fit" }),
+            (new GUIContent("Experiments", "Experiments and optimisation"), new[] { "Experiments" }),
+            (new GUIContent("Results", "What came out of the runs"), new[] { "Results" }),
+            (new GUIContent("Settings", "The scene, the run-time views and the project"), new[] { "Settings" }),
+        };
+        private static readonly GUIContent[] SectionNames = Sections.Select(s => s.name).ToArray();
+        private static string PageName(string tab) => tab == "Data" ? "Tables" : tab;
+
+        /// <summary>The names of the tabs that have a section.</summary>
+        internal static IEnumerable<string> TabsInSections => Sections.SelectMany(s => s.tabs);
+        internal static IReadOnlyList<string> AllTabs => Tabs;
+
+        /// <summary>The width there is for what a tab shows.</summary>
+        private float BodyWidth => position.width - 2 * SimuLeanGUI.Margin;
+
         /// <summary>The index of the tab named <paramref name="name"/> (callers name tabs, never number them).</summary>
         internal static int TabIndex(string name) => System.Array.IndexOf(Tabs, name);
         private const string PrefabFolder = "Assets/SimuLean.Unity/Prefabs/Elements";
@@ -43,8 +63,9 @@ namespace SimuLean.Unity.Editor
         private string search = "";
         private Vector2 scroll;
         private bool needsRepaint;
+        private readonly ToldStrip told = new ToldStrip();   // what the last button of the tab answered
 
-        [MenuItem("Tools/SimuLean/Open SimuLean %#l", priority = 1)]
+        [MenuItem(SimuLeanMenu.Root + "Open SimuLean %#l", priority = SimuLeanMenu.Windows)]
         public static void Open()
         {
             var w = GetWindow<SimuLeanWindow>("SimuLean");
@@ -52,14 +73,36 @@ namespace SimuLean.Unity.Editor
             w.Show();
         }
 
+        [MenuItem(SimuLeanMenu.Root + "Results", priority = SimuLeanMenu.Windows + 6)]
+        private static void OpenResultsTab() => OpenResults(null);
+
+        [MenuItem(SimuLeanMenu.Root + "User Guide", priority = SimuLeanMenu.Help)]
+        private static void OpenGuide()
+        {
+            string guide = System.IO.Path.GetFullPath("docs/guide/README.md");
+            if (System.IO.File.Exists(guide)) EditorUtility.OpenWithDefaultApp(guide);
+            else Application.OpenURL(RunnerRelease.Repository);
+        }
+
         /// <summary>Opens the window on a tab (its index: <see cref="TabIndex"/>).</summary>
         public static void Open(int tabIndex)
         {
             Open();
             var w = GetWindow<SimuLeanWindow>();
-            w.tab = tabIndex;
-            EditorPrefs.SetInt(PrefTab, tabIndex);
+            w.Take(tabIndex);
         }
+
+        // the tab shown, which its section comes back to
+        private void Take(int tabIndex)
+        {
+            if (tab != tabIndex) told.Clear();
+            tab = Mathf.Clamp(tabIndex, 0, Tabs.Length - 1);
+            EditorPrefs.SetInt(PrefTab, tab);
+            SessionState.SetString("SimuLean.Page." + SectionNow, Tabs[tab]);
+        }
+
+        // less for the names of the fields where there is little for both
+        private const float Narrow = 460;
 
         // ── lifecycle ────────────────────────────────────────────────────────
 
@@ -67,6 +110,7 @@ namespace SimuLean.Unity.Editor
         {
             titleContent = new GUIContent("SimuLean", UnityEngine.Resources.Load<Texture2D>(BrandFolder + UiTokens.Icon.File));
             tab = EditorPrefs.GetInt(PrefTab, 0);
+            wantsMouseMove = true;   // the charts say the values under the pointer
             BuildRegistry();
             SceneView.duringSceneGui -= OnSceneGUI;
             SceneView.duringSceneGui += OnSceneGUI;
@@ -80,6 +124,10 @@ namespace SimuLean.Unity.Editor
             ResultsOutput.Produced += OnResultsProduced;
             ResultsOutput.Stored -= OnResultsStored;
             ResultsOutput.Stored += OnResultsStored;
+            LayoutActions.Changed -= Repaint;
+            LayoutActions.Changed += Repaint;
+            LayoutComparison.Changed -= Repaint;
+            LayoutComparison.Changed += Repaint;
         }
 
         private void OnResultsProduced(SimuLean.Results.ResultSet set) => needsRepaint = true;   // any thread: repainted in Update
@@ -88,6 +136,8 @@ namespace SimuLean.Unity.Editor
         {
             ResultsOutput.Produced -= OnResultsProduced;
             ResultsOutput.Stored -= OnResultsStored;
+            LayoutActions.Changed -= Repaint;
+            LayoutComparison.Changed -= Repaint;
             SceneView.duringSceneGui -= OnSceneGUI;
             EditorApplication.hierarchyChanged -= OnHierarchyChanged;
             Selection.selectionChanged -= Repaint;
@@ -105,13 +155,20 @@ namespace SimuLean.Unity.Editor
         /// <summary>The shortest real time (s) between two repaints the hierarchy changes of a run in Play ask for.</summary>
         public const double PlayRepaintSeconds = 1.0;
         private double lastRepaint;
+        private bool following;           // a run was under way at the last look
+        private int comparedRuns;   // of the running comparison of layouts, as last drawn
 
         private void Update()
         {
+            bool was = following;
+            following = FollowRuns();
+            bool followed = (following || was) && EditorApplication.timeSinceStartup - lastRepaint >= 0.1;   // once more when it ends
+            if (was && !following && !followed) following = true;
             bool due = !EditorApplication.isPlaying || EditorApplication.timeSinceStartup - lastRepaint >= PlayRepaintSeconds;
-            if ((needsRepaint && due) || (tab == TabIndex("Experiments") && AnyExperimentRunning()))
+            if ((needsRepaint && due) || followed || (LayoutComparison.Running && LayoutComparison.Done != comparedRuns))
             {
                 needsRepaint = false;
+                comparedRuns = LayoutComparison.Done;
                 lastRepaint = EditorApplication.timeSinceStartup;
                 Repaint();
             }
@@ -120,10 +177,15 @@ namespace SimuLean.Unity.Editor
         private void OnGUI()
         {
             if (entries == null) BuildRegistry();
+            if (Event.current.type == EventType.Layout) { foldsThere = foldsDrawn; foldsDrawn = new List<(string, bool)>(); }
             DrawBrandHeader();
-            int t =GUILayout.Toolbar(tab, Tabs, GUILayout.Height(24));
-            if (t != tab) { tab = t; EditorPrefs.SetInt(PrefTab, t); scroll = Vector2.zero; }
-            EditorGUILayout.Space(2);
+            DrawSections();
+            using var rows = SimuLeanGUI.RoomyRows.Begin();
+            using var body = new EditorGUILayout.VerticalScope(SimuLeanGUI.Body);
+            EditorGUIUtility.labelWidth = BodyWidth < Narrow ? 120 : 0;
+            DrawPages();
+            DrawRunStrip();
+            told.Draw();
             switch (Tabs[Mathf.Clamp(tab, 0, Tabs.Length - 1)])
             {
                 case "Models": DrawModels(); break;
@@ -135,6 +197,32 @@ namespace SimuLean.Unity.Editor
                 case "Results": DrawResults(); break;
                 default: DrawSettings(); break;
             }
+        }
+
+        private int SectionNow => Mathf.Max(0, Array.FindIndex(Sections, s => Array.IndexOf(s.tabs, Tabs[Mathf.Clamp(tab, 0, Tabs.Length - 1)]) >= 0));
+
+        private void DrawSections()
+        {
+            int now = SectionNow, chosen = SimuLeanGUI.Tabs(now, SectionNames, true);
+            // back to the page it was left in
+            if (chosen != now) GoTo(SessionState.GetString("SimuLean.Page." + chosen, Sections[chosen].tabs[0]));
+        }
+
+        private void DrawPages()
+        {
+            var pages = Sections[SectionNow].tabs;
+            if (pages.Length < 2) return;
+            int now = Array.IndexOf(pages, Tabs[tab]);
+            int chosen = GUILayout.Toolbar(now, pages.Select(PageName).ToArray(), GUILayout.Height(24), GUILayout.MaxWidth(pages.Length * 110));
+            if (chosen != now) GoTo(pages[chosen]);
+            EditorGUILayout.Space(4);
+        }
+
+        private void GoTo(string name)
+        {
+            Take(TabIndex(name));
+            scroll = Vector2.zero;
+            GUIUtility.ExitGUI();   // what was laid out is another tab
         }
 
         // ── brand ────────────────────────────────────────────────────────────
@@ -343,11 +431,59 @@ namespace SimuLean.Unity.Editor
         /// <summary>A group heading with its colour strip.</summary>
         private static void GroupHeader(string title, string group, string note = null)
         {
-            EditorGUILayout.Space(6);
-            var r = EditorGUILayout.GetControlRect(false, 20);
-            EditorGUI.DrawRect(new Rect(r.x, r.y + 2, 4, r.height - 4), GroupColor(group));
+            EditorGUILayout.Space(12);
+            var r = EditorGUILayout.GetControlRect(false, 22);
+            EditorGUI.DrawRect(new Rect(r.x, r.y + 3, 4, r.height - 6), GroupColor(group));
             GUI.Label(new Rect(r.x + 10, r.y, r.width - 10, r.height), title, EditorStyles.boldLabel);
             if (note != null) GUI.Label(new Rect(r.x + 10, r.y, r.width - 14, r.height), note, new GUIStyle(EditorStyles.miniLabel) { alignment = TextAnchor.MiddleRight });
+        }
+
+        // ── sections that fold ───────────────────────────────────────────────
+
+        private const string PrefFold = "SimuLean.Fold.";
+        private static GUIStyle foldTitle, foldNote;
+        private List<(string key, bool open)> foldsDrawn = new List<(string, bool)>();   // of the tab, while it is drawn
+        private List<(string key, bool open)> foldsThere = new List<(string, bool)>();   // as last drawn
+
+        internal static Color PackColor(string pack)
+        {
+            int c = SimuLeanPacks.ColorOf(pack);
+            return new Color32((byte)(c >> 16), (byte)(c >> 8), (byte)c, 255);
+        }
+
+        /// <summary>A section's heading that folds it, remembered on this computer: whether what it has is drawn.</summary>
+        /// <param name="open">How it is until it is clicked.</param>
+        /// <param name="found">It holds what a search found: shown whatever its state.</param>
+        /// <param name="level">1 = a section inside another.</param>
+        private bool Fold(string key, string title, Color color, string note = null, bool open = true, bool found = false, int level = 0)
+        {
+            foldTitle ??= new GUIStyle(EditorStyles.foldout) { fontStyle = FontStyle.Bold };
+            foldNote ??= new GUIStyle(EditorStyles.miniLabel) { alignment = TextAnchor.MiddleRight };
+            bool kept = EditorPrefs.GetBool(PrefFold + key, open);
+            if (!found) foldsDrawn.Add((key, kept));
+            if (level == 0) EditorGUILayout.Space(6);
+            var r = EditorGUILayout.GetControlRect(false, level == 0 ? 22 : 18);
+            r.xMin += level * 14;
+            if (r.Contains(Event.current.mousePosition)) EditorGUI.DrawRect(r, new Color(0.5f, 0.5f, 0.5f, 0.08f));
+            EditorGUI.DrawRect(new Rect(r.x, r.y + 3, 4, r.height - 6), color);
+            float noted = note != null ? Mathf.Min(foldNote.CalcSize(new GUIContent(note)).x, r.width * 0.5f) : 0;
+            var name = new GUIContent(title);
+            if (foldTitle.CalcSize(name).x > r.width - noted - 16) name.tooltip = title;
+            if (note != null) GUI.Label(new Rect(r.xMax - noted - 4, r.y, noted, r.height), note, foldNote);
+            bool now = EditorGUI.Foldout(new Rect(r.x + 8, r.y + (r.height - 18) / 2, r.width - noted - 16, 18), kept || found, name, true, foldTitle);
+            if (found) return true;
+            if (now != kept) EditorPrefs.SetBool(PrefFold + key, now);
+            return now;
+        }
+
+        /// <summary>The button that folds every section of the tab, or opens them when none is open.</summary>
+        private void DrawFoldAll()
+        {
+            bool any = foldsThere.Any(f => f.open);
+            if (!GUILayout.Button(new GUIContent(any ? "Fold all" : "Open all", any ? "Folds every section of this tab." : "Opens every section of this tab."), EditorStyles.miniButton, GUILayout.Width(58))) return;
+            foreach (var (key, _) in foldsThere) EditorPrefs.SetBool(PrefFold + key, !any);
+            scroll = Vector2.zero;
+            GUIUtility.ExitGUI();   // what was laid out is no longer what there is
         }
 
         private static IEnumerable<T> InScenes<T>() where T : Component

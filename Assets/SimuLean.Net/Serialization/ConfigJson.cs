@@ -9,6 +9,10 @@ using SimuLean.Data;
 
 namespace SimuLean.Serialization
 {
+    /// <summary>A list of a config that its JSON leaves out when it is empty.</summary>
+    [AttributeUsage(AttributeTargets.Property)]
+    public sealed class LeftOutWhenEmptyAttribute : Attribute { }
+
     /// <summary>
     /// A model (<see cref="SimulationConfig"/>) as JSON, without Unity (the exchange format of the out-of-editor
     /// runner). The file is an envelope <c>{"format": 1, "kind": "model", "model": {…}}</c>; a format this engine does not
@@ -114,6 +118,7 @@ namespace SimuLean.Serialization
             bool first = true;
             foreach (var m in Members(t))
             {
+                if (m.LeftOutWhenEmpty && (!(m.Get(v) is ICollection held) || held.Count == 0)) continue;
                 if (!first) sb.Append(',');
                 first = false;
                 Str(sb, m.Name);
@@ -373,6 +378,7 @@ namespace SimuLean.Serialization
         {
             public string Name;
             public Type Type;
+            public bool LeftOutWhenEmpty;
             public Func<object, object> Get;
             public Action<object, object> Set;
         }
@@ -392,7 +398,7 @@ namespace SimuLean.Serialization
                     if (p.GetIndexParameters().Length > 0 || !p.CanRead || p.GetGetMethod() == null) continue;
                     var prop = p;
                     if (p.CanWrite && p.GetSetMethod() != null)
-                        list.Add(new Member { Name = p.Name, Type = p.PropertyType, Get = prop.GetValue, Set = prop.SetValue });
+                        list.Add(new Member { Name = p.Name, Type = p.PropertyType, LeftOutWhenEmpty = p.IsDefined(typeof(LeftOutWhenEmptyAttribute)), Get = prop.GetValue, Set = prop.SetValue });
                     else if (typeof(IList).IsAssignableFrom(p.PropertyType) || typeof(IDictionary).IsAssignableFrom(p.PropertyType))
                         list.Add(new Member { Name = p.Name, Type = p.PropertyType, Get = prop.GetValue, Set = (o, v) => Fill(prop.GetValue(o), v) });
                 }

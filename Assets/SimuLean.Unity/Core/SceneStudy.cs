@@ -17,20 +17,39 @@ namespace SimuLean.Unity
     public static class SceneStudy
     {
         /// <param name="root">Model root (null = the scene's <see cref="UnityModelExtractor"/> root, else the whole scene).</param>
-        public static Study Of(GameObject root = null)
+        /// <param name="progress">What makes the works go on from another progress than the scene's own (null = the scene's).</param>
+        /// <param name="oneRun">It is run once, as in Play (<see cref="SceneExtractor.ExtractForRun"/>).</param>
+        public static Study Of(GameObject root = null, System.Action<SimuLean.Serialization.SimulationConfig> progress = null, bool oneRun = false)
         {
-            if (root == null)
-            {
-                var extractor = UnityCompat.FindAny<UnityModelExtractor>();
-                if (extractor != null) root = extractor.modelRoot;
-            }
-            var config = SceneExtractor.Extract(root).Config;
-            string scene = root != null ? root.scene.name : UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+            root = RootOf(root);
+            var config = SceneExtractor.ExtractForRun(root, progress: progress, oneRun: oneRun).Config;
+            var scene = root != null ? root.scene : UnityEngine.SceneManagement.SceneManager.GetActiveScene();
             return new Study(config)
             {
-                Name = $"Study_{scene}_{System.DateTime.Now:yyyyMMdd_HHmmss}",
+                Name = $"Study_{scene.name}_{System.DateTime.Now:yyyyMMdd_HHmmss}",
                 TableLoader = path => TableFiles.Read(path),
-            };
+                ModelRoot = RootPath(root),
+            }.AsLayout(OpenLayout.NameIn(scene));
+        }
+
+        /// <summary>The model of the study <see cref="Of"/> makes, to be looked at or compared and not run: without what a run says of
+        /// the walk grids and matrices that are older than the scene (<see cref="SceneExtractor.ExtractForRun"/>).</summary>
+        public static SimuLean.Serialization.SimulationConfig ModelOf(GameObject root = null) => SceneExtractor.Extract(RootOf(root)).Config;
+
+        private static GameObject RootOf(GameObject root)
+        {
+            if (root != null) return root;
+            var extractor = UnityCompat.FindAny<UnityModelExtractor>();
+            return extractor != null ? extractor.modelRoot : null;
+        }
+
+        /// <summary>The path of a model root in its scene (<see cref="Study.WholeScene"/> without one).</summary>
+        public static string RootPath(GameObject root)
+        {
+            if (root == null) return Study.WholeScene;
+            string path = root.name;
+            for (var t = root.transform.parent; t != null; t = t.parent) path = t.name + "/" + path;
+            return path;
         }
 
         /// <summary>Runs <paramref name="study"/>, publishes the result set (the SimuLean window's Results tab) and writes it

@@ -156,14 +156,19 @@ namespace SimuLean.Results
             return false;
         }
 
-        /// <summary>The uses of resources of an element, each once: its process, its setup crew, an Assembly Station's task uses.</summary>
+        /// <summary>The uses of resources of an element, each once: its process, its setup crew, those of an Assembly Station's tasks and their loads.</summary>
         public static List<StationResources> UsesOf(Element e)
         {
             var uses = new List<StationResources>();
             void Add(StationResources u) { if (u != null && !uses.Contains(u)) uses.Add(u); }
             if (e is IResourceUser user) Add(user.Resources);
             if (e is ISetupStation ss) Add(ss.Setup?.Resources);
-            if (e is AssemblyStation a) foreach (var t in a.Tasks) Add(t.Resources);
+            if (e is AssemblyStation a)
+                foreach (var t in a.Tasks)
+                {
+                    Add(t.Resources);
+                    if (t.Loads != null) foreach (var l in t.Loads) Add(l.Resources);
+                }
             return uses;
         }
 
@@ -249,12 +254,26 @@ namespace SimuLean.Results
             ResultMetrics.Preemptions, ResultMetrics.Interruptions,
             ResultMetrics.Distance, ResultMetrics.DistanceLoaded, ResultMetrics.DistanceEmpty, ResultMetrics.EmptyTrips,
             ResultMetrics.ChargeAvg, ResultMetrics.ChargingAvg, ResultMetrics.Charges, ResultMetrics.Reroutes, ResultMetrics.Retargets,
+            ResultMetrics.Plans, ResultMetrics.ServedOutsidePlan, ResultMetrics.PlanChanges, ResultMetrics.PlanDropped, ResultMetrics.PredictionErrorAvg,
+            ResultMetrics.DueDone, ResultMetrics.LateDone, ResultMetrics.TardinessAvg, ResultMetrics.TardinessMax, ResultMetrics.LateOpen,
+            ResultMetrics.Rounds, ResultMetrics.RoundLoadsAvg, ResultMetrics.RoundFillAvg, ResultMetrics.RoundTimeAvg,
         };
+
+        /// <summary>True for a name <see cref="TryRead"/> may read: one of <see cref="Names"/> or <c>state:X</c> of a known state.</summary>
+        public static bool IsKnown(string metric)
+            => ((IList<string>)Names).Contains(metric) || (ResultMetrics.IsState(metric) && ElementState.IsKnown(metric.Substring(ResultMetrics.StatePrefix.Length)));
 
         public static bool TryRead(ResourceDispatcher d, string metric, double now, out double value)
         {
             value = 0;
             if (d == null) return false;
+            if (ResultMetrics.IsState(metric))   // the mean over its members, as in the results
+            {
+                string state = metric.Substring(ResultMetrics.StatePrefix.Length);
+                if (!ElementState.IsKnown(state)) return false;
+                foreach (var m in d.Members) value += m.GetStateRatio(ElementState.Of(state)) / d.Members.Count;
+                return true;
+            }
             switch (metric)
             {
                 case Free: { int n = 0; foreach (var m in d.Members) if (m.IsAvailable) n++; value = n; return true; }
@@ -296,6 +315,34 @@ namespace SimuLean.Results
                     }
                     value = sum;
                     return any;
+                }
+                case ResultMetrics.Plans: case ResultMetrics.ServedOutsidePlan:
+                    if (d.Planning == null) return false;
+                    value = metric == ResultMetrics.Plans ? d.Planning.Plans : d.Planning.ServedOutside;
+                    return true;
+                case ResultMetrics.PlanChanges: case ResultMetrics.PlanDropped: case ResultMetrics.PredictionErrorAvg:
+                    if (d.Planning == null) return false;
+                    value = metric == ResultMetrics.PlanChanges ? d.Planning.Changed : metric == ResultMetrics.PlanDropped ? d.Planning.Dropped : d.Planning.PredictionError;
+                    return true;
+                case ResultMetrics.DueDone: case ResultMetrics.LateDone: case ResultMetrics.TardinessAvg: case ResultMetrics.TardinessMax:
+                {
+                    var l = d.Lateness;
+                    if (l == null) return false;
+                    value = metric == ResultMetrics.DueDone ? l.Done : metric == ResultMetrics.LateDone ? l.Late
+                          : metric == ResultMetrics.TardinessAvg ? l.TardinessAverage : l.TardinessMax;
+                    return true;
+                }
+                case ResultMetrics.LateOpen:
+                    if (d.Lateness == null) return false;
+                    value = d.Overdue(now);
+                    return true;
+                case ResultMetrics.Rounds: case ResultMetrics.RoundLoadsAvg: case ResultMetrics.RoundFillAvg: case ResultMetrics.RoundTimeAvg:
+                {
+                    var r = d.RoundsMade;
+                    if (r == null) return false;
+                    value = metric == ResultMetrics.Rounds ? r.Done : metric == ResultMetrics.RoundLoadsAvg ? r.LoadsAverage
+                          : metric == ResultMetrics.RoundFillAvg ? r.FillAverage : r.TimeAverage;
+                    return true;
                 }
                 case ResultMetrics.Reroutes:
                 {

@@ -61,6 +61,8 @@ namespace SimuLean.Unity
         private static ShowcaseLook active;
         private VolumeProfile profile;
         private Material groundMaterial;
+        private MeshFilter ground;
+        private Mesh wholeGround, openGround;
 
         /// <summary>The scene's showcase look when one is on (cameras made later — captures — follow it).</summary>
         public static ShowcaseLook Active => active != null && active.isActiveAndEnabled ? active : null;
@@ -69,6 +71,7 @@ namespace SimuLean.Unity
         {
             active = this;
             Rebuild();
+            FloorOpenings.Changed += OpenGround;
             RenderPipelineManager.beginCameraRendering += OnCamera;
 #if UNITY_EDITOR
             UnityEditor.SceneManagement.EditorSceneManager.sceneSaving += OnSceneSaving;
@@ -77,6 +80,7 @@ namespace SimuLean.Unity
 
         private void OnDisable()
         {
+            FloorOpenings.Changed -= OpenGround;
             RenderPipelineManager.beginCameraRendering -= OnCamera;
 #if UNITY_EDITOR
             UnityEditor.SceneManagement.EditorSceneManager.sceneSaving -= OnSceneSaving;
@@ -85,6 +89,7 @@ namespace SimuLean.Unity
             FloorMarker.Remove(transform, BuiltChild);
             if (profile != null) UnityCompat.DestroyObject(profile);
             if (groundMaterial != null) UnityCompat.DestroyObject(groundMaterial);
+            if (openGround != null) UnityCompat.DestroyObject(openGround);
             if (active == this) active = null;
         }
 
@@ -169,6 +174,20 @@ namespace SimuLean.Unity
             var r = go.GetComponent<MeshRenderer>();
             r.sharedMaterial = groundMaterial;
             r.shadowCastingMode = ShadowCastingMode.Off;
+            ground = go.GetComponent<MeshFilter>();
+            wholeGround = ground.sharedMesh;
+            OpenGround();
+        }
+
+        // a building dock's pit is open in the ground round the floor too
+        private void OpenGround()
+        {
+            if (ground == null) return;
+            var parts = FloorOpenings.Cut(FloorOpenings.In(ground));
+            if (parts == null) { ground.sharedMesh = wholeGround; return; }
+            if (openGround == null) openGround = new Mesh { name = "Outside", hideFlags = HideFlags.HideAndDontSave };
+            FloorOpenings.Fill(openGround, parts);
+            ground.sharedMesh = openGround;
         }
 
         private void ApplyLight()

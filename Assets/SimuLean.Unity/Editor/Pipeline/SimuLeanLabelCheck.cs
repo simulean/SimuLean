@@ -16,14 +16,14 @@ namespace SimuLean.Unity.Editor
         internal static List<string> LabelWarnings(ICollection<string> owners)
         {
             var warnings = new List<string>();
+            if (owners != null && owners.Count == 0) return warnings;   // nothing was set: the scene is not read
             bool log = Debug.unityLogger.logEnabled;
             try
             {
                 Debug.unityLogger.logEnabled = false;   // the extraction's own warnings belong to validate
                 var config = SimuLean.Unity.SceneExtractor.Extract().Config;
                 var report = SimuLean.Logic.ModelLogic.Of(config);
-                if (owners == null) return SimuLean.Logic.ModelLogic.UnsetLabelReads(config, report);
-                foreach (string o in owners) warnings.AddRange(SimuLean.Logic.ModelLogic.UnsetLabelReads(config, report, o));
+                return SimuLean.Logic.ModelLogic.UnsetLabelReadsOf(config, report, owners);
             }
             catch (Exception) { /* a model that does not extract yet: validate reports it */ }
             finally { Debug.unityLogger.logEnabled = log; }

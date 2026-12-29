@@ -67,7 +67,7 @@ headless run of the same model with the same seed draws the same numbers per ele
   proportional to the camera height (Shift faster); left-click without drag selects, F frames the
   selection, 1–9 preset views (`presets`), R reset (`resetKey`, `presetKeys` to disable the
   number keys). Light smoothing (`smoothTime`) in unscaled time. `SelectionChanged` event.
-  Check: menu *SimuLean › Checks › Camera controller check*.
+  Check: menu *SimuLean ▸ Maintenance ▸ Camera Controller Check*.
 - `SimHud` (the runtime HUD): a top bar with the SimuLean logo, the model, the run state, date / sim time, Restart,
   Run / Pause (Space), speed presets (+/− ×2 / ×0.5), the seed menu (see *Seed* above), camera views, *Customize* and
   help (H); a strip of KPI tiles (the clock's *KPI Display* records give label, unit, format, target and trend: a tile
@@ -113,6 +113,7 @@ headless run of the same model with the same seed draws the same numbers per ele
   run's results (CSV, JSON, Excel) to the project's results folder.
 - A **Dashboard** (*Analysis ▸ Dashboard*) shows its charts in the HUD's charts strip along the bottom (‹ › page through
   them, – hides them). *Customize ▸ Keep in the scene* keeps what you changed in Play (save the scene afterwards).
+  A Gantt with *Last* set (the last time units) follows the run; a task Gantt has a row per place while its tasks do not all fit (*Rows*).
 - Click the clock in the HUD's top bar for **Run settings**: a speed slider, the run length (an end date with a calendar,
   else a length in s, min, h or d) and the warm-up (from the next run once a run has started); and **Run headless**,
   which runs the model to the end without the 3D view — much faster —, shows its results in the panels, exports them
@@ -125,7 +126,7 @@ to open the panel. A **Storage System** opens from any of its cells — also cel
 no rack of their own — and from a load stored in it: its occupancy (positions used, lanes full / empty), put-aways,
 retrievals and relocations. Click a stored load **again** (or Shift-click it) to see the **load itself**; a load out of
 its lane (a pod on a robot, a part on a conveyor) opens at once: where it is (its storage lane, the element it is in),
-who carries it, its age, its **stock** per SKU (the labels a picking station reads, e.g. `stock_A`; a SKU the load does
+or the element where it waits, who carries it, its age, its **stock** per SKU (the labels a picking station reads, e.g. `stock_A`; a SKU the load does
 not hold — a negative stock in its data — is not listed, one held but run out shows 0) and its other labels (a pod's
 face). Rows for items come from contributors that
 also implement `IItemInspectorContributor`. The element panel shows:
@@ -133,6 +134,9 @@ also implement `IItemInspectorContributor`. The element panel shows:
 - **KPIs** — state, active stops, content, free capacity (or occupied length for a
   `LengthLimitedQueue`), input / output and rates, time-weighted content average and max, stay
   times, utilisation (the share of time processing; a Multi-Server: the mean of its slots), stops, time per state.
+  A **Sink** holds nothing and does no work: it shows what it received, the time its items spent in the system and its
+  stops, and no charts. A team member that carries several loads lists the first three and how many more. The subtitle is the
+  type's name in the Library; a part of a sorter or a carousel is shown under the name of the whole, with which part it is.
 - **Charts** — state split per period (per calendar day when the clock has a start date, else
   *MaxTime / 40*), cumulative split, content mean / max over the run and in the recent buckets.
 - **Detail** — type, scene object, capacity / lane set-up, strategies, calendar.
@@ -140,7 +144,8 @@ also implement `IItemInspectorContributor`. The element panel shows:
 It is **read-only**: it only reads the Link-layer statistics, state logs and the time-weighted
 content integral once per frame, so simulation results are identical with or without it. Settings:
 `refreshHz` (default 4), `recordHistory`, `historyBucket` / `statePeriod` (0 = automatic),
-`timeUnitLabel`, `closeKey` (default Esc; the clock's Esc-quits is suppressed that frame).
+`closeKey` (default Esc; the clock's Esc-quits is suppressed that frame). Times without a start date are in the clock's
+time unit (*Seconds Per Unit*).
 
 **Adding model-specific rows** — implement `IElementInspectorContributor` (or derive from
 `ElementInspectorContributor`):
@@ -175,6 +180,9 @@ or press **Clear** and it is not added again — **Add All Scene Elements** list
 3. Align with `drawingOrigin` (drawing point at the GameObject origin) and the GameObject
    position / rotation; tune colour, opacity, `toggleKey` (default P).
 
+Any picture serves too (a photo, a map): turn on *Picture*, which keeps its colours, and say in *Drawing Rect* the metres it covers.
+*Show In Editor* draws it without Play. Under roads imported from a map it is placed for you: `Road_Networks.md`, *See the map under the roads*.
+
 Drawings are often confidential: keep them and the generated texture out of shared repositories.
 
 ## Building kit and models
@@ -200,6 +208,7 @@ element or on its own GameObject:
   be set with `UnityElementLabel.ViewCamera`.
 
 It is a view: the run is the same with or without it.
+
 
 ## Speed Profile and Recorder
 
@@ -284,6 +293,10 @@ View-only pieces for vehicles on a transport network; none of them changes the r
   red (0 = the busiest tracks of the moment: for the occupancies the 95th percentile of the occupied tracks, at least
   5 %, so a robot grid whose tracks are each busy a few % of the time still shows its hot spots; the largest value
   otherwise); the legend's red end shows the value (e.g. 18 %). The same numbers are the run's `segments` table.
+- **Vehicle Ways** (*Visualization ▸ Vehicle Ways*): in a run with a team under traffic control, the way each vehicle has
+  ahead, from the track it is on to where it goes, in its own colour and with chevrons the way it drives; ways that share a
+  track lie side by side. It is the way it has now: the shortest, one round a closed crossing, or the one a team's planner
+  chose. Off at the start unless *Visible At Start*; key **Y** shows / hides it; *Vehicle Filter* keeps some (`AGV 0*`).
 - **Footfall Map** (*Visualization ▸ Footfall Map*): in a run whose people walk on a walk grid — a team whose travel
   is *Grid*, or items that walk by themselves on it —, the grid's floor coloured from green to red by how much it is
   walked: the *Statistic* is the passes (walks that crossed each cell) or the mean occupancy (walkers in it on

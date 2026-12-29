@@ -96,6 +96,7 @@ static partial class Program
         Run("#60 a source restarted with Start() forgets the item it held", TestSourceRestartForgetsHeldItem);
         Run("#61 a Delay holds every item at once, each for its own time; a blocked output keeps them in finishing order", TestDelayElement);
         Run("#62 probability routing: shares by weight, drawn once per item from the source's stream, reproducible", TestProbabilityRouting);
+        Run("probability routing without a weight above 0: the build warns, naming the element", TestProbabilityWithoutWeightsWarns);
         Run("#63 labels on entry with random draws drive a repeat loop: rand() / pick() from the element's stream", TestEntryLabelsLoop);
         Run("#64 a refused hand-over leaves the item's labels as they were; random functions need an element", TestLabelsUndoneOnRefusal);
         Run("#65 item statistics at an element: time in system, P50 / P90, a share, split by a label, in RunResults", TestItemTallies);
@@ -129,6 +130,7 @@ static partial class Program
         Run("#89 a deadlock beside a calendar MTBF generator or a periodic downtime is reported at the Idle point, not at the horizon", TestDeadlockBesideBackgroundGenerators);
         Run("A deadlock names the full buffer without outputs that holds its feeder up, beside the blocked feeder", TestDeadlockNamesFullBufferAtRest);
         Run("#90 end condition 'stop when no progress for T': a deadlock beside a periodic signal ends T after the last movement; off = unchanged; a night off shift is no lack of progress", TestNoProgressEndCondition);
+        Run("A Combiner with several assemblies says which one an item belongs to", TestAssemblyForAnItem);
         Run("#91 Combiner pull mode SingleLabel matches text keys as text and numbers as numbers; a main item without the key warns", TestPullModeTextLabels);
         Run("#92 ShortestQueue routing breaks ties in turn (after the output chosen last), deterministically", TestShortestQueueTiesInTurn);
         Run("#93 an expression routing with rand() keeps an item's draw while it waits for a busy output (no redraw on each offer: the split stays 50 / 50)", TestExpressionRoutingDrawKept);
@@ -150,8 +152,28 @@ static partial class Program
         Run("An AfterCurrent failure: its repair time counts from the end of the job in hand", TestAfterCurrentFailure);
         Run("A Separator carried by a transport team hands each item to its carrier, empties port wired or not", TestSeparatorCarriedByTransport);
         Run("A member released at an element comes back when its item leaves the model without getting there (cancelled); validate warns of such a way", TestReleaseWhenItemLeavesModel);
+        Run("Validate: a sink right after the station holds none of its members, so it is no way off the release element", TestASinkRightAfterTheStationHoldsNobody);
         Run("A requirement query that matches no member ('||', '&&', an unknown field) fails the build naming it; in a list of items '||' is an expression", TestRequirementQueryThatMatchesNothingFails);
+        Run("Work that asks for more members than its team has is warned about by validate and by the run, naming both; the size a study varies stays free", TestWorkAskingForMoreMembersThanTheTeamHas);
+        Run("The same model started again: an element that routes in turn starts from its first output, as in the first run", TestRestartRoutesInTurnFromTheFirst);
+        Run("The same model started again: the inputs of an element take turns from the first one, as in the first run", TestRestartTakesTurnsFromTheFirst);
         Run("A downtime's kind defaults (state, mode) are those the engine builds without them", TestDowntimeKindDefaults);
+        Run("A time typed below 0 is refused; a distribution or a formula that gives some is told once; 0 and max(0, …) are taken in silence", TestNegativeTimes);
+        Run("A warning says how often it happened: the items or draws, each once; none for what is wrong with the model as built", TestHowOftenAWarningHappens);
+        Run("rand() compared with a percentage is told, with the share to write; 0, 1 and shares worked out in the run are not", TestDecidedDraws);
+        Run("A station connected to nothing, or that nothing feeds, is named; one that a reaction names is not", TestUnjoinedStation);
+        Run("An element whose items have no way out is named; a stock at the end is a note until it is full, and lists count", TestNoWayOut);
+        Run("A load size no member can carry is refused before the run", TestOversizedLoad);
+        Run("A reaction that labels an item after waiting longer than its lane takes is told with both times", TestAnswerAfterTheLane);
+        Run("A label read that looks like one that is written: both names are said", TestMisspeltLabel);
+        Run("A warm-up that the run does not reach is refused, or told where the run is shorter than the model's; one within it is not", TestWarmupBeyondTheRun);
+        Run("An exit after one that takes every item is named; one that may refuse, or another routing, is not", TestExitAfterOneThatTakesEverything);
+        Run("A run that ends when nothing is left does not wait for a time that nothing is left for; one something is left for it does", TestFinishedRunWaitsForNothing);
+        Run("A stop of a resequencing bank does not wait for the longest wait of a front that has left", TestStopDoesNotWaitForAFrontThatLeft);
+        Run("An event put in the background keeps its time and its turn", TestBackgroundKeepsTheOrder);
+        Run("Loads that wait for vehicles or operators off shift are not surplus: the run goes on at the next shift", TestWorkAskedForIsNotSurplus);
+        Run("Kits left over that nobody will take are surplus, though their station asks for an operator", TestKitsNobodyWantsStaySurplus);
+        Run("The reference models raise none of these doubts", TestReferenceModelsRaiseNoDoubt);
 
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;

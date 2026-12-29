@@ -11,7 +11,7 @@ namespace SimuLean.Unity
     /// views registered here are stepped a few times a second from the editor's update instead; in Play and in a player it does
     /// nothing. Read-only, as the views it steps.
     /// </summary>
-    internal static class EditTick
+    public static class EditTick
     {
         private const double Period = 0.2;   // seconds between two steps of the views
 
@@ -46,6 +46,12 @@ namespace SimuLean.Unity
             double now = UnityEditor.EditorApplication.timeSinceStartup;
             if (now < next) return;
             next = now + Period;
+            StepAll();
+        }
+
+        /// <summary>Steps every view now, for whoever compares the scene as it stands: a level is a node's scale, saved with it.</summary>
+        public static void StepAll()
+        {
             foreach (var kv in new List<KeyValuePair<MonoBehaviour, Action>>(views))
             {
                 if (kv.Key == null) { views.Remove(kv.Key); continue; }

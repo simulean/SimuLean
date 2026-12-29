@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -11,15 +12,17 @@ namespace SimuLean.Unity.Editor.Tests
     /// <summary>
     /// A fresh scene for a test that builds a model: an empty scene opened additively (the Test Runner's untitled scene
     /// when it runs in one: no additive scene can be added to it) with a root object for the model. Dispose closes the
-    /// scene without saving (or destroys the root in the untitled scene). Optionally the scene is made active (objects the
-    /// commands create land in it) and the undo operations of the test are reverted first, with no redo: a removed object's
-    /// record would otherwise recreate it in the scene open in the editor at the user's next Undo.
+    /// scene without saving (or destroys, in the untitled scene, the root and what the test left beside it: a run's
+    /// items). Optionally the scene is made active (objects the commands create land in it) and the undo operations of the
+    /// test are reverted first, with no redo: a removed object's record would otherwise recreate it in the scene open in the
+    /// editor at the user's next Undo.
     /// </summary>
     public sealed class TestScene : IDisposable
     {
         private readonly Scene active;
         private readonly bool temporary, activated;
         private readonly int undoGroup = -1;
+        private readonly HashSet<GameObject> before = new HashSet<GameObject>();   // the untitled scene's own objects
         private bool disposed;
 
         public Scene Scene { get; }
@@ -35,6 +38,7 @@ namespace SimuLean.Unity.Editor.Tests
             Scene = temporary ? EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive) : active;
             activated = temporary && activate;
             if (activated) SceneManager.SetActiveScene(Scene);
+            if (!temporary) before.UnionWith(Scene.GetRootGameObjects());
             Root = new GameObject(rootName);
             SceneManager.MoveGameObjectToScene(Root, Scene);
             if (revertUndo)
@@ -67,7 +71,13 @@ namespace SimuLean.Unity.Editor.Tests
                 if (activated && active.IsValid()) SceneManager.SetActiveScene(active);
                 EditorSceneManager.CloseScene(Scene, true);
             }
-            else Object.DestroyImmediate(Root);
+            else
+            {
+                Object.DestroyImmediate(Root);
+                if (!Scene.IsValid() || !Scene.isLoaded) return;   // the test opened another scene in its place
+                foreach (var left in Scene.GetRootGameObjects())
+                    if (!before.Contains(left)) Object.DestroyImmediate(left);
+            }
         }
     }
 

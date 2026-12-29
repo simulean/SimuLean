@@ -259,8 +259,8 @@ namespace SimuLean
 
         public SequencingStation(string name, SimClock clock, IVElement vElement = null) : base(name, clock, vElement)
         {
-            orderPort = new SequencingOrderPort(name + "." + PortOrders, clock, -1, OnOrderArrived);
-            piecePort = new SequencingPiecePort(name + "." + PortPieces, clock, 0, PieceKey, OnPieceArrived);
+            orderPort = new SequencingOrderPort(name + "." + PortOrders, clock, -1, OnOrderArrived) { PortOf = this };
+            piecePort = new SequencingPiecePort(name + "." + PortPieces, clock, 0, PieceKey, OnPieceArrived) { PortOf = this };
             ports = new List<KeyValuePair<string, Element>>
             {
                 new KeyValuePair<string, Element>(PortOrders, orderPort),
@@ -388,6 +388,10 @@ namespace SimuLean
             ResetCounters();
             if (phase == Phase.WaitingPiece) materialWaitStart = simClock.GetSimulationTime();
         }
+
+        /// <summary>The item labels it writes itself.</summary>
+        public override IEnumerable<string> OwnLabels
+            => new[] { LabelSlot, LabelFirstVehicle, LabelLastVehicle, LabelPieces, LabelGaps, LabelCloseTime };
 
         public override void Start()
         {

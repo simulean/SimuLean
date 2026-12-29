@@ -95,7 +95,6 @@ namespace SimuLean.Unity
             stale.Clear();
             foreach (var kv in restClaims) if (!IsAlive(kv.Key)) stale.Add(kv.Key);
             foreach (var k in stale) restClaims.Remove(k);
-            sceneStaffUntil = float.NegativeInfinity;
         }
 
         /// <summary>The element's places: read once per run while playing (when it is bound, before its items exist), fresh
@@ -474,6 +473,30 @@ namespace SimuLean.Unity
 
         private static float FloorY(Unit u) => Mathf.Min(u.Point.position.y, u.Group != null ? u.Group.position.y : u.Point.position.y);
 
+        /// <summary>A wheelchair beside a couch: from the couch's place, this far (m) across it and toward its foot.</summary>
+        private const float BesideAcross = 0.8f, BesideDown = 0.45f;
+
+        /// <summary>Who comes in a wheelchair to place <paramref name="u"/> stops beside it: a lying place (a couch, a table)
+        /// whose model says no carrier place.</summary>
+        public static bool StopsBeside(Unit u) => u.Pose == PlacePose.Lie && !u.CarrierSpot && u.Carrier == null;
+
+        /// <summary>Where a wheelchair stops beside the couch <paramref name="u"/> (<see cref="StopsBeside"/>), on the floor: on the
+        /// side of its model's middle (a couch along a wall), for one in the middle away from its nearest staff place; along
+        /// the couch, looking toward the staff.</summary>
+        public static (Vector3 position, Quaternion rotation) Beside(Places ps, Unit u)
+        {
+            Vector3 couch = u.Point.position, head = HeadOf(u.Point), across = Vector3.Cross(Vector3.up, head);
+            Transform staff = null;
+            foreach (var s in ps.Staff)
+                if (s != null && Flat(s.position - couch) < SlotReach && (staff == null || Flat(s.position - couch) < Flat(staff.position - couch))) staff = s;
+            float side = u.Group != null ? Vector3.Dot(u.Group.position - couch, across) : 0f;
+            if (Mathf.Abs(side) < 0.2f) side = staff != null ? -Vector3.Dot(staff.position - couch, across) : 1f;
+            Vector3 at = couch + across * (side < 0f ? -BesideAcross : BesideAcross) - head * BesideDown;
+            at.y = FloorY(u);
+            bool toHead = staff == null || Vector3.Dot(staff.position - at, head) >= 0f;
+            return (at, Quaternion.LookRotation(toHead ? head : -head, Vector3.up));
+        }
+
         /// <summary>Where an item at place <paramref name="u"/> is drawn and its person's pose (see the class summary).</summary>
         private static void Pose(SElement owner, Places ps, Unit u, GameObject g, PersonAnimator person,
                                  out Vector3 pos, out Quaternion rot, out PersonAnimator.Pose pose)
@@ -487,7 +510,8 @@ namespace SimuLean.Unity
                 // the carrier on its place (a bay's, a room's beside the table), under a lying place, else on the place
                 // keeping the place's facing; the item on it
                 Vector3 at; Quaternion turn;
-                if (u.Carrier != null) (at, turn) = ItemCarrier.SocketPose(u.Carrier);
+                if (person != null && StopsBeside(u) && ItemCarrier.LyingSocket(carrier) == null) (at, turn) = Beside(ps, u);
+                else if (u.Carrier != null) (at, turn) = ItemCarrier.SocketPose(u.Carrier);
                 else if (u.CarrierSpot) (at, turn) = (u.Point.position, ServicePlaces.TryGet(u.Point, out _)
                                                           ? ItemCarrier.SocketPose(u.Point).rotation : carrier.rotation);   // a bare work node keeps the heading
                 else (at, turn) = (new Vector3(u.Point.position.x, FloorY(u), u.Point.position.z), ItemCarrier.SocketPose(u.Point).rotation);
@@ -688,7 +712,7 @@ namespace SimuLean.Unity
                 if (d < bestD) { bestD = d; best = p; }
             }
             if (station != null) foreach (var p in StaffPlacesOf(station)) Consider(p);
-            foreach (var p in SceneStaff()) Consider(p);
+            foreach (var p in ServicePlaces.InScene()) if (p.Role == PlaceRole.Staff) Consider(p.Point);
             c = best != null ? (nodeId, best, best.position) : (nodeId, null, FreeSpot(member, at, station));
             restClaims[member] = c;
             return RestSpot(c, station, out face);
@@ -722,36 +746,13 @@ namespace SimuLean.Unity
                 if (d.sqrMagnitude < clear2 && Mathf.Abs(a.transform.position.y - p.y) < 1.5f) return false;
             }
             if (block)
-                foreach (var s in ScenePlaces())
+                foreach (var s in ServicePlaces.InScene())
                 {
-                    if (s == null) continue;
-                    Vector3 d = s.position - p; d.y = 0f;
+                    if (s.Point == null) continue;
+                    Vector3 d = s.Point.position - p; d.y = 0f;
                     if (d.sqrMagnitude < clear2) return false;
                 }
             return true;
-        }
-
-        // the scene's places (all, and the staff ones), read again at most once a second while playing (a full scene scan
-        // each frame per idle member would cost more than the view is worth); fresh in edit mode
-        private static readonly List<Transform> sceneStaff = new List<Transform>(), scenePlaces = new List<Transform>();
-        private static float sceneStaffUntil = float.NegativeInfinity;
-
-        private static List<Transform> SceneStaff() { ReadScenePlaces(); return sceneStaff; }
-
-        private static List<Transform> ScenePlaces() { ReadScenePlaces(); return scenePlaces; }
-
-        private static void ReadScenePlaces()
-        {
-            if (Application.isPlaying && Time.realtimeSinceStartup < sceneStaffUntil) return;
-            sceneStaff.Clear();
-            scenePlaces.Clear();
-            foreach (var p in ServicePlaces.InScene())
-            {
-                if (p.Point == null) continue;
-                scenePlaces.Add(p.Point);
-                if (p.Role == PlaceRole.Staff) sceneStaff.Add(p.Point);
-            }
-            sceneStaffUntil = Time.realtimeSinceStartup + 1f;
         }
 
         private static Vector3 RestSpot((string node, Transform place, Vector3 spot) c, Component station, out Vector3? face)

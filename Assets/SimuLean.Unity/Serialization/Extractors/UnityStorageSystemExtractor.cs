@@ -25,7 +25,7 @@ namespace SimuLean.Serialization
             {
                 var l = StorageLaneSettings.Of(lane.LaneId, lane.Position.x, lane.Position.y, lane.Position.z,
                                                lane.Capacity, lane.Access, lane.Sku, lane.NodeId,
-                                               lane.SlotSize.x, lane.SlotSize.y, lane.SlotSize.z);
+                                               lane.SlotSize.x.AsTyped(), lane.SlotSize.y.AsTyped(), lane.SlotSize.z.AsTyped());
                 l.Level = lane.Level;
                 l.Properties = string.IsNullOrWhiteSpace(lane.Properties) ? null : lane.Properties.Trim();
                 s.Lanes.Add(l);
@@ -50,7 +50,7 @@ namespace SimuLean.Serialization
             s.PublishTo = uss.publishTo != null ? uss.publishTo.ListName : null;
             s.CallerLabel = uss.callerLabel?.Trim() ?? "";
             s.ReleaseAfterDwell = uss.releaseAfterDwell;
-            s.MinimumDwellTime = Mathf.Max(0f, uss.minimumDwellTime);
+            s.MinimumDwellTime = Mathf.Max(0f, uss.minimumDwellTime).AsTyped();
 
             s.IoNodes = new List<StorageIoNodeSettings>();
             if (uss.ioNodes != null)

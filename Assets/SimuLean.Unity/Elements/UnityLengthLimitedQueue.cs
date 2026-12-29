@@ -21,7 +21,7 @@ namespace SimuLean.Unity
     /// its items along the bed's centre line instead, the same share of it as of the model's lane.</para>
     /// </summary>
     [AddComponentMenu("SimuLean/Length-Limited Queue")]
-    [SimuLean.Unity.SimuLeanElement(SimuLean.Unity.SimuLeanModules.Buffers, "Length-Limited Lane", InLibrary = false, Description = "Accumulation lane(s) limited by the total item length (conveyors)", Order = 2, Icon = "Assets/SimuLean.Unity/Editor/Icons/RollerConveyor.png")]
+    [SimuLean.Unity.SimuLeanElement(SimuLean.Unity.SimuLeanModules.Buffers, "Length-Limited Lane", InLibrary = false, Description = "Accumulation lane(s) limited by the total item length (conveyors); its photo-eyes (Add Photo-Eye) signal blocked, clear and jammed", Order = 2, Icon = "Assets/SimuLean.Unity/Editor/Icons/RollerConveyor.png")]
     public class UnityLengthLimitedQueue : SElement, IVElement, IStageSlots, IItemEnds
     {
         private LengthLimitedQueue theQueue;
@@ -163,7 +163,7 @@ namespace SimuLean.Unity
             for (int i = 0; i < a.Length; i++)
             {
                 var bed = ShapedBed(i);
-                a[i] = bed != null ? System.Math.Round(bed.CentreLength, 4) : laneLengths[i] > 0 ? laneLengths[i] : 1.0;
+                a[i] = bed != null ? System.Math.Round(bed.CentreLength, 4) : laneLengths[i] > 0 ? laneLengths[i].AsTyped() : 1.0;
             }
             return a;
         }

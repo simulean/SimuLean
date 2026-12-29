@@ -6,7 +6,7 @@ namespace SimuLean.Stochastics.Distributions
     /// <summary>
     /// Abstract base class for continuous probability distributions.
     /// </summary>
-    public abstract class ContinuousDistributionBase : IRandomSampler, IRandomStreamUser
+    public abstract class ContinuousDistributionBase : IRandomSampler, IRandomStreamUser, IExpectedValue
     {
         protected IRandomEngine randomEngine;
 
@@ -40,6 +40,9 @@ namespace SimuLean.Stochastics.Distributions
         /// Subclasses must implement the sampling logic.
         /// </summary>
         public abstract double Sample();
+
+        /// <summary>Its mean (NaN: none, or not known).</summary>
+        public virtual double Mean => double.NaN;
 
         /// <summary>
         /// Validates distribution parameters. Called by constructors.

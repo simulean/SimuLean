@@ -9,20 +9,19 @@ namespace SimuLean.Unity.Editor
     /// element instead (a click on the model went to the mesh deep in the hierarchy and the element was easy to
     /// take apart). The owner is the nearest object up the hierarchy that carries an element or a library tool
     /// (<see cref="SElement"/>, <see cref="SimuLeanElementAttribute"/>, <see cref="SimuLeanToolAttribute"/>); objects
-    /// outside any element are left alone. <i>Tools ▸ SimuLean ▸ Edit Element Parts</i> (per user, off) turns it off
+    /// outside any element are left alone. <i>Options ▸ Edit Element Parts</i> of the scene bar (per user, off) turns it off
     /// to edit the parts; in Play mode nothing is redirected.
     /// </summary>
     [InitializeOnLoad]
     public static class ElementSelection
     {
         private const string PrefKey = "SimuLean.EditElementParts";
-        private const string MenuPath = "Tools/SimuLean/Edit Element Parts";
 
         /// <summary>On: the parts of an element can be selected (off by default, per user).</summary>
         public static bool EditParts
         {
             get => EditorPrefs.GetBool(PrefKey, false);
-            set { EditorPrefs.SetBool(PrefKey, value); Menu.SetChecked(MenuPath, value); }
+            set { EditorPrefs.SetBool(PrefKey, value); }
         }
 
         static ElementSelection()
@@ -37,13 +36,9 @@ namespace SimuLean.Unity.Editor
                 lastActive = active;
                 OnSelectionChanged();
             };
-            EditorApplication.delayCall += () => Menu.SetChecked(MenuPath, EditParts);
         }
 
         private static Object lastActive;
-
-        [MenuItem(MenuPath, priority = 110)]
-        private static void Toggle() => EditParts = !EditParts;
 
         private static bool redirecting;
 

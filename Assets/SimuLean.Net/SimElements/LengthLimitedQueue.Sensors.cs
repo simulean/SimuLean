@@ -29,6 +29,7 @@ namespace SimuLean
 
         internal WorkHandle Pending;   // the next crossing (element work: a stop pauses it, as the items' travel)
         internal long Period;          // one per blocked period: a jam check of an earlier one does nothing
+        internal EventHandle Jam;      // the jam check: it goes with the blocked period (a run that ends when nothing is left does not wait for it)
 
         internal LaneSensor(string name, double distance, int lane, double jamTime)
         {
@@ -39,6 +40,7 @@ namespace SimuLean
         {
             Blocked = false; Jammed = false; Blocker = null; BlockedSince = double.NaN;
             Pending?.Cancel(); Pending = null; Period++;
+            Jam?.Cancel(); Jam = null;
         }
     }
 
@@ -164,13 +166,14 @@ namespace SimuLean
                     // the item that covered it is gone or another one covers it now (items end to end): it cleared first
                     Item gone = s.Blocker;
                     s.Blocked = false; s.Jammed = false; s.Blocker = null; s.Period++;
+                    s.Jam?.Cancel(); s.Jam = null;
                     SensorChanged?.Invoke(this, k, gone, SignalKind.EyeCleared);
                 }
                 if (!s.Blocked && cover != null)
                 {
                     s.Blocked = true; s.Blocker = cover; s.BlockedSince = now; s.Period++;
                     SensorChanged?.Invoke(this, k, cover, SignalKind.EyeBlocked);
-                    if (s.JamTime > 0) ScheduleJamCheck(k, s.Period, s.JamTime);
+                    if (s.JamTime > 0 && s.Blocked && s.Blocker == cover) s.Jam = ScheduleJamCheck(k, s.Period, s.JamTime);
                 }
                 Reschedule(s, k, now, next);
             }
@@ -198,7 +201,7 @@ namespace SimuLean
 
         // A jam is a time the beam stays blocked, as a controller's timer counts it — whether the lane runs or is stopped —
         // so it is a clock event, not the lane's work.
-        private void ScheduleJamCheck(int k, long period, double after)
+        private EventHandle ScheduleJamCheck(int k, long period, double after)
             => simClock.ScheduleEvent(new ActionEvent(() => JamCheck(k, period)), after);
 
         private void JamCheck(int k, long period)

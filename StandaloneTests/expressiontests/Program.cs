@@ -35,6 +35,8 @@ static class Program
         Run("Origin, stat / team / list / count through the result readers, exponential(rate)", TestResultReadersAndExponential);
         Run("NaN and infinity stop the run, naming time, element, field and expression", TestNotFinite);
         Run("Element names computed from a label written with known values are checked at build", TestComputedNames);
+        Run("A text is not an output (known: at build; read: at run); one that reads as a number is", TestTextOutputs);
+        Run("A text where a number goes (a time, a priority, a score, a statistic…): a constant one is refused, one read in the run is told once and counted", TestTextNumbers);
         Run("A text is not a condition (constant: at build; read: at run)", TestTextConditions);
         Run("has() takes any expression; names are case-sensitive; signal. outside a reaction fails the build", TestHasCaseSignal);
         Run("Constant names resolved once, computed list names without allocating", TestNameLookups);
@@ -634,6 +636,145 @@ static class Program
         Check(run != null && run.Contains("'router' (routing)") && run.Contains("the text '0' is not a condition"), "a text read as a condition stops: " + run);
         Check(RunError(() => Expression.Parse("item.color").Condition(scope)) != null, "a text as the whole condition stops");
         Check(Expression.Parse("item.color == '0' && item.n == 0 && !item.n && !item.none").Condition(scope), "numbers, comparisons and missing values stay conditions");
+    }
+
+    static void TestTextOutputs()
+    {
+        // known when the model is built: the label's writes, a constant, a branch, a table's column
+        string Build(string record, string routing = "item.dest", Action<SimuLean.Serialization.SimulationConfig> more = null)
+        {
+            var c = RoutedModel(routing);
+            if (record != null) c.Elements.Find(e => e.Id == "src").Set("createLabels", new List<string> { record });
+            more?.Invoke(c);
+            return BuildError(c);
+        }
+        string e1 = Build("dest = 'm2'");
+        Check(e1 != null && e1.Contains("'router' (routing)") && e1.Contains("'item.dest'") && e1.Contains("'src' (createLabel:dest)") && e1.Contains("the text 'm2' is not an output")
+              && e1.Contains("TowardDestination"), "a label holding an element's name fails the build: " + e1);
+        string e2 = Build("dest = 'blue'");
+        Check(e2 != null && e2.Contains("the text 'blue'") && !e2.Contains("TowardDestination"), "another text: compare it: " + e2);
+        Check(Build(null, "item.id > 1 ? 'm1' : 0")?.Contains("the text 'm1'") == true, "a branch that is a text");
+        Check(Build("dest = 'm1'", "has(item.dest) ? item.dest : 0")?.Contains("the text 'm1'") == true, "a branch that is such a label");
+        Check(Build("dest = '1'") == null && Build("dest = 1") == null && Build("dest = item.id > 1 ? '1' : '0'") == null, "a text that reads as a number builds");
+        string Column(string value) => Build(null, more: c => c.Elements.Find(e => e.Id == "src").Get<Dictionary<string, List<string>>>("arrivalsTable")["dest"] = new List<string> { value, value, value });
+        Check(Column("m2")?.Contains("'src' (arrivals table)") == true, "a column of an arrivals table that holds names");
+        Check(Column("1") == null && Column("1,0") == null, "a column that holds numbers builds, also with a decimal comma");
+        Check(Build("dest = 'm2'", "item.dest == 'm2' ? 1 : 0") == null && Build("dest = 'm2'", "content(item.dest) > 9 ? 1 : 0") == null, "a text compared or naming what is read builds");
+        Check(Build("dest = item.type") == null && Build("dest = item.id > 1 ? 'm1' : 1") == null, "not sure to be a text: left to the run");
+
+        // in the run
+        (string error, double a, double b) Run(string record)
+        {
+            var c = RoutedModel("item.dest");
+            c.Elements.Find(e => e.Id == "src").Set("createLabels", new List<string> { record });
+            var m = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1));
+            m.BuildModel(c);
+            string error = RunError(() => { m.StartModel(); m.Clock.AdvanceClock(50); });
+            return (error, m.GetElement("m1").GetStatsInputCount(), m.GetElement("m2").GetStatsInputCount());
+        }
+        var text = Run("dest = item.id >= 0 ? item.type : 0");
+        Check(text.error != null && text.error.Contains("t=0 'router' (routing)") && text.error.Contains("the text 'P' is not an output") && text.a == 0,
+              "a text not known at build stops the run and goes to no output: " + text.error);
+        var number = Run("dest = '1'");
+        Check(number.error == null && number.a == 0 && number.b > 0, $"the text '1' is output 1 ({number.a}, {number.b}) {number.error}");
+
+        // a label that an element writes too is not only what the records say: another source's texts refuse nothing
+        string Shared(string label, string type, Action<SimuLean.Serialization.ElementConfig> set = null)
+        {
+            var c = RoutedModel($"item['{label}']");
+            c.Elements.Find(e => e.Id == "src").Set("createLabels", new List<string> { $"{label} = 'big'" });
+            var own = Cfg("own", type); set?.Invoke(own);
+            c.Elements.Add(own);
+            return BuildError(c);
+        }
+        Check(Shared("stackCount", "Queue")?.Contains("'big'") == true, "written by the records alone: refused");
+        Check(Shared("stackCount", "Stacker") == null, "a Stacker counts in it: left to the run: " + Shared("stackCount", "Stacker"));
+        Check(Shared("sku", "PickFace", f => f.Set("sku", "A")) == null, "a Pick Face writes it: left to the run: " + Shared("sku", "PickFace", f => f.Set("sku", "A")));
+        Check(Shared("sku", "Stacker")?.Contains("'big'") == true, "a label the element there does not write: refused");
+
+        // with a map, the key of a text that reads as a number; any other text is refused too
+        var clock = new SimClock(1);
+        var outs = new List<Element> { new Station(clock, "A"), new Station(clock, "B") };
+        var mapped = new ExpressionRoutingStrategy("item.k", new Dictionary<double, int> { [0] = 0, [10] = 1 });
+        var ten = new Item(0); ten.SetLabelText("k", "10");
+        var word = new Item(0); word.SetLabelText("k", "ten");
+        Check(mapped.Route(outs, ten, outs[0]) == 1, "'10' mapped to output 1");
+        Check(RunError(() => mapped.Route(outs, word, outs[0]))?.Contains("the text 'ten'") == true, "'ten' is not the key 0");
+    }
+
+    static void TestTextNumbers()
+    {
+        // a formula that always gives a text: refused wherever only a number has a meaning, and nowhere else
+        foreach (var context in ExpressionContext.All)
+        {
+            string refusal = Expression.Check("'long'", context);
+            Check(context.IsNumber == (refusal != null), $"{context.Key}: {refusal ?? "taken"}");
+            if (context.IsNumber) Check(refusal.Contains("the text 'long' is not a number") && refusal.Contains(context.Name), $"{context.Key} says why: {refusal}");
+            Check(Expression.Check("'7'", context) == null, $"{context.Key}: '7' reads as a number");
+        }
+        foreach (string key in new[] { "label", "crew", "offerSort", "memberProperty", "routing" }) Check(!ExpressionContext.All.First(c => c.Key == key).IsNumber, key + " may give a text");
+
+        (SimuLean.Results.RunResults results, List<ModelWarning> told) Run(string record, Action<SimuLean.Serialization.SimulationConfig> set)
+        {
+            var c = RoutedModel("0");
+            c.Elements.Find(e => e.Id == "src").Set("createLabels", new List<string> { record });
+            set(c);
+            var m = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1), enableLogging: false);
+            m.BuildModel(c); m.StartModel(); m.Clock.AdvanceClock(50);
+            var r = SimuLean.Results.RunResults.Capture(m);
+            return (r, m.Clock.Context.CountedWarnings.Where(w => w.Text.Contains("is not a number")).ToList());
+        }
+        // for each place: the text is told once with its value and how many items, and the run goes on; a number and a text that reads as one say nothing
+        void Told(string place, string where, string instead, Action<SimuLean.Serialization.SimulationConfig> set, int items = 3)
+        {
+            var (r, told) = Run("t = item.id >= 0 ? item.type : 0", set);
+            Check(told.Count == 1 && told[0].Text.Contains(where) && told[0].Text.Contains("the text 'P'") && told[0].Text.Contains(instead) && told[0].Times == items,
+                  $"{place}: {told.Count} told, {(told.Count > 0 ? told[0].Times + " × " + told[0].Text : "")}");
+            Check(r.Info.EndTime == 50 && r.Info.Warnings.Count(w => w.Text.Contains("is not a number")) == 1, place + ": in the run's results");
+            foreach (string quiet in new[] { "t = 2", "t = '2'" }) Check(Run(quiet, set).told.Count == 0, $"{place}: {quiet} is quiet");
+        }
+        SimuLean.Serialization.ElementConfig M(SimuLean.Serialization.SimulationConfig c, string id) => c.Elements.Find(e => e.Id == id);
+        void Time(SimuLean.Serialization.SimulationConfig c)
+        {
+            M(c, "m1").Set("capacity", 3);   // three slots, each with its own sampler of the one formula
+            M(c, "m1").Set("delayStrategy.strategyType", "Expression"); M(c, "m1").Set("delayStrategy.expression", "item.t");
+        }
+        Told("a time", "'m1' (", "counts as 0", Time);
+        Told("a score", "'router' (scoreExpression)", "counts as 0", c =>
+        {
+            M(c, "router").Set("outputStrategy.strategyType", "BestScore"); M(c, "router").Set("outputStrategy.scoreExpression", "item.t");
+        });
+        Told("a max wait", "m1'", "no limit", c =>
+        {
+            var q = Cfg("m1", "Queue"); q.Set("gated", true); q.Set("maxWait", "item.t"); q.Set("onTimeout", "GiveUp"); q.Set("timeoutTarget", "sink");
+            c.Elements[c.Elements.IndexOf(M(c, "m1"))] = q;
+        });
+        Told("an item statistic", "'m1' (tally:x)", "left out of the statistic", c => M(c, "m1").Set("tallies", new List<string> { "x = item.t" }));
+
+        double Mean(string record) => Run(record, c => M(c, "m1").Set("tallies", new List<string> { "x = item.t" })).results.Find(SimuLean.Results.ResultScope.Element, "m1")["tally:x:mean"];
+        Near(Mean("t = '2'"), 2, "a statistic of a text that reads as a number is of the number");
+
+        // a KPI is worked out when the results are read: told there too, once however often they are
+        var kpi = RoutedModel("0");
+        kpi.Kpis = new List<string> { "who = now() > 0 ? 'none' : 1" };
+        var shown = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1), enableLogging: false);
+        shown.BuildModel(kpi); shown.StartModel(); shown.Clock.AdvanceClock(50);
+        for (int i = 0; i < 2; i++)
+            Check(SimuLean.Results.RunResults.Capture(shown).Info.Warnings.Count(w => w.Text.Contains("(kpi:who)") && w.Text.Contains("the text 'none'")) == 1, "a KPI that gives a text, results " + i);
+
+        // a priority: told as the request is made
+        var clock = new SimClock(1); var station = new Station(clock, "S");
+        var prio = SimuLean.Serialization.ResourceBuild.PriorityOf("item.p", station);
+        var due = SimuLean.Serialization.ResourceBuild.DueTimeOf("item.d", station);
+        var urgent = new Item(0); urgent.SetLabelText("p", "high"); urgent.SetLabelText("d", "soon");
+        Near(prio(urgent) + prio(urgent) + due(urgent), 0, "both count as 0");
+        var both = clock.Context.CountedWarnings;
+        Check(both.Count == 2 && both.All(w => w.Times == 1) && both[0].Text.Contains("(priority)") && both[0].Text.Contains("'high'") && both[1].Text.Contains("(dueTime)"),
+              "a priority read twice for an item counts it once; a due time: " + string.Join(" | ", both.Select(w => w.Times + " × " + w.Text)));
+        clock.Context.ClearWarnings();
+        prio(urgent);
+        Check(clock.Context.CountedWarnings.Count == 1, "the next run tells it again");
+        Check(double.IsNaN(due(new Item(0))), "a missing due time is still none");
     }
 
     static void TestHasCaseSignal()

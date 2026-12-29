@@ -37,6 +37,9 @@ namespace SimuLean
         /// <summary>The clock this context belongs to.</summary>
         public SimClock Clock { get; }
 
+        // the entries, exits and places promised so far, of the whole model: unchanged = nothing moved
+        internal long Moves;
+
         /// <summary>
         /// Per-model parameters accessible to output-routing strategies (formerly the
         /// process-wide static <c>GeneralLink.GlobalModelParameters</c>). Kept per-context
@@ -181,22 +184,57 @@ namespace SimuLean
             return r;
         }
 
-        private readonly List<string> modelWarnings = new List<string>();
+        private readonly List<ModelWarning> modelWarnings = new List<ModelWarning>();
 
         /// <summary>What the model warned about while it ran (a routing index that names no output, an
         /// expression that read an item label the item did not have...), in order, at most <see cref="MaxModelWarnings"/>; each
         /// is also logged through <see cref="SimLog.Warning"/>. The diagnosis reports them.</summary>
-        public IReadOnlyList<string> ModelWarnings { get { lock (sync) return modelWarnings.ToArray(); } }
+        public IReadOnlyList<string> ModelWarnings { get { lock (sync) return modelWarnings.ConvertAll(w => w.Text); } }
+
+        /// <summary>The same warnings with how often each happened (<see cref="ModelWarning.Times"/>).</summary>
+        public IReadOnlyList<ModelWarning> CountedWarnings { get { lock (sync) return modelWarnings.ToArray(); } }
 
         /// <summary>The warnings a model keeps (<see cref="ModelWarnings"/>); the next ones are still logged.</summary>
         public const int MaxModelWarnings = 200;
 
         /// <summary>Logs <paramref name="message"/> as a warning of this model (<see cref="ModelWarnings"/>). Callers warn once
-        /// per cause, so it never repeats per item.</summary>
-        public void Warn(string message)
+        /// per cause, so it never repeats per item; a cause that can happen again keeps what this returns and counts on it.</summary>
+        public ModelWarning Warn(string message)
         {
-            lock (sync) { if (modelWarnings.Count < MaxModelWarnings) modelWarnings.Add(message); }
+            var warning = new ModelWarning(message);
+            lock (sync) { if (modelWarnings.Count < MaxModelWarnings) modelWarnings.Add(warning); }
             SimLog.Warning(message);
+            return warning;
+        }
+
+        // the warnings told once per cause that several objects share (the formula of each slot of a station)
+        private readonly Dictionary<(string, string, string), ModelWarning> toldOf = new Dictionary<(string, string, string), ModelWarning>();
+
+        /// <summary>The warning told of <paramref name="cause"/> (<see cref="Tell"/>), or null.</summary>
+        internal ModelWarning Told((string, string, string) cause) { lock (sync) return toldOf.TryGetValue(cause, out var w) ? w : null; }
+
+        /// <summary><see cref="Warn"/>, kept under <paramref name="cause"/> so that whoever meets it again counts on it.</summary>
+        internal ModelWarning Tell((string, string, string) cause, string message)
+        {
+            var warning = Warn(message);
+            lock (sync) toldOf[cause] = warning;
+            return warning;
+        }
+
+        /// <summary>True while a value is only looked at (<see cref="Look"/>).</summary>
+        internal bool Looking { get; private set; }
+        private bool notThere;
+        internal void NotThere() => notThere = true;
+
+        /// <summary>A value that is read only to tell something of the model, before the model reads it itself: a label that is not
+        /// there yet tells and counts nothing, and what cannot be worked out stops no run. NaN when it is not known.</summary>
+        internal double Look(System.Func<double> value)
+        {
+            bool before = Looking;
+            Looking = true; notThere = false;
+            try { double v = value(); return notThere ? double.NaN : v; }
+            catch (System.InvalidOperationException) { return double.NaN; }
+            finally { Looking = before; notThere = false; }
         }
 
         /// <summary>An item left the model: (where, item) — absorbed by a sink, or consumed by a Combiner without batch mode.
@@ -207,7 +245,7 @@ namespace SimuLean
         internal void RaiseItemLeftModel(Element where, Item item) => ItemLeftModel?.Invoke(where, item);
 
         /// <summary>Forgets the warnings (a model built again on this context).</summary>
-        public void ClearWarnings() { lock (sync) modelWarnings.Clear(); }
+        public void ClearWarnings() { lock (sync) { modelWarnings.Clear(); toldOf.Clear(); } }
 
         /// <summary>Registers an element with this model (called by the Element constructor).</summary>
         internal void Register(Element element)
@@ -332,11 +370,11 @@ namespace SimuLean
         /// <summary>
         /// Seed of the stream <paramref name="key"/> under <paramref name="modelSeed"/>: a stable
         /// 64-bit FNV-1a hash of the key's UTF-16 code units (NOT <c>string.GetHashCode</c>, which is
-        /// randomised per process) mixed with the model seed by the SplitMix64 finaliser, folded to a
-        /// non-negative int (System.Random treats ±seed alike). Same inputs → same seed on every
-        /// runtime (Unity Mono / IL2CPP, .NET) and thread.
+        /// randomised per process) mixed with the model seed by the SplitMix64 finaliser. All 64 bits are
+        /// kept, so two streams of a study never start alike in practice. Same inputs → same seed on
+        /// every runtime (Unity Mono / IL2CPP, .NET) and thread.
         /// </summary>
-        public static int DeriveStreamSeed(int modelSeed, string key)
+        public static ulong DeriveStreamSeed(int modelSeed, string key)
         {
             const ulong FnvOffset = 14695981039346656037UL, FnvPrime = 1099511628211UL;
             ulong h = FnvOffset;
@@ -349,7 +387,14 @@ namespace SimuLean
             z += 0x9E3779B97F4A7C15UL;
             z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
             z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
-            z ^= z >> 31;
+            return z ^ (z >> 31);
+        }
+
+        /// <summary><see cref="DeriveStreamSeed"/> folded to a non-negative int, for what takes only that: a planner
+        /// outside this program, told its seed as a JSON number.</summary>
+        public static int DeriveIntSeed(int modelSeed, string key)
+        {
+            ulong z = DeriveStreamSeed(modelSeed, key);
             return (int)((z ^ (z >> 32)) & 0x7FFFFFFFUL);
         }
 

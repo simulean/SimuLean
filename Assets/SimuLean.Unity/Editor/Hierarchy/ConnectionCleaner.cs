@@ -42,7 +42,7 @@ namespace SimuLean.Unity.Editor
                 foreach (var element in root.GetComponentsInChildren<SElement>(true))
                 {
                     var next = element.nextElements;
-                    if (next == null || !next.Exists(x => x == null)) continue;
+                    if (next == null || element.NextElementsArePorts || !next.Exists(x => x == null)) continue;
                     Undo.RecordObject(element, "Remove deleted connections");
                     int n = next.RemoveAll(x => x == null);
                     removed += n;

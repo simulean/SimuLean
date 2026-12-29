@@ -106,7 +106,7 @@ namespace SimuLean.Unity.Editor.Intralogistics
             src.mode = SourceMode.Schedule;
             src.createLabels = Skus.Select(s => $"{SimuLean.PickingStation.DefaultStockLabelPrefix}{s} = {UnitsPerSku}").ToList();
             src.createLabels.Add($"{SimuLean.PickingStation.DefaultFaceLabel} = 1");
-            var holder = new GameObject(FreeTableName(name + " fill"));
+            var holder = new GameObject(ModelHierarchy.FreeTableName(name + " fill"));
             holder.transform.SetParent(go.transform, false);
             var table = holder.AddComponent<UnityDataTable>();
             table.source = SimuLean.Serialization.DataSourceKind.Inline;
@@ -308,15 +308,6 @@ namespace SimuLean.Unity.Editor.Intralogistics
                 string p = "PF" + k;
                 if (!taken.Any(id => id.StartsWith(p + "_", System.StringComparison.Ordinal))) return p;
             }
-        }
-
-        // a data table name no table of the open scenes has (tables are found by name)
-        private static string FreeTableName(string wanted)
-        {
-            var taken = new HashSet<string>(UnityCompat.FindAll<UnityDataTable>(true).Where(t => t != null).Select(t => t.TableName));
-            if (!taken.Contains(wanted)) return wanted;
-            for (int k = 2; ; k++)
-                if (!taken.Contains($"{wanted} {k}")) return $"{wanted} {k}";
         }
 
         private static Transform FindDeep(Transform root, string name)

@@ -90,7 +90,7 @@ namespace SimuLean.Stochastics.Distributions
         /// Gets the mean of the distribution.
         /// Mean = 0 for v > 1, undefined for v = 1.
         /// </summary>
-        public double Mean => degreesOfFreedom > 1 ? 0 : double.NaN;
+        public override double Mean => degreesOfFreedom > 1 ? 0 : double.NaN;
 
         /// <summary>
         /// Gets the variance of the distribution.

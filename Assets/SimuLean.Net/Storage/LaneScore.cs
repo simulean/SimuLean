@@ -67,6 +67,7 @@ namespace SimuLean
 
         public double Now => storage?.GetSimClock()?.GetSimulationTime() ?? 0;
         public SimContext Model => storage?.GetSimClock()?.Context;
+        Item IModelScope.ReadItem => item;
         public SimuLean.Data.ModelData Data => storage?.GetSimClock()?.Context.Data;
 
         public ExprValue Get(string root, string name)

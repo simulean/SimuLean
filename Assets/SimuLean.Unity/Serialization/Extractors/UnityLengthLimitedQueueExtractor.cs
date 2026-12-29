@@ -17,12 +17,12 @@ namespace SimuLean.Serialization
 
             var s = config.SettingsAs<LengthLimitedQueueSettings>();
             s.LaneLengths = lane.GetLaneLengths();
-            s.Gap = lane.gap;
-            s.DefaultItemLength = lane.defaultItemLength;
+            s.Gap = lane.gap.AsTyped();
+            s.DefaultItemLength = lane.defaultItemLength.AsTyped();
             s.LengthLabel = lane.lengthLabel ?? "";
             s.MaxItems = lane.maxItems;
             s.AcceptOversizeOnEmptyLane = lane.acceptOversizeOnEmptyLane;
-            s.Speed = lane.speed;
+            s.Speed = lane.speed.AsTyped();
             s.MoveUpAtSpeed = lane.moveUpAtSpeed;
             s.AdmitWhileLeaving = lane.admitWhileLeaving;
             s.SlotLane = lane.slotLane;
@@ -33,8 +33,8 @@ namespace SimuLean.Serialization
                 s.SlotNodes = new List<string>(lane.slotNodes.Count);
                 foreach (var n in lane.slotNodes) s.SlotNodes.Add(n != null ? n.NodeId : null);
             }
-            s.EntryPitch = lane.entryPitch;
-            s.EntryPhase = lane.entryPhase;
+            s.EntryPitch = lane.entryPitch.AsTyped();
+            s.EntryPhase = lane.entryPhase.AsTyped();
             var eyes = UnityLaneSensor.Of(lane);   // its photo-eyes (child markers), in hierarchy order
             s.Sensors = eyes.Count > 0 ? eyes : null;
             RideExtraction.Extract(config.SettingsAs<LengthLimitedQueueSettings>(), lane.ridesOn, lane.rideNodes);

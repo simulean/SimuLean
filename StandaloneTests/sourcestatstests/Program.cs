@@ -26,6 +26,7 @@ static class Program
         Run("ReleaseSource: content stays 0, output counted", TestRelease);
         Run("Start resets source statistics", TestStartResets);
         Run("ScheduleSource: each item takes its own row's name and labels", TestScheduleRows);
+        Run("ScheduleSource: rows of one time and one lorry come inside one item", TestCarriers);
         Run("Creation labels are 'name = expression' records: quoted text, numbers, pick, own stream, errors", TestCreateLabels);
         Run("Resource member labels: 'name = expression' evaluated once at build; an unquoted text fails", TestMemberLabels);
         Run("A stopped source: Hold, Pause or Lose its arrivals (time-between-arrivals and schedule)", TestStopPolicies);
@@ -166,6 +167,51 @@ static class Program
         }
     }
 
+    static void TestCarriers()
+    {
+        List<Item> Come(double demand = 1, string column = "lorry", string[] times = null, string[] lorries = null)
+        {
+            var cfg = new SimuLean.Serialization.ElementConfig("src", "Source", "Src");
+            List<string> L(params string[] v) => new List<string>(v);
+            cfg.Set("arrivalsTable", new Dictionary<string, List<string>>
+            {
+                ["Time"] = L(times ?? new[] { "1", "1", "1", "1", "1", "3", "4" }), ["Name"] = L("A", "B", "C", "D", "E", "A", "F"),
+                ["Q"] = L("2", "1", "1", "2", "1", "1", "0"), ["lorry"] = L(lorries ?? new[] { "L1", "L1", "L2", "", "L2", "L2", "L3" }),
+            });
+            cfg.Set("carrierColumn", column);
+            cfg.Set("demandFactor", demand);
+            cfg.Set("modelLength", 1.2);
+            cfg.Set("carrierModelLength", 13.6);
+            cfg.Set("createLabels", new List<string> { "width = 0.8" });
+            var clock = new SimClock(1);
+            SimuLean.Serialization.ElementHandlerRegistry.CreateDefault().TryGetHandler("Source", out var handler);
+            var src = (Element)handler.Build(cfg, clock, null);
+            var sink = new Collector(clock);
+            GeneralLink.CreateLink(src, new List<Element> { sink });
+            src.Start(); sink.Start();
+            clock.AdvanceClock(10);
+            return sink.Got;
+        }
+        string Say(Item i) => i.subItems == null ? i.Name : $"{i.Name} {i.GetLabelText("lorry")}[{string.Join(" ", i.subItems.Select(s => s.Name))}]";
+        var got = Come();
+        string all = string.Join(", ", got.Select(i => $"{Say(i)} at {i.GetCreationTime():0}"));
+        Check(all == "lorry L1[A A B] at 1, lorry L2[C] at 1, D at 1, D at 1, lorry L2[E] at 1, lorry L2[A] at 3", all);
+        Near(got[0].GetLabelOrDefault("length"), 13.6, "the lorry's length");
+        Near(got[0].subItems[0].GetLabelOrDefault("length"), 1.2, "and that of what it brings");
+        Check(got[0].subItems.All(s => s.GetLabelText("lorry") == "L1"), "each one knows its lorry");
+        Check(got[0].subItems.All(s => s.GetLabelValue("width") == 0.8) && got[0].GetLabelValue("width") == null, "the creation labels are of what comes, not of the lorry");
+        Check(got.SelectMany(i => new[] { i }.Concat(i.subItems ?? new List<Item>())).Select(i => i.GetId()).Distinct().Count() == 12, "no id twice");
+        Check(Say(Come(2)[0]) == "lorry L1[A A A A B B]", "the demand factor fills the lorries");
+        Check(string.Join(" ", Come(column: "").Select(Say)) == "A A B C D D E A", "without the column they come loose");
+        got = Come(times: new[] { "0.2", "0.9", "0.9", "0.9", "0.9", "3", "4" });
+        Check(string.Join(", ", got.Take(3).Select(Say)) == "lorry L1[A A], lorry L1[B], lorry L2[C]", "rows of one time that the clock rounds");
+        got = Come(times: new[] { "0.2", "0.2", "0.9", "0.9", "0.9", "0.9", "4" }, lorries: new[] { "L1", "L1", "L2", "L2", "L2", "L2", "L3" });
+        Check(string.Join(", ", got.Select(Say)) == "lorry L1[A A B], lorry L2[C D D E A]", "one lorry, whatever the clock rounds: " + string.Join(", ", got.Select(Say)));
+        foreach (string wrong in new[] { "truck", "Q" })
+            try { Come(column: wrong); Check(false, $"'{wrong}' taken"); }
+            catch (FormatException e) { Check(e.Message.Contains($"carrier column '{wrong}'"), e.Message); }
+    }
+
     // a source built by its handler (the one build path), run for `until`, its items collected
     static List<Item> Created(int seed, double until, params string[] records)
     {
@@ -185,7 +231,7 @@ static class Program
 
     static void TestCreateLabels()
     {
-        var a = Created(7, 50, "sku = '007'", "n = 007", "kind = pick(0.5, 'A', 0.5, 'B')", "u = rand()", "", "due = now() + 480", "serial = id");
+        var a = Created(7, 200, "sku = '007'", "n = 007", "kind = pick(0.5, 'A', 0.5, 'B')", "u = rand()", "", "due = now() + 480", "serial = id");
         Check(a.Count > 10, $"items made ({a.Count})");
         Check(a.TrueForAll(i => i.GetLabelText("sku") == "007" && i.GetLabelValue("sku") == null), "a quoted constant stays text ('007')");
         Check(a.TrueForAll(i => i.GetLabelValue("n") == 7), "an unquoted number is a number (007 → 7)");
@@ -193,12 +239,12 @@ static class Program
               && a.Exists(i => i.GetLabelText("kind") == "A") && a.Exists(i => i.GetLabelText("kind") == "B"), "pick draws texts");
         Check(a.TrueForAll(i => Math.Abs((i.GetLabelValue("due") ?? 0) - (i.GetCreationTime() + 480)) < 1e-9), "now() is the creation time");
         Check(a.TrueForAll(i => i.GetLabelValue("serial") == i.GetId()), "a creation label reads the item's id");
-        var b = Created(7, 50, "sku = '007'", "n = 007", "kind = pick(0.5, 'A', 0.5, 'B')", "u = rand()", "", "due = now() + 480", "serial = id");
+        var b = Created(7, 200, "sku = '007'", "n = 007", "kind = pick(0.5, 'A', 0.5, 'B')", "u = rand()", "", "due = now() + 480", "serial = id");
         Check(a.Count == b.Count && a.Select((i, k) => i.GetLabelValue("u") == b[k].GetLabelValue("u") && i.GetLabelText("kind") == b[k].GetLabelText("kind")).All(x => x),
               "reproducible under a seed");
         // own stream: random labels leave the arrivals as they were (constants draw nothing either)
-        var plain = Created(7, 50);
-        var constant = Created(7, 50, "prio = 5");
+        var plain = Created(7, 200);
+        var constant = Created(7, 200, "prio = 5");
         Check(plain.Count == a.Count && plain.Select((i, k) => i.GetCreationTime() == a[k].GetCreationTime() && i.GetCreationTime() == constant[k].GetCreationTime()).All(x => x),
               "the labels draw from their own streams: the arrival times are unchanged");
         var c = Created(8, 50, "u = rand()");

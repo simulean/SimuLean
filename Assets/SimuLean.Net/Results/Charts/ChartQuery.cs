@@ -29,6 +29,9 @@ namespace SimuLean.Results.Charts
         /// <summary>The first series as a filled area, the others as lines, one column per category (e.g. content: mean and max
         /// per time bucket). Drawn from data built in code, not from a query.</summary>
         Area,
+        /// <summary>The plan of a job of an assembly station in one run: a row per task, its wait since it might start, its work and
+        /// whether that work fixes the end (needs Record timeline).</summary>
+        TaskGantt,
     }
 
     /// <summary>What a value is read from.</summary>
@@ -146,6 +149,22 @@ namespace SimuLean.Results.Charts
         public int Replication;
         /// <summary>Gantt: the time window (both 0 = the whole run).</summary>
         public double From, To;
+        /// <summary>Gantt: the last time units up to where the run is, instead of <see cref="From"/> and <see cref="To"/> (0 = not): a run followed live.</summary>
+        public double Last;
+        /// <summary>Task Gantt: what a row is.</summary>
+        public TaskRows Rows = TaskRows.Auto;
+    }
+
+    /// <summary>What a row of a task Gantt is.</summary>
+    public enum TaskRows
+    {
+        /// <summary>A task while they all fit where the chart is drawn, else a place; else what the places are of, when their names tell it before a
+        /// comma (<c>ground floor, masons</c> and <c>ground floor, steel</c> are of the ground floor).</summary>
+        Auto,
+        /// <summary>A task.</summary>
+        Tasks,
+        /// <summary>A place where tasks are done: work when any of them is, waiting when they only wait.</summary>
+        Places,
     }
 
     /// <summary>Quartiles of a box.</summary>
@@ -178,7 +197,16 @@ namespace SimuLean.Results.Charts
     {
         public int Row, Series;
         public double Start, End;
-        public GanttSegment(int row, int series, double start, double end) { Row = row; Series = series; Start = start; End = end; }
+        /// <summary>A text written on the bar when it has room for it (null = none).</summary>
+        public string Label;
+        public GanttSegment(int row, int series, double start, double end, string label = null) { Row = row; Series = series; Start = start; End = end; Label = label; }
+    }
+
+    /// <summary>The rows of a Gantt joined into fewer: their names and bars.</summary>
+    public sealed class GanttLevel
+    {
+        public List<string> Rows = new List<string>();
+        public List<GanttSegment> Segments = new List<GanttSegment>();
     }
 
     /// <summary>What <see cref="ChartRenderer"/> draws: categories and series, the axis titles, any message.</summary>
@@ -205,6 +233,8 @@ namespace SimuLean.Results.Charts
         /// <summary>Gantt: the bars (rows = <see cref="Categories"/>, series = states) and the time range shown.</summary>
         public List<GanttSegment> Segments = new List<GanttSegment>();
         public double TimeFrom, TimeTo;
+        /// <summary>Gantt: the same bars with fewer and fewer rows: the first that fits is drawn when those of <see cref="Categories"/> do not (empty = none).</summary>
+        public List<GanttLevel> Levels = new List<GanttLevel>();
         /// <summary>Why the chart is empty (no data, a name not found…); null when there is something to draw.</summary>
         public string Message;
 

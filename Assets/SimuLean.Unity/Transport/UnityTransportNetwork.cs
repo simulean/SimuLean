@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using SimuLean.Transport;
 
@@ -34,6 +35,24 @@ namespace SimuLean.Unity
 
             [Tooltip("Traffic: vehicles the track holds at once (either direction). 0 = the network's Segment Capacity.")]
             [Min(0)] public int capacity;
+
+            [Tooltip("The track's class: the id of one of the network's Profiles (empty = none).")]
+            public string profile;
+
+            [Tooltip("Highest speed of a vehicle on the track, in m/s (0 = its profile's, or no limit).")]
+            [Min(0f)] public float maxSpeed;
+        }
+
+        /// <summary>A class of tracks: a kind of road, a slow zone.</summary>
+        [Serializable]
+        public class ProfileDefinition
+        {
+            [Tooltip("Its name, which the tracks give as their Profile and a study as network:<name>.maxSpeed or .speedFactor.")]
+            public string id = "Slow zone";
+            [Tooltip("Highest speed of a vehicle on its tracks, in m/s (0 = no limit). A track's own Max Speed goes first.")]
+            [Min(0f)] public float maxSpeed;
+            [Tooltip("Multiplies the speed limits of its tracks, also a track's own (0.8 = a fifth slower).")]
+            [Min(0.01f)] public float speedFactor = 1f;
         }
 
         [Tooltip("Nodes of the network. Empty = auto-collect UnityTransportNode components in children.")]
@@ -41,6 +60,13 @@ namespace SimuLean.Unity
 
         [Tooltip("The tracks between the nodes.")]
         public List<EdgeDefinition> edges = new List<EdgeDefinition>();
+
+        [Tooltip("Classes of tracks with a speed limit in common (kinds of road, slow zones). A track names its class in Profile.")]
+        public List<ProfileDefinition> profiles = new List<ProfileDefinition>();
+
+        [Tooltip("Roads kept as an asset (made by SimuLean window ▸ Build ▸ From a file ▸ Roads from a Map…): its nodes and tracks are added to those " +
+                 "above, and its places are nodes of the scene. A profile above with the name of one of its classes goes first.")]
+        public NetworkAsset roads;
 
         [Header("Visualization")]
         [Tooltip("Show/hide the whole network overlay (nodes are drawn by their own component).")]
@@ -110,32 +136,17 @@ namespace SimuLean.Unity
             if (builtNetwork != null)
                 return builtNetwork;
 
-            var network = new TransportNetwork();
-
-            foreach (UnityTransportNode n in EffectiveNodes())
-            {
-                Vector3 p = n.transform.position;
-                network.AddNode(n.NodeId, p.x, p.y, p.z);
-            }
-
-            foreach (EdgeDefinition e in edges)
-            {
-                if (e.nodeA == null || e.nodeB == null)
-                {
-                    Debug.LogWarning($"[{name}] Edge with missing node reference skipped.");
-                    continue;
-                }
-                network.AddTrack(e.nodeA.NodeId, e.nodeB.NodeId,
-                                 e.manualLength >= 0 ? e.manualLength : -1,
-                                 e.bidirectional, e.trackType);
-            }
-
-            builtNetwork = network;
+            if (edges.Exists(e => e.nodeA == null || e.nodeB == null))
+                Debug.LogWarning($"[{name}] Edge with missing node reference skipped.");
+            builtNetwork = SimuLean.Serialization.TransportStorageConfigCodec.BuildNetwork(ToConfig()) ?? new TransportNetwork();
             return builtNetwork;
         }
 
         /// <summary>Discards the built network (next GetOrBuildNetwork rebuilds).</summary>
         public void InvalidateBuild() => builtNetwork = null;
+
+        /// <summary>The nodes of the scene: those listed, else its children.</summary>
+        public IReadOnlyList<UnityTransportNode> SceneNodes() => EffectiveNodes();
 
         private List<UnityTransportNode> EffectiveNodes()
         {
@@ -191,9 +202,10 @@ namespace SimuLean.Unity
         }
 
         /// <summary>The network as model data (nodes and tracks) for headless runs.</summary>
-        public SimuLean.Serialization.NetworkConfig ToConfig()
+        /// <param name="warnings">Gets what a run on it should say (<see cref="SimuLean.Serialization.SimulationConfig.Warnings"/>).</param>
+        public SimuLean.Serialization.NetworkConfig ToConfig(List<string> warnings = null)
         {
-            var cfg = new SimuLean.Serialization.NetworkConfig { SegmentCapacity = segmentCapacity, NodeCapacity = Mathf.Max(0, nodeCapacity), TrafficPatience = Mathf.Max(0f, trafficPatience) };
+            var cfg = new SimuLean.Serialization.NetworkConfig { SegmentCapacity = segmentCapacity, NodeCapacity = Mathf.Max(0, nodeCapacity), TrafficPatience = Mathf.Max(0f, trafficPatience).AsTyped() };
             foreach (UnityTransportNode n in EffectiveNodes())
             {
                 Vector3 p = n.transform.position;
@@ -205,10 +217,29 @@ namespace SimuLean.Unity
                 if (e.nodeA != null && e.nodeB != null)
                 {
                     var track = SimuLean.Serialization.NetworkTrackConfig.Of(
-                        e.nodeA.NodeId, e.nodeB.NodeId, e.manualLength >= 0 ? e.manualLength : -1, e.bidirectional, e.trackType);
+                        e.nodeA.NodeId, e.nodeB.NodeId, e.manualLength >= 0 ? e.manualLength.AsTyped() : -1, e.bidirectional, e.trackType);
                     track.Capacity = Mathf.Max(0, e.capacity);
+                    track.Profile = string.IsNullOrWhiteSpace(e.profile) ? null : e.profile.Trim();
+                    track.MaxSpeed = Mathf.Max(0f, e.maxSpeed).AsTyped();
                     cfg.Tracks.Add(track);
                 }
+            foreach (ProfileDefinition p in profiles ?? new List<ProfileDefinition>())
+                if (p != null && !string.IsNullOrWhiteSpace(p.id))
+                    cfg.Profiles.Add(new SimuLean.Serialization.NetworkProfileConfig { Id = p.id.Trim(), MaxSpeed = Mathf.Max(0f, p.maxSpeed).AsTyped(), SpeedFactor = p.speedFactor.AsTyped() });
+            if (roads != null)
+            {
+                var missing = roads.AddTo(cfg, transform);
+                if (missing.Count > 0)
+                    warnings?.Add($"Network '{name}': the roads lead to places that are not in the scene: {string.Join(", ", missing.Distinct())}. Give a renamed one that id (simulean_set object=<place> key=nodeId value=<id>); import the map again to have back a deleted one.");
+                if (!string.IsNullOrEmpty(roads.warning)) warnings?.Add($"Network '{name}', from the import of its roads: {roads.warning}");
+            }
+            // a limit typed here for a class whose tracks bring their own; when only some do, it is told of the roads of a map (on a network
+            // drawn by hand it is a limit with its exceptions)
+            foreach (ProfileDefinition p in profiles ?? new List<ProfileDefinition>())
+                if (p != null && p.maxSpeed > 0 && !string.IsNullOrWhiteSpace(p.id) && cfg.Tracks.Exists(t => t.Profile?.Trim() == p.id.Trim())
+                    && (SimuLean.Serialization.NetworkCheck.Unused(cfg, p.id.Trim(), "maxSpeed")
+                        ?? (roads == null || !roads.tracks.Exists(t => t.maxSpeed > 0 && t.profile?.Trim() == p.id.Trim()) ? null : SimuLean.Serialization.NetworkCheck.PartlyUsed(cfg, p.id.Trim(), "maxSpeed"))) is string why)
+                    warnings?.Add($"Network '{name}': the limit typed for the class '{p.id.Trim()}' ({(p.maxSpeed * 3.6f).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)} km/h): {why}.");
             foreach (ZoneDefinition z in zones ?? new List<ZoneDefinition>())
             {
                 if (z == null || string.IsNullOrWhiteSpace(z.id)) continue;

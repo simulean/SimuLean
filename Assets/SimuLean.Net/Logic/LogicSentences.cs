@@ -152,7 +152,7 @@ namespace SimuLean.Logic
                     case HeadlessOutputStrategyType.RoundRobin: d.Text = "in turn (round robin)"; break;
                     case HeadlessOutputStrategyType.MostAvailableCapacity: d.Text = "to the most free room"; break;
                     case HeadlessOutputStrategyType.PriorityBased: d.Text = "by the item's priority"; break;
-                    case HeadlessOutputStrategyType.Parameterized: d.Text = Use("parameterKey") is DecisionSite k ? $"by item.{k.Value.Trim()}" : "first available (no label given)"; break;
+                    case HeadlessOutputStrategyType.Parameterized: d.Text = Use("parameterKey") is DecisionSite k ? $"as the model parameter '{k.Value.Trim()}' says (set from code; without it, first available)" : "first available (no parameter given)"; break;
                     case HeadlessOutputStrategyType.Expression: d.Text = Use("routingExpression") is DecisionSite e ? "to output number " + e.Value : "first available (no expression)"; break;
                     case HeadlessOutputStrategyType.Probability: d.Text = Use("weights") is DecisionSite w ? "by weights " + w.Value.Trim('[', ']') : "by weights (none given)"; break;
                     case HeadlessOutputStrategyType.BestScore: d.Text = Join("best score: " + (Use("scoreExpression")?.Value ?? "?"), full); break;
@@ -359,9 +359,9 @@ namespace SimuLean.Logic
                     if (!byGroup.TryGetValue(group, out var u))
                     {
                         u = byGroup[group] = new UseOfTeam { Owner = o, Group = group, Preemptable = !group.EndsWith("repairBy", StringComparison.Ordinal) };
-                        if (values.TryGetValue(group + ".preemption", out var m) && m != null) u.Mode = m.ToString();
-                        if (values.TryGetValue(group + ".preemptable", out var p) && p is bool b) u.Preemptable = b;
-                        if (values.TryGetValue(group + ".priority", out var pr) && pr is string ps && ps.Trim().Length > 0) u.Priority = ps.Trim();
+                        if (Terms(values, group, "preemption") is object m) u.Mode = m.ToString();
+                        if (Terms(values, group, "preemptable") is bool b) u.Preemptable = b;
+                        if (Terms(values, group, "priority") is string ps) u.Priority = ps.Trim();
                     }
                     string name = nameOf(team.Trim());
                     if (!u.Teams.Contains(name)) u.Teams.Add(name);

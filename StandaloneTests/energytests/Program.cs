@@ -33,11 +33,16 @@ static class Program
         Run("Opportunity charge: a free member charges and yields to a request at once, on the way or at the charger", TestOpportunityChargeYields);
         Run("Opportunity charge: under releaseAbove it is not free until its charge reaches it", TestOpportunityChargeYieldsOnlyAboveRelease);
         Run("Chargers: one member per charger; the others wait in line, then charge one after the other", TestChargersExclusive);
+        Run("Chargers: a member with no way to any is said, once", TestChargerOutOfReach);
         Run("Park when idle: a free member drives to the nearest free parking node and stays available on the way", TestParkWhenIdle);
         Run("Yielding: a member taken on its way is where its move ends when the requester plans the task", TestTakenMemberIsWhereItsMoveEnds);
         Run("Yielding: a request for two members takes one off its charge and the other free one, the freed charger goes to neither", TestTwoMembersOneYielding);
         Run("Yielding: a stop ends an opportunity charge at once; back from it, under chargeBelow, it charges first", TestStopsAndOwnWork);
+        Run("Stopped meanwhile: charged to its level all the same, home once it runs, the free charger to another, urgent work served", TestStoppedMeanwhile);
+        Run("Under its threshold after the walk home, it charges before it is free", TestChargeAfterTheWalkHome);
         Run("Opportunity charge: after the walk home too; never a charge of no time (opportunityBelow = chargeTo)", TestOpportunityAfterHomeAndNoEmptyCharge);
+        Run("Two free members and one charger away from their parking: once charged they stay parked", TestChargersAndParking);
+        Run("A charged member that gets no work tops up again when standing has used its charge", TestStandingTopsUpAgain);
         Run("Traffic with node reservation: a charging member holds its charger node; an idle one is driven past", TestChargingMemberHoldsChargerNode);
         Run("Determinism: the same seed gives the same run with energy, charges and opportunity charges", TestDeterministic);
         Run("Defaults: a team without energy (or with an energy group that never charges) gives the results of before", TestDefaultsReproduceOldResults);
@@ -278,6 +283,29 @@ static class Program
         Near(second.AssignTime, 112 + 11, "served when the charge reached 0.3 (0.19 + 11 at 1 per time unit)", 1e-6);
     }
 
+    // a charger behind a one-way track that no member can come back over: the member waits for ever, and it is said, once
+    static void TestChargerOutOfReach()
+    {
+        var clock = new SimClock(1);
+        var net = Line(("CH", 0), ("P1", 10), ("P2", 20));
+        net.AddNode("P3", 30, 0, 0); net.AddNode("P4", 40, 0, 0);
+        net.AddTrack("P2", "P3", 10, false); net.AddTrack("P3", "P4", 10, true);
+        var travel = new NetworkTravel(net, 1);
+        var policy = new EnergyPolicy(new[] { "CH" }) { ChargeBelow = 0.3, ChargeTo = 0.9 };
+        var rs = new[] { Robot(clock, "R1", "P3", travel, policy, 0.25), Robot(clock, "R2", "P4", travel, policy, 0.25), Robot(clock, "R3", "P2", travel, policy, 0.25) };
+        Team(clock, rs);
+        foreach (var r in rs) { var m = r; Schedule(clock, 0, () => m.Execute(new TaskSequence(TaskType.Other).Delay(1))); }
+        clock.AdvanceClock(600);
+        var said = clock.Context.ModelWarnings.Where(w => w.Contains("no way")).ToList();
+        Check(said.Count == 1 && said[0].Contains("'R1'") && said[0].Contains("'P3'") && said[0].Contains("CH"), "said once: " + string.Join(" | ", said));
+        Check(rs[2].Battery.Charges == 1 && rs[0].Battery.Charges == 0, "the one with a way charges");
+        clock.Context.ClearWarnings();
+        foreach (var r in rs) r.Start();
+        foreach (var r in rs) { var m = r; Schedule(clock, 0, () => m.Execute(new TaskSequence(TaskType.Other).Delay(1))); }
+        clock.AdvanceClock(1200);
+        Check(clock.Context.ModelWarnings.Count(w => w.Contains("no way")) == 1, "and in the next run again: " + string.Join(" | ", clock.Context.ModelWarnings));
+    }
+
     static void TestChargersExclusive()
     {
         var clock = new SimClock(1);
@@ -487,6 +515,56 @@ static class Program
         }
     }
 
+    // the drive from the charger to the parking takes more than what is over the threshold: with nothing to do they would
+    // take turns at the charger for ever
+    static void TestChargersAndParking()
+    {
+        var clock = new SimClock(1);
+        var net = Line(("CH", 0), ("P1", 40), ("P2", 50));
+        var travel = new NetworkTravel(net, 1);
+        var policy = new EnergyPolicy(new[] { "CH" }) { ChargeBelow = 0.1, ChargeTo = 0.9, OpportunityBelow = 0.8 };
+        var a = Robot(clock, "A", "P1", travel, policy, 0.85, 0.4);
+        var b = Robot(clock, "B", "P2", travel, policy, 0.85, 0.4);
+        var d = Team(clock, a, b);
+        var parking = new ParkingPool(new[] { "P1", "P2" });
+        foreach (var m in new[] { a, b }) { m.ParkWhenIdle = true; m.Parking = parking; }
+        Schedule(clock, 0, () => { d.Request(Move(clock, "P1", "P2")); d.Request(Move(clock, "P2", "P1")); });
+        clock.AdvanceClock(20000);
+        Check(a.Battery.Charges == 1 && b.Battery.Charges == 1, $"each charged once ({a.Battery.Charges}, {b.Battery.Charges})");
+        Check(clock.ForegroundEventCount == 0 && a.CurrentTask == null && b.CurrentTask == null, "and nothing goes on");
+        d.Request(Move(clock, "P1", "P2"));
+        clock.AdvanceClock(40000);
+        Check(a.Battery.Charges + b.Battery.Charges == 3, "after a job it tops up again");
+    }
+
+    // charged and given no work: standing uses its charge too, and that it does recover when the charger is free
+    static void TestStandingTopsUpAgain()
+    {
+        var clock = new SimClock(1);
+        var net = Line(("CH", 0), ("P1", 5), ("P2", 6));
+        var travel = new NetworkTravel(net, 1);
+        var policy = new EnergyPolicy(new[] { "CH" }) { ChargeBelow = 0.2, ChargeTo = 0.9, OpportunityBelow = 0.6 };
+        var a = Robot(clock, "A", "P1", travel, policy, 0.5, 0.1);
+        var b = Robot(clock, "B", "P2", travel, policy, 0.5, 0.1);
+        a.Battery.UsePerTimeIdle = b.Battery.UsePerTimeIdle = 0.01;
+        b.Battery.UsePerTimeBusy = 0.05;
+        var parking = new ParkingPool(new[] { "P1", "P2" });
+        foreach (var m in new[] { a, b }) { m.ParkWhenIdle = true; m.Parking = parking; }
+        var d = Team(clock, a, b);
+        void Work(TaskExecutor who, double time) => d.Request(new ResourceRequest(null, TaskType.Process,
+            (q, g) => g[0].Execute(new TaskSequence(TaskType.Process).Travel("P2").Work(() => time, ElementState.PROCESSING)),
+            new List<ResourceRequirement> { new ResourceRequirement(1, new SimuLean.Collections.ListQuery().Where(e => e.Value == who)) }));
+        Work(a, 1);
+        double least = 1;
+        for (int k = 1; k <= 30; k++)
+        {
+            Work(b, 600);
+            clock.AdvanceClock(k * 1000);
+            least = Math.Min(least, a.Battery.Fraction);
+        }
+        Check(least > 0.4 && a.Battery.Charges > 5, $"A never runs down (least {least:0.00}, {a.Battery.Charges} charges)");
+    }
+
     static void TestChargingMemberHoldsChargerNode()
     {
         var clock = new SimClock(1);
@@ -664,5 +742,70 @@ static class Program
         var tb = back.ResourceTeams[0];
         Check(tb.Energy != null && tb.Energy.ChargeBelow == 0.3 && tb.Energy.ChargeRate == 600 && string.Join(",", tb.Energy.Chargers) == "A,B",
               "the energy group survives JSON");
+    }
+
+    static void TestStoppedMeanwhile()
+    {
+        var net = Line(("CH", 0), ("P", 10), ("D", 60));
+        void Pause(SimClock clock, TaskExecutor r, double from, double to, StopMode mode = StopMode.Immediate)
+        {
+            StopToken token = null;
+            Schedule(clock, from, () => token = r.Stop(new StopRequest(ElementState.Of("BREAK"), mode)));
+            Schedule(clock, to, () => r.Resume(token));
+        }
+        {
+            // 0.5 at P: the job leaves 0.4 at D (t = 52), 0.34 at the charger (112); charging 0.01 a unit, stopped 120-220 using 0.001 a unit
+            var clock = new SimClock(1);
+            var policy = new EnergyPolicy(new[] { "CH" }) { ChargeBelow = 0.45, ChargeTo = 0.9 };
+            var r = Robot(clock, "R", "P", new NetworkTravel(net, 1), policy, 0.5);
+            r.Battery.UsePerTimeIdle = 0.1; r.Battery.UsePerTimeBusy = 0;
+            var d = Team(clock, r);
+            Schedule(clock, 0, () => d.Request(Move(clock, "P", "D")));
+            Pause(clock, r, 120, 220);
+            double free = double.NaN, with = double.NaN;
+            r.BecameAvailable += m => { if (double.IsNaN(free) && clock.GetSimulationTime() > 60) { free = clock.GetSimulationTime(); with = r.Battery.Fraction; } };
+            clock.AdvanceClock(600);
+            Near(with, 0.9, "charged to its level", 1e-9);
+            Check(free > 268 && free < 280 && r.Battery.Charges == 1, $"what the stop took is charged too: free at {free}, {r.Battery.Charges} charge");
+        }
+        {
+            // the break began when the job ended: home afterwards
+            var clock = new SimClock(1);
+            var r = Robot(clock, "R", "P", new NetworkTravel(net, 1), null, 1);
+            r.ReturnHome = true;
+            var d = Team(clock, r);
+            Schedule(clock, 0, () => d.Request(Move(clock, "P", "D")));
+            Pause(clock, r, 20, 100, StopMode.AfterCurrent);
+            Schedule(clock, 90, () => Check(r.Location == "D", "resting where it ended"));
+            clock.AdvanceClock(151);
+            Check(r.Location == "P" && r.CurrentState == ElementState.IDLE, $"home after the break: {r.Location}");
+        }
+        {
+            // R1 charges at the only charger and is stopped: R2, free beside it, takes it
+            var clock = new SimClock(1);
+            var policy = new EnergyPolicy(new[] { "CH" }) { ChargeBelow = 0.1, ChargeTo = 0.9, OpportunityBelow = 0.6, ReleaseAbove = 0.2 };
+            var rs = new[] { Robot(clock, "R1", "P", new NetworkTravel(net, 1), policy, 0.5), Robot(clock, "R2", "P", new NetworkTravel(net, 1), policy, 0.5) };
+            Team(clock, rs);
+            foreach (var r in rs) { var m = r; Schedule(clock, 0, () => m.Execute(new TaskSequence(TaskType.Other).Delay(1))); }
+            Pause(clock, rs[0], 15, 400, StopMode.AfterCurrent);
+            Schedule(clock, 40, () => Check(rs[1].IsCharging, "the charger set free is offered at once"));
+            clock.AdvanceClock(100);
+        }
+    }
+
+    static void TestChargeAfterTheWalkHome()
+    {
+        var net = Line(("CH", 0), ("P", 10), ("D", 60));
+        var clock = new SimClock(1);
+        var policy = new EnergyPolicy(new[] { "CH" }) { ChargeBelow = 0.38, ChargeTo = 0.9 };
+        var r = Robot(clock, "R", "P", new NetworkTravel(net, 1), policy, 0.5);   // 0.4 at D, 0.35 at home
+        r.ReturnHome = true;
+        var d = Team(clock, r);
+        Schedule(clock, 0, () => d.Request(Move(clock, "P", "D")));
+        ResourceRequest next = null;
+        Schedule(clock, 90, () => next = d.Request(Move(clock, "P", "D")));
+        Schedule(clock, 103, () => Check(r.Battery.Charges == 0 && next.State == RequestState.Pending, "on its way to the charger"));
+        clock.AdvanceClock(400);
+        Check(r.Battery.Charges >= 1 && next.State == RequestState.Assigned && next.AssignTime > 150, $"charged first: {next.AssignTime}");
     }
 }

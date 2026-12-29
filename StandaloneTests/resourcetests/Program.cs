@@ -1618,6 +1618,24 @@ static class Program
         g = WalkGrid.FromRows(0, 0, 1, new[] { ".....", ".....", "#####", ".....", "....." });
         Check(!g.OpenTo(2.5, 2.5) && !g.IsWalkable(2, 2) && g.FindPath(2, 0, 2, 4) == null, "no doorway through a thin wall");
 
+        // several places inside one body: a lane is a free cell for the next, so they are opened in the order of their cells
+        string Opened(IEnumerable<(double, double)> points)
+        {
+            var body = WalkGrid.FromRows(0, 0, 1, new[] { ".........", ".#######.", ".#######.", ".#######.", ".#######.", ".#######.", "........." });
+            body.OpenTo(points);
+            return string.Join("/", body.ToRows());
+        }
+        var places = new List<(double, double)> { (3.5, 3.5), (4.5, 3.5), (5.5, 2.5), (2.5, 4.5), (4.5, 4.5) };
+        string inOrder = Opened(places);
+        var orders = new List<string>();
+        for (int k = 0; k < places.Count; k++)
+        {
+            places.Add(places[0]); places.RemoveAt(0);
+            orders.Add(Opened(places));
+            orders.Add(Opened(Enumerable.Reverse(places)));
+        }
+        Check(orders.TrueForAll(o => o == inOrder), "the rows do not depend on the order the places are given in");
+
         // a closed body standing across the grid's edge is solid inside up to the edge
         g = Fresh();
         var edge = new WalkGridSolid(g, 0.05, 1.85, 0);

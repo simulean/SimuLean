@@ -34,9 +34,15 @@ namespace SimuLean.Serialization
             bool timeSignal = SignalKinds.IsTime(signal);
             var context = SignalKinds.HasItem(signal) ? ExpressionContext.ReactionItem
                         : timeSignal ? ExpressionContext.ReactionTime : ExpressionContext.ReactionElement;
+            var expressions = new List<Expression>();
             Expression Parse(string text, string at, bool asCondition = false)
             {
-                try { return asCondition ? Expression.ParseCondition(text, context, "reaction:" + name, at) : Expression.Parse(text, context, "reaction:" + name, at); }
+                try
+                {
+                    var parsed = asCondition ? Expression.ParseCondition(text, context, "reaction:" + name, at) : Expression.Parse(text, context, "reaction:" + name, at);
+                    expressions.Add(parsed);
+                    return parsed;
+                }
                 catch (FormatException e) { throw new FormatException($"{at}: {e.Message}", e); }
             }
             if (!string.IsNullOrWhiteSpace(condition)) reaction.Condition = Parse(condition, Where("condition"), asCondition: true);
@@ -83,6 +89,8 @@ namespace SimuLean.Serialization
                 a.Group = s.Group?.Trim() ?? "";
                 if ((a.Kind == ReactionActionKind.Stop || a.Kind == ReactionActionKind.Resume) && a.Group.StartsWith(HoldGroup, StringComparison.Ordinal))
                     throw new FormatException($"{at}: the group '{a.Group}' is reserved for holds (Hold / Release Hold).");
+                if ((a.Kind == ReactionActionKind.Release || a.Kind == ReactionActionKind.SetRate) && a.Value.Expression?.ConstantWord is string word)
+                    throw new FormatException($"{at}: {Reaction.TextValue(a.Kind, word)}");
                 switch (a.Kind)
                 {
                     case ReactionActionKind.SetItemLabel:
@@ -243,6 +251,7 @@ namespace SimuLean.Serialization
                         foreach (var e in waitSources)
                             if (SignalKinds.IsFlow(a.WaitSignal) && !e.RaisesFlowSignal(a.WaitSignal))
                                 throw new FormatException($"{at}: '{e.Name}' does not raise {a.WaitSignal}.");
+                            else if (a.WaitSignal == SignalKind.ItemReady && NeverReady(e) is string raises) throw new FormatException($"{at}: {raises}");
                         foreach (var e in waitSources) clock.Context.Signals.Subscribe(e, a.WaitSignal, waiter, SignalDelivery.NextEvent);
                         break;
                     }
@@ -369,11 +378,59 @@ namespace SimuLean.Serialization
                 // a flow signal comes only from an element that carries material and raises it
                 if (SignalKinds.IsFlow(signal) && !source.RaisesFlowSignal(signal))
                     throw new FormatException(Where($"'{source.Name}' does not raise {signal} (a tank raises LevelReached, Full and Empty; a flow element RateChanged)."));
+                if (signal == SignalKind.ItemReady && NeverReady(source) is string raises) throw new FormatException(Where(raises));
                 reaction.Listen(source);
             }
             if (reaction.Sources.Count == 0)
                 throw new FormatException(Where(sourceTeam != null ? $"the team '{sourceTeam.Name}' has no members to listen to." : "no element to listen to."));
+            if (signal == SignalKind.LevelReached) WarnUnknownThresholds(reaction, expressions, clock);
+            if (signal == SignalKind.ItemEntered) WarnLateLabels(reaction, clock);
             return reaction;
+        }
+
+        // Only a Delay says that an item is ready: listening for it to another element never acts, in silence. Null: it raises it
+        // (or it may: an element made outside the engine).
+        private static string NeverReady(Element e)
+        {
+            if (e is Delay || e.GetType().Assembly != typeof(Element).Assembly) return null;
+            string raises = e is MultiServer || e is SingleJobStation || e is Combiner || e is AssemblyStation ? "ProcessEnded when its work on an item is over, and ItemExited when the item leaves"
+                : e is LengthLimitedQueue lane ? "ItemEntered when an item gets on, ItemExited when it leaves at the end" + (lane.Sensors.Count > 0 ? ", and EyeBlocked and EyeCleared at its photo-eyes" : "")
+                : "ItemEntered and ItemExited";
+            return $"'{e.Name}' does not raise ItemReady, which only a Delay does. It raises {raises}.";
+        }
+
+        // An item that enters a lane waits as it travels: an answer that comes after the lane's end is written on an item that is
+        // gone, whatever the lane was to decide by it.
+        private static void WarnLateLabels(Reaction reaction, SimClock clock)
+        {
+            int wait = reaction.Actions.FindIndex(a => a.Kind == ReactionActionKind.WaitForSignal && a.Duration > 0);
+            if (wait < 0 || !reaction.Actions.Exists(a => a.Kind == ReactionActionKind.SetItemLabel && a.Index > wait)) return;
+            string N(double x) => x.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            double limit = reaction.Actions[wait].Duration;
+            foreach (var source in reaction.Sources)
+            {
+                if (!(source is LengthLimitedQueue lane) || !(lane.Speed > 0)) continue;
+                double shortest = double.MaxValue;
+                foreach (double length in lane.LaneLengths) shortest = Math.Min(shortest, length);
+                double travel = shortest / lane.Speed;
+                if (limit > travel * (1 + 1e-9))
+                    clock.Context.Warn($"[SimuLean] Reaction '{reaction.Name}': it waits up to {N(limit)} for each item on '{lane.Name}', which an item crosses in {N(travel)}: " +
+                                       "an answer that comes later is written on an item that has left. Give a limit no longer than that, or a longer lane.");
+            }
+        }
+
+        // A threshold's name that none of the sources has compares equal to nothing: the reaction would never act, in silence.
+        private static void WarnUnknownThresholds(Reaction reaction, List<Expression> expressions, SimClock clock)
+        {
+            var names = new List<string>();
+            foreach (var source in reaction.Sources)
+                foreach (string t in source.LevelThresholdNames) if (!names.Contains(t)) names.Add(t);
+            var said = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var e in expressions)
+                foreach (string t in e.TextsComparedWith("signal", "threshold"))
+                    if (!names.Contains(t) && said.Add(t))
+                        clock.Context.Warn($"[SimuLean] Reaction '{reaction.Name}': '{e.Text}' compares signal.threshold with '{t}', which no tank it listens to " +
+                                           $"has (thresholds: {string.Join(", ", names)}).");
         }
 
         /// <summary>The stop group of the holds (followed by the action's own group): a Stop / Resume cannot name it, so

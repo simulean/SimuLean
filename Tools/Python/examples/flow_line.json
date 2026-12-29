@@ -1,0 +1,133 @@
+{
+ "format": 2,
+ "kind": "model",
+ "model": {
+  "Elements": [
+   {
+    "Id": "orders",
+    "Type": "Source",
+    "Name": "Orders",
+    "Settings": {
+     "mode": "InterArrival",
+     "interArrivalDistribution": {
+      "strategyType": "Exponential",
+      "exponentialRate": 0.2
+     },
+     "arrivalsOnStop": "Hold"
+    }
+   },
+   {
+    "Id": "cutting_queue",
+    "Type": "Queue",
+    "Name": "Cutting Queue",
+    "Settings": {
+     "capacity": 5,
+     "offerOrder": "FIFO"
+    }
+   },
+   {
+    "Id": "cutting",
+    "Type": "MultiServer",
+    "Name": "Cutting",
+    "Settings": {
+     "capacity": 2,
+     "delayStrategy": {
+      "strategyType": "Exponential",
+      "exponentialRate": 0.125
+     },
+     "offerOrder": "FIFO"
+    }
+   },
+   {
+    "Id": "welding_queue",
+    "Type": "Queue",
+    "Name": "Welding Queue",
+    "Settings": {
+     "capacity": 5,
+     "offerOrder": "FIFO"
+    }
+   },
+   {
+    "Id": "welding",
+    "Type": "MultiServer",
+    "Name": "Welding",
+    "Settings": {
+     "capacity": 3,
+     "delayStrategy": {
+      "strategyType": "Exponential",
+      "exponentialRate": 0.07142857142857142
+     },
+     "offerOrder": "FIFO"
+    }
+   },
+   {
+    "Id": "painting_queue",
+    "Type": "Queue",
+    "Name": "Painting Queue",
+    "Settings": {
+     "capacity": 5,
+     "offerOrder": "FIFO"
+    }
+   },
+   {
+    "Id": "painting",
+    "Type": "MultiServer",
+    "Name": "Painting",
+    "Settings": {
+     "capacity": 1,
+     "delayStrategy": {
+      "strategyType": "Exponential",
+      "exponentialRate": 0.25
+     },
+     "offerOrder": "FIFO"
+    }
+   },
+   {
+    "Id": "shipped",
+    "Type": "Sink",
+    "Name": "Shipped",
+    "Settings": {}
+   }
+  ],
+  "Connections": [
+   {
+    "SourceId": "orders",
+    "TargetId": "cutting_queue",
+    "ConnectionType": "General"
+   },
+   {
+    "SourceId": "cutting_queue",
+    "TargetId": "cutting",
+    "ConnectionType": "General"
+   },
+   {
+    "SourceId": "cutting",
+    "TargetId": "welding_queue",
+    "ConnectionType": "General"
+   },
+   {
+    "SourceId": "welding_queue",
+    "TargetId": "welding",
+    "ConnectionType": "General"
+   },
+   {
+    "SourceId": "welding",
+    "TargetId": "painting_queue",
+    "ConnectionType": "General"
+   },
+   {
+    "SourceId": "painting_queue",
+    "TargetId": "painting",
+    "ConnectionType": "General"
+   },
+   {
+    "SourceId": "painting",
+    "TargetId": "shipped",
+    "ConnectionType": "General"
+   }
+  ],
+  "MaxSimulationTime": 2880.0,
+  "WarmupTime": 480.0,
+  "TimeUnitSeconds": 60.0
+ }
+}

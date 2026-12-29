@@ -49,6 +49,7 @@ namespace SimuLean.Unity.Editor
                 clock.SeedMode = (SeedMode)mode;
                 EditorUtility.SetDirty(clock);
                 EditorSceneManager.MarkSceneDirty(clock.gameObject.scene);
+                AgentModels.ByHand(clock.gameObject.scene);
                 Debug.Log($"[UnitySimClock] Seed settings from Play mode kept: {(SeedMode)mode}" +
                           ((SeedMode)mode == SeedMode.Fixed ? $", seed {seed}." : "."));
             }

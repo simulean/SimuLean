@@ -259,6 +259,9 @@ namespace SimuLean.Continuous
 
         public override string Refuses(ReactionActionKind kind, int fractions) => kind == ReactionActionKind.SetRate ? null : base.Refuses(kind, fractions);
 
+        /// <summary>The item labels it writes itself.</summary>
+        public override IEnumerable<string> OwnLabels => new[] { QuantityLabel, GradeLabel };
+
         public override void Start()
         {
             held = null; blockedRaised = false; made = 0;
@@ -372,6 +375,9 @@ namespace SimuLean.Continuous
         internal bool Filling => held != null && !finished && Filled < Target - Network.Eps;
 
         public override string Refuses(ReactionActionKind kind, int fractions) => kind == ReactionActionKind.SetRate ? null : base.Refuses(kind, fractions);
+
+        /// <summary>The item labels it writes itself.</summary>
+        public override IEnumerable<string> OwnLabels => new[] { QuantityLabel, GradeLabel };
 
         public override void Start()
         {

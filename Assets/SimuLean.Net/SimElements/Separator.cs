@@ -79,10 +79,10 @@ namespace SimuLean
             Capacity = Math.Max(1, capacity);
             Mode = mode;
             StatsCollector.CountSubItemsOnEntry = mode == SeparatorMode.Unpack;
-            emptiesPort = new OutboundPort(name + "/empties", clock);
+            emptiesPort = new OutboundPort(name + "/empties", clock) { PortOf = this };
             emptiesPort.ItemLeft += (p, it, discarded) => OnEmptyLeft();
             toEmpties = new DirectLink(emptiesPort);
-            copySource = new OutboundPort(name + "/copies", clock, generates: true);
+            copySource = new OutboundPort(name + "/copies", clock, generates: true) { PortOf = this };
             copyLink = new DirectLink(this);
             ports = new List<KeyValuePair<string, Element>> { new KeyValuePair<string, Element>(PortEmpties, emptiesPort) };
         }
@@ -170,6 +170,8 @@ namespace SimuLean
             return -1;
         }
 
+        internal override IReadOnlyList<string> KnownPlaces(bool collected) => collected && SlotNodes != null && SlotNodes.Count > 0 ? null : base.KnownPlaces(collected);
+
         /// <summary>With <see cref="SlotNodes"/>, the node of the place of the item it is in (its carrier collects it there);
         /// else the separator's location.</summary>
         public override string DepartureNodeFor(Item item)
@@ -256,7 +258,7 @@ namespace SimuLean
             return n;
         }
 
-        private bool warnedEmpty;
+        private ModelWarning warnedEmpty;
 
         public override bool Receive(Item theItem)
         {
@@ -268,14 +270,15 @@ namespace SimuLean
             {
                 job.Pieces = theItem.subItems ?? new List<Item>();
                 if (job.Pieces.Count > 0) PiecesHeld.Update(job.Pieces.Count, simClock.GetSimulationTime());
-                else if (!warnedEmpty)
+                else
                 {
                     // an empty carrier leaves at once and nothing says why: a Combiner packing pieces without batchMode
                     // detaches them, and the line then starved with no warning anywhere
-                    warnedEmpty = true;
-                    simClock.Context.Warn($"[SimuLean] t={simClock.GetSimulationTime().ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} " +
+                    if (warnedEmpty == null)
+                        warnedEmpty = simClock.Context.Warn($"[SimuLean] t={simClock.GetSimulationTime().ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} " +
                                           $"'{Name}' received '{theItem.Name}' with nothing in it: it leaves empty (warned once). " +
                                           "A Combiner packs its components into the carrier only with batchMode = true.");
+                    warnedEmpty.CountItem(theItem);
                 }
             }
             jobs.Add(job);

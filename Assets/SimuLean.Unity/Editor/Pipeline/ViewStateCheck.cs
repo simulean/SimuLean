@@ -16,7 +16,7 @@ namespace SimuLean.Unity.Editor
     /// (<see cref="IViewState"/>). The anomalies are <see cref="Problem"/>s: an item not drawn or not shown, standing
     /// outside its element, floating, two items inside each other, a pile far above its station, a member off its way or
     /// inside an element, a load drawn away from who carries it (a train's trailers coupled one behind the other are
-    /// carried), a part fitted to an item poking out of it; over a span (<see cref="Motion"/>) also items leaving out of the
+    /// carried), two vehicles inside each other, a part fitted to an item poking out of it; over a span (<see cref="Motion"/>) also items leaving out of the
     /// order they came in. Boxes only (renderers' bounds).
     /// Read-only: it reads the views and the engine and moves nothing.
     /// </summary>
@@ -47,6 +47,15 @@ namespace SimuLean.Unity.Editor
         /// <summary>A carried load whose box is more than this (m) from its carrier's box is drawn away from it.</summary>
         public const float LoadGap = 0.5f;
 
+        /// <summary>A load that reaches more than this (m) past a side of the cart it rides on sticks out of it.</summary>
+        public const float CartOverhang = 0.1f;
+
+        /// <summary>Two vehicles whose footprints enter each other by more than this (m) are drawn one through the other.</summary>
+        public const float VehicleOverlap = 0.1f;
+
+        /// <summary>Two vehicles under way whose headings differ by more than this (degrees) go in opposite directions.</summary>
+        public const float Opposite = 150f;
+
         /// <summary>The problems a compact answer lists (the rest are counted).</summary>
         public const int ProblemsShown = 30;
 
@@ -65,7 +74,7 @@ namespace SimuLean.Unity.Editor
         public enum ProblemKind
         {
             NotDrawn, Hidden, Outside, Floating, Intersecting, TallStack, OffPath, InsideElement, LoadDetached, LoadHidden, Askew,
-            WrongFace, PartPokesOut, OutOfOrder,
+            WrongFace, PartPokesOut, OutOfOrder, VehiclesOverlap, LoadSticksOut,
             // what the visual stage noticed while it drew the visual reactions (VisualStage.Log)
             PoseJump, Late, PartShared, Compressed,
         }
@@ -116,6 +125,10 @@ namespace SimuLean.Unity.Editor
             /// <summary>Its look as drawn (the reaction's model, its body's material, a tint, the look variant asked) and
             /// what it rides on (its <see cref="ItemCarrier"/>); null when not drawn / none.</summary>
             public string Look, Carrier;
+            /// <summary>On a train that is one model (a tractor and its carts): how far (m) the part of it that reaches out most
+            /// goes past a side of the cart that part rides on, and that cart's name; 0 on any other carrier.</summary>
+            public float PastCart;
+            public string Cart;
             /// <summary>Its drawn heading (degrees), null when not drawn.</summary>
             public float? Heading;
 
@@ -157,6 +170,8 @@ namespace SimuLean.Unity.Editor
             public bool LabelHides;
             /// <summary>Its own renderers' footprint and box, without the items in it.</summary>
             public Footprint? Plan;
+            /// <summary>A loop of carriers (a sorter): people stand in its middle, and its items turn as they round its ends.</summary>
+            public bool IsLoop;
             public Bounds? Box;
             /// <summary>Where its view draws items besides its footprint, and its own state (<see cref="IViewState"/>).</summary>
             public ViewState State = new ViewState();
@@ -175,12 +190,22 @@ namespace SimuLean.Unity.Editor
             public Vector3? Place;
             /// <summary>The elements it may stand in or beside now (where it is, where it goes, whom it works for).</summary>
             public readonly HashSet<string> AtElements = new HashSet<string>();
+            /// <summary>The element whose work it does now, standing (PROCESSING), else null.</summary>
+            public string WorksAt;
             public readonly List<ItemView> Carried = new List<ItemView>();
+            /// <summary>The carried load it is setting down now and where that place will hold it (<see cref="ItemRestPlaces"/>):
+            /// a lift slides it across onto a shelf before it hands it over. Null when it sets none down or no place says.</summary>
+            public ItemView SetDown;
+            public Vector3 SetDownAt;
+            /// <summary>The carried load it is taking or setting down now (null: none).</summary>
+            public ItemView Handling;
             /// <summary>The loads its view couples behind it (a tugger train's trailers, <see cref="ViewState.Coupled"/>), in
             /// train order, and the gap (m) the view leaves between two coupled units; null when none.</summary>
             public List<GameObject> Trailers;
             public float TrailerGap;
             public bool CheckWay, CheckInside;
+            /// <summary>A vehicle's own footprint, without what it carries; null for a person, an arm, a crane or a member without a view.</summary>
+            public Footprint? Body;
             public readonly List<KeyValuePair<string, object>> Values = new List<KeyValuePair<string, object>>();
         }
 
@@ -188,6 +213,8 @@ namespace SimuLean.Unity.Editor
         {
             public GameObject Object;
             public string Name, Travel;
+            /// <summary>It moves under traffic control on a network that reserves its nodes: its vehicles keep off each other.</summary>
+            public bool Traffic;
             public readonly List<MemberView> Members = new List<MemberView>();
         }
 
@@ -231,7 +258,7 @@ namespace SimuLean.Unity.Editor
 
             // the elements by their location node (a member standing there works at them)
             var elements = UnityCompat.FindAllInHierarchyOrder<SElement>()
-                .Where(e => e != null && e.gameObject.activeInHierarchy && e.GetElement() != null).ToList();
+                .Where(e => e != null && e.gameObject.activeInHierarchy && EngineElementsOf(e).Any()).ToList();
             var atNode = new Dictionary<string, List<string>>();
             // the scene's automatic points by what they are (an element's point, a team's home, a robot's work point)
             var pointNames = new Dictionary<string, string>();
@@ -240,6 +267,11 @@ namespace SimuLean.Unity.Editor
                 string id = e.location != null ? e.location.NodeId : SceneExtractor.AutoPointPrefix + SceneExtractor.ElementId(e);
                 if (!atNode.TryGetValue(id, out var list)) atNode[id] = list = new List<string>();
                 list.Add(e.name);
+                if (e.pickupLocation != null)
+                {
+                    if (!atNode.TryGetValue(e.pickupLocation.NodeId, out var from)) atNode[e.pickupLocation.NodeId] = from = new List<string>();
+                    if (!from.Contains(e.name)) from.Add(e.name);
+                }
                 pointNames[SceneExtractor.AutoPointPrefix + SceneExtractor.ElementId(e)] = e.name;
                 pointNames[SceneExtractor.AutoWorkPrefix + SceneExtractor.ElementId(e)] = e.name + " (work point)";
             }
@@ -256,7 +288,7 @@ namespace SimuLean.Unity.Editor
                 if (team == null || team.Dispatcher == null || !team.gameObject.activeInHierarchy) continue;
                 var state = new ViewState();
                 team.DescribeView(state);
-                var tv = new TeamView { Object = team.gameObject, Name = team.name, Travel = team.travel.ToString() };
+                var tv = new TeamView { Object = team.gameObject, Name = team.name, Travel = team.travel.ToString(), Traffic = team.traffic && team.travel == TeamTravel.Network && model.Space?.Traffic?.ReservesNodes == true };
                 bool spatial = team.travel != TeamTravel.Abstract && team.travel != TeamTravel.UnityPhysics && network != null;
                 bool fixedPlace = team.MembersAreArms || UnityResourceTeam.IsCraneMember(team.memberPrefab)
                                   || (team.craneRigs != null && team.craneRigs.Any(r => r != null));
@@ -276,7 +308,11 @@ namespace SimuLean.Unity.Editor
                     var leg = ex.CurrentLeg;
                     void Works(string node) { if (node != null && atNode.TryGetValue(node, out var names)) mv.AtElements.UnionWith(names); }
                     Works(ex.Location);
-                    if (ex.CurrentTask?.Requester?.vElement is SElement requester) mv.AtElements.Add(requester.name);
+                    if (ex.CurrentTask?.Requester?.vElement is SElement requester)
+                    {
+                        mv.AtElements.Add(requester.name);
+                        if (leg == null && ex.CurrentState == ElementState.PROCESSING) mv.WorksAt = requester.name;
+                    }
                     if (servedBy.TryGetValue(team, out var serves)) mv.AtElements.UnionWith(serves);
                     if (leg != null)
                     {
@@ -290,7 +326,11 @@ namespace SimuLean.Unity.Editor
                     foreach (Item item in ex.Carried)
                     {
                         carried.Add(item);
-                        mv.Carried.Add(ItemOf(item, ex.Name));
+                        var load = ItemOf(item, ex.Name);
+                        mv.Carried.Add(load);
+                        if (leg == null && ReferenceEquals(ex.CurrentStep?.Item, item)) mv.Handling = load;
+                        if (leg == null && ex.CurrentStep?.Kind == StepKind.Unload && ReferenceEquals(ex.CurrentStep.Item, item)
+                            && ItemRestPlaces.Find(item, ex.Location, ex, out Vector3 rest)) { mv.SetDown = load; mv.SetDownAt = rest; }
                     }
                     tv.Members.Add(mv);
                 }
@@ -299,18 +339,20 @@ namespace SimuLean.Unity.Editor
 
             foreach (var e in elements)
             {
-                var el = e.GetElement();
                 var ev = new ElementView
                 {
                     Object = e.gameObject, Name = e.name, Type = SimuLeanCommands.WithoutUnityPrefix(e.GetType().Name),
-                    LabelHides = UnityElementLabel.HidesItemsOf(e),
+                    LabelHides = UnityElementLabel.HidesItemsOf(e), IsLoop = e is ICompositeElement,
                 };
-                // a sink's content counts what it received (its items have left the model)
-                ev.Content = el is Sink ? 0 : (int)Math.Round(el.GetStatsContentCurrent());
-                var inside = el.StatsCollector?.ItemsInside;
-                if (inside != null)
-                    foreach (Item item in inside)
-                        if (!carried.Contains(item)) ev.Items.Add(ItemOf(item, e.name));
+                foreach (var el in EngineElementsOf(e))
+                {
+                    // a sink's content counts what it received (its items have left the model)
+                    ev.Content += el is Sink ? 0 : (int)Math.Round(el.GetStatsContentCurrent());
+                    var inside = el.StatsCollector?.ItemsInside;
+                    if (inside != null)
+                        foreach (Item item in inside)
+                            if (!carried.Contains(item)) ev.Items.Add(ItemOf(item, e.name));
+                }
                 foreach (var own in e.GetComponents<IViewState>()) own.DescribeView(ev.State);
                 snap.Elements.Add(ev);
             }
@@ -333,6 +375,13 @@ namespace SimuLean.Unity.Editor
                 foreach (var r in own) ev.Box = Union(ev.Box, r.bounds);
             }
             foreach (var i in snap.AllItems) Dress(i, visuals);
+            foreach (var m in snap.Teams.SelectMany(t => t.Members))
+                if (m.CheckInside && !PeopleViewCheck.IsPerson(m.View))
+                {
+                    var own = ModelLayout.OwnRenderers(m.View).Where(r => r.enabled && r.gameObject.activeInHierarchy && !UnderAny(r.transform, visuals)).ToList();
+                    m.Body = ModelLayout.FootprintOf(m.View.transform, own);
+                    if (m.Carried.Count > 0) PastTheirCarts(m, own);
+                }
 
             // the trailers a view couples behind a member (a milk run's tugger train): carried in a chain, not on the member
             var trains = new Dictionary<GameObject, CoupledLoads>();
@@ -354,6 +403,10 @@ namespace SimuLean.Unity.Editor
             }
             return snap;
         }
+
+        // what holds the items of a scene element: its engine element, or its parts when it is built as several (a sorter)
+        internal static IEnumerable<Element> EngineElementsOf(SElement e)
+            => e is ICompositeElement composite ? composite.Parts : e.GetElement() != null ? new[] { e.GetElement() } : Enumerable.Empty<Element>();
 
         /// <summary>An item as its view draws it.</summary>
         internal static ItemView ItemOf(Item item, string holder)
@@ -482,6 +535,7 @@ namespace SimuLean.Unity.Editor
             all.AddRange(Floating(s));
             all.AddRange(Intersecting(s.AllItems.ToList()));
             all.AddRange(PokingParts(s));
+            all.AddRange(ThroughEachOther(s));
             var plans = s.Elements.Where(e => e.Plan != null).ToList();
             foreach (var t in s.Teams)
                 foreach (var m in t.Members)
@@ -489,6 +543,7 @@ namespace SimuLean.Unity.Editor
                     all.AddRange(Way(t, m, s.Elements));
                     all.AddRange(Inside(t, m, plans));
                     all.AddRange(Load(t, m));
+                    all.AddRange(PastCarts(t, m));
                 }
             all.AddRange(Headings(s));
             all.AddRange(StageProblems(s));
@@ -547,9 +602,10 @@ namespace SimuLean.Unity.Editor
                         yield return new Problem(ProblemKind.WrongFace, LayoutCheck.Severity.Warning,
                             $"{e.Name}: {p.Item} shows face {p.Towards} of {p.Faces} to the operator, the model presents face {p.Asked}.",
                             0, e.Name);
+            var rounding = new HashSet<ItemView>(s.Elements.Where(e => e.IsLoop).SelectMany(e => e.Items));
             foreach (var i in s.AllItems)
             {
-                if (i.Visual == null || !ItemHeading.TryGet(i.Visual, out float heading)) continue;
+                if (rounding.Contains(i) || i.Visual == null || !ItemHeading.TryGet(i.Visual, out float heading)) continue;
                 bool turning = ItemHeading.InTurn(i.Visual, s.Time);
                 float drawn = Mathf.Repeat(i.Visual.transform.eulerAngles.y, 360f);
                 float offHeading = Off(heading), offDrawn = turning ? 0f : Off(drawn);
@@ -743,6 +799,39 @@ namespace SimuLean.Unity.Editor
             }
         }
 
+        /// <summary>Vehicles whose footprints enter each other by more than <see cref="VehicleOverlap"/>: one problem per pair of
+        /// teams, the deepest pair named. Without traffic control the model lets them pass (a note, and none for two that meet and
+        /// pass in opposite directions); under it they should keep apart (a warning).</summary>
+        public static IEnumerable<Problem> ThroughEachOther(Snapshot s)
+        {
+            var bodies = s.Teams.SelectMany(t => t.Members.Where(m => m.Body != null).Select(m => (team: t, member: m, plan: m.Body.Value))).ToList();
+            var worst = new Dictionary<string, (int count, float depth, int a, int b)>();
+            for (int a = 0; a < bodies.Count; a++)
+                for (int b = a + 1; b < bodies.Count; b++)
+                {
+                    Footprint p = bodies[a].plan, q = bodies[b].plan;
+                    if ((p.Center - q.Center).magnitude > p.Half.magnitude + q.Half.magnitude || p.MinY >= q.MaxY || q.MinY >= p.MaxY) continue;
+                    float depth = LayoutCheck.PlanOverlap(p, q).depth;
+                    if (depth <= VehicleOverlap) continue;
+                    // two that meet on a road drawn as one line pass, as on a road they would
+                    if (!(bodies[a].team.Traffic && bodies[b].team.Traffic) && bodies[a].member.Route != null && bodies[b].member.Route != null
+                        && Mathf.Abs(Mathf.DeltaAngle(p.Yaw, q.Yaw)) > Opposite) continue;
+                    string key = string.Join("|", new[] { bodies[a].team.Name, bodies[b].team.Name }.OrderBy(n => n, StringComparer.Ordinal));
+                    worst.TryGetValue(key, out var w);
+                    worst[key] = depth > w.depth ? (w.count + 1, depth, a, b) : (w.count + 1, w.depth, w.a, w.b);
+                }
+            foreach (var w in worst.Values)
+            {
+                var (a, b) = (bodies[w.a], bodies[w.b]);
+                bool kept = a.team.Traffic && b.team.Traffic;
+                yield return new Problem(ProblemKind.VehiclesOverlap, kept ? LayoutCheck.Severity.Warning : LayoutCheck.Severity.Info,
+                    $"{w.count} pair{(w.count == 1 ? "" : "s")} of vehicles drawn through each other, the deepest {a.member.Name} and {b.member.Name} by {M(w.depth)} m (at {Xz(a.member.At)}): " +
+                    (kept ? "their bodies are longer than the traffic control knows (the team's vehicleLength and vehicleGap)."
+                          : "without traffic control nothing keeps vehicles apart, in the times either (traffic = true on a network that reserves its nodes)."),
+                    w.depth, new[] { a.team.Name, b.team.Name }.Distinct().ToArray());
+            }
+        }
+
         /// <summary>A member of a spatial team more than <see cref="OffPath"/> from its way while it travels, or from its
         /// place while it stands (its node, or the station there: a person works in front of it).</summary>
         public static IEnumerable<Problem> Way(TeamView t, MemberView m, IReadOnlyList<ElementView> elements)
@@ -783,7 +872,7 @@ namespace SimuLean.Unity.Editor
             var at = new Vector2(m.At.x, m.At.z);
             foreach (var e in elements)
             {
-                if (e.Plan == null || m.AtElements.Contains(e.Name)) continue;
+                if (e.Plan == null || e.IsLoop || m.AtElements.Contains(e.Name)) continue;
                 var plan = e.Plan.Value;
                 if (m.At.y > plan.MaxY || (m.Box != null && m.Box.Value.max.y < plan.MinY)) continue;   // above or below it
                 Vector2 l = plan.Local(at);
@@ -794,7 +883,8 @@ namespace SimuLean.Unity.Editor
             }
         }
 
-        /// <summary>A member's load drawn away from it (more than <see cref="LoadGap"/> from its box) or not drawn. Loads its
+        /// <summary>A member's load drawn away from it (more than <see cref="LoadGap"/> from its box) or not drawn; one it is
+        /// setting down (<see cref="MemberView.SetDown"/>) may be between it and its place. Loads its
         /// view couples behind it (<see cref="MemberView.Trailers"/>: a tugger train) are a chain: each within
         /// <see cref="LoadGap"/> plus the view's coupling gap of the unit before it — the member for the first.</summary>
         public static IEnumerable<Problem> Load(TeamView t, MemberView m)
@@ -832,10 +922,58 @@ namespace SimuLean.Unity.Editor
                 }
                 if (m.Box == null || coupled.Contains(i)) continue;
                 float gap = Gap(i.Box.Value, m.Box.Value);
+                // being set down: on its way across to its place, or there already
+                if (i == m.SetDown && Gap(i.Box.Value, new Bounds(m.SetDownAt, Vector3.zero)) <= Gap(m.Box.Value, new Bounds(m.SetDownAt, Vector3.zero))) continue;
                 if (gap > LoadGap)
                     yield return new Problem(ProblemKind.LoadDetached, LayoutCheck.Severity.Error,
                         $"{m.Name} ({t.Name}) carries {i.Name} but it is drawn {M(gap)} m away from it (at {Xz(i.Box.Value.center)}).", gap, t.Name);
             }
+        }
+
+        // how far each load of a train in one model reaches past the cart it rides on, each of its parts on its own cart: the one
+        // it reaches past least. A load being taken or set down goes across: not measured.
+        internal static void PastTheirCarts(MemberView m, List<Renderer> own)
+        {
+            var carts = TrailerChain.CartsOf(m.View.transform)
+                                    .Select(c => (node: c, body: ModelLayout.FootprintOf(c, own.Where(r => r.transform.IsChildOf(c))))).Where(c => c.body != null).ToList();
+            if (carts.Count == 0) return;
+            foreach (var i in m.Carried)
+            {
+                if (!i.Shown || i == m.Handling) continue;
+                foreach (var r in i.Visual.GetComponentsInChildren<Renderer>())
+                {
+                    if (!ModelLayout.IsSolid(r) || !r.enabled) continue;
+                    float least = float.MaxValue;
+                    string on = null;
+                    foreach (var cart in carts)
+                    {
+                        var part = ModelLayout.FootprintOf(cart.node, new[] { r }).Value;
+                        float past = PastSide(cart.body.Value, part);
+                        if (past < least) { least = past; on = PlainName(cart.node.name); }
+                    }
+                    if (least > i.PastCart) { i.PastCart = least; i.Cart = on; }
+                }
+            }
+        }
+
+        // how far `part`, turned as `body`, reaches past a side of it (0: within)
+        private static float PastSide(Footprint body, Footprint part)
+        {
+            Vector2 d = part.Center - body.Center;
+            return Mathf.Max(0f, Mathf.Abs(Vector2.Dot(d, body.AxisX)) + part.Half.x - body.Half.x, Mathf.Abs(Vector2.Dot(d, body.AxisZ)) + part.Half.y - body.Half.y);
+        }
+
+        /// <summary>Loads that stick out of the cart they ride on by more than <see cref="CartOverhang"/> (a train that is one
+        /// model): one problem per member, the furthest named. Other carriers are not looked at: a pallet is wider than the
+        /// forks under it.</summary>
+        public static IEnumerable<Problem> PastCarts(TeamView t, MemberView m)
+        {
+            var over = m.Carried.Where(i => i.PastCart > CartOverhang).OrderByDescending(i => i.PastCart).ToList();
+            if (over.Count == 0) yield break;
+            yield return new Problem(ProblemKind.LoadSticksOut, LayoutCheck.Severity.Warning,
+                $"{m.Name} ({t.Name}): {over[0].Name} sticks out {M(over[0].PastCart)} m past a side of {over[0].Cart}" +
+                (over.Count > 1 ? $", and {over.Count - 1} more load(s) of it out of theirs" : "") +
+                ": a load as large as the cart's floor or smaller stays in it.", over[0].PastCart, t.Name);
         }
 
         /// <summary>Parts fitted to an item (<see cref="ItemView.Fitted"/>) that poke out of its own body

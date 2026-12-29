@@ -170,6 +170,7 @@ namespace SimuLean.Unity.Editor
                         experimenter.CancelExperiments();
                     GUI.enabled = true;
                     EditorGUILayout.EndHorizontal();
+                    if (experimenter is SimuLean.Experimentation.Controller.Experimenter study) SimuLean.Optimization.Editor.SpecGUI.RunState(study.IsRunning, study.Progress, study.Status);
 
                     EditorGUILayout.Space(6);
                     EditorGUILayout.LabelField("\u2500\u2500\u2500 or run a single simulation independently \u2500\u2500\u2500",
@@ -271,6 +272,8 @@ namespace SimuLean.Unity.Editor
 
         // ── Headless run ──────────────────────────────────────────────────────
 
+        private static readonly ToldStrip headlessTold = new ToldStrip();
+
         /// <summary>
         /// "Run Headless": extracts the scene and runs it to the end without views on a worker thread
         /// (<see cref="HeadlessSceneRun"/>); the scene is untouched and only the result table is shown.
@@ -290,14 +293,16 @@ namespace SimuLean.Unity.Editor
                     "(warm-up, seed and calendar from this clock). The scene is not modified; only the " +
                     "per-element statistics are shown."), GUILayout.Height(28)))
             {
-                try { _headlessRun = HeadlessSceneRun.Start(clock.SeriesInterval, clock.RecordTimeline); _headlessScroll = Vector2.zero; }
-                catch (System.Exception ex) { Debug.LogError($"[UnitySimClock] Headless run could not start: {ex}"); }
+                _headlessRun = null;   // the one before is not the answer to this one
+                headlessTold.Try(() => { _headlessRun = HeadlessSceneRun.Start(clock.SeriesInterval, clock.RecordTimeline); _headlessScroll = Vector2.zero; }, "The run could not start");
             }
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Run Headless");
             GUI.enabled = running;
             if (GUILayout.Button("⏹  Cancel", GUILayout.Height(28), GUILayout.Width(90)))
                 run.Cancel();
             GUI.enabled = true;
             EditorGUILayout.EndHorizontal();
+            headlessTold.Draw();
 
             if (run == null) return;
 
@@ -307,9 +312,10 @@ namespace SimuLean.Unity.Editor
                 HeadlessSceneRun.RunState.Running   => run.RanIn == "editor" ? $"{run.Progress * 100:F1} %" : "Running outside the editor…",
                 HeadlessSceneRun.RunState.Finished  => "Finished",
                 HeadlessSceneRun.RunState.Cancelled => "Cancelled",
-                _                                   => "Failed (see Console)",
+                _                                   => "Failed",
             };
             EditorGUI.ProgressBar(rect, (float)run.Progress, status);
+            if (run.State == HeadlessSceneRun.RunState.Failed && run.Error != null) EditorGUILayout.HelpBox(run.Error.GetBaseException().Message, MessageType.Error);
             EditorGUILayout.LabelField(
                 $"{run.ElementCount} elements · {FormatSimTime(run.SimTime)} simulated in {run.WallSeconds:F2} s real " +
                 $"(×{run.EffectiveSpeed:N0}) · seed {(run.Seed.HasValue ? run.Seed.Value.ToString() : "random")} · {run.RanIn}",
@@ -346,18 +352,15 @@ namespace SimuLean.Unity.Editor
 
             EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button(new GUIContent("Copy CSV", "Every statistic of the run, one per row (scope, name, type, group, metric, value).")))
-                EditorGUIUtility.systemCopyBuffer = results.ToLongTable().ToCsv();
-            var settings = SimuLeanProjectSettings.Load();
-            if (GUILayout.Button(new GUIContent("Export", $"Writes the run ({settings.defaultFormats}) to the results folder ({settings.resultsFolder}) — " +
-                                                          "formats and folder: SimuLean window ▸ Settings.")) && run.ResultSet != null)
             {
-                foreach (string path in ResultsOutput.Export(run.ResultSet, settings.defaultFormats, ResultsOutput.ProjectRoot))
-                    Debug.Log($"[UnitySimClock] Results: {path}");
+                EditorGUIUtility.systemCopyBuffer = results.ToLongTable().ToCsv();
+                headlessTold.Say("Copied: paste it in a sheet.", MessageType.Info);
             }
+            headlessTold.ExportButton(run.ResultSet, GUI.skin.button);
             GUI.enabled = run.ResultSet != null && run.ResultSet.StoreId == 0;
             if (GUILayout.Button(new GUIContent(run.ResultSet != null && run.ResultSet.StoreId > 0 ? $"Saved #{run.ResultSet.StoreId}" : "Save",
                                                 "Keeps the run in the project database (SimuLean window ▸ Results ▸ Stored).")))
-                Debug.Log($"[UnitySimClock] Results store #{ResultsOutput.Save(run.ResultSet, ResultsOutput.ProjectRoot)}");
+                headlessTold.Try(() => ResultsOutput.Save(run.ResultSet, ResultsOutput.ProjectRoot), "The run could not be saved");
             GUI.enabled = true;
             if (GUILayout.Button(new GUIContent("Show in Results", "Charts of the run in the SimuLean window.")))
                 SimuLeanWindow.OpenResults(run.ResultSet);

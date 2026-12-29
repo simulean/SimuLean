@@ -1,0 +1,51 @@
+{
+  "name": "FlatbedTrailer",
+  "description": "Variant of the TruckTrailer kit's SemiTrailer (truck_trailer.py) open from above, for loads a crane lifts off it: the same chassis, wheels, king pin, bottom rails and deck (1.27 m), without curtains, roof, top rails, rear doors or posts; a 1.20 m headboard, a low kerb rail along each side outside the 2.48 m loading width, and a sill across each end of the frame. Built after the bake from the SemiTrailer's parts, sharing their atlas islands; the added parts are pinned to an existing texel. Kit frame (turn 180): front = travel = Unity +Z, pivot on the floor at the footprint centre; loads stand on Deck, KingPin couples to a TractorUnit's FifthWheel.",
+  "turn": 180,
+  "size": [
+    2.574,
+    2.47,
+    13.941
+  ],
+  "size_tolerance": 0.01,
+  "base": 0.0,
+  "sockets": {
+    "Deck": [
+      0.0,
+      1.27,
+      0.0
+    ],
+    "KingPin": [
+      0.0,
+      1.15,
+      5.33
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      9300,
+      3400,
+      1300
+    ],
+    "renderers": [
+      4,
+      4,
+      1
+    ]
+  },
+  "values": {
+    "deck_height": [
+      1.27,
+      0.002
+    ],
+    "headboard_above_deck": [
+      1.2,
+      0.005
+    ],
+    "length": [
+      13.941,
+      0.03
+    ]
+  }
+}

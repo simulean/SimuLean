@@ -261,6 +261,7 @@ namespace SimuLean.Resources
         {
             waiting.Remove(member);
             Chargers?.Release(member);
+            saidOutOfReach = false;
         }
 
         // The member is done with chargers (a charge ended or given up): its charger and its place in the line. The freed
@@ -282,8 +283,22 @@ namespace SimuLean.Resources
         {
             if (TryClaim(member)) return true;
             if (!waiting.Contains(member)) waiting.Add(member);
+            SayOutOfReach(member);
             return false;
         }
+
+        // A member with no way to any charger, free or taken, waits for one for ever: said once.
+        private void SayOutOfReach(TaskExecutor member)
+        {
+            if (saidOutOfReach) return;
+            foreach (var n in Chargers.Nodes) if (!double.IsInfinity(member.DistanceTo(n))) return;
+            saidOutOfReach = true;
+            var clock = member.GetSimClock();
+            clock.Context.Warn($"Resource '{member.Name}': it has to charge and has no way from '{member.Location}' to a charger ({string.Join(", ", Chargers.Nodes)}): " +
+                               $"it waits, from t = {clock.GetSimulationTime():0.###}. Check the tracks: a missing one, or a one-way one.");
+        }
+
+        private bool saidOutOfReach;
 
         // A charger freed: the first member in the line that can reach a free one takes the nearest; with nobody able to,
         // the first free member (in the team's order) that wants an opportunity charge.
@@ -313,10 +328,10 @@ namespace SimuLean.Resources
 
     /// <summary>What an executor does between tasks on its own: a charge, an opportunity charge, a drive to parking, a move
     /// aside on its rail, its turnaround after a task (<see cref="MemberTurnaround"/>).</summary>
-    internal enum OwnWorkKind { Charge, OpportunityCharge, Park, GiveWay, Turnaround }
+    internal enum OwnWorkKind { Charge, OpportunityCharge, Park, GiveWay, Turnaround, Ahead }
 
     /// <summary>An executor's own work between tasks (<see cref="OwnWorkKind"/>): never taken by priority, paused (not
-    /// interrupted) by the executor's stop; an opportunity charge and a drive to parking give way to any request.</summary>
+    /// interrupted) by the executor's stop; an opportunity charge, a drive to parking and one ahead of its work give way to any request.</summary>
     internal sealed class OwnWork : IYieldingTask
     {
         public readonly OwnWorkKind Kind;
@@ -328,7 +343,7 @@ namespace SimuLean.Resources
         public bool YieldsNow(TaskSequence task) => Yielding;
         public bool CanInterrupt(TaskSequence task, TaskStep step, PreemptMode mode) => false;
         public bool InterruptsOnStop(TaskSequence task, TaskStep step) => false;
-        public void Interrupted(TaskSequence task, TaskExecutor executor, PreemptMode mode, bool byStop) => executor.OwnWorkEnded(this);
+        public void Interrupted(TaskSequence task, TaskExecutor executor, PreemptMode mode, bool byStop) => executor.OwnWorkEnded(this, byStop);
         public void Paused(TaskSequence task, TaskExecutor executor, bool paused) { }
     }
 }

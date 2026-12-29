@@ -113,14 +113,15 @@ namespace SimuLean.Optimization
                 if (metric == null && metrics.Count > 0) { metric = metrics[0]; descending = false; ordered = Ordered(scenarios, metric, false); order = $"{metric} ascending"; sortArg = $" sort={metric}"; }
                 for (int rows = Math.Min(DefaultTop, ordered.Count); ; rows = Math.Max(1, rows * 3 / 4))
                 {
-                    result["table"] = Table(ordered.Take(rows).ToList(), metrics);
+                    result["table"] = Table(ordered.Take(rows).ToList(), metrics, ComparedWith(scenarios) != null);
                     result["page"] = new Dictionary<string, object>
                     {
                         ["scenarios"] = scenarios.Count, ["offset"] = 0, ["shown"] = rows, ["sort"] = order,
                         ["truncated"] = true,
                         ["next"] = $"{reader} top={rows} offset=0{sortArg}",
                         ["note"] = $"The answer has {scenarios.Count} scenarios (~{whole / 1000} KB, over the ~{maxChars / 1000} KB a tool answer holds): " +
-                                   $"table gives the first {rows} by {order}" + (metrics.Count > 0 ? ", each metric's mean and half-width (±)" : "") + ". " +
+                                   $"table gives the first {rows} by {order}" + (metrics.Count > 0 ? ", each metric's mean and half-width (±)" : "") +
+                                   (metrics.Count > 0 && ComparedWith(scenarios) is string to ? $", and its paired difference with '{to}' (diff, ±)" : "") + ". " +
                                    $"Every scenario's whole entry, a page at a time: next (then offset={rows}, {2 * rows}, … up to {scenarios.Count}); " +
                                    "another order: sort=<metric> (-<metric> descending); every digit, each run's end reason and metric values: detail=full; " +
                                    "every run in files: simulean_results action=export formats=csv (or json; under SimuLeanResults/).",
@@ -386,12 +387,13 @@ namespace SimuLean.Optimization
         }
 
         // the table of a cut answer: a row per scenario — its name, then each metric's mean and half-width (or its completed
-        // runs when there are no metrics), to the compact answer's digits
-        private static Dictionary<string, object> Table(List<object> scenarios, List<string> metrics)
+        // runs when there are no metrics), to the compact answer's digits; and, of a study with a reference, its paired
+        // difference with it
+        private static Dictionary<string, object> Table(List<object> scenarios, List<string> metrics, bool paired)
         {
             var columns = new List<object> { "scenario" };
             if (metrics.Count == 0) columns.Add("runs ok");
-            foreach (string m in metrics) { columns.Add(m); columns.Add(m + " ±"); }
+            foreach (string m in metrics) { columns.Add(m); columns.Add(m + " ±"); if (paired) { columns.Add(m + " diff"); columns.Add(m + " diff ±"); } }
             var rows = new List<object>();
             foreach (IDictionary sc in scenarios.OfType<IDictionary>())
             {
@@ -402,11 +404,19 @@ namespace SimuLean.Optimization
                     var iv = sc["metrics"] is IDictionary ms && ms.Contains(m) ? ms[m] as IDictionary : null;
                     row.Add(Short(iv?["mean"]));
                     row.Add(Short(iv?["halfWidth"]));
+                    if (!paired) continue;
+                    var diff = sc.Contains("paired") && sc["paired"] is IDictionary p && p["metrics"] is IDictionary ds && ds.Contains(m) ? ds[m] as IDictionary : null;
+                    row.Add(Short(diff?["diff"]));
+                    row.Add(Short(diff?["halfWidth"]));
                 }
                 rows.Add(row);
             }
             return new Dictionary<string, object> { ["columns"] = columns, ["rows"] = rows };
         }
+
+        // the scenario the others are compared with (compareTo), null when none is
+        private static string ComparedWith(List<object> scenarios)
+            => scenarios.OfType<IDictionary>().Where(s => s.Contains("paired")).Select(s => (s["paired"] as IDictionary)?["to"] as string).FirstOrDefault();
 
         private static object Short(object v) => v is double d ? StudySpec.Significant(d, StudySpec.CompactDigits) : v;
     }

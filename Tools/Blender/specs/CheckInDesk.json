@@ -1,0 +1,102 @@
+{
+  "name": "CheckInDesk",
+  "description": "Check-in desk position with its weigh belt and injector, one module of a row: exactly 2.0 m wide, so modules placed at a 2.0 m pitch along X meet with no gap and no overlap. Station frame turned for a front on -Z: the passenger stands on -Z, the collector runs along X behind the +Z edge; the bag travels along +Z on the +X side of the counter. Origin on the floor at the centre of the 2.0 x 3.1 footprint. Path_1 = the bag's place, centre of the weigh belt; Path_2 = where the weigh belt hands over to the injector; Path_3 = the injector's end, at the collector's height, on the edge of the footprint. The injector is 1.6 m along its slope; rising 0.45 m that is 16.3 degrees. Place_Staff_Sit_0 is at the hips. injector_top is the carrying side's line read at the edge of the footprint: the belt's round nose falls just under it.",
+  "turn": 180,
+  "size": [
+    2.0,
+    2.45,
+    3.1
+  ],
+  "size_tolerance": 0.001,
+  "base": 0.0,
+  "sockets": {
+    "Path_1": [
+      0.55,
+      0.35,
+      -0.75
+    ],
+    "Path_2": [
+      0.55,
+      0.35,
+      0.0146
+    ],
+    "Path_3": [
+      0.55,
+      0.8,
+      1.55
+    ],
+    "Place_Occupant_Stand_0": [
+      -0.45,
+      0,
+      -2.15
+    ],
+    "Place_Staff_Sit_0": [
+      -0.4,
+      0.5,
+      -0.42
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      9000,
+      2500,
+      600
+    ],
+    "renderers": [
+      3,
+      3,
+      3
+    ]
+  },
+  "values": {
+    "width": [
+      2.0,
+      0.001
+    ],
+    "depth": [
+      3.1,
+      0.001
+    ],
+    "counter_width": [
+      1.1,
+      0.005
+    ],
+    "ledge_height": [
+      1.1,
+      0.005
+    ],
+    "worktop_height": [
+      0.74,
+      0.005
+    ],
+    "weigh_belt_top": [
+      0.35,
+      0.002
+    ],
+    "belt_clear_width": [
+      0.75,
+      0.002
+    ],
+    "weigh_belt_length": [
+      1.5,
+      0.005
+    ],
+    "injector_length": [
+      1.6,
+      0.005
+    ],
+    "injector_top": [
+      0.8,
+      0.002
+    ],
+    "injector_angle": [
+      16.3,
+      0.4
+    ],
+    "passenger_distance": [
+      0.6,
+      0.005
+    ]
+  }
+}

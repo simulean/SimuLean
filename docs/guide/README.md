@@ -32,16 +32,43 @@ Further reading: expressions [`Assets/Docs/Expressions.md`](../../Assets/Docs/Ex
 5. **A run is reproducible and measured**: every element draws from its own random stream; a study runs scenarios ×
    replications with the same seeds and reports each metric as mean ± half-width.
 
-## Working in the editor
+## Your first model
 
-- **A new scene comes ready**: the clock with its views, the navigation camera and a 100 × 100 m floor with a 1 m grid
-  (*Tools ▸ SimuLean ▸ Fit Floor to Model* resizes it). *Tools ▸ SimuLean ▸ Modelling Layout* arranges the windows with
-  the SimuLean library next to the Project browser.
+*SimuLean ▸ Guided Tour* makes one with you in about ten minutes: a card in the scene says what to do and ticks each part when it is done. You arrange the windows, place and connect a line with
+a queue and a machine, set its time, save it, watch it in Play, read the results of a run and answer a question with a small experiment. *Do it for me* does a step, and *Leave* keeps your place for later.
+It works in a model of its own.
+
+On your own, the way is the same:
+
+1. *SimuLean ▸ New Model…* gives a scene that is ready: the clock with its views, the navigation camera and a 100 × 100 m floor with a 1 m grid.
+2. Drag elements from the Library, connect them, and set their *Parameters* in the Inspector ([Building](#building)).
+3. *Validate* in the bar of the scene, or *SimuLean ▸ Model Check*, says what is wrong.
+4. Press Play to watch it, or *Run Headless* on the Simulation Clock to have only the results.
+5. Compare alternatives with an Experimenter, or look for the best values with an Optimizer ([Running and comparing](#running-and-comparing)).
+
+## Where things are
+
+The **SimuLean window** (*SimuLean ▸ Open SimuLean*, Ctrl+Shift+L, or its button beside Play):
+
+| Tab | For |
+|---|---|
+| *Models* | Your models and the examples |
+| *Build* | *Library*: the elements and tools to place, and *From a file* (roads, a table). *Model*: what the open model has, and its layouts |
+| *Data* | *Tables*: the project's data and where it comes from. *Fit*: a distribution fitted to a sample |
+| *Experiments* | The Experimenters and Optimizers of the scene, and the model exported for Python |
+| *Results* | What came out: figures, tables, charts, comparisons, report and export |
+| *Settings* | The scene, the views while it runs, the project, and the maintenance |
+
+The **SimuLean bar** of the Scene view, beside Unity's along the bottom, has *Place*, *Connect*, *Frame*, *Validate* (the model checked without running; what is wrong opens in *Model Check*) and four menus: *Selection* (align, distribute, connect in order, table, select all of a type), *Links* (which connections are drawn), *Layout* (in a scene with layouts) and *Options* (snap, editing parts). What is done to the whole model — *Set Up Scene*, *Fit Floor to Model*, *Organize Hierarchy* — is in the *SimuLean* menu.
+*SimuLean ▸ Modelling Layout* arranges the windows, with the SimuLean window next to the Project browser.
+
+## Building
+
 - The Library is ordered by what a thing is for, the same in the core and in every pack: *Arrivals & exits*, *Queues
   & conveyors*, *Stations*, *Storage*, *Resources & paths*, *Templates* (several elements placed together: a room, a
   whole pathway) and *Visuals* (decoration, shown with the *Visuals* switch) under **Elements**; lists, downtimes,
   logic, data and analysis — what has no place in the layout — under **Tools**. The *GameObject ▸ SimuLean* menu has
-  the same folders. The sector packs (*Manufacturing*, *Intralogistics*, *Automotive*, *Healthcare*, *Shipbuilding*, *Ports*)
+  the same folders. The sector packs (*Manufacturing*, *Intralogistics*, *Automotive*, *Healthcare*, *Shipbuilding*, *Ports*, *Airport*)
   are switched on and off at the top; the *Continuous* module's pack is always shown. Each shows everything it holds under its own name.
 - The Library shows each element once; its variants — the same element with another look and typical values (the
   racks under the Storage Rack, the Accumulation Lane under the Conveyor…) — open with its ▾.
@@ -52,14 +79,44 @@ Further reading: expressions [`Assets/Docs/Expressions.md`](../../Assets/Docs/Ex
   move the view, *Shift*-drag to select with a frame; right-click it for turn 90°, select all of its type, align in a
   row, distribute evenly, connect, duplicate, delete.
 - **Connect** (*Shift+C*): drag from one element to the next, or click one and then the other; *Connect in order*
-  chains a selection along the line's main axis (X or Z). *Esc* or *Done* goes back to Place. The **SimuLean** bar of
-  the Scene view has both tools, *Validate* (the model checked without running), the floor and the switches (snap,
-  links, parts).
+  chains a selection along the line's main axis (X or Z). One line at the top of the view says what the tool is doing.
+  **To leave it**, press *Connect* again or *Esc* (once more if a connection was half made): while it is on, a click connects instead of selecting.
+- **Disconnect**: with *Connect* on, click a line and press *Delete*, or right-click it to delete or reverse it. *Ctrl+Z* brings it back.
+- **Set it up**: with an element selected, the Inspector has its usual settings in *Parameters* (the process time, the servers…), and *Flow*, *Resources* and *Reactions* folded under them.
+- **Several elements of one type** can be edited together in the inspector: a value set there applies to all of them. *Copy settings
+  from…* gives them the settings of one, and *Table…* (or *SimuLean ▸ Element Table*) shows them with a row each. In any inspector, *More* holds the seldom used settings and names
+  those you changed, and a time that varies shows the shape of its distribution with the mean marked.
 - **Without a mouse** (a laptop pad): drag on empty floor to move the view (Place), or Unity's own *Ctrl* + *Alt* +
   drag or the hand tool (*Q*); right-drag orbits, two fingers zoom.
-- **Several elements of one type** can be edited together in the inspector: a value set there applies to all of them.
+- **Several layouts of one model**: in the SimuLean window, *Build ▸ Model*, *Layouts ▸ + New* makes one; move, change, add or
+  delete what you like in the scene and press *Save*. The scene as saved is the *Base*, which every layout starts from: it is
+  not changed, and it cannot be saved while a layout is open. *Layout* in the bar of the Scene view goes from one to another and back to the base;
+  *Differences* says what a layout changes. To compare them, tick them and press *▶*: each runs on the same seeds, and the table
+  shows the difference from the base. In an Experimenter each scenario can run its own layout.
+
+## Checking and understanding
+
+- **Model Check** (*SimuLean ▸ Model Check*): what is wrong in the open model, one line each. A click goes to the element, and a button
+  fixes it where a fix exists. *Check* reads the model again after a change.
+- **Model Map** (*SimuLean ▸ Model Map*): the model drawn as boxes and lines, by its flow or as placed in the scene. Drag to move, wheel to zoom, *Fit* to see everything. Nothing is changed from it.
+  - *Decisions*: choose a box to read them; click one to mark what it names. With nothing chosen, *Read all of one kind* lists every routing, every wait… In Play each has its counters beside it.
+  - *Search*: a name, a type or a label. `item.colour` lists each place that sets it and each that reads it, and a click goes there; *Enter* goes to the next match. The filters look only at what sets it
+    or reads it, at one kind or type of object, or at one kind of decision.
+  - *Labels*: with nothing chosen the panel lists every label of the model; with an object chosen, also what acts on it. *Only neighbours* leaves that object and what is connected to it, which helps in a large model.
+  - *Follow an item* goes through the model step by step, with what is decided at each place; you choose the way where it parts. *Busy* shows the share of time each one works in the last results.
+  - *Export*: a page to explore in any browser without SimuLean (HTML), a diagram that a drawing program can edit (SVG), a picture (PNG), or its logic as text, to read it whole or to hand it to an assistant.
+    *Light* draws the map on white.
+
+## Running and comparing
+
 - Next to **Play**: *Game / Scene* switches between the two views, *Maximize* plays with the Game view full size. In
-  Play, the Hierarchy shows each element's state with a coloured dot.
+  Play, the Hierarchy shows each element's state with a mark: ▶ working, → on its way, S set-up, … waiting,
+  II blocked, × stopped or broken, – idle or off shift, in the colours of the charts.
+- **Only the results**: *Run Headless* on the Simulation Clock runs the whole time in the background, much faster than Play, with the same numbers for the same seed. *Show in Results* opens them.
+- **Experimenter** (*Experiments* tab ▸ *Create Experimenter*): the parameters that change, a scenario for each combination you want, what is measured, and *Run All*. Every scenario has the same random
+  numbers, so a difference comes from the scenario and not from luck.
+- **Optimizer** (*Create Optimizer*): the ranges of the parameters and the fitness, minimised or maximised; an algorithm looks for the best. *Compare with…* tells which algorithm suits the problem.
+- Both, step by step: [`Headless_And_Experiments.md`](../../Assets/Docs/Headless_And_Experiments.md). Reading the results and making charts: [results-and-data.md](results-and-data.md#reading-them-in-the-results-tab).
 
 ## Coming from another tool
 

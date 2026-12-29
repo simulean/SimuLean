@@ -27,6 +27,7 @@ namespace SimuLean.Unity.Editor
 
         private static EditMode mode = EditMode.Off;
         private int selectedEdge = -1;
+        private readonly ToldStrip told = new ToldStrip();
 
         private UnityTransportNetwork Net => (UnityTransportNetwork)target;
 
@@ -91,25 +92,26 @@ namespace SimuLean.Unity.Editor
             if (GUILayout.Button("Collect Child Nodes"))
             {
                 Undo.RecordObject(Net, "Collect Nodes");
-                Net.CollectChildNodes();
+                told.Listen(Net.CollectChildNodes, "The nodes under this object are in its list.");
                 MarkDirty();
             }
 
             if (GUILayout.Button("Place Elements On Closest Node"))
-                Net.PlaceElementsOnClosestNode();   // logs its own results; writes via serialized fields
+                told.Listen(Net.PlaceElementsOnClosestNode, "No element to place.");   // writes via serialized fields
 
             if (GUILayout.Button(new GUIContent("Generate MST From Anchor Points",
                 "Creates nodes at anchors that lack one and connects everything with a minimum spanning tree.")))
-                GenerateMst();
+                told.Listen(GenerateMst, "Nothing to connect: it needs at least two places.");
 
             if (GUILayout.Button("Remove Edges With Missing Nodes"))
             {
                 Undo.RecordObject(Net, "Clean Edges");
                 int removed = Net.edges.RemoveAll(e2 => e2.nodeA == null || e2.nodeB == null);
                 selectedEdge = -1;
-                Debug.Log($"[{Net.name}] Removed {removed} invalid edge(s).");
+                told.Say($"Removed {removed} edge(s) with a missing node.", MessageType.Info);
                 MarkDirty();
             }
+            told.Draw();
         }
 
         // ── scene view ───────────────────────────────────────────────────────
