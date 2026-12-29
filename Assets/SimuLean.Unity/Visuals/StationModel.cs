@@ -199,7 +199,8 @@ namespace SimuLean.Unity
 
         /// <summary>Replaces the <c>Model</c> child by the chosen model; for an element the service rule does not draw, binds
         /// its item position to the first occupant place (when the field is empty or still points into the former model);
-        /// for one it draws, clears a field still pointing into the former model (its items take the places). Editor only.</summary>
+        /// for one it draws, clears a field still pointing into the former model (its items take the places). A field set to another named node of the former
+        /// model (a cutting table's <c>PlatePoint</c>) goes to the same node of the new one, if it has it. Editor only.</summary>
         [SimuLeanAction("Rebuild the station model with the chosen look")]
         public void Rebuild()
         {
@@ -216,10 +217,12 @@ namespace SimuLean.Unity
                 }
             // fields pointing into the old model are re-bound; others (the user's own points) are kept
             var rebind = new List<System.Reflection.FieldInfo>();
+            var nodeOf = new Dictionary<System.Reflection.FieldInfo, string>();     // the node a field pointed to in the old model
             foreach (var fi in fields)
             {
                 var v = fi.GetValue(element) as Transform;
                 if ((v == null && !byRule) || (v != null && old != null && v.IsChildOf(old))) rebind.Add(fi);
+                if (v != null && old != null && v != old && v.IsChildOf(old) && !v.name.StartsWith("Place_", System.StringComparison.Ordinal)) nodeOf[fi] = v.name;
             }
             if (old != null) UnityEditor.Undo.DestroyObjectImmediate(old.gameObject);
 
@@ -242,10 +245,19 @@ namespace SimuLean.Unity
             foreach (var fi in rebind)
             {
                 UnityEditor.Undo.RecordObject(element, "Station model socket");
-                fi.SetValue(element, socket);
+                fi.SetValue(element, SameNode(nodeOf.TryGetValue(fi, out var node) ? node : null) ?? socket);
                 UnityEditor.EditorUtility.SetDirty(element);
             }
             UnityEditor.EditorUtility.SetDirty(this);
+        }
+
+        // the node of that name in the model shown now: a place chosen in the former one is kept when the new one has it
+        private Transform SameNode(string node)
+        {
+            if (node == null || Instance == null) return null;
+            foreach (var t in Instance.GetComponentsInChildren<Transform>(true))
+                if (t.name == node) return t;
+            return null;
         }
 #endif
     }

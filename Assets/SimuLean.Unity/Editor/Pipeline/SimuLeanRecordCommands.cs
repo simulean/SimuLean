@@ -63,7 +63,7 @@ namespace SimuLean.Unity.Editor
             [CliArg("subtitle", "Caption subtitle.")] string subtitle = "",
             [CliArg("hud", "The shot's HUD: a preset (Standard, Minimal, Analyst, Presentation; empty = the Recorder's) or none (a clean picture).")] string hud = "",
             [CliArg("kpis", "KPI names or metric paths shown first in the shot's tiles 'oee;Exit.output' (empty = the HUD's pins).")] string kpis = "",
-            [CliArg("charts", "Trend charts of the shot, bottom right: KPI names or metric paths 'oee;Oven.content' (the clock's Series Interval sets the step).")] string charts = "",
+            [CliArg("charts", "Charts of the shot, bottom right: KPI names or metric paths 'oee;Oven.content' (the clock's Series Interval sets the step), or the Dashboard's charts by name (a Gantt needs recordTimeline).")] string charts = "",
             [CliArg("index", "Position in the list (0 = first) to insert or move the shot to; empty = keep / append.")] string index = "",
             [CliArg("remove", "Remove the shot.")] bool remove = false,
             [CliArg("recorder", "The Recorder (name or path; empty = the scene's).")] string recorder = "",

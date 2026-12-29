@@ -27,7 +27,6 @@ namespace SimuLean.Unity.Editor
         private Dictionary<string, List<string>> fileTable;
         private string dbPath = "", sql = "SELECT * FROM my_table";
         private List<Dictionary<string, object>> dbRows;
-        private string[] columns = new string[0];
         private int column;
         private string runElement = "";
         private string fitTableName = "";
@@ -61,7 +60,8 @@ namespace SimuLean.Unity.Editor
             DrawFitTarget();
 
             GroupHeader("Data", "Presets");
-            fitSource = (FitSource)GUILayout.Toolbar((int)fitSource, new[] { "Paste", "File", "Database (SQL)", "Run", "Data table" });
+            string[] sources = { "Paste", "File", "Database (SQL)", "Run", "Data table" };
+            fitSource = (FitSource)(BodyWidth < 520 ? EditorGUILayout.Popup("From", (int)fitSource, sources) : GUILayout.Toolbar((int)fitSource, sources));
             EditorGUILayout.Space(2);
             switch (fitSource)
             {
@@ -107,8 +107,17 @@ namespace SimuLean.Unity.Editor
         private void DrawPasteSource()
         {
             EditorGUILayout.LabelField("Numbers (a column copied from a spreadsheet; commas, tabs, spaces or lines):", EditorStyles.miniLabel);
-            pasteText = EditorGUILayout.TextArea(pasteText, GUILayout.MinHeight(70));
+            pasteText = EditorGUILayout.TextArea(pasteText, GUILayout.MinWidth(60), GUILayout.MinHeight(70));
             if (GUILayout.Button("Fit these values")) Fit(FitSample.ParseNumbers(pasteText), "pasted text");
+        }
+
+        // the columns of the source shown, with the one chosen: each source has its own
+        private string[] ColumnOf(IEnumerable<string> names)
+        {
+            var columns = names.ToArray();
+            column = EditorGUILayout.Popup("Column", Mathf.Clamp(column, 0, columns.Length - 1), columns);
+            SimuLeanGUI.WholeText(ValueRect(), columns[column]);
+            return columns;
         }
 
         private void DrawFileSource()
@@ -118,7 +127,8 @@ namespace SimuLean.Unity.Editor
             if (GUILayout.Button("…", GUILayout.Width(26)))
             {
                 string p = EditorUtility.OpenFilePanel("Data file", string.IsNullOrEmpty(filePath) ? Application.dataPath : System.IO.Path.GetDirectoryName(filePath), "csv,xlsx,xls,data,txt");
-                if (!string.IsNullOrEmpty(p)) { filePath = p; fileTable = null; }
+                if (!string.IsNullOrEmpty(p)) { filePath = p; fileTable = null; GUI.FocusControl(null); }
+                GUIUtility.ExitGUI();   // the file dialog has ended this event's layout
             }
             EditorGUILayout.EndHorizontal();
             sheetName = EditorGUILayout.TextField(new GUIContent("Sheet", "Excel only (empty = the first)"), sheetName);
@@ -128,14 +138,12 @@ namespace SimuLean.Unity.Editor
                 try
                 {
                     fileTable = TableFiles.Read(filePath, string.IsNullOrEmpty(sheetName) ? null : sheetName);
-                    columns = fileTable.Keys.ToArray();
-                    column = Mathf.Clamp(column, 0, Mathf.Max(0, columns.Length - 1));
                 }
                 catch (Exception e) { fitError = "Load: " + e.Message; fileTable = null; }
             }
-            if (fileTable != null && columns.Length > 0)
+            if (fileTable != null && fileTable.Count > 0)
             {
-                column = EditorGUILayout.Popup("Column", column, columns);
+                var columns = ColumnOf(fileTable.Keys);
                 if (GUILayout.Button("Fit this column")) Fit(Numbers(fileTable[columns[column]]), $"{System.IO.Path.GetFileName(filePath)} ▸ {columns[column]}");
             }
         }
@@ -144,7 +152,7 @@ namespace SimuLean.Unity.Editor
         {
             dbPath = EditorGUILayout.TextField(new GUIContent("Database", "Empty = the project database (Settings ▸ Data)"), dbPath);
             EditorGUILayout.LabelField("Query", EditorStyles.miniLabel);
-            sql = EditorGUILayout.TextArea(sql, GUILayout.MinHeight(40));
+            sql = EditorGUILayout.TextArea(sql, GUILayout.MinWidth(60), GUILayout.MinHeight(40));
             if (GUILayout.Button("Run query"))
             {
                 fitError = null;
@@ -153,16 +161,14 @@ namespace SimuLean.Unity.Editor
                     string path = string.IsNullOrEmpty(dbPath)
                         ? ResultsOutput.DatabasePath(ResultsOutput.ProjectRoot) : dbPath;
                     dbRows = SimuLean.Data.ProjectDatabaseRegistry.GetOrOpen(path).Query(sql);
-                    columns = dbRows.Count > 0 ? dbRows[0].Keys.ToArray() : new string[0];
-                    column = 0;
                     if (dbRows.Count == 0) fitError = "The query returned no rows.";
                 }
                 catch (Exception e) { fitError = "Query: " + e.Message; dbRows = null; }
             }
-            if (dbRows != null && columns.Length > 0)
+            if (dbRows != null && dbRows.Count > 0)
             {
                 EditorGUILayout.LabelField(" ", $"{dbRows.Count} rows", EditorStyles.miniLabel);
-                column = EditorGUILayout.Popup("Column", column, columns);
+                var columns = ColumnOf(dbRows[0].Keys);
                 if (GUILayout.Button("Fit this column"))
                     Fit(Numbers(dbRows.Select(row => row.TryGetValue(columns[column], out var v) ? Convert.ToString(v, CultureInfo.InvariantCulture) : null)), $"query ▸ {columns[column]}");
             }
@@ -176,6 +182,7 @@ namespace SimuLean.Unity.Editor
             var names = tables.Select(t => t.TableName).ToArray();
             int idx = Mathf.Max(0, Array.IndexOf(names, fitTableName));
             fitTableName = names[EditorGUILayout.Popup("Table", idx, names)];
+            SimuLeanGUI.WholeText(ValueRect(), fitTableName);
             var table = tables[Array.IndexOf(names, fitTableName)];
             var rows = table.Rows;
             if (rows.Count == 0)
@@ -183,9 +190,7 @@ namespace SimuLean.Unity.Editor
                 EditorGUILayout.HelpBox("No rows loaded: load the table (its inspector, or the Data tab).", MessageType.Info);
                 return;
             }
-            var cols = rows.Keys.ToArray();
-            column = Mathf.Clamp(column, 0, cols.Length - 1);
-            column = EditorGUILayout.Popup("Column", column, cols);
+            var cols = ColumnOf(rows.Keys);
             if (GUILayout.Button("Fit this column")) Fit(Numbers(rows[cols[column]]), $"{fitTableName} ▸ {cols[column]}");
         }
 
@@ -196,6 +201,7 @@ namespace SimuLean.Unity.Editor
             if (elements.Length == 0) { EditorGUILayout.HelpBox("The active scene has no elements.", MessageType.Info); return; }
             int idx = Mathf.Max(0, Array.IndexOf(elements, runElement));
             runElement = elements[EditorGUILayout.Popup("Element", idx, elements)];
+            SimuLeanGUI.WholeText(ValueRect(), runElement);
             runQuantity = (RunQuantity)EditorGUILayout.EnumPopup(new GUIContent("Times", "Stay time in the element, or the time between its arrivals / departures."), runQuantity);
             runTime = EditorGUILayout.DoubleField(new GUIContent("Run time", "0 = the clock's run time"), runTime);
             runSeed = EditorGUILayout.IntField("Seed", runSeed);
@@ -205,7 +211,7 @@ namespace SimuLean.Unity.Editor
                 try
                 {
                     var root = active.GetRootGameObjects().FirstOrDefault(g => g.name == ModelHierarchy.RootName);
-                    var config = SceneExtractor.Extract(root).Config;
+                    var config = SceneExtractor.ExtractForRun(root, oneRun: true).Config;
                     Fit(RunData.Collect(config, runElement, runQuantity, runTime, runSeed), $"run ▸ {runElement} ▸ {ObjectNames.NicifyVariableName(runQuantity.ToString())}");
                 }
                 catch (Exception e) { fitError = "Run: " + ((e is AggregateException || e is System.Reflection.TargetInvocationException) && e.InnerException != null ? e.InnerException.Message : e.Message); }
@@ -222,7 +228,7 @@ namespace SimuLean.Unity.Editor
 
         private string fitSourceLabel;
 
-        private void Fit(List<double> values, string label)
+        internal void Fit(List<double> values, string label)
         {
             fitError = null;
             try
@@ -240,7 +246,7 @@ namespace SimuLean.Unity.Editor
 
         private void DrawHistogram()
         {
-            var r = GUILayoutUtility.GetRect(position.width - 30, 150);
+            var r = GUILayoutUtility.GetRect(10, 150, GUILayout.ExpandWidth(true));
             r.x += 8; r.width -= 16;
             EditorGUI.DrawRect(r, EditorGUIUtility.isProSkin ? new Color(0.16f, 0.16f, 0.18f) : new Color(0.92f, 0.92f, 0.93f));
             var s = fitSample;
@@ -291,7 +297,8 @@ namespace SimuLean.Unity.Editor
             GUILayout.Label(counts ? "Ranked by χ² (count data)" : "Ranked by", EditorStyles.boldLabel, GUILayout.Width(counts ? 200 : 70));
             if (!counts)
             {
-                var c = (FitCriterion)GUILayout.Toolbar((int)criterion, new[] { "Anderson–Darling", "Kolmogorov–Smirnov" });
+                string[] tests = { "Anderson–Darling", "Kolmogorov–Smirnov" };
+                var c = (FitCriterion)(BodyWidth < 400 ? EditorGUILayout.Popup((int)criterion, tests) : GUILayout.Toolbar((int)criterion, tests));
                 if (c != criterion) { criterion = c; fitResults = DistributionFitter.FitAll(fitSample, criterion); fitSelected = 0; }
             }
             EditorGUILayout.EndHorizontal();
@@ -315,13 +322,13 @@ namespace SimuLean.Unity.Editor
             var chosen = fitResults[Mathf.Clamp(fitSelected, 0, fitResults.Count - 1)];
             EditorGUILayout.BeginHorizontal();
             GUI.enabled = fitTarget != null;
-            if (GUILayout.Button(new GUIContent($"Insert {chosen.Distribution.Family}", fitTarget != null ? "Writes it into the field (Undo)" : "Open the tab from a distribution field (right-click ▸ Fit from data…)"), GUILayout.Height(24)))
+            if (GUILayout.Button(new GUIContent($"Insert {chosen.Distribution.Family}", fitTarget != null ? "Writes it into the field (Undo)" : "Open the tab from a distribution field (right-click ▸ Fit from data…)"), GUILayout.Height(24), GUILayout.MinWidth(80)))
                 Insert(chosen.Distribution);
             GUI.enabled = true;
             if (GUILayout.Button(new GUIContent("Copy spec", chosen.Spec), GUILayout.Height(24), GUILayout.Width(100)))
             {
                 EditorGUIUtility.systemCopyBuffer = chosen.Spec;
-                ShowNotification(new GUIContent("Copied " + chosen.Spec));
+                Notice.Show(this, "Copied " + chosen.Spec);
             }
             EditorGUILayout.EndHorizontal();
         }
@@ -350,7 +357,7 @@ namespace SimuLean.Unity.Editor
                 else q.doubleValue = d.Parameters[i];
             }
             so.ApplyModifiedProperties();   // Undo-recorded
-            ShowNotification(new GUIContent($"{fitTarget.name}: {d}"));
+            Notice.Show(this, $"{fitTarget.name}: {d}");
         }
     }
 

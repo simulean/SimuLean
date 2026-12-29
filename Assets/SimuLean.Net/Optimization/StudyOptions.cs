@@ -64,7 +64,7 @@ namespace SimuLean.Optimization
                 if (Confidence >= 1) throw new ArgumentException($"confidence: {Confidence} is not between 0 and 1 (e.g. 0.95).");
                 study.Confidence = Confidence;
             }
-            if (Warmup >= 0) study.Model.WarmupTime = Warmup;
+            if (Warmup >= 0) study.WithWarmup(Warmup);
             if (NoProgress >= 0) study.Model.StopWhenNoProgressFor = NoProgress;
             // an empty list is no scenarios (scenarios=[] beside factors is accepted)
             string scenarios = (Scenarios ?? "").Trim();
@@ -100,6 +100,23 @@ namespace SimuLean.Optimization
             if (list.Count == 0) throw new ArgumentException("scenarios: none given.");
             var paths = new List<string>();
             foreach (var s in list) foreach (string p in s.values.Keys) if (!paths.Contains(p)) paths.Add(p);
+            // the layout first: what a scenario leaves out is as its own layout has it
+            if (paths.Remove(Study.LayoutFactor))
+            {
+                paths.Insert(0, Study.LayoutFactor);
+                foreach (var s in list)
+                {
+                    if (!s.values.TryGetValue(Study.LayoutFactor, out string layout)) s.values[Study.LayoutFactor] = layout = Study.BaseLayout;
+                    foreach (string p in paths.OrderBy(x => x.EndsWith(".strategyType", StringComparison.Ordinal) ? 0 : 1))   // a type before what it uses
+                        if (!s.values.ContainsKey(p) && !DistributionKeys.Idle(p, x => s.values.TryGetValue(x, out string v) ? v : null)
+                            && study.CurrentLevel(p, layout.Trim()) is string own) s.values[p] = own;
+                }
+            }
+            // what the type a scenario gives its distribution does not use has no value there
+            foreach (var s in list)
+                foreach (string p in paths)
+                    if (!s.values.ContainsKey(p) && DistributionKeys.Idle(p, x => s.values.TryGetValue(x, out string v) ? v : null))
+                        s.values[p] = Study.NotApplicable;
             foreach (var s in list)
             {
                 var missing = paths.Where(p => !s.values.ContainsKey(p)).ToList();
@@ -156,10 +173,15 @@ namespace SimuLean.Optimization
             foreach (var s in study.Enumerate())
             {
                 var scope = new Scope();
-                for (int i = 0; i < names.Count; i++) scope.Set(names[i], s.Values[i]);
+                for (int i = 0; i < names.Count; i++)
+                    if (s.Values[i] == Study.NotApplicable) scope.Absent.Add(names[i]); else scope.Set(names[i], s.Values[i]);
                 bool ok;
                 try { ok = condition.Condition(scope); }
                 catch (Exception e) { throw new ArgumentException($"where: {e.Message}", e); }
+                if (scope.Missing.Find(scope.Absent.Contains) is string idle && study.TypeOfIdle(s, names.IndexOf(idle)) is int t && t >= 0)
+                    throw new ArgumentException($"where: it reads {idle}, which scenario '{s.Name}' does not use with its distribution: say what holds there first ({names[t]} == '{s.Values[t]}' || {idle} < 5).");
+                if (scope.Missing.Find(scope.Absent.Contains) is string absent)
+                    throw new ArgumentException($"where: it reads {absent}, which scenario '{s.Name}' does not have in its layout: say what holds there first (layout == 'X' || {absent} < 5).");
                 if (scope.Missing.Count > 0)
                     throw new ArgumentException($"where: unknown name {string.Join(", ", scope.Missing.Distinct())} (the factors are {string.Join(", ", names)}).");
                 if (ok) kept.Add(s);
@@ -169,6 +191,7 @@ namespace SimuLean.Optimization
             }
             if (kept.Count == 0) throw new ArgumentException($"where: no combination of the {StudyLimits.Count(combinations)} meets '{Where}'.");
             foreach (var s in kept) study.Scenario(s.Name, s.Replications, s.Values.ToArray());
+            study.FromLevels = true;
         }
 
         // a derived metric reads the metrics and the study's factors, named as in where (a study refuses a metric named as a factor; a derived one named so hides it)
@@ -218,10 +241,11 @@ namespace SimuLean.Optimization
                     var scope = new Scope();
                     // the scenario's factor levels first, so an earlier derived metric of the same name hides it
                     if (levels.TryGetValue(run.Scenario ?? "", out var parameters))
-                        foreach (var kv in parameters) scope.Set(NameOf(kv.Key), kv.Value);
+                        foreach (var kv in parameters) if (kv.Value != Study.NotApplicable) scope.Set(NameOf(kv.Key), kv.Value);
                     foreach (var kv in run.Metrics) scope.Set(kv.Key, kv.Value);
                     double v;
                     try { v = expr.Number(scope); } catch (Exception) { v = double.NaN; }
+                    if (scope.Missing.Count > 0) v = double.NaN;   // a metric or a factor its layout does not have, or its distribution does not use
                     run.Metrics[name] = v;
                 }
             }
@@ -270,6 +294,8 @@ namespace SimuLean.Optimization
         {
             private readonly Dictionary<string, ExprValue> values = new Dictionary<string, ExprValue>();
             public readonly List<string> Missing = new List<string>();
+            /// <summary>The factors that do not apply to the scenario (its layout has nothing to vary, its distribution does not use it).</summary>
+            public readonly HashSet<string> Absent = new HashSet<string>();
             /// <summary>Every name the expression asked for, known or not.</summary>
             public readonly List<string> Read = new List<string>();
             public double Now => 0;

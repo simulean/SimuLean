@@ -4,7 +4,7 @@ namespace SimuLean.Unity
 {
     /// <summary>
     /// Registers a model-element wrapper (<see cref="SElement"/>) in the SimuLean window
-    /// (Tools ▸ SimuLean ▸ Open SimuLean, Library tab), grouped by <see cref="Module"/>. Every concrete
+    /// (SimuLean ▸ Open SimuLean, Library tab), grouped by <see cref="Module"/>. Every concrete
     /// <see cref="SElement"/> must carry it (checked by an EditMode test), so the library always lists
     /// the whole element set. Pure metadata: nothing happens at run time.
     /// </summary>
@@ -229,11 +229,16 @@ namespace SimuLean.Unity
         /// <summary>The container-terminal presets (container ship, quay crane, quay sequence, container AGVs and chargers,
         /// stacking-crane block, truck gate and appointments).</summary>
         public const string Ports         = "Ports";
+        /// <summary>The departures-baggage presets (check-in desk, screening machine, baggage tractors), with the bags and two
+        /// parked aircraft among its models.</summary>
+        public const string Airport       = "Airport";
+        /// <summary>Transport by road: deliveries on a network with speed limits, drawn or read from a map file.</summary>
+        public const string Roads         = "Roads";
         /// <summary>Content only (the large example scenes): it has no library entries, so it is never shown or hidden.</summary>
         public const string Showcases     = "Showcases";
 
         /// <summary>The packs beside core, in display order. A sector pack can be hidden; a module pack is always shown.</summary>
-        public static readonly string[] Optional = { Continuous, Manufacturing, Intralogistics, Automotive, Healthcare, Shipbuilding, Ports };
+        public static readonly string[] Optional = { Continuous, Manufacturing, Intralogistics, Automotive, Healthcare, Shipbuilding, Ports, Roads, Airport };
 
         /// <summary>The module packs: each brings element types of its own (the others are sectors). Their entries are
         /// always shown, like core's: a module's elements are part of what SimuLean models, not a field of application.</summary>
@@ -241,6 +246,24 @@ namespace SimuLean.Unity
 
         /// <summary>The sector packs shown in a new project.</summary>
         public static readonly string[] DefaultShown = { Manufacturing, Intralogistics };
+
+        /// <summary>The colour that tells a pack from the others wherever it is named (0xRRGGBB); grey for the core.</summary>
+        public static int ColorOf(string pack)
+        {
+            switch (pack)
+            {
+                case Continuous: return 0x76B7B2;
+                case Manufacturing: return 0x9C755F;
+                case Intralogistics: return 0xF28E2B;
+                case Automotive: return 0xE15759;
+                case Healthcare: return 0x59A14F;
+                case Shipbuilding: return 0x4E79A7;
+                case Ports: return 0xB07AA1;
+                case Airport: return 0xEDC948;
+                case Roads: return 0xFF9DA7;
+                default: return 0x8A8A8A;
+            }
+        }
 
         /// <summary>True for a pack the Library can hide: a sector pack.</summary>
         public static bool CanHide(string pack) => Array.IndexOf(Optional, pack) >= 0 && !IsModule(pack);

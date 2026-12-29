@@ -40,6 +40,26 @@ static class Program
         Run("Exit reservation on a Delay: an item's delay starts only when a place downstream can be reserved; it waits at the start", TestReserveExitDelay);
         Run("Securing resources before the part: the part stays upstream until the operator is at the station (walking); never WAITING_FOR_RESOURCE with it", TestAcquireBeforeEntryWalk);
         Run("Securing resources before the part: the grant waits for the next item when the offered one went elsewhere; setups (own crew, kept); config", TestAcquireBeforeEntryRules);
+        Run("Securing resources before the part: every free place is filled at once, with people there or walking, whatever the items wait in", TestEveryFreePlaceIsFilled);
+        Run("Securing resources before the part: people are asked for the items that can come in, never more", TestNobodyIsAskedInExcess);
+        Run("Securing resources before the part: two stations fed by one queue both take an item at once", TestTwoStationsPrepareAtOnce);
+        Run("Securing resources before the part: with an exit reservation, one person per place downstream", TestAheadCountsExitPlaces);
+        Run("Securing resources before the part: every waiting item has its own priority and max wait", TestEachWaitingItemAsksForItself);
+        Run("Securing resources before the part: nobody is held for an item that cannot come in", TestAheadNeverHoldsForTheWrongItem);
+        Run("Securing resources before the part: people the station needs for something else", TestAheadLeavesPeopleForTheRest);
+        Run("Securing resources before the part: items that walk or are carried in", TestAheadItemsOnTheirWay);
+        Run("Securing resources before the part: models of every kind run to the end", TestAheadModelsFinish);
+        Run("The next item in line is offered to a station that has been idle all the time, whatever holds the line", TestNextItemReachesTheIdleStation);
+        Run("A place still open after an item went straight through it is offered to the others waiting for it", TestOpenPlaceIsOfferedToAll);
+        Run("Exit reservation before stations that secure their people first: the job starts, and its item enters with its operator", TestReserveExitBeforePreparedStations);
+        Run("A transfer sends to the output that takes the item now before one whose operator is busy", TestTransferTakesTheFreeOutputFirst);
+        Run("Merge priority: the next item in line of a holder that sends elsewhere is no wait here", TestNextItemIsNoWaitElsewhere);
+        Run("Merge priority: the limit counts for every item of a holder, not only its first", TestNextItemWaitsForItsTurn);
+        Run("Merge priority: a turn its origin cannot use does not stop the others, nor the run", TestPriorityTurnThatCannotBeUsed);
+        Run("A lane still open after an item went straight through it is offered to the others waiting for it", TestOpenLaneIsOfferedToAll);
+        Run("People waiting at the door of a place they go straight through enter once", TestWaitingAtTheDoorEntersOnce);
+        Run("A Combiner puts every finished job in its list", TestCombinerListsEveryFinishedJob);
+        Run("Random lines of queues, delays and stations: every item comes out", TestRandomLinesFinish);
         Run("The max wait ends when the part enters — a job waiting for room downstream never gives up its operator", TestEntryEndsWait);
         Run("A setup crew's own job gets the setup's work, so it can be preempted; the process operator HELD meanwhile", TestSetupCrewPreempted);
         Run("Nothing is asked for an item the station refuses (admission first; state checks have no side effects)", TestAdmissionFirst);
@@ -674,7 +694,7 @@ static class Program
         c.Elements.Add(e); return e;
     }
     static ElementConfig Snk(SimulationConfig c, string id) { var e = new ElementConfig(id, "Sink", id); c.Elements.Add(e); return e; }
-    static void Con(SimulationConfig c, string a, string b) => c.Connections.Add(new ConnectionConfig(a, b, "General"));
+    static void Con(SimulationConfig c, string a, string b, string type = "General") => c.Connections.Add(new ConnectionConfig(a, b, type));
     static void TeamCfg(SimulationConfig c, string id, int n, Action<ResourceTeamConfig> set = null)
     {
         var tc = new ResourceTeamConfig { Id = id, Name = id };
@@ -862,6 +882,412 @@ static class Program
         Near(on.waiting, 0, "with: never WAITING_FOR_RESOURCE with a part");
     }
 
+    // items that arrive at the times given, all of one source (labels: column → one value per time)
+    static ElementConfig Arrivals(SimulationConfig c, string id, double[] times, int each = 1, string label = null, string[] values = null)
+    {
+        var e = new ElementConfig(id, "Source", id);
+        e.Set("mode", "Schedule");
+        var table = new Dictionary<string, List<string>>
+        {
+            ["Time"] = times.Select(t => t.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList(),
+            ["Name"] = times.Select(_ => "Job").ToList(),
+            ["Q"] = times.Select(_ => each.ToString()).ToList(),
+        };
+        if (label != null) table[label] = values.ToList();
+        e.Set("arrivalsTable", table);
+        c.Elements.Add(e); return e;
+    }
+
+    // a team whose members start 4 away from "S" (0 = no walks)
+    static void AheadTeam(SimulationConfig c, ElementConfig station, int n, double walk)
+    {
+        TeamCfg(c, "ops", n, t =>
+        {
+            if (walk <= 0) return;
+            var mx = new TravelMatrixConfig { Id = "floor" };
+            mx.Entries.Add(TravelMatrixEntryConfig.Of("H", "S", walk));
+            c.TravelMatrices.Add(mx);
+            station.Set("location", "S");
+            t.Travel = SimuLean.Serialization.TravelKind.Matrix; t.Matrix = "floor"; t.Speed = 1; t.HomeNode = "H";
+        });
+        station.Set("processBy.team", "ops"); station.Set("processBy.acquireBeforeEntry", true);
+    }
+
+    static List<double> Ends(SimulationConfig c, out SimuLean.Headless.HeadlessModelFactory model)
+    {
+        var r = RunCfg(c, m => m.Find("sink").StatsCollector.RecordSamples());
+        model = r.model;
+        return model.Find("sink").StatsCollector.EntryTimes.ToList();
+    }
+
+    // n jobs together at 10, n operators, n places, 6 of process: all end at 16 (20 when the operators walk 4). They ended one
+    // after another: the second was asked for only when the first had left.
+    static void TestEveryFreePlaceIsFilled()
+    {
+        foreach (double walk in new[] { 0.0, 4 })
+            foreach (string from in new[] { "Queue", "Any", "Ordered", "Source", "Delay", "MultiServer" })
+                foreach (int n in new[] { 1, 2, 4 })
+                {
+                    var c = Cfg(100);
+                    bool delayed = from == "Delay" || from == "MultiServer";
+                    Arrivals(c, "src", new[] { delayed ? 9.0 : 10 }, n);
+                    string last = "src";
+                    if (from != "Source")
+                    {
+                        ElementConfig q;
+                        if (from == "Delay") { q = new ElementConfig("q", "Delay", "q"); q.Set("delayStrategy", "Constant~1"); c.Elements.Add(q); }
+                        else if (from == "MultiServer") q = Srv(c, "q", 1, n);
+                        else q = Q(c, "q");
+                        if (from == "Any") q.Set("offerOrder", "AnyAccepted");
+                        if (from == "Ordered") q.Set("offerSort", "item.id desc");
+                        Con(c, "src", "q"); last = "q";
+                    }
+                    var s = Srv(c, "S", 6, n); Snk(c, "sink");
+                    Con(c, last, "S"); Con(c, "S", "sink");
+                    AheadTeam(c, s, n, walk);
+                    var ends = Ends(c, out var model);
+                    Check(ends.Count == n && ends.All(t => t == 16 + walk), $"{from}, {n} jobs, walk {walk}: all end at {16 + walk} ({Join(ends)})");
+                    Near(model.Find("S").GetTimeInState(ElementState.WAITING_FOR_RESOURCE), 0, $"{from}, {n} jobs, walk {walk}: no item waits inside");
+                }
+
+        // the second arrives while the operator of the first is walking: its own sets off then
+        var later = Cfg(100);
+        Arrivals(later, "src", new[] { 10.0, 11 }); Q(later, "q"); var st = Srv(later, "S", 6, 2); Snk(later, "sink");
+        Con(later, "src", "q"); Con(later, "q", "S"); Con(later, "S", "sink");
+        AheadTeam(later, st, 2, 4);
+        var done = Ends(later, out _);
+        Check(done.SequenceEqual(new double[] { 20, 21 }), $"an item that joins the line asks when it arrives ({Join(done)})");
+    }
+
+    static void TestNobodyIsAskedInExcess()
+    {
+        foreach (double walk in new[] { 0.0, 4 })
+            foreach (var (items, people, places) in new[] { (4, 2, 4), (4, 4, 2), (1, 4, 4), (3, 4, 4) })
+            {
+                var c = Cfg(100);
+                Arrivals(c, "src", new[] { 10.0 }, items); Q(c, "q"); var s = Srv(c, "S", 6, places); Snk(c, "sink");
+                Con(c, "src", "q"); Con(c, "q", "S"); Con(c, "S", "sink");
+                AheadTeam(c, s, people, walk);
+                HeadlessModelFactoryBuild(c, out var model, out var clock);
+                var use = ((IResourceUser)model.Find("S")).Resources;
+                for (double t = 0; t <= 40; t += 0.5) { clock.AdvanceClock(t); Check(use.GrantedAhead <= model.Find("S").GetFreeCapacity(), "no more grants than free places"); }
+                string tag = $"{items} jobs, {people} people, {places} places, walk {walk}";
+                Check(model.Find("sink").GetStatsInputCount() == items, $"{tag}: all done ({model.Find("sink").GetStatsInputCount()})");
+                Check(model.Executors.Sum(x => x.TasksDone) == items, $"{tag}: one task per job ({model.Executors.Sum(x => x.TasksDone)})");
+                Near(model.Executors.Sum(x => x.GetTimeInState(ResourceStates.HELD)), 0, $"{tag}: nobody waits HELD without an item");
+                Check(use.GrantedAhead == 0 && !use.AskedAhead, $"{tag}: nothing left asked");
+            }
+
+        // the first item waits for B, busy: the one behind it, for S, cannot pass it, so nobody is asked for it yet
+        var two = Cfg(100);
+        Arrivals(two, "src", new[] { 1.0, 2, 3 }, 1, "to", new[] { "0", "0", "1" });
+        var q = Q(two, "q"); q.Set("outputStrategy.strategyType", "Expression"); q.Set("outputStrategy.routingExpression", "item.to");
+        Srv(two, "B", 10); var stn = Srv(two, "S", 6, 2); Snk(two, "sink");
+        Con(two, "src", "q"); Con(two, "q", "B"); Con(two, "q", "S"); Con(two, "B", "sink"); Con(two, "S", "sink");
+        AheadTeam(two, stn, 2, 0);
+        var ends = Ends(two, out var m);
+        Near(m.Executors.Sum(x => x.GetTimeInState(ResourceStates.HELD)), 0, "nobody is held for an item behind another that cannot leave");
+        Check(ends.SequenceEqual(new double[] { 11, 17, 21 }), $"it is asked for as soon as it is first (11), and takes 6 ({Join(ends)})");
+    }
+
+    // q feeds A and B, one place each, both securing their operator first: the item behind the first one asks at B
+    static void TestTwoStationsPrepareAtOnce()
+    {
+        foreach (string order in new[] { "FIFO", "AnyAccepted" })
+        {
+            var c = Cfg(100);
+            Arrivals(c, "src", new[] { 10.0 }, 2); Q(c, "q").Set("offerOrder", order);
+            var a = Srv(c, "A", 6); var b = Srv(c, "B", 6); Snk(c, "sink");
+            Con(c, "src", "q"); Con(c, "q", "A"); Con(c, "q", "B"); Con(c, "A", "sink"); Con(c, "B", "sink");
+            AheadTeam(c, a, 2, 4);
+            b.Set("location", "S"); b.Set("processBy.team", "ops"); b.Set("processBy.acquireBeforeEntry", true);
+            var ends = Ends(c, out var model);
+            Check(ends.SequenceEqual(new double[] { 20, 20 }), $"{order}: both stations work at once ({Join(ends)})");
+            Check(model.Find("A").GetStatsInputCount() == 1 && model.Find("B").GetStatsInputCount() == 1, $"{order}: one item each");
+        }
+    }
+
+    // S (2 places, 2 of process) → buffer of one → D (20). The one place downstream is for one job: one operator is asked, not two
+    // that would wait there with nothing to do.
+    static void TestAheadCountsExitPlaces()
+    {
+        foreach (int room in new[] { 1, 2 })
+        {
+            var c = Cfg(12);
+            Arrivals(c, "src", new[] { 1.0 }, 4); Q(c, "q"); var s = Srv(c, "S", 2, 2); Q(c, "buf", room); Srv(c, "D", 20); Snk(c, "sink");
+            Con(c, "src", "q"); Con(c, "q", "S"); Con(c, "S", "buf"); Con(c, "buf", "D"); Con(c, "D", "sink");
+            s.Set("reserveExit", true);
+            AheadTeam(c, s, 2, 0);
+            var r = RunCfg(c, m => m.Find("S").StatsCollector.RecordSamples());
+            var st = r.model.Find("S");
+            Check(st.StatsCollector.EntryTimes.Count(t => t == 1) == room, $"{room} places downstream: {room} jobs start at once ({Join(st.StatsCollector.EntryTimes)})");
+            Near(r.model.Executors.Sum(x => x.GetTimeInState(ResourceStates.HELD)), 0, $"{room} places downstream: no operator is held without a job");
+            Check(r.model.Executors.All(x => x.IsAvailable), $"{room} places downstream: the operators are free when the line is full");
+        }
+    }
+
+    static void TestEachWaitingItemAsksForItself()
+    {
+        // one operator, busy until 20 at H; at S two items wait, the second urgent; T has one of middle priority. The operator goes
+        // to S (its urgent item), then T, then S again.
+        var c = Cfg(100);
+        Arrivals(c, "srcH", new[] { 0.0 }); var h = Srv(c, "H", 20);
+        Arrivals(c, "srcS", new[] { 1.0, 2 }, 1, "p", new[] { "1", "9" }); Q(c, "qS"); var s = Srv(c, "S", 5, 2);
+        Arrivals(c, "srcT", new[] { 3.0 }, 1, "p", new[] { "5" }); Q(c, "qT"); var t = Srv(c, "T", 5);
+        Snk(c, "sink"); Snk(c, "sinkS"); Snk(c, "sinkT");
+        Con(c, "srcH", "H"); Con(c, "H", "sink"); Con(c, "srcS", "qS"); Con(c, "qS", "S"); Con(c, "S", "sinkS");
+        Con(c, "srcT", "qT"); Con(c, "qT", "T"); Con(c, "T", "sinkT");
+        TeamCfg(c, "ops", 1, tc => tc.RequestOrder = "|priority desc");
+        h.Set("processBy.team", "ops");
+        foreach (var e in new[] { s, t }) { e.Set("processBy.team", "ops"); e.Set("processBy.acquireBeforeEntry", true); e.Set("processBy.priority", "item.p"); }
+        var r = RunCfg(c, m => { m.Find("sinkS").StatsCollector.RecordSamples(); m.Find("sinkT").StatsCollector.RecordSamples(); });
+        var endS = r.model.Find("sinkS").StatsCollector.EntryTimes; var endT = r.model.Find("sinkT").StatsCollector.EntryTimes;
+        Check(endS.SequenceEqual(new double[] { 25, 35 }) && endT.SequenceEqual(new double[] { 30 }), $"S 25 and 35, T 30 ({Join(endS)}; {Join(endT)})");
+
+        // two items wait 4 for an operator who never comes: each gives up on its own (at 5 and 7) and asks again
+        c = Cfg(8);
+        Arrivals(c, "srcH", new[] { 0.0 }); h = Srv(c, "H", 50);
+        Arrivals(c, "srcS", new[] { 1.0, 3 }); Q(c, "qS"); s = Srv(c, "S", 5, 2); Snk(c, "sink");
+        Con(c, "srcH", "H"); Con(c, "H", "sink"); Con(c, "srcS", "qS"); Con(c, "qS", "S"); Con(c, "S", "sink");
+        TeamCfg(c, "ops", 1); h.Set("processBy.team", "ops");
+        s.Set("processBy.team", "ops"); s.Set("processBy.acquireBeforeEntry", true);
+        s.Set("processBy.maxWait", "4"); s.Set("processBy.onTimeout", "GiveUp");
+        r = RunCfg(c);
+        Check(r.model.Find("S").Timeouts == 2, $"each waiting item's max wait ends once by 8 ({r.model.Find("S").Timeouts})");
+        Check(((IResourceUser)r.model.Find("S")).Resources.AskedAhead, "and it is asked for again");
+    }
+
+    static void TestAheadNeverHoldsForTheWrongItem()
+    {
+        // one operator, busy at H until 20; the first item is for A, the one behind it, urgent, for B: the operator goes to A first,
+        // as the urgent one cannot pass it (routing rule or input conditions)
+        foreach (bool rule in new[] { true, false })
+        {
+            var c = Cfg(200);
+            Arrivals(c, "srcH", new[] { 0.0 }); var h = Srv(c, "H", 20);
+            Arrivals(c, "src", new[] { 1.0, 2 }, 1, "to", new[] { "0", "1" }); var q = Q(c, "q");
+            var a = Srv(c, "A", 5); var b = Srv(c, "B", 5); Snk(c, "sink");
+            Con(c, "srcH", "H"); Con(c, "H", "sink"); Con(c, "src", "q"); Con(c, "q", "A"); Con(c, "q", "B"); Con(c, "A", "sink"); Con(c, "B", "sink");
+            TeamCfg(c, "ops", 1, t => t.RequestOrder = "|priority desc");
+            h.Set("processBy.team", "ops");
+            foreach (var e in new[] { a, b }) { e.Set("processBy.team", "ops"); e.Set("processBy.acquireBeforeEntry", true); e.Set("processBy.priority", "item.to"); }
+            if (rule) { q.Set("outputStrategy.strategyType", "Expression"); q.Set("outputStrategy.routingExpression", "item.to"); }
+            else foreach (var (e, k) in new[] { (a, 0), (b, 1) }) { e.Set("inputStrategy.strategyType", "Condition"); e.Set("inputStrategy.condition", "item.to == " + k); }
+            var ends = Ends(c, out _);
+            Check(ends.SequenceEqual(new double[] { 20, 25, 30 }), $"{(rule ? "routing rule" : "input conditions")}: A, then B ({Join(ends)})");
+        }
+
+        // the items go elsewhere while the operators walk to S: only the first keeps waiting there for the next item
+        foreach (int people in new[] { 2, 4 })
+        {
+            var c = Cfg(200);
+            Arrivals(c, "src", new[] { 10.0 }, people + 1); Q(c, "q"); var s = Srv(c, "S", 6, 4); Srv(c, "C", 1); var d = Srv(c, "D", 1, 10); Snk(c, "sink");
+            Con(c, "src", "q"); Con(c, "q", "S"); Con(c, "q", "C"); Con(c, "C", "D"); Con(c, "D", "sink"); Con(c, "S", "sink");
+            AheadTeam(c, s, people, 6); d.Set("processBy.team", "ops");
+            var ends = Ends(c, out var model);
+            Check(ends.Count == people + 1, $"{people} people: the items that went elsewhere are done ({Join(ends)})");
+            Check(model.Executors.Count(x => x.CurrentState == ResourceStates.HELD) == 1, $"{people} people: one waits for the next item");
+        }
+
+        // a gate lets one item go: one operator is asked, whoever offers the items
+        foreach (string order in new[] { "FIFO", "AnyAccepted" })
+        {
+            var c = Cfg(100);
+            Arrivals(c, "src", new[] { 10.0 }, 4); var q = Q(c, "q"); q.Set("gated", true); q.Set("offerOrder", order);
+            var s = Srv(c, "S", 6, 4); Snk(c, "sink");
+            Con(c, "src", "q"); Con(c, "q", "S"); Con(c, "S", "sink");
+            AheadTeam(c, s, 4, 4);
+            HeadlessModelFactoryBuild(c, out var model, out var clock);
+            clock.AdvanceClock(11); ((ItemsQueue)model.Find("q")).ReleaseItems(1); clock.AdvanceClock(60);
+            Check(model.Find("sink").GetStatsInputCount() == 1, $"gate, {order}: the released item is done");
+            Near(model.Executors.Sum(x => x.GetTimeInState(ResourceStates.HELD)), 0, $"gate, {order}: nobody waits for the others");
+        }
+
+        // an item that moves to another queue of the same station keeps its operator; the next one asks for its own
+        var esc = Cfg(100);
+        Arrivals(esc, "src", new[] { 10.0, 16 }); var first = Q(esc, "q"); Q(esc, "qU"); var st = Srv(esc, "S", 6, 2); Snk(esc, "sink");
+        first.Set("maxWait", "5"); first.Set("onTimeout", "Reroute"); first.Set("timeoutTarget", "qU");
+        Con(esc, "src", "q"); Con(esc, "q", "S"); Con(esc, "qU", "S"); Con(esc, "S", "sink");
+        AheadTeam(esc, st, 2, 10);
+        var done = Ends(esc, out _);
+        Check(done.SequenceEqual(new double[] { 26, 32 }), $"operators there at 20 and 26 ({Join(done)})");
+
+        // the rule changes its mind while they wait: from 6 on they go to T, and nobody stays at S for them
+        foreach (string order in new[] { "FIFO", "AnyAccepted" })
+        {
+            var c = Cfg(300);
+            Arrivals(c, "src", new[] { 1.0 }, 4); var q = Q(c, "q"); q.Set("offerOrder", order); var s = Srv(c, "S", 30, 3); var t = Srv(c, "T", 5, 3); Snk(c, "sink");
+            Con(c, "src", "q"); Con(c, "q", "S"); Con(c, "q", "T"); Con(c, "S", "sink"); Con(c, "T", "sink");
+            q.Set("outputStrategy.strategyType", "Expression"); q.Set("outputStrategy.routingExpression", "now() < 6 ? 0 : 1");
+            AheadTeam(c, s, 1, 4); t.Set("location", "S"); t.Set("processBy.team", "ops"); t.Set("processBy.acquireBeforeEntry", true);
+            var ends = Ends(c, out _);
+            Check(ends.SequenceEqual(new double[] { 35, 40, 45, 50 }), $"{order}: S, then T ({Join(ends)})");
+        }
+
+        // the first item asks, goes to C, and the second enters with its operator: the second's own is not kept for nobody
+        foreach (int n in new[] { 2, 3 })
+        {
+            var c = Cfg(300);
+            Arrivals(c, "h", new[] { 0.0 }); var h = Srv(c, "H", 8); Snk(c, "o"); Con(c, "h", "H"); Con(c, "H", "o");
+            Arrivals(c, "src", new[] { 1.0, 2 }); Q(c, "q"); Arrivals(c, "sd", new[] { 0.0 });
+            var s = Srv(c, "S", 6, 2); Srv(c, "C", 4); var d = Srv(c, "D", 3); Snk(c, "sink");
+            Con(c, "src", "q"); Con(c, "q", "S"); Con(c, "q", "C"); Con(c, "sd", "C"); Con(c, "C", "D"); Con(c, "D", "sink"); Con(c, "S", "sink");
+            AheadTeam(c, s, n, 5); h.Set("processBy.team", "ops"); d.Set("processBy.team", "ops");
+            d.Set("processBy.requirements", new List<RequirementSettings> { RequirementSettings.Of(n) });
+            var ends = Ends(c, out _);
+            Check(ends.SequenceEqual(new double[] { 12, 15, 18 }), $"{n} people: D gets the whole team ({Join(ends)})");
+        }
+
+        // two exits of one place: each of the two items counts on its own
+        var two = Cfg(18);
+        Arrivals(two, "src", new[] { 10.0 }, 2); Q(two, "q"); var w = Srv(two, "S", 2, 2); Q(two, "E1", 1); Q(two, "E2", 1); Srv(two, "B", 100); Snk(two, "sink");
+        Con(two, "src", "q"); Con(two, "q", "S"); Con(two, "S", "E1"); Con(two, "S", "E2"); Con(two, "E1", "B"); Con(two, "E2", "B"); Con(two, "B", "sink");
+        w.Set("reserveExit", true);
+        AheadTeam(two, w, 2, 4);
+        var r = RunCfg(two, m => m.Find("S").StatsCollector.RecordSamples());
+        Check(r.model.Find("S").StatsCollector.EntryTimes.SequenceEqual(new double[] { 14, 14 }), $"two exits: both enter at 14 ({Join(r.model.Find("S").StatsCollector.EntryTimes)})");
+    }
+
+    static void TestAheadLeavesPeopleForTheRest()
+    {
+        // the setup crew is of the same team: one part at a time until its setup is over
+        var c = Cfg(100);
+        Arrivals(c, "src", new[] { 10.0 }, 4); Q(c, "q"); var s = Srv(c, "S", 6, 2); Snk(c, "sink");
+        Con(c, "src", "q"); Con(c, "q", "S"); Con(c, "S", "sink");
+        AheadTeam(c, s, 2, 0);
+        s.Set("setup.when", "EachItem"); s.Set("setup.time", "Constant~1"); s.Set("setup.setupBy.team", "ops");
+        var ends = Ends(c, out _);
+        Check(ends.SequenceEqual(new double[] { 17, 24, 31, 38 }), $"setup crew of the same team ({Join(ends)})");
+
+        // the station fails at 12, with both operators on their way, and one of them repairs it
+        c = Cfg(200);
+        Arrivals(c, "src", new[] { 10.0 }, 4); Q(c, "q"); s = Srv(c, "S", 6, 2); Snk(c, "sink");
+        Con(c, "src", "q"); Con(c, "q", "S"); Con(c, "S", "sink");
+        AheadTeam(c, s, 2, 4);
+        var f = new DowntimeConfig("fail", "MtbfMttr", "S");
+        f.Set("timeToFailure", "Constant~1000"); f.Set("firstFailure", "Constant~12"); f.Set("timeToRepair", "Constant~2"); f.Set("repairBy.team", "ops");
+        c.Downtimes.Add(f);
+        ends = Ends(c, out _);
+        Check(ends.Count == 4, $"repaired by the same team: all done ({Join(ends)})");
+
+        // it fails while the items are on their way, all with their operators there: one of them repairs it
+        foreach (string way in new[] { "walk", "carry" })
+            foreach (int n in new[] { 2, 3 })
+            {
+                c = Cfg(400);
+                Arrivals(c, "src", new[] { 10.0 }, n); var q = Q(c, "q"); s = Srv(c, "S", 5, n); Snk(c, "sink");
+                Con(c, "src", "q"); Con(c, "q", "S"); Con(c, "S", "sink");
+                Floor(c); q.Set("location", "Q"); s.Set("location", "S");
+                TeamCfg(c, "ops", n); s.Set("processBy.team", "ops"); s.Set("processBy.acquireBeforeEntry", true);
+                Bring(c, q, way);
+                f = new DowntimeConfig("fail", "MtbfMttr", "S");
+                f.Set("timeToFailure", "Constant~1000"); f.Set("firstFailure", "Constant~12"); f.Set("timeToRepair", "Constant~2"); f.Set("repairBy.team", "ops");
+                c.Downtimes.Add(f);
+                ends = Ends(c, out _);
+                Check(ends.Count == n, $"fails with {n} items on their way ({way}): all done ({Join(ends)})");
+            }
+
+        // U reserves its place in S long before its part is ready: it counts on nobody there, so q's item comes in
+        c = Cfg(1000);
+        Arrivals(c, "s1", new[] { 2.0 }); Arrivals(c, "s2", new[] { 1.0 }); Q(c, "q"); var u = Srv(c, "U", 50); s = Srv(c, "S", 5, 2); Snk(c, "sink");
+        Con(c, "s2", "q"); Con(c, "q", "S"); Con(c, "s1", "U"); Con(c, "U", "S"); Con(c, "S", "sink");
+        AheadTeam(c, s, 1, 4); u.Set("reserveExit", true); u.Set("location", "S"); u.Set("processBy.team", "ops");
+        ends = Ends(c, out _);
+        Check(ends.SequenceEqual(new double[] { 10, 65 }), $"a place reserved upstream holds nobody up ({Join(ends)})");
+
+        // each job takes two of the team one by one, freed one by one: one job asks at a time
+        foreach (int n in new[] { 2, 3 })
+        {
+            c = Cfg(300);
+            Arrivals(c, "h", new[] { 0.0, 1, 2 }.Take(n).ToArray()); var h = Srv(c, "H", 8, 3); h.Set("processBy.team", "ops"); Snk(c, "o"); Con(c, "h", "H"); Con(c, "H", "o");
+            Arrivals(c, "src", new[] { 3.0 }, 3); Q(c, "q"); s = Srv(c, "S", 5, n); Snk(c, "sink"); Con(c, "src", "q"); Con(c, "q", "S"); Con(c, "S", "sink");
+            AheadTeam(c, s, n, 0);
+            s.Set("processBy.requirements", new List<RequirementSettings> { RequirementSettings.Of(1), RequirementSettings.Of(1) }); s.Set("processBy.acquire", "InOrder");
+            ends = Ends(c, out _);
+            Check(ends.SequenceEqual(new double[] { 14, 19, 24 }), $"two of {n}, in order ({Join(ends)})");
+        }
+    }
+
+    // One operator, two stations of two places, 3 away: an item sets off when the operator is there for it, and the next one waits
+    // for its own (two on their way would count on the same operator).
+    static void TestAheadItemsOnTheirWay()
+    {
+        foreach (string way in new[] { "walk", "carry" })
+            foreach (int n in new[] { 2, 3, 6 })
+            {
+                var c = Cfg(300);
+                Arrivals(c, "src", new[] { 10.0 }, n); var q = Q(c, "q"); var a = Srv(c, "A", 5, 2); var b = Srv(c, "B", 5, 2); Snk(c, "sink");
+                Con(c, "src", "q"); Con(c, "q", "A"); Con(c, "q", "B"); Con(c, "A", "sink"); Con(c, "B", "sink");
+                Floor(c); q.Set("location", "Q");
+                TeamCfg(c, "ops", 1);
+                foreach (var e in new[] { a, b }) { e.Set("location", "S"); e.Set("processBy.team", "ops"); e.Set("processBy.acquireBeforeEntry", true); }
+                Bring(c, q, way);
+                var ends = Ends(c, out var model);
+                Check(ends.Count == n, $"{way}, {n} items: all done ({Join(ends)})");
+                Check(model.Executors.All(x => x.IsAvailable), $"{way}, {n} items: nobody is left waiting");
+                if (way == "walk") Check(ends.SequenceEqual(Enumerable.Range(0, n).Select(i => 18.0 + 8 * i)), $"walk, {n} items: 3 of walk and 5 of process each ({Join(ends)})");
+            }
+    }
+
+    static void Floor(SimulationConfig c)
+    {
+        var m = new TravelMatrixConfig { Id = "way" };
+        m.Entries.Add(TravelMatrixEntryConfig.Of("Q", "S", 3)); m.Entries.Add(TravelMatrixEntryConfig.Of("S", "Q", 3));
+        c.TravelMatrices.Add(m);
+    }
+
+    static void Bring(SimulationConfig c, ElementConfig from, string way)
+    {
+        if (way == "carry")
+        {
+            TeamCfg(c, "fleet", 2, t => { t.Travel = TravelKind.Matrix; t.Matrix = "way"; t.Speed = 1; t.HomeNode = "Q"; });
+            from.Set("transportBy.team", "fleet");
+        }
+        else if (way != "")
+        {
+            from.Set("walkBy.speed", 1.0); from.Set("walkBy.route", "Matrix"); from.Set("walkBy.matrix", "way");
+            if (way == "door") from.Set("walkBy.waitAtDoor", true);
+        }
+    }
+
+    // Every mix of people, stations, places, upstream element and way in: all the items are done and nobody is left waiting for
+    // more than the next one at a station.
+    static void TestAheadModelsFinish()
+    {
+        int models = 0;
+        foreach (int people in new[] { 1, 2, 3 })
+            foreach (int stations in new[] { 1, 2, 3 })
+                foreach (string from in new[] { "FIFO", "AnyAccepted", "Ordered", "Delay", "MultiServer" })
+                    foreach (string way in new[] { "", "walk", "door", "carry" })
+                        foreach (string routing in new[] { "", "rule", "giveUp" })
+                        {
+                            var c = Cfg(2000);
+                            const int n = 14;
+                            Arrivals(c, "src", Enumerable.Range(0, n).Select(i => 1.0 + i / 3 * 4).ToArray(), 1, "k", Enumerable.Range(0, n).Select(i => (i * i % stations).ToString()).ToArray());
+                            ElementConfig q;
+                            if (from == "Delay") { q = new ElementConfig("q", "Delay", "q"); q.Set("delayStrategy", "Constant~1"); c.Elements.Add(q); }
+                            else if (from == "MultiServer") q = Srv(c, "q", 1, 3);
+                            else { q = Q(c, "q"); if (from == "Ordered") q.Set("offerSort", "item.id desc"); else q.Set("offerOrder", from); }
+                            if (routing == "rule") { q.Set("outputStrategy.strategyType", "Expression"); q.Set("outputStrategy.routingExpression", "item.k"); }
+                            Con(c, "src", "q"); Snk(c, "sink"); Floor(c); q.Set("location", "Q");
+                            TeamCfg(c, "ops", people);
+                            for (int i = 0; i < stations; i++)
+                            {
+                                var s = Srv(c, "S" + i, 3 + 2 * i, 1 + (i + people) % 3); s.Set("location", "S");
+                                s.Set("processBy.team", "ops"); s.Set("processBy.acquireBeforeEntry", true);
+                                if (routing == "giveUp" && i == 0) { s.Set("processBy.maxWait", "4"); s.Set("processBy.onTimeout", "GiveUp"); }
+                                Con(c, "q", "S" + i); Con(c, "S" + i, "sink");
+                            }
+                            Bring(c, q, way);
+                            HeadlessModelFactoryBuild(c, out var model, out var clock);
+                            clock.AdvanceClock(2000);
+                            int done = (int)model.Find("sink").GetStatsInputCount();
+                            if (done != n) Check(false, $"{people} people, {stations} stations, {from}, {way}, {routing}: {done} of {n} done");
+                            models++;
+                        }
+        Check(models == 540, $"{models} models");
+    }
+
     static void TestAcquireBeforeEntryRules()
     {
         // q feeds S1 (option on; its operator busy at S2 1–10.5) and S3 (5 per item): the item at 4 goes to S3 (S1 has no
@@ -911,5 +1337,293 @@ static class Program
         bool failed = false;
         try { HeadlessModelFactoryBuild(c, out _, out _); } catch (FormatException e) { failed = e.Message.Contains("acquireBeforeEntry"); }
         Check(failed, "an Assembly Station cannot secure its resources before the part (per task): the build fails");
+    }
+
+    // ── a free place is offered to everyone who waits for it ──
+
+    // k = 1, 1, 0 in line for B (50) and S (5), named by the item: when B takes the second, the third is offered to S, idle all the
+    // time. It waited until B asked again.
+    static void TestNextItemReachesTheIdleStation()
+    {
+        foreach (string from in new[] { "Queue", "Scan", "Delay", "MultiServer", "Source", "Reroute" })
+        {
+            var c = Cfg(200);
+            Arrivals(c, "src", new[] { 1.0, 1.1, 1.2 }, 1, "k", new[] { "1", "1", "0" });
+            ElementConfig q = c.Elements[0];
+            if (from == "Delay") { q = new ElementConfig("q", "Delay", "q"); q.Set("delayStrategy", "Constant~1"); c.Elements.Add(q); }
+            else if (from == "MultiServer") q = Srv(c, "q", 1, 5);
+            else if (from != "Source") q = Q(c, "q");
+            if (from == "Scan") { q.Set("offerOrder", "AnyAccepted"); q.Set("offerScan", 1); }
+            Srv(c, "S", 5); Srv(c, "B", 50); Snk(c, "sink"); Snk(c, "sinkB");
+            if (from != "Source") Con(c, "src", "q");
+            Con(c, q.Id, "S"); Con(c, q.Id, "B"); Con(c, "S", "sink"); Con(c, "B", "sinkB");
+            q.Set("outputStrategy.strategyType", "Expression"); q.Set("outputStrategy.routingExpression", "item.k");
+            if (from == "Reroute") { Snk(c, "gone"); q.Set("maxWait", "10"); q.Set("onTimeout", "Reroute"); q.Set("timeoutTarget", "gone"); }
+            var ends = Ends(c, out _);
+            double at = from == "Scan" ? 6.2 : from == "Reroute" ? 16.1 : from == "Delay" || from == "MultiServer" ? 57 : 56;
+            Check(ends.Count == 1 && Math.Abs(ends[0] - at) < 1e-9, $"{from}: S gets its item as soon as it is the first ({Join(ends)})");
+        }
+    }
+
+    // U and O feed one buffer of one place before Z. Items that go straight through it leave the place open and nothing leaves the
+    // buffer: the other sender is told all the same. O waited for good.
+    static void TestOpenPlaceIsOfferedToAll()
+    {
+        foreach (string wayU in new[] { "", "walk" })
+            foreach (string wayO in new[] { "", "walk" })
+                foreach (bool reserveU in new[] { false, true })
+                    foreach (bool reserveO in new[] { false, true })
+                        foreach (double z in new[] { 2.0, 7 })
+                        {
+                            var c = Cfg(1000);
+                            Arrivals(c, "s1", new[] { 0.0 }, 900); Arrivals(c, "s2", new[] { 0.0 }, 900);
+                            var u = Srv(c, "U", 3); var o = Srv(c, "O", 3); var q = Q(c, "q", 1); Srv(c, "Z", z); Snk(c, "sink");
+                            Con(c, "s1", "U"); Con(c, "s2", "O"); Con(c, "U", "q"); Con(c, "O", "q"); Con(c, "q", "Z"); Con(c, "Z", "sink");
+                            Floor(c); q.Set("location", "Q"); u.Set("location", "S"); o.Set("location", "S");
+                            u.Set("reserveExit", reserveU); o.Set("reserveExit", reserveO);
+                            if (wayU != "") Bring(c, u, wayU); if (wayO != "") Bring(c, o, wayO);
+                            int nU = 0, nO = 0;
+                            RunCfg(c, m => { m.Find("U").ItemExited += (_, i) => nU++; m.Find("O").ItemExited += (_, i) => nO++; });
+                            Check(Math.Min(nU, nO) > 0.45 * Math.Max(nU, nO),
+                                  $"{(wayU == "" ? "handed" : wayU)}{(reserveU ? ", reserved" : "")} / {(wayO == "" ? "handed" : wayO)}{(reserveO ? ", reserved" : "")}, Z {z}: both get through ({nU}, {nO})");
+                        }
+    }
+
+    // The exit is reserved before the job, and the stations behind secure their people before the part.
+    static void TestReserveExitBeforePreparedStations()
+    {
+        foreach (int stations in new[] { 1, 2, 3 })
+        {
+            var c = Cfg(200);
+            Arrivals(c, "src", new[] { 0.0 }, 4); var u = Srv(c, "U", 2); u.Set("reserveExit", true); Con(c, "src", "U"); Snk(c, "sink");
+            TeamCfg(c, "ops", 3);
+            for (int i = 1; i <= stations; i++)
+            {
+                var s = Srv(c, "S" + i, 5); s.Set("processBy.team", "ops"); s.Set("processBy.acquireBeforeEntry", true);
+                Con(c, "U", "S" + i); Con(c, "S" + i, "sink");
+            }
+            var ends = Ends(c, out _);
+            var due = stations == 1 ? new double[] { 7, 14, 21, 28 } : stations == 2 ? new double[] { 7, 9, 14, 16 } : new double[] { 7, 9, 11, 14 };
+            Check(ends.SequenceEqual(due), $"{stations} stations: U starts, each item goes on to the one it reserved ({Join(ends)})");
+        }
+
+        // the reserved place does not bring the operator (4 away): the item enters when they are there, not before
+        var c1 = Cfg(100);
+        Arrivals(c1, "src", new[] { 0.0 }); var v = Srv(c1, "U", 2); v.Set("reserveExit", true); var t = Srv(c1, "S", 5); Snk(c1, "sink");
+        Con(c1, "src", "U"); Con(c1, "U", "S"); Con(c1, "S", "sink"); AheadTeam(c1, t, 1, 4);
+        double entered = -1; ElementState then = ElementState.IDLE;
+        RunCfg(c1, m => { var x = m.Find("S"); var clock = x.GetSimClock(); x.ItemEntered += (_, i) => { entered = clock.GetSimulationTime(); clock.Schedule(() => then = ((MultiServer)x).CurrentState, 0); }; });
+        Check(entered == 6 && then == ElementState.PROCESSING, $"the item enters at 6 with its operator ({entered}, {then})");
+    }
+
+    // The transfer goes first to an output that takes the item now; S, whose one operator is busy, only when no other does.
+    static void TestTransferTakesTheFreeOutputFirst()
+    {
+        foreach (string outputs in new[] { "S B", "B S", "S" })
+        {
+            var c = Cfg(500);
+            Arrivals(c, "src", new[] { 0.0 }, 8);
+            var t = new ElementConfig("T", "Transfer", "T"); t.Set("speed", 1.0); c.Elements.Add(t);
+            var s = Srv(c, "S", 10, 3); TeamCfg(c, "ops", 1); s.Set("processBy.team", "ops"); s.Set("processBy.acquireBeforeEntry", true);
+            Srv(c, "B", 10, 3); Snk(c, "sink"); Con(c, "src", "T");
+            foreach (string o in outputs.Split(' ')) Con(c, "T", o);
+            Con(c, "S", "sink"); Con(c, "B", "sink");
+            var ends = Ends(c, out _);
+            Check(ends.Count == 8 && (outputs == "S" || ends.Last() < 30), $"T > {outputs}: all 8 go through, by both stations when there are two ({Join(ends)})");
+        }
+    }
+
+    // M never sends to D1 (its rule says M > D2), so it does not wait there: B, waiting since 25, enters after three of A, at 60.
+    static void TestNextItemIsNoWaitElsewhere()
+    {
+        foreach (string type in new[] { "Queue", "Delay", "MultiServer" })
+        {
+            var c = Cfg(500);
+            Arrivals(c, "sA", new[] { 0.0 }, 12); Arrivals(c, "sB", new[] { 25.0 }); Arrivals(c, "sM", new[] { 0.0 }, 6, "k", new[] { "1" });
+            ElementConfig m = type == "Queue" ? Q(c, "M", 3) : type == "MultiServer" ? Srv(c, "M", 1, 3) : new ElementConfig("M", "Delay", "M");
+            if (type == "Delay") { m.Set("delayStrategy", "Constant~1"); m.Set("capacity", 3); c.Elements.Add(m); }
+            m.Set("outputStrategy.strategyType", "Expression"); m.Set("outputStrategy.routingExpression", "item.k");
+            var d = Srv(c, "D1", 10); d.Set("inputStrategy.priority", new List<string> { "sA" }); d.Set("inputStrategy.priorityLimit", 3);
+            Srv(c, "D2", 4); Snk(c, "sink");
+            Con(c, "sA", "D1"); Con(c, "sB", "D1"); Con(c, "sM", "M"); Con(c, "M", "D1"); Con(c, "M", "D2"); Con(c, "D1", "sink"); Con(c, "D2", "sink");
+            double at = -1;
+            RunCfg(c, x => { var b = x.Find("sB"); b.ItemExited += (_, i) => at = b.GetSimClock().GetSimulationTime(); });
+            Near(at, 60, $"{type}: B enters after three of A");
+        }
+    }
+
+    // B holds ten items for D, which takes A first, at most two in a row while B waits: B waits again as soon as its next item is
+    // the first in line, whatever holds it. A ran dry before B got a second turn.
+    static void TestNextItemWaitsForItsTurn()
+    {
+        foreach (string holder in new[] { "Queue", "Queue AnyAccepted", "Delay", "MultiServer", "MultiServer AnyAccepted" })
+        {
+            var c = Cfg(500);
+            Arrivals(c, "A", new[] { 0.0 }, 30); Arrivals(c, "src", new[] { 0.0 }, 10); Snk(c, "sink");
+            ElementConfig b;
+            if (holder == "Delay") { b = new ElementConfig("B", "Delay", "B"); b.Set("delayStrategy", "Constant~0"); c.Elements.Add(b); }
+            else b = holder.StartsWith("MultiServer") ? Srv(c, "B", 0, 10) : Q(c, "B");
+            if (holder.EndsWith("AnyAccepted")) b.Set("offerOrder", "AnyAccepted");
+            var d = Srv(c, "D", 5); d.Set("inputStrategy.priority", new List<string> { "A" }); d.Set("inputStrategy.priorityLimit", 2);
+            Con(c, "A", "D"); Con(c, "src", "B"); Con(c, "B", "D"); Con(c, "D", "sink");
+            var order = new System.Text.StringBuilder();
+            RunCfg(c, m => { m.Find("A").ItemExited += (_, i) => order.Append('A'); m.Find("B").ItemExited += (_, i) => order.Append('B'); });
+            string first = order.ToString().TrimStart('A');
+            Check(order.Length == 40 && first.StartsWith("BAABAABAABAABAABAABAABAABAAB"), $"{holder}: B enters after every two of A ({order})");
+        }
+    }
+
+    // The turn after the limit goes to an origin that cannot use it (no place downstream, no operator): the others go on.
+    static void TestPriorityTurnThatCannotBeUsed()
+    {
+        var c = Cfg(200);
+        Arrivals(c, "src0", new[] { 3.0 }); Arrivals(c, "src1", new[] { 3.0 }, 2);
+        var s = Srv(c, "S", 0, 2); s.Set("reserveExit", true); TeamCfg(c, "ops", 1);
+        s.Set("processBy.team", "ops"); s.Set("processBy.acquireBeforeEntry", true);
+        s.Set("inputStrategy.priority", new List<string> { "src1" }); s.Set("inputStrategy.priorityLimit", 1);
+        Q(c, "q", 1); Srv(c, "Z", 1); Snk(c, "sink");
+        Con(c, "src0", "S"); Con(c, "src1", "S"); Con(c, "S", "q"); Con(c, "q", "Z"); Con(c, "Z", "sink");
+        List<double> ends = null;
+        var run = new System.Threading.Thread(() => ends = Ends(c, out _)) { IsBackground = true };
+        run.Start();
+        Check(run.Join(10000) && ends.Count == 3, $"the run ends and the three items come out ({(ends == null ? "it does not end" : Join(ends))})");
+    }
+
+    // Items that go straight through a lane (no speed) leave it open: the three sources waiting for it are told.
+    static void TestOpenLaneIsOfferedToAll()
+    {
+        var c = Cfg(200);
+        Arrivals(c, "s0", new[] { 0.0, 1 }, 1, "k", new[] { "1", "1" });
+        for (int i = 1; i <= 3; i++) Arrivals(c, "s" + i, new[] { 2.0 }, 1, "k", new[] { "0" });
+        var l = new ElementConfig("L", "LengthLimitedQueue", "L"); l.Set("laneLengths", new[] { 1.0 }); l.Set("speed", 0.0); c.Elements.Add(l);
+        l.Set("outputStrategy.strategyType", "Expression"); l.Set("outputStrategy.routingExpression", "item.k");
+        Q(c, "free"); Srv(c, "B", 10); Snk(c, "sink");
+        for (int i = 0; i <= 3; i++) Con(c, "s" + i, "L");
+        Con(c, "L", "free"); Con(c, "L", "B"); Con(c, "free", "sink"); Con(c, "B", "sink");
+        var ends = Ends(c, out _);
+        Check(ends.Count == 5, $"the five items come out ({Join(ends)})");
+    }
+
+    // Two people for the lounge (k = 1) wait at the door of a full room of two, whose first in line are the ones for the lounge. When Z
+    // takes one of the room, the first at the door goes straight on, which opens the door again while they enter: they entered twice.
+    static void TestWaitingAtTheDoorEntersOnce()
+    {
+        var c = Cfg(200);
+        Arrivals(c, "src", new[] { 0.0, 0, 0, 1, 1 }, 1, "k", new[] { "0", "0", "0", "1", "1" });
+        var u = Srv(c, "U", 0, 5); var q = Q(c, "q", 2); Srv(c, "Z", 10); Snk(c, "lounge"); Snk(c, "sink"); Floor(c);
+        q.Set("offerSort", "-item.k"); q.Set("outputStrategy.strategyType", "Expression"); q.Set("outputStrategy.routingExpression", "item.k");
+        q.Set("location", "Q"); u.Set("location", "S"); Bring(c, u, "walk");
+        Con(c, "src", "U"); Con(c, "U", "q"); Con(c, "q", "Z"); Con(c, "q", "lounge"); Con(c, "Z", "sink");
+        var seen = new List<Item>();
+        int done = 0;
+        try
+        {
+            RunCfg(c, m =>
+            {
+                ((WalkLink)m.Find("U").GetOutput()).WaitAtDoor = true;
+                m.Find("q").ItemEntered += (_, i) => seen.Add(i);
+                m.Find("sink").ItemEntered += (_, i) => done++; m.Find("lounge").ItemEntered += (_, i) => done++;
+            });
+        }
+        catch (InvalidOperationException e) { Check(false, "the run ends: " + e.Message); }
+        Check(done == 5 && seen.Count == 5 && seen.Distinct().Count() == 5, $"5 people, each enters once and comes out ({seen.Count} entries, {done} out)");
+    }
+
+    // Two assemblies finish at the same moment: both are in the list, and either can be pulled.
+    static void TestCombinerListsEveryFinishedJob()
+    {
+        var c = Cfg(200);
+        Arrivals(c, "src", new[] { 0.0 }, 2); Arrivals(c, "parts", new[] { 5.0 }, 2);
+        var k = new ElementConfig("C", "Combiner", "C"); k.Set("capacity", 2); k.Set("requirements", new[] { 1 }); k.Set("delayStrategy", "Constant~2"); c.Elements.Add(k);
+        Snk(c, "sink"); c.Lists.Add(new ListConfig { Id = "L", Name = "L" });
+        Con(c, "src", "C"); Con(c, "parts", "C"); Con(c, "C", "L", "PushToList"); Con(c, "L", "sink", "PullFromList");
+        var ends = Ends(c, out _);
+        Check(ends.SequenceEqual(new double[] { 7, 7 }), $"both jobs are pulled when they end ({Join(ends)})");
+    }
+
+    // Nothing in these models can wait for itself: every item comes out.
+    static void TestRandomLinesFinish()
+    {
+        const int models = 400;
+        var stuck = new List<string>();
+        for (int seed = 0; seed < models; seed++)
+        {
+            var c = RandomLine(seed, out int items);
+            int done = 0;
+            RunCfg(c, m => m.Find("sink").ItemEntered += (_, i) => done++);
+            if (done != items) stuck.Add($"{seed}: {done} of {items}");
+        }
+        Check(stuck.Count == 0, $"{models} random lines: every item comes out ({stuck.Count} do not: {string.Join("; ", stuck.Take(10))})");
+    }
+
+    // 2 to 5 layers of queues, delays and stations, each element feeding one or more of the next ones (by a rule, or the first free),
+    // the items handed over, walking or carried, with places reserved and people secured before the part at random. No two
+    // stations share people.
+    static SimulationConfig RandomLine(int seed, out int items)
+    {
+        var r = new Random(seed); var c = Cfg(6000); int teams = 0;
+        Floor(c);
+        bool B(double p) => r.NextDouble() < p;
+        double T() => r.Next(1, 9);
+        items = 0;
+        var layer = new List<ElementConfig>();
+        int ns = r.Next(1, 4);
+        for (int i = 0; i < ns; i++)
+        {
+            int k = r.Next(3, 9), each = r.Next(1, 3); double t = r.Next(0, 6);
+            var times = new double[k]; var vals = new string[k];
+            for (int j = 0; j < k; j++) { times[j] = t; t += r.Next(0, 5); vals[j] = r.Next(0, 6).ToString(); }
+            layer.Add(Arrivals(c, "src" + i, times, each, "k", vals)); items += k * each;
+        }
+        int depth = r.Next(2, 5);
+        for (int l = 0; l <= depth; l++)
+        {
+            var next = new List<ElementConfig>(); int n = l == depth ? 1 : r.Next(1, 4);
+            for (int i = 0; i < n; i++)
+            {
+                string id = "e" + l + "_" + i; ElementConfig e;
+                if (l == depth) { var sk = Snk(c, "sink"); sk.Set("location", "S"); next.Add(sk); break; }
+                int kind = r.Next(0, 10);
+                if (kind < 4)
+                {
+                    e = Q(c, id, r.Next(1, 4));
+                    int o = r.Next(0, 4); if (o == 1) e.Set("offerOrder", "AnyAccepted"); if (o == 2) { e.Set("offerOrder", "AnyAccepted"); e.Set("offerScan", r.Next(1, 3)); }
+                }
+                else if (kind < 5) { e = new ElementConfig(id, "Delay", id); e.Set("delayStrategy", "Constant~" + r.Next(1, 6)); e.Set("capacity", r.Next(1, 5)); c.Elements.Add(e); if (B(0.4)) e.Set("reserveExit", true); }
+                else
+                {
+                    e = Srv(c, id, T(), r.Next(1, 4));
+                    if (B(0.4)) e.Set("reserveExit", true);
+                    if (B(0.5))
+                    {
+                        string team = "t" + teams++; TeamCfg(c, team, r.Next(1, 4));
+                        e.Set("processBy.team", team); if (B(0.7)) e.Set("processBy.acquireBeforeEntry", true);
+                    }
+                    if (B(0.2)) e.Set("offerOrder", "AnyAccepted");
+                }
+                e.Set("location", "S");
+                next.Add(e);
+            }
+            // each element of the last layer to one or more of the next; the ones nobody feeds get the first
+            var to = layer.Select(x => next.Where(y => B(0.6)).ToList()).ToList();
+            foreach (var x in to) if (x.Count == 0) x.Add(next[r.Next(next.Count)]);
+            for (int i = 0; i < next.Count; i++) if (!to.Any(x => x.Contains(next[i]))) to[r.Next(to.Count)].Add(next[i]);
+            for (int i = 0; i < layer.Count; i++)
+            {
+                foreach (var y in to[i]) Con(c, layer[i].Id, y.Id);
+                if (to[i].Count > 1 && B(0.6))
+                {
+                    layer[i].Set("outputStrategy.strategyType", "Expression"); layer[i].Set("outputStrategy.routingExpression", "item.k % " + to[i].Count);
+                }
+                if (l > 0 && B(0.35))
+                {
+                    layer[i].Set("location", "Q");
+                    if (B(0.6)) { layer[i].Set("walkBy.speed", 1.0); layer[i].Set("walkBy.route", "Matrix"); layer[i].Set("walkBy.matrix", "way"); }
+                    else { string f = "f" + teams++; TeamCfg(c, f, r.Next(1, 3), t => { t.Travel = TravelKind.Matrix; t.Matrix = "way"; t.Speed = 1; t.HomeNode = "Q"; }); layer[i].Set("transportBy.team", f); }
+                }
+            }
+            layer = next;
+        }
+        return c;
     }
 }

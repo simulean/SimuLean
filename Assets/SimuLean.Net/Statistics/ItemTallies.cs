@@ -81,7 +81,8 @@ namespace SimuLean.Statistics
             for (int i = 0; i < names.Length; i++)
             {
                 ExprValue v = values[i].Evaluate(s);
-                if (v.Missing || v.IsText) continue;
+                if (v.Missing) continue;
+                if (v.IsNoNumber) { values[i].TellText(v.Text, s, "it is left out of the statistic"); continue; }
                 double x = v.AsNumber();
                 if (double.IsNaN(x)) continue;
                 all[i].Add(x);
@@ -124,12 +125,14 @@ namespace SimuLean.Statistics
         }
     }
 
-    /// <summary>The values of one tally: kept (percentiles need them), summarised on demand.</summary>
+    /// <summary>The values of one tally: kept (percentiles need them), summarised on demand. Reading changes nothing: the
+    /// percentiles sort a copy, since the deviation adds the values in the order they came and another order rounds differently.</summary>
     public sealed class TallySamples
     {
         private readonly List<double> values = new List<double>();
+        private List<double> ordered;   // the values in order, made when a reading needs them (null: not yet)
         private double sum;
-        private bool sorted = true;
+        private bool sorted = true;     // the values came in order: no copy
 
         public int Count => values.Count;
         public void Add(double x)
@@ -137,7 +140,7 @@ namespace SimuLean.Statistics
             if (values.Count > 0 && x < values[values.Count - 1]) sorted = false;
             values.Add(x); sum += x;
         }
-        public void Clear() { values.Clear(); sum = 0; sorted = true; }
+        public void Clear() { values.Clear(); ordered = null; sum = 0; sorted = true; }
 
         public double Mean => values.Count > 0 ? sum / values.Count : double.NaN;
         /// <summary>Sample standard deviation (0 with one value).</summary>
@@ -152,26 +155,31 @@ namespace SimuLean.Statistics
                 return Math.Sqrt(ss / (n - 1));
             }
         }
-        public double Min { get { Sort(); return values.Count > 0 ? values[0] : double.NaN; } }
-        public double Max { get { Sort(); return values.Count > 0 ? values[values.Count - 1] : double.NaN; } }
+        public double Min { get { var v = Ordered(); return v.Count > 0 ? v[0] : double.NaN; } }
+        public double Max { get { var v = Ordered(); return v.Count > 0 ? v[v.Count - 1] : double.NaN; } }
 
         /// <summary>The <paramref name="p"/> quantile (0–1), linear between order statistics (type 7, as R / NumPy).</summary>
         public double Percentile(double p)
         {
             int n = values.Count;
             if (n == 0) return double.NaN;
-            Sort();
+            var v = Ordered();
             double h = (n - 1) * Math.Max(0, Math.Min(1, p));
             int lo = (int)Math.Floor(h);
             int hi = Math.Min(n - 1, lo + 1);
-            return values[lo] + (h - lo) * (values[hi] - values[lo]);
+            return v[lo] + (h - lo) * (v[hi] - v[lo]);
         }
 
-        private void Sort()
+        private List<double> Ordered()
         {
-            if (sorted) return;
-            values.Sort();
-            sorted = true;
+            if (sorted) return values;
+            ordered = ordered ?? new List<double>(values.Count);
+            if (ordered.Count < values.Count)
+            {
+                for (int i = ordered.Count; i < values.Count; i++) ordered.Add(values[i]);   // those since the last reading
+                ordered.Sort();
+            }
+            return ordered;
         }
     }
 }

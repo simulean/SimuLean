@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using SimuLean.Transport;
 
 namespace SimuLean.Resources
@@ -16,6 +17,10 @@ namespace SimuLean.Resources
         /// of the segment it is on (then <see cref="TaskExecutor.Arrive"/>), or, when it waits at a node for the next
         /// segment, there and now (returns true; the leg's <see cref="TravelLeg.To"/> is that node).</summary>
         bool EndAtNextNode(TaskExecutor executor, TravelLeg leg);
+
+        /// <summary>The executor's move, begun in this very instant, is not to be made: true when it stands where it started and
+        /// holds nothing of the way; false when it can no longer (another took its place): it ends at the next node.</summary>
+        bool TakeBack(TaskExecutor executor, TravelLeg leg);
     }
 
     /// <summary>What a team's vehicles do about deadlocks (a cycle of vehicles each waiting for what the next one holds).</summary>
@@ -59,6 +64,9 @@ namespace SimuLean.Resources
         bool AwaitsCrossings(List<LevelCrossing> into);
     }
 
+    /// <summary>A rail user that says when it stands with no end in sight: no move of its own, no timed step.</summary>
+    internal interface IRailStander { bool Stands { get; } }
+
     /// <summary>
     /// <b>A level crossing</b>: a node of the vehicles' network where their lanes cross a rail (a quay crane's land rail, a
     /// yard gantry's, a railway). Something on the rail that comes over the node — a crane's leg — <b>closes</b> it
@@ -86,6 +94,7 @@ namespace SimuLean.Resources
         internal readonly List<TrafficMover> Waiting = new List<TrafficMover>();
         internal TrafficControl.NodeSpot Spot;
         internal bool ClearScheduled;
+        internal bool WarnedBody;   // said once a run
 
         /// <summary>No vehicle may enter it: a rail user closes it or waits for it to clear.</summary>
         public bool IsClosed => Closers.Count > 0 || Pending.Count > 0;
@@ -412,6 +421,7 @@ namespace SimuLean.Resources
                 closed = false;
             }
             if (!was) CrossingsChanged();
+            if (!closed) LookForKnots();
             return closed;
         }
 
@@ -423,6 +433,7 @@ namespace SimuLean.Resources
             bool was = crossing.IsClosed;
             crossing.Closers.Remove(user);
             crossing.Pending.Remove(user);
+            if (was && crossing.IsClosed) LookForKnots();   // the others that close it may all wait for vehicles
             if (!was || crossing.IsClosed) return;
             CrossingsChanged();
             var waiting = crossing.Waiting.ToArray();
@@ -540,7 +551,7 @@ namespace SimuLean.Resources
         {
             var path = m.Path;
             string here = path.Ids[m.Index], dest = path.Ids[path.Ids.Count - 1];
-            var way = RouteAvoidingClosed(here, dest, m.Agent);
+            var way = RouteAvoidingClosed(here, dest, m);
             if (way == null) return false;
             var ids = new List<string>(m.Index + way.Count);
             for (int i = 0; i < m.Index; i++) ids.Add(path.Ids[i]);
@@ -552,9 +563,9 @@ namespace SimuLean.Resources
                 for (int i = 0; i < ids.Count && same; i++) same = ids[i] == path.Ids[i];
                 if (same) return false;
             }
-            var newPath = BuildPath(ids, m.Model.Network, cache: false);
+            var newPath = BuildPath(ids, m.Model.Network, m.Loaded);
             bool heldBack = m.WasHeldBack;
-            int backoff = m.Backoff;
+            int backoff = m.Backoff, stepTo = m.StepTo;
             double distance = m.LegDistance;
             m.SwapPath(newPath);
             bool wasTrial = trialStep;
@@ -565,21 +576,27 @@ namespace SimuLean.Resources
             if (got)
             {
                 Reroutes++;
-                m.Rerouted();
+                m.Rerouted(path);
                 return true;
             }
             StopWaiting(m);   // (queued or held back on the new way: it keeps its own)
             m.WasHeldBack = heldBack;
             m.Backoff = backoff;
+            m.StepTo = stepTo;
             m.SwapPath(path, distance);
             return false;
         }
 
-        // The shortest way from `from` to `to` over the vehicles' tracks (one-way ones one way) that passes no crossing closed
-        // to the vehicle (null: none). Ties go to the node met first (a run repeats itself).
-        private List<string> RouteAvoidingClosed(string from, string to, TrafficAgent a)
+        // The shortest way — the fastest, for a team that goes by time — from `from` to `to` over the vehicles' tracks (one-way
+        // ones one way) that passes no crossing closed to the vehicle (null: none). Ties go to the node met first (a run repeats
+        // itself).
+        private List<string> RouteAvoidingClosed(string from, string to, TrafficMover m)
         {
             EnsureWays();
+            var a = m.Agent;
+            var travel = m.Model.Network;
+            // (by the metres when no limit holds it back, as the network's own search: the two add up differently in the last digit)
+            var byTime = travel.RouteBy == RouteCriterion.Time && travel.SpeedWhen(m.Loaded) > travel.Network.LowestLimit ? travel : null;
             var dist = new Dictionary<string, double>(StringComparer.Ordinal) { [from] = 0 };
             var prev = new Dictionary<string, string>(StringComparer.Ordinal);
             var done = new HashSet<string>(StringComparer.Ordinal);
@@ -596,7 +613,7 @@ namespace SimuLean.Resources
                 foreach (var n in next)
                 {
                     if (done.Contains(n) || ClosedFor(CrossingAt(n), a)) continue;
-                    double d = cur.d + wayLength[(cur.id, n)];
+                    double d = cur.d + (byTime?.StepTime(cur.id, n, m.Loaded) ?? wayLength[(cur.id, n)]);
                     if (dist.TryGetValue(n, out double old) && old <= d) continue;
                     dist[n] = d;
                     prev[n] = cur.id;
@@ -650,7 +667,55 @@ namespace SimuLean.Resources
         {
             m.AtCrossing = n.Crossing;
             if (!n.Crossing.Waiting.Contains(m)) n.Crossing.Waiting.Add(m);
-            if (m.Reroutes && m.Model.RerouteRetry > 0 && clock != null) clock.ScheduleEvent(new RerouteRetry(this, m, m.WaitSerial), m.Model.RerouteRetry);
+            if (m.Reroutes && m.Model.RerouteRetry > 0 && clock != null) m.LookLater(clock.ScheduleEvent(new RerouteRetry(this, m, m.WaitSerial), m.Model.RerouteRetry));
+            LookForKnots();
+        }
+
+        // Nobody is let through a closed crossing: a cycle of waits that closes there, or with the rail that begins to wait, is
+        // opened by one of the vehicles in it that wait for a track, a node or a zone — once the events of this instant are over.
+        private void LookForKnots()
+        {
+            if (lookScheduled || clock == null) return;
+            if (!fleet.Exists(a => a.Mover?.WaitingOn != null)) return;
+            lookScheduled = true;
+            clock.ScheduleEvent(new KnotLook(this), 0);
+        }
+
+        private bool lookScheduled;
+
+        private sealed class KnotLook : IEvent
+        {
+            private readonly TrafficControl traffic;
+            public KnotLook(TrafficControl traffic) { this.traffic = traffic; }
+            public void Execute() { traffic.lookScheduled = false; traffic.OpenKnot(); }
+        }
+
+        private void OpenKnot()
+        {
+            if (!fleet.Exists(a => a.Mover?.AtCrossing != null)) return;
+            foreach (var a in fleet.ToArray())
+            {
+                var m = a.Mover;
+                var spot = m?.WaitingOn;
+                if (spot == null || !InKnot(m)) continue;
+                int at = spot.Waiting.IndexOf(m);
+                var zone = m.ZoneWaitOn;
+                double since = m.ZoneWaitSince;
+                spot.Waiting.Remove(m);
+                m.WaitingOn = null;
+                if (Acquire(m)) { m.Entered(); Changed(); LookForKnots(); return; }
+                if (zone != null && m.ZoneWaitOn == zone) { zone.Waits--; zone.WaitTotal -= Math.Max(0, Now - since); m.ZoneWaitSince = since; }   // the same wait goes on
+                if (m.WaitingOn == spot && spot.Waiting.Remove(m)) spot.Waiting.Insert(Math.Max(0, Math.Min(at, spot.Waiting.Count)), m);   // (its place in the queue)
+            }
+        }
+
+        // the waits that start at m's come back to it
+        private bool InKnot(TrafficMover m)
+        {
+            seen.Clear();
+            stack.Clear();
+            PushStep(m, m.Agent, null);
+            return ComesBack(m);
         }
 
         // A re-routing vehicle still waiting at a closed crossing after its retry time looks for another way again.
@@ -663,7 +728,35 @@ namespace SimuLean.Resources
                 if (m.AtCrossing == null || m.WaitSerial != wait || traffic.retrying) return;
                 m.RerouteVersion = -1;
                 traffic.RetryAtCrossing(m);
+                if (m.AtCrossing != null) traffic.LeaveLockedCrossing(m);
             }
+        }
+
+        // m waits at a crossing whose rail users stand on it with no end in sight (a crane that waits for the load m brings), and no
+        // vehicle of the floor moves by itself: nothing opens it any more. m takes its way round it, although no schedule rests
+        // with that entry: counted, as that of one held back by vehicles none of which will move.
+        private void LeaveLockedCrossing(TrafficMover m)
+        {
+            var c = m.AtCrossing;
+            if (retrying || AllUsers(c).Exists(u => !(u is IRailStander s && s.Stands))) return;
+            foreach (var a in fleet)
+                if (a.Mover != null ? !a.Mover.IsWaiting : !a.IsIdle && (a.Executor.IsDown || !double.IsNaN(a.Executor.StepEndTime))) return;
+            int at = c.Waiting.IndexOf(m), resolved = DeadlocksResolved;
+            c.Waiting.Remove(m);
+            m.AtCrossing = null;
+            releasing = true;
+            bool went;
+            try { went = TryReroute(m); }
+            finally { releasing = false; }
+            if (!went)
+            {
+                m.AtCrossing = c;
+                c.Waiting.Insert(Math.Max(0, Math.Min(at, c.Waiting.Count)), m);
+                return;
+            }
+            if (m.Avoids && DeadlocksResolved == resolved) UncertifiedEntries++;
+            m.Entered();
+            Changed();
         }
 
         // ── vehicle bodies ───────────────────────────────────────────────────
@@ -820,6 +913,17 @@ namespace SimuLean.Resources
             return longest;
         }
 
+        /// <summary>The vehicles that have waited for a track, a node or a crossing since <paramref name="since"/> or before, and
+        /// still do: what each has waited for, where it stands and since when. Not one off duty, nor one on its way to park.</summary>
+        internal List<(TaskExecutor vehicle, string at, string next, double since)> WaitingSince(double since)
+        {
+            var list = new List<(TaskExecutor, string, string, double)>();
+            foreach (var a in fleet)
+                if (a.Mover != null && a.Mover.IsWaiting && a.Mover.WaitBegan <= since && !a.Executor.IsDown && !a.Executor.GoesToPark)
+                    list.Add((a.Executor, a.Mover.Path.Ids[a.Mover.Index], a.Mover.Path.Ids[a.Mover.Index + 1], a.Mover.WaitBegan));
+            return list;
+        }
+
         internal void Waited(double time) { if (time > longestWait) longestWait = time; }
 
         /// <summary>Moves in progress under this control.</summary>
@@ -841,6 +945,30 @@ namespace SimuLean.Resources
             public int Traversals, Waits;
             public double WaitTotal;
             public double Area, Last;   // ∫ holders dt up to Last
+            // the waits of the last vehicles that asked for it, each way (null: none, or not kept)
+            public RecentWaits Forth, Back;
+        }
+
+        /// <summary>How long the last vehicles that asked for a track in one direction waited for it. Apart from the
+        /// statistics: the warm-up does not forget it.</summary>
+        internal sealed class RecentWaits
+        {
+            /// <summary>How many vehicles are remembered.</summary>
+            public const int Kept = 10;
+            private readonly double[] waits = new double[Kept];
+            private int count, next;
+            public double LastAt { get; private set; }
+
+            public void Add(double wait, double now)
+            {
+                waits[next] = wait;
+                next = (next + 1) % Kept;
+                if (count < Kept) count++;
+                LastAt = now;
+            }
+
+            public int Count => count;
+            public double Total { get { double sum = 0; for (int i = 0; i < count; i++) sum += waits[i]; return sum; } }
         }
 
         internal sealed class NodeSpot : Spot
@@ -916,7 +1044,7 @@ namespace SimuLean.Resources
         }
 
         // The node as something to reserve (null: it is not reserved), created on first use.
-        private NodeSpot NodeOf(string id)
+        internal NodeSpot NodeOf(string id)
         {
             if (!ReservesNodes || id == null) return null;
             if (nodes.TryGetValue(id, out var n)) return n;
@@ -991,6 +1119,66 @@ namespace SimuLean.Resources
             return true;
         }
 
+        // ── what is told of it (only read) ───────────────────────────────────
+
+        /// <summary>A track, either direction (null: nobody has driven it yet), and the vehicles it holds at once.</summary>
+        internal Spot TrackSpot(string a, string b, out int capacity)
+        {
+            var key = Key(a, b);
+            capacity = CapacityOfTrack(key);
+            return segments.TryGetValue(key, out var s) ? s : null;
+        }
+
+        /// <summary>The waits for each track are kept as they end (a planner reads them); off, nothing is.</summary>
+        internal bool KeepsWaits { get; set; }
+
+        // a vehicle waited this long for the track from a to b: it entered it, or gave it up
+        internal void WaitedFor(string a, string b, double wait)
+        {
+            var s = SegmentOf(a, b);
+            var waits = s.From == a ? s.Forth ?? (s.Forth = new RecentWaits()) : s.Back ?? (s.Back = new RecentWaits());
+            waits.Add(wait, Now);
+        }
+
+        /// <summary>How long vehicles wait lately for the track from <paramref name="a"/> to <paramref name="b"/>: the mean over the
+        /// last that asked for it, with one that waits now and has waited longer than that; and when that was last known (NaN:
+        /// nobody asked for it, or it is not kept).</summary>
+        internal double RecentWait(string a, string b, out double at)
+        {
+            at = double.NaN;
+            if (!KeepsWaits || !segments.TryGetValue(Key(a, b), out var s)) return double.NaN;
+            var waits = s.From == a ? s.Forth : s.Back;
+            int n = waits?.Count ?? 0;
+            double total = n > 0 ? waits.Total : 0, mean = n > 0 ? total / n : double.NaN;
+            if (n > 0) at = waits.LastAt;
+            foreach (var v in fleet)
+            {
+                var m = v.Mover;
+                if (m == null || !m.IsWaiting || m.Segment != s || m.Path.Ids[m.Index] != a) continue;
+                double wait = Now - m.AskedAt;
+                if (n > 0 && wait <= mean) continue;   // how long it will be is not known yet: it says nothing until then
+                total += wait;
+                n++;
+                at = Now;
+            }
+            return n > 0 ? total / n : double.NaN;
+        }
+
+        internal IReadOnlyList<ZoneSpot> Zones => zones;
+
+        /// <summary>The vehicles it knows: the members of its teams, then any other that has driven on it.</summary>
+        internal IEnumerable<TaskExecutor> Vehicles
+        {
+            get
+            {
+                foreach (var m in members) yield return m;
+                foreach (var a in fleet) if (!members.Contains(a.Executor)) yield return a.Executor;
+            }
+        }
+
+        /// <summary>The move a vehicle makes (null: it stands).</summary>
+        internal TrafficMover MoverOf(TaskExecutor v) => agents.TryGetValue(v, out var a) ? a.Mover : null;
+
         /// <summary>Vehicles on a track now (either direction).</summary>
         public int Occupancy(string a, string b) => segments.TryGetValue(Key(a, b), out var s) ? s.Holders.Count : 0;
 
@@ -1010,6 +1198,7 @@ namespace SimuLean.Resources
             public Segment[] Segments;     // [i]: Ids[i] → Ids[i + 1]
             public NodeSpot[] Nodes;       // [i]: Ids[i] (null: not reserved)
             public double[] Lengths;
+            public double[] Limits;        // each track's speed limit (0: none)
             public double[] DirX, DirZ;    // a track's heading on the floor (NaN: straight up or down); null until asked for
             public double[] TurnDegrees;   // [i]: at Ids[i], between the tracks before and after it (0 at the first node)
             public double[] Cum;           // [i]: the length from Ids[0] to Ids[i]; null until asked for (bodies, crossings)
@@ -1047,32 +1236,34 @@ namespace SimuLean.Resources
             if (paths.TryGetValue(route, out var p)) return p;
             var ids = new List<string>(route.Nodes.Count);
             foreach (var n in route.Nodes) ids.Add(n.Id);
-            paths[route] = p = Build(ids, travel);
+            paths[route] = pathsByIds[ids] = p = BuildPath(ids, travel, i => route.Tracks[i]);
             return p;
         }
 
-        internal TrafficPath PathOf(IReadOnlyList<string> ids, NetworkTravel travel)
+        internal TrafficPath PathOf(IReadOnlyList<string> ids, NetworkTravel travel, bool loaded)
         {
             if (ids == null) return null;
             if (pathsByIds.TryGetValue(ids, out var p)) return p;
-            return Build(ids, travel);
+            return BuildPath(ids, travel, loaded);   // (a way made for one move is not kept)
         }
 
-        private TrafficPath Build(IReadOnlyList<string> ids, NetworkTravel travel) => BuildPath(ids, travel, cache: true);
+        // on the track types the vehicle's routes are planned on (any type: a shorter conveyor / crane track between the same
+        // two nodes gave a shorter segment than the planned leg)
+        private TrafficPath BuildPath(IReadOnlyList<string> ids, NetworkTravel travel, bool loaded)
+            => BuildPath(ids, travel, i => travel.StepTrack(ids[i], ids[i + 1], loaded));
 
-        private TrafficPath BuildPath(IReadOnlyList<string> ids, NetworkTravel travel, bool cache)
+        private TrafficPath BuildPath(IReadOnlyList<string> ids, NetworkTravel travel, Func<int, Track> trackOf)
         {
             int n = ids.Count, tracks = Math.Max(0, n - 1);
-            var p = new TrafficPath { Ids = ids, Segments = new Segment[tracks], Nodes = new NodeSpot[n], Lengths = new double[tracks] };
+            var p = new TrafficPath { Ids = ids, Segments = new Segment[tracks], Nodes = new NodeSpot[n], Lengths = new double[tracks], Limits = new double[tracks] };
             for (int i = 0; i < n; i++) p.Nodes[i] = NodeOf(ids[i]);
             for (int i = 0; i < tracks; i++)
             {
                 p.Segments[i] = SegmentOf(ids[i], ids[i + 1]);
-                // on the track types the route was planned on (any type: a shorter conveyor / crane track between the same
-                // two nodes gave a shorter segment than the planned leg)
-                p.Lengths[i] = travel.Distance(ids[i], ids[i + 1]);
+                var track = trackOf(i);
+                p.Lengths[i] = track?.Length ?? travel.Distance(ids[i], ids[i + 1]);
+                p.Limits[i] = track?.MaxSpeed ?? 0;
             }
-            if (cache) pathsByIds[ids] = p;
             return p;
         }
 
@@ -1103,7 +1294,7 @@ namespace SimuLean.Resources
             fleet.Add(a);
             if (clock == null) clock = executor.GetSimClock();
             // an idle vehicle on a node lets the others by, and its way out is no longer a known next step
-            if (ReservesNodes) { executor.BecameAvailable += OnAvailable; executor.StateChanged += OnState; executor.TaskStarted += OnTask; }
+            if (ReservesNodes) { executor.BecameAvailable += OnAvailable; executor.RestsStopped += OnAvailable; executor.StateChanged += OnState; executor.TaskStarted += OnTask; }
             return a;
         }
 
@@ -1119,6 +1310,35 @@ namespace SimuLean.Resources
             if (node != null && !node.Holders.Contains(a)) { node.Holders.Add(a); EnterZones(node, a); }
             if (old != null) Leave(old, a);
             DropTail(a);   // (its body is where it stands now)
+        }
+
+        // The vehicle that just drove off `node` stands on it again; false when others fill it now.
+        internal bool HoldAgain(TrafficAgent a, NodeSpot node)
+        {
+            if (!HasRoom(node, a) || node?.Crossing != null && node.Crossing.IsClosed && !node.Holders.Contains(a)) return false;
+            if (node?.Zones != null) foreach (var z in node.Zones) if (!HasRoom(z, a)) return false;
+            a.Node = node;
+            Hold(node, a);
+            return true;
+        }
+
+        // It stands with its body over a level crossing: what drives on the rail waits for it as long as it stays.
+        internal void WarnOnCrossing(TrafficAgent a, string at)
+        {
+            if (crossings.Count == 0 || clock == null) return;
+            foreach (var t in a.Tail)
+                if (t.Node?.Crossing is LevelCrossing c && !c.WarnedBody)
+                {
+                    c.WarnedBody = true;
+                    clock.Context.Warn($"Vehicle '{a.Executor.Name}' stands at '{at}' with its body over the level crossing '{c.Node}': the crossing cannot close until it leaves. " +
+                                       "Put the place farther from the crossing than the vehicle's length and gap.");
+                }
+        }
+
+        // It gives up the node ahead that it does not drive to after all (its body may cover it still).
+        internal void GiveBack(TrafficAgent a, NodeSpot node)
+        {
+            if (node != null && node != a.Node && !a.Tail.Exists(t => t.Node == node)) Leave(node, a);
         }
 
         internal void Register(TrafficMover m) { movers.Add(m); Touch(m.Agent); }
@@ -1162,7 +1382,7 @@ namespace SimuLean.Resources
         {
             if (m.ReservedTo > m.Index) return true;   // a step across a crossing: the way is its own already
             CloseZoneWait(m);
-            if (m.PendingTarget != null && TryRetarget(m)) return true;
+            if (TryChange(m)) return true;
             return AcquireBody(m);
         }
 
@@ -1180,6 +1400,9 @@ namespace SimuLean.Resources
         /// or the warm-up.</summary>
         public int Retargets { get; private set; }
 
+        // m is to go somewhere else, or by another way: true when it makes its first step there now.
+        private bool TryChange(TrafficMover m) => m.PendingTarget != null && TryRetarget(m) || m.PendingWay != null && TryWay(m);
+
         // m's destination is now m.PendingTarget: it takes the shortest way there from its node (through no closed
         // crossing) — kept only if it makes its first step on it at once, as a re-route (a certified entry for an avoiding
         // team); else it keeps its way for now and tries again at its next node or when it asks again.
@@ -1188,42 +1411,80 @@ namespace SimuLean.Resources
             string target = m.PendingTarget;
             var path = m.Path;
             if (m.EndIndex < path.Ids.Count - 1 || path.Ids[path.Ids.Count - 1] == target) { m.PendingTarget = null; return false; }
-            var way = RouteAvoidingClosed(path.Ids[m.Index], target, m.Agent);
+            var way = RouteAvoidingClosed(path.Ids[m.Index], target, m);
             if (way == null) return false;   // no way there now: it tries again at its next node
             if (way.Count < 2) { m.PendingTarget = null; return false; }   // it stands there: it drives on from where it arrives
-            var ids = new List<string>(m.Index + way.Count);
-            for (int i = 0; i < m.Index; i++) ids.Add(path.Ids[i]);
-            ids.AddRange(way);
-            var newPath = BuildPath(ids, m.Model.Network, cache: false);
-            bool heldBack = m.WasHeldBack;
-            int backoff = m.Backoff;
-            double distance = m.LegDistance;
             string to = m.LegTo;
             m.PendingTarget = null;
-            m.SwapPath(newPath);
             m.LegTo = target;
-            bool wasTrial = trialStep;
-            trialStep = true;
-            bool got;
-            try { got = AcquireBody(m); }
-            finally { trialStep = wasTrial; }
-            if (got)
+            if (TryPath(m, way))
             {
                 Retargets++;
-                m.Retargeted();
+                m.Retargeted(path);
                 return true;
             }
-            StopWaiting(m);   // (queued or held back on the new way: it keeps its own for now)
-            m.WasHeldBack = heldBack;
-            m.Backoff = backoff;
-            m.SwapPath(path, distance);
             m.LegTo = to;
             m.PendingTarget = target;
             return false;
         }
 
-        // A waiting vehicle given another destination looks at once (moving, it does at its next node).
-        internal void RetargetWaiting(TrafficMover m)
+        // The way its planner chose for m while it moves: taken from its node on, if that is on it and it makes the first step
+        // at once; else it keeps its own and tries again at its next node or when it asks again. Forgotten when m is off it, or
+        // bound for another place.
+        private bool TryWay(TrafficMover m)
+        {
+            var path = m.Path;
+            var way = m.PendingWay;
+            int last = path.Ids.Count - 1, at = way.IndexOf(path.Ids[m.Index]);
+            if (m.EndIndex < last || at < 0 || way[way.Count - 1] != path.Ids[last]) { m.WayDone(false); return false; }
+            bool same = way.Count - at == path.Ids.Count - m.Index;
+            for (int i = at; i < way.Count && same; i++) same = way[i] == path.Ids[m.Index + i - at];
+            if (same) { m.ForgetWay(); return false; }   // the one it has
+            onlyFree = true;
+            bool took;
+            try { took = TryPath(m, way.GetRange(at, way.Count - at)); }
+            finally { onlyFree = false; }
+            if (!took) return false;
+            m.WayChanged(path);
+            return true;
+        }
+
+        // a way chosen by a planner is being tried, and its own may be free: no step is forced to end a deadlock or let through
+        // without a certificate, and no third way is looked for round a closed crossing
+        private bool onlyFree;
+
+        // m goes from its node by `way`, kept only if it makes its first step on it now (certified for an avoiding team); else
+        // all is put back as it was.
+        private bool TryPath(TrafficMover m, List<string> way)
+        {
+            var path = m.Path;
+            var ids = new List<string>(m.Index + way.Count);
+            for (int i = 0; i < m.Index; i++) ids.Add(path.Ids[i]);
+            ids.AddRange(way);
+            var newPath = BuildPath(ids, m.Model.Network, m.Loaded);
+            bool heldBack = m.WasHeldBack;
+            int backoff = m.Backoff, looked = m.RerouteIndex, stepTo = m.StepTo;
+            long lookedAt = m.RerouteVersion;
+            double distance = m.LegDistance;
+            m.SwapPath(newPath);
+            bool wasTrial = trialStep;
+            trialStep = true;
+            bool got;
+            try { got = AcquireBody(m); }
+            finally { trialStep = wasTrial; }
+            if (got) return true;
+            StopWaiting(m);   // (queued or held back on the new way: it keeps its own for now)
+            m.WasHeldBack = heldBack;
+            m.Backoff = backoff;
+            m.RerouteIndex = looked;   // (on its own way it may still look for one round a closed crossing)
+            m.RerouteVersion = lookedAt;
+            m.StepTo = stepTo;   // (put back in a queue it is not asked again: a cycle of waits is found by its own step)
+            m.SwapPath(path, distance);
+            return false;
+        }
+
+        // A waiting vehicle given another destination or way looks at once (moving, it does at its next node).
+        internal void ChangeWaiting(TrafficMover m)
         {
             if (!m.IsWaiting) return;
             if (m.AtCrossing != null) { RetryAtCrossing(m); return; }
@@ -1242,16 +1503,17 @@ namespace SimuLean.Resources
             int at = spot.Waiting.IndexOf(m);
             spot.Waiting.Remove(m);
             m.WaitingOn = null;
-            if (TryRetarget(m)) { m.Entered(); Changed(); return; }
+            if (TryChange(m)) { m.Entered(); Changed(); return; }
             m.WaitingOn = spot;
             spot.Waiting.Insert(Math.Max(0, Math.Min(at, spot.Waiting.Count)), m);
+            m.Rewait();   // (what it waits for is what it was)
         }
 
         // A step where crossings may be: a closed one on the way stops it; one entered (or one its body covers) makes it
         // reserve the way past them at once.
         private bool AcquireStep(TrafficMover m)
         {
-            if (m.Reroutes && AnyClosed() && RerouteDue(m) && TryReroute(m)) return true;
+            if (m.Reroutes && !onlyFree && AnyClosed() && RerouteDue(m) && TryReroute(m)) return true;
             int to = StepTarget(m);
             m.StepTo = to;
             var closed = ClosedCrossing(m, to);
@@ -1265,6 +1527,7 @@ namespace SimuLean.Resources
                 {
                     if (ClosesCycle(m, zone, null))
                     {
+                        if (onlyFree) return false;
                         DeadlocksResolved++;
                         if (to <= m.Index + 1) { Hold(m.Segment, m.Agent); Hold(m.NextNode, m.Agent); m.ReservedTo = -1; }
                         else HoldThrough(m, to);
@@ -1286,7 +1549,7 @@ namespace SimuLean.Resources
             }
             if (first == null)
             {
-                if (m.Avoids && !releasing && !SafeEntry(m))
+                if (m.Avoids && (!releasing || onlyFree) && !SafeEntry(m))
                 {
                     HoldBack(m);
                     return false;
@@ -1296,6 +1559,7 @@ namespace SimuLean.Resources
             }
             if (ClosesCycle(m, first, null))
             {
+                if (onlyFree) return false;
                 DeadlocksResolved++;
                 HoldThrough(m, to);
                 return true;
@@ -1337,7 +1601,7 @@ namespace SimuLean.Resources
             bool past = segRoom && !nodeRoom && (OnlyIdle(node) || (m.Avoids && OnlyStill(node)));
             if (segRoom && (nodeRoom || past))
             {
-                if (m.Avoids && !releasing && !SafeEntry(m))
+                if (m.Avoids && (!releasing || onlyFree) && !SafeEntry(m))
                 {
                     HoldBack(m);
                     return false;
@@ -1353,6 +1617,7 @@ namespace SimuLean.Resources
             // A cycle of waits through this track / node back to m: let m through rather than lock everybody.
             if (ClosesCycle(m, segRoom ? null : seg, nodeRoom ? null : node))
             {
+                if (onlyFree) return false;
                 DeadlocksResolved++;
                 Hold(seg, a); Hold(node, a);
                 return true;
@@ -1397,7 +1662,8 @@ namespace SimuLean.Resources
             return true;
         }
 
-        // m stops waiting (its move ends at the node where it waits).
+        // m stops waiting (its move ends at the node where it waits, or another way it tried is not free: the looks at its
+        // patience stay then, for it goes on waiting on its own).
         internal void StopWaiting(TrafficMover m)
         {
             m.WaitingOn?.Waiting.Remove(m);
@@ -1548,7 +1814,7 @@ namespace SimuLean.Resources
         private void WatchPatience(TrafficMover m, int look = 0)
         {
             if (!(Patience > 0) || !ReservesNodes || clock == null || look > 3) return;
-            clock.ScheduleEvent(new PatienceCheck(this, m, look), Patience * (1 << look) * 1.000001);
+            m.LookLater(clock.ScheduleEvent(new PatienceCheck(this, m, look), Patience * (1 << look) * 1.000001));
         }
 
         // m still waits: when it waits for vehicles none of which will move by itself — a standing one whose step has no
@@ -1711,6 +1977,11 @@ namespace SimuLean.Resources
             seen.Clear();
             stack.Clear();
             Push(a, null); Push(b, null);
+            return ComesBack(m);
+        }
+
+        private bool ComesBack(TrafficMover m)
+        {
             bool found = false;
             while (stack.Count > 0)
             {
@@ -2453,7 +2724,7 @@ namespace SimuLean.Resources
             fleet.Clear();
             lastKnot.Clear();
             stuckCheckPending = false;
-            foreach (var a in agents.Keys) { a.BecameAvailable -= OnAvailable; a.StateChanged -= OnState; a.TaskStarted -= OnTask; }
+            foreach (var a in agents.Keys) { a.BecameAvailable -= OnAvailable; a.RestsStopped -= OnAvailable; a.StateChanged -= OnState; a.TaskStarted -= OnTask; }
             agents.Clear();
             segments.Clear();
             nodes.Clear();
@@ -2463,12 +2734,12 @@ namespace SimuLean.Resources
             waysOut = waysIn = null;
             wayLength = null;
             crossingVersion = 0;
-            rerouteCheckPending = false;
+            rerouteCheckPending = lookScheduled = false;
             foreach (var z in zones) { z.Holders.Clear(); z.Waiting.Clear(); z.PlayStamp = 0; z.Playing.Clear(); }
             foreach (var c in crossings.Values)
             {
                 c.Closers.Clear(); c.Pending.Clear(); c.Waiting.Clear();
-                c.Spot = null; c.ClearScheduled = false;
+                c.Spot = null; c.ClearScheduled = false; c.WarnedBody = false;
             }
             ResetStatistics();
             if (ReservesNodes)
@@ -2602,12 +2873,13 @@ namespace SimuLean.Resources
 
     /// <summary>
     /// <see cref="NetworkTravel"/> under <see cref="TrafficControl"/>: the vehicle travels the route segment by
-    /// segment at the network speed (<see cref="NetworkTravel.SpeedLoaded"/> while it carries something), turning on
+    /// segment at the network speed (<see cref="NetworkTravel.SpeedLoaded"/> while it carries something) or the track's limit,
+    /// turning on
     /// the spot where its heading changes (<see cref="TurnTime"/>) and waiting at a node (state
     /// <see cref="ResourceStates.TRAFFIC_WAIT"/>) while the next track or node is full. The leg exposes the current
     /// segment and its times for views. Stops pause a segment's travel.
     /// </summary>
-    public sealed class TrafficNetworkTravel : ITravelModel, IDrivenTravel
+    public sealed class TrafficNetworkTravel : ITravelModel, IDrivenTravel, ITravelTimes
     {
         public TrafficNetworkTravel(NetworkTravel network, TrafficControl traffic)
         {
@@ -2640,10 +2912,34 @@ namespace SimuLean.Resources
 
         public double Distance(string from, string to) => Network.Distance(from, to);
 
+        /// <summary>The time of the shortest route driven alone: no waits for other vehicles, no turns on the spot.</summary>
+        public double TimeOf(string from, string to, bool loaded) => Network.TimeOf(from, to, loaded);
+
+        public bool SameTimesAs(ITravelModel other)
+            => ReferenceEquals(other, this) || (other is TrafficNetworkTravel t && t.Traffic == Traffic && Network.SameTimesAs(t.Network));
+
         public TravelPlan Plan(TaskExecutor executor, string from, string to)
         {
             var route = Network.RouteOf(executor, from, to);
             return new TravelPlan { Route = Traffic.PathOf(route, Network).Ids, Distance = route.Distance, Duration = double.NaN };
+        }
+
+        /// <summary>The move from <paramref name="from"/> to <paramref name="to"/> along <paramref name="way"/> (null: it does not go
+        /// from the one to the other, or not by tracks of its vehicles).</summary>
+        internal TravelPlan? PlanAlong(IReadOnlyList<string> way, string from, string to, bool loaded)
+        {
+            // (a plan that took time may have been made when it was further back on that way: it goes on from where it is)
+            int at = 0;
+            while (at < way.Count && way[at] != from) at++;
+            if (at >= way.Count - 1 || way[way.Count - 1] != to) return null;
+            double length = 0;
+            for (int i = at + 1; i < way.Count; i++)
+            {
+                var track = Network.StepTrack(way[i - 1], way[i], loaded);
+                if (track == null) return null;
+                length += track.Length;
+            }
+            return new TravelPlan { Route = new List<string>(way).GetRange(at, way.Count - at), Distance = length, Duration = double.NaN };
         }
 
         public void Begin(TaskExecutor executor, TravelLeg leg)
@@ -2659,6 +2955,12 @@ namespace SimuLean.Resources
             return m != null && m.EndAtNextNode();
         }
 
+        public bool TakeBack(TaskExecutor executor, TravelLeg leg)
+        {
+            var m = Traffic.MoverOf(executor, leg);
+            return m != null && m.TakeBack();
+        }
+
         /// <summary>The move is now bound for <paramref name="node"/> (the riding element it goes to moved): it re-plans at its
         /// next node — at once when it waits at one.</summary>
         internal void Retarget(TaskExecutor executor, TravelLeg leg, string node)
@@ -2667,7 +2969,7 @@ namespace SimuLean.Resources
             if (m == null) return;
             // (back to where it goes already: an earlier new place is forgotten)
             m.PendingTarget = node == m.LegTo ? null : node;
-            if (m.PendingTarget != null) Traffic.RetargetWaiting(m);
+            if (m.PendingTarget != null) Traffic.ChangeWaiting(m);
         }
     }
 
@@ -2708,17 +3010,72 @@ namespace SimuLean.Resources
         }
 
         internal double LegDistance => leg.Distance;
+        internal bool Loaded => executor.Carried.Count > 0;
 
         // a re-route made: counted on its executor
-        internal void Rerouted() => executor.Reroutes++;
+        internal void Rerouted(TrafficControl.TrafficPath before)
+        {
+            executor.Reroutes++;
+            GaveUp(before);
+        }
 
         // its new destination, taken at its next node (null: none)
         internal string PendingTarget;
-        internal void Retargeted() => executor.Retargets++;
+        internal void Retargeted(TrafficControl.TrafficPath before)
+        {
+            executor.Retargets++;
+            GaveUp(before);
+        }
+
+        // the way its planner chose for the rest of the move (null: none), and who is told whether it was taken
+        internal List<string> PendingWay { get; private set; }
+        private Action<bool> wayDone;
+
+        /// <summary>From its next node on it is to go by <paramref name="way"/> — from the one it waits at, at once.</summary>
+        internal void ChangeWay(IReadOnlyList<string> way, Action<bool> done)
+        {
+            if (PendingWay != null)
+            {
+                if (way.SequenceEqual(PendingWay)) return;   // told again: it is trying already
+                WayDone(false);
+            }
+            PendingWay = new List<string>(way);
+            wayDone = done;
+            model.Traffic.ChangeWaiting(this);
+        }
+
+        internal void ForgetWay() { PendingWay = null; wayDone = null; }
+
+        internal void WayDone(bool taken)
+        {
+            if (PendingWay == null) return;
+            var done = wayDone;
+            ForgetWay();
+            done?.Invoke(taken);
+        }
+
+        internal void WayChanged(TrafficControl.TrafficPath before)
+        {
+            GaveUp(before);
+            WayDone(true);
+        }
+
+        // since when it asks for its next track
+        internal double AskedAt { get; private set; }
+
+        // it no longer asks for the next track of the way it had: what it waited was for that one
+        private void GaveUp(TrafficControl.TrafficPath before)
+        {
+            double now = executor.GetSimClock().GetSimulationTime();
+            if (!(now > AskedAt) || before.Ids[index + 1] == Path.Ids[index + 1]) return;
+            if (model.Traffic.KeepsWaits) model.Traffic.WaitedFor(before.Ids[index], before.Ids[index + 1], now - AskedAt);
+            AskedAt = now;
+        }
         internal string LegTo { get => leg.To; set => leg.To = value; }
 
         // its odometer when the move began (the distance of the leg is what it drives from there)
         private readonly double startOdo;
+        private double startHeadingX = double.NaN, startHeadingZ = double.NaN;   // before its first turn (NaN: its team keeps none)
         internal int Index => index;
 
         /// <summary>The full track or node whose queue it is in (null: not queued).</summary>
@@ -2734,6 +3091,16 @@ namespace SimuLean.Resources
         internal bool ClosesCycle;
         // counts its waits (a look at its patience is for one wait)
         internal int WaitSerial;
+        // the looks at the wait under way that are to come: they go with it (left behind, they would keep a run that ends when
+        // nothing is left going)
+        private List<EventHandle> looks;
+        internal void LookLater(EventHandle look) => (looks ?? (looks = new List<EventHandle>(1))).Add(look);
+        internal void LookNoMore()
+        {
+            if (looks == null || looks.Count == 0) return;
+            foreach (var l in looks) l.Cancel();   // (one that is over already stays as it is)
+            looks.Clear();
+        }
         internal readonly List<TrafficAgent> Knot = new List<TrafficAgent>();
         /// <summary>The closed level crossing it waits for (null: none).</summary>
         internal LevelCrossing AtCrossing;
@@ -2785,7 +3152,7 @@ namespace SimuLean.Resources
         internal TrafficMover(TrafficNetworkTravel model, TaskExecutor executor, TravelLeg leg)
         {
             this.model = model; this.executor = executor; this.leg = leg;
-            Path = model.Traffic.PathOf(leg.Route, model.Network);
+            Path = model.Traffic.PathOf(leg.Route, model.Network, Loaded);
             Agent = model.Traffic.AgentOf(executor);
             Agent.Mover = this;
             Agent.Free = false;
@@ -2795,13 +3162,36 @@ namespace SimuLean.Resources
 
         internal bool Moves(TaskExecutor ex, TravelLeg l) => !cancelled && executor == ex && leg == l;
 
-        // The move ends at the next node: the end of the segment it travels, or the node where it waits now (true).
+        /// <summary>Where it ends when it is cut short on its way: the next node; past a crossing it is on or enters, the end of that step.</summary>
+        internal int StopsAt => Math.Min(Math.Max(index + 1, ReservedTo), Path.Ids.Count - 1);
+
+        /// <summary>When it would be there.</summary>
+        internal double StopsWhen()
+        {
+            double at = leg.SegmentEndTime, speed = model.Network.SpeedOf(executor);
+            for (int i = index + 1; i < StopsAt; i++) at += Path.Lengths[i] / (Path.Limits[i] > 0 && Path.Limits[i] < speed ? Path.Limits[i] : speed) + TurnAt(i);
+            return at;
+        }
+
+        private double TurnAt(int i)
+        {
+            if (!(model.TurnTime > 0)) return 0;
+            Path.NeedHeadings(model.Network.Network);
+            double degrees = Path.TurnDegrees[i];
+            return model.TurnTime * (model.Bidirectional && degrees > 90 ? 180 - degrees : degrees) / 90.0;
+        }
+
+        // The move ends at the next node (StopsAt), or at the node where it waits now (true).
         internal bool EndAtNextNode()
         {
             if (Path == null) return false;
+            WayDone(false);
             if (IsWaiting)
             {
+                CountWait();
+                if (model.Traffic.KeepsWaits) model.Traffic.WaitedFor(Path.Ids[index], Path.Ids[index + 1], executor.GetSimClock().GetSimulationTime() - AskedAt);
                 model.Traffic.StopWaiting(this);
+                LookNoMore();
                 model.Traffic.CloseZoneWait(this);   // (its move ends where it waited)
                 Agent.Mover = null;
                 model.Traffic.Leave(holding, Agent);
@@ -2812,12 +3202,40 @@ namespace SimuLean.Resources
                 model.Traffic.Changed();
                 return true;
             }
-            endIndex = Math.Min(index + 1, Path.Ids.Count - 1);
+            endIndex = StopsAt;
             leg.To = Path.Ids[endIndex];
             if (ReservedTo > endIndex) ReleaseAhead(endIndex);
             model.Traffic.Touch(Agent);
             model.Traffic.Changed();   // its next step is no longer its route's
             return false;
+        }
+
+        // The move began in this instant: it has not left the node it stood on, and gives up the first track and the node at its end.
+        // False when it waits, is across a crossing's step or on from the first node already, or another took its place there.
+        internal bool TakeBack()
+        {
+            if (cancelled || Path == null || index != 0 || AtNode || IsWaiting || ReservedTo > 1) return false;
+            var from = Path.Nodes[0];
+            bool left = Agent.Node != from || OdoIndex > 0;
+            if (left && !model.Traffic.HoldAgain(Agent, from)) return false;
+            WayDone(false);
+            Cancel();
+            Segment.Traversals--;
+            if (left)
+            {
+                Agent.Odo = startOdo;
+                OdoIndex = 0;
+                if (Agent.Tail.Count > 0 && Agent.Tail[Agent.Tail.Count - 1].Node == from) Agent.Tail.RemoveAt(Agent.Tail.Count - 1);
+            }
+            if (model.TurnTime > 0) { Agent.HeadingX = startHeadingX; Agent.HeadingZ = startHeadingZ; }
+            Agent.Mover = null;
+            model.Traffic.Unregister(this);
+            model.Traffic.GiveBack(Agent, NextNode);
+            model.Traffic.Leave(holding, Agent);
+            holding = null;
+            leg.To = Path.Ids[0];
+            model.Traffic.Changed();
+            return true;
         }
 
         // It gives up what it reserved beyond node `end` of its route (its move ends there now).
@@ -2838,16 +3256,19 @@ namespace SimuLean.Resources
             if (cancelled) return;
             if (Path == null || EndsAt(index))
             {
+                WayDone(false);
                 Agent.Mover = null;
                 model.Traffic.Leave(holding, Agent);
                 holding = null;
                 model.Traffic.Unregister(this);
+                model.Traffic.WarnOnCrossing(Agent, Path.Ids[Path.Ids.Count - 1]);
                 model.Traffic.Changed();   // it stands now: its next step is no longer its route's
                 executor.Arrive();
                 return;
             }
+            AskedAt = executor.GetSimClock().GetSimulationTime();
             if (model.Traffic.Acquire(this)) { Go(); return; }
-            waitSince = executor.GetSimClock().GetSimulationTime();
+            waitSince = WaitBegan = executor.GetSimClock().GetSimulationTime();
             inWait = true;
             waitKind = WaitKind;
             executor.TrafficWaiting(true, waitKind == 1, waitKind == 2);
@@ -2858,19 +3279,25 @@ namespace SimuLean.Resources
         {
             if (cancelled) return;
             model.Traffic.CloseZoneWait(this);
-            double waited = executor.GetSimClock().GetSimulationTime() - waitSince;
-            if (waited > 0)
-            {
-                model.Traffic.TotalWait += waited; model.Traffic.Waits++;
-                model.Traffic.Waited(waited);
-                Segment.WaitTotal += waited; Segment.Waits++;
-            }
+            CountWait();
             executor.TrafficWaiting(false);
             inWait = false;
             WasHeldBack = false;
             WaitSerial++;
+            LookNoMore();
             Backoff = 0;
             Go();
+        }
+
+        // its wait is over: it goes on, or its move ends there
+        private void CountWait()
+        {
+            if (!inWait) return;
+            double waited = executor.GetSimClock().GetSimulationTime() - waitSince;
+            if (!(waited > 0)) return;
+            model.Traffic.TotalWait += waited; model.Traffic.Waits++;
+            model.Traffic.Waited(waited);
+            Segment.WaitTotal += waited; Segment.Waits++;
         }
 
         private void Go()
@@ -2881,9 +3308,11 @@ namespace SimuLean.Resources
             if (holding != null && holding != segment) model.Traffic.Leave(holding, Agent);
             holding = segment;
             segment.Traversals++;
-            double d = Path.Lengths[index] / model.Network.SpeedOf(executor);
+            double speed = model.Network.SpeedOf(executor), limit = Path.Limits[index];
+            double d = Path.Lengths[index] / (limit > 0 && limit < speed ? limit : speed);
             double turn = TurnTime();
             double now = executor.GetSimClock().GetSimulationTime();
+            if (model.Traffic.KeepsWaits) model.Traffic.WaitedFor(Path.Ids[index], Path.Ids[index + 1], now - AskedAt);
             leg.SegmentIndex = index;
             leg.SegmentTurnTime = turn;
             leg.SegmentStartTime = now + turn;
@@ -2898,6 +3327,7 @@ namespace SimuLean.Resources
         {
             if (!(model.TurnTime > 0)) return 0;
             Path.NeedHeadings(model.Network.Network);
+            if (index == 0) { startHeadingX = Agent.HeadingX; startHeadingZ = Agent.HeadingZ; }
             double degrees = index > 0 ? Path.TurnDegrees[index]
                            : TrafficControl.Degrees(Agent.HeadingX, Agent.HeadingZ, Path.DirX[0], Path.DirZ[0]);
             if (!double.IsNaN(Path.DirX[index])) { Agent.HeadingX = Path.DirX[index]; Agent.HeadingZ = Path.DirZ[index]; }
@@ -2962,6 +3392,8 @@ namespace SimuLean.Resources
         // the warm-up: a wait under way is measured from now
         /// <summary>When it started to wait (meaningful while <see cref="IsWaiting"/>).</summary>
         internal double WaitSince => waitSince;
+        /// <summary>The same, whatever the warm-up.</summary>
+        internal double WaitBegan { get; private set; }
 
         internal void RestartWait() { if (IsWaiting) waitSince = executor.GetSimClock().GetSimulationTime(); }
 

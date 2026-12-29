@@ -158,20 +158,33 @@ namespace SimuLean.Unity
 
         // ── the scene's places (a bay placed at an element's work node, not under it) ──────────────────────────────
 
-        private static readonly List<Place> scenePlaces = new List<Place>();
-        private static int sceneFrame = -1;
+        // every place of the open scenes, inactive ones too, and the active ones of this frame
+        private static readonly List<Place> scenePlaces = new List<Place>(), activePlaces = new List<Place>();
+        private static bool sceneRead;
+        private static int activeFrame = -1;
 
-        /// <summary>Every active place in the open scenes (read once a frame at most while playing).</summary>
+        /// <summary>A new run (its model is about to be built): the scene's places are read again when next asked for.</summary>
+        public static void ForgetScene() => sceneRead = false;
+
+        /// <summary>Every active place in the open scenes. While playing the scene is searched once a run, like a model's own
+        /// places: the search visits every node of every item in the scene, so repeating it stops the picture on a large
+        /// model. Read fresh in edit mode.</summary>
         public static IReadOnlyList<Place> InScene()
         {
-            if (!Application.isPlaying || sceneFrame != Time.frameCount)
+            bool search = !Application.isPlaying || !sceneRead;
+            if (!search && activeFrame == Time.frameCount) return activePlaces;
+            if (search)
             {
                 scenePlaces.Clear();
-                sceneFrame = Time.frameCount;
-                foreach (var t in UnityCompat.FindAll<Transform>(false))
+                foreach (var t in UnityCompat.FindAll<Transform>(true))
                     if (TryGet(t, out var p)) scenePlaces.Add(p);
+                sceneRead = true;
             }
-            return scenePlaces;
+            activePlaces.Clear();
+            foreach (var p in scenePlaces)
+                if (p.Point != null && p.Point.gameObject.activeInHierarchy) activePlaces.Add(p);
+            activeFrame = Time.frameCount;
+            return activePlaces;
         }
 
         /// <summary>The scene's place of <paramref name="role"/> (and <paramref name="pose"/>) nearest <paramref name="near"/>

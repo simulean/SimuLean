@@ -87,7 +87,11 @@ namespace SimuLean.Unity.Editor.Healthcare
 
         // ------------------------------------------------------------------ builders (public: tests and scenes)
 
-        /// <summary>A waiting room: a Queue over rows of 12 chairs (the seats are its places) in walls with a door.</summary>
+        /// <summary>The places of a waiting room where a wheelchair waits.</summary>
+        public const int WheelchairSpots = 4;
+
+        /// <summary>A waiting room: a Queue over rows of 12 chairs (the seats are its places) and room for
+        /// <see cref="WheelchairSpots"/> wheelchairs, in walls with a door.</summary>
         public static GameObject WaitingRoom(MenuCommand cmd, string name, int seats)
         {
             int rows = Mathf.Max(1, Mathf.CeilToInt(seats / 12f));
@@ -107,6 +111,16 @@ namespace SimuLean.Unity.Editor.Healthcare
             }
             go.transform.localPosition = new Vector3(0f, 0f, 0.3f);   // a gap in front of the chairs for the overflow
             Ways(go, root, depth);
+            // where wheelchairs wait (a person in one takes no seat): at both ends of the chairs, then in the front corners,
+            // turned to the middle; after the seats, so nobody on foot stands there while there is one
+            for (int i = 0; i < WheelchairSpots; i++)
+            {
+                float side = i % 2 == 0 ? -1f : 1f;
+                bool corner = i >= 2;
+                var spot = Node(go.transform, ServicePlaces.NameOf(PlaceRole.Carrier, PlacePose.Stand, 100 + i),
+                                corner ? new Vector3(side * (width / 2f - 1.1f), 0f, -1.4f) : new Vector3(side * (width / 2f - 0.75f), 0f, 0f));
+                if (corner) spot.localRotation = Quaternion.Euler(0f, side * 90f, 0f);
+            }
             HealthcarePresets.Sign(go);
             return Done(root);
         }

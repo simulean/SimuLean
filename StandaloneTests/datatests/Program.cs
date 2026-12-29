@@ -142,7 +142,16 @@ static class Program
             Check(db.QueryTable("SELECT block FROM plan")["block"].Count == 1, "replace drops the table first");
             Check(db.ListTables().SequenceEqual(new[] { "orders", "plan" }), $"tables listed, sorted ({string.Join(",", db.ListTables())})");
             Check(Fails(() => db.ImportTable("bad name", plan))?.Contains("not a valid table name") == true, "an unsafe table name is refused");
-            Check(Fails(() => db.ImportTable("t2", Cols(("a b", new[] { "1" }))))?.Contains("not a valid column name") == true, "an unsafe column name is refused");
+
+            Console.WriteLine("- The readable sheets of a SimuLean workbook are imported with the names of their columns");
+            db.ImportTable("summary", Cols(("Scenario", new[] { "A" }), ("CI 95% low", new[] { "1.5" }), ("out ±", new[] { "0.2" }), ("a \"b\"", new[] { "x" })));
+            var own = db.QueryTable("SELECT * FROM summary WHERE \"CI 95% low\" > 1");
+            Check(own.Keys.SequenceEqual(new[] { "Scenario", "CI 95% low", "out ±", "a \"b\"" }) && own["CI 95% low"][0] == "1.5" && own["a \"b\""][0] == "x",
+                  $"columns kept as named ({string.Join(", ", own.Keys)})");
+            Check(ProjectDatabase.PlainName("low_95") && !ProjectDatabase.PlainName("CI 95% low") && !ProjectDatabase.PlainName("95_low"), "which names need quotes in SQL");
+            Check(Fails(() => db.ImportTable("plan", Cols(("note", new[] { "1" }), ("Note", new[] { "2" }))))?.Contains("differ only in case") == true
+                  && db.QueryTable("SELECT block FROM plan")["block"].Count == 1, "columns that differ only in case are refused before the table there was is dropped");
+            db.Execute("DROP TABLE summary");
 
             Console.WriteLine("- Data variants in studies: data:Table.file / data:Table.sql, one scenario per level");
             var timed = TimedLine();

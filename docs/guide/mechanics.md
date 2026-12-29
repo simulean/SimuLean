@@ -21,12 +21,12 @@ Key `outputStrategy.strategyType` on the sending element:
 
 | Strategy | Chooses | ⚠ |
 |---|---|---|
-| `FirstAvailable` (default) | the first next element, in connection order, that accepts now | the order of the connections matters |
+| `FirstAvailable` (default) | the first next element, in connection order, that accepts now | the order of the connections matters: connect a sink last, for it always accepts (a warning says so) |
 | `RoundRobin` | the next one after the last chosen, among those that accept | skips busy ones (not a strict cycle) |
 | `ShortestQueue` | the lowest content among those that accept | ties in turn: the first tied output after the one chosen last (connection order) |
 | `MostAvailableCapacity` | the most free capacity | a sink (unlimited) ranks last |
 | `Probability` | output i with weight w_i (`outputStrategy.weights` = `6|3|1`, in connection order) | drawn once per item and **kept**: the item waits for that output, never redrawn |
-| `Expression` | the output index (0-based) computed by `outputStrategy.routingExpression`, e.g. `item.type == 'A' ? 0 : 1` | the item waits if that output is busy; out of range = never sent |
+| `Expression` | the output index (0-based) computed by `outputStrategy.routingExpression`, e.g. `item.type == 'A' ? 0 : 1` | the item waits if that output is busy; out of range = never sent; a text that is not a number is refused (a name: `TowardDestination`) |
 | `PriorityBased` | first available for items with priority > 0, else shortest queue | |
 | `TowardDestination` | the output on the shortest route (over the connections: a lane counts its length, a Transfer its legs) to the element named by the item's label `outputStrategy.destinationLabel` (default `dest`) | `loadWeight` spreads traffic; with `requireRoom` an output with room now, else `fallbackOutput` (a recirculation); without it the item waits for its best output |
 | `BestScore` | the next element with the highest `outputStrategy.scoreExpression`, evaluated once per next element (`out.x` = that element, `item.x` = the item), e.g. `out.speed - out.content` or `count(out.name, 'family', item.family)` | ties go to the first in connection order; `whenBestFull = Skip` (default) scores only those with room, `Wait` waits for the best; no random functions |
@@ -152,7 +152,7 @@ A **team** (`UnityResourceTeam`) has **members** (task executors: operators, rob
   abstract (instant, no positions: a logic model), network (+ traffic), travel matrix, walk grid (round obstacles), axes,
   physics (Unity, calibrated for headless runs). Every team is seen in Play; an abstract one stands still.
 - An idle member stays where its last task ended, unless the team's **Return Home** (`ReturnHome`) is on: then after
-  each task it walks back to the home node and is free only there (a waiting point; the walk is busy time).
+  each task (one whose break began then: after the break, if there is no work for it) it walks back to the home node and is free only there (a waiting point; the walk is busy time).
 - A member can have a **home of its own** (`members[i].homeNode`), and a network team **parking nodes** shared one
   member each (`parkingNodes`): members without a home start on them in order, and with Return Home each goes to the
   nearest free one after a task — a fleet spread over the floor instead of stacked on one node (with traffic control,
@@ -175,7 +175,7 @@ A **team** (`UnityResourceTeam`) has **members** (task executors: operators, rob
   and charges while **staying available** — a request takes it at once, the charge stops where it is; one started under
   *Release Above* (`releaseAbove`) is not available until it reaches that level. **Park When Idle** (`parkWhenIdle`,
   needs parking nodes) sends a member freed with nothing to do to the nearest free parking node, available on the way.
-  The thresholds are checked when a task, a walk home, a charge or a stop ends and when a charger frees, not while a
+  A stop in the middle of a charge pauses it, and it goes on until the level asked for. The thresholds are checked when a task, a walk home, a charge or a stop ends and when a charger frees, not while a
   member stands idle; a member that runs flat works on (one warning). Read `charge_avg`, `charging_avg` and `charges`.
 - **Traffic control** (a network team's *Traffic*): a track holds one vehicle (the network's *Segment Capacity*, or the
   track's own *Capacity*), either direction; a vehicle waits at a node (`TRAFFIC_WAIT`) for the next track. With the
@@ -221,7 +221,7 @@ and serves **pulls** by query (`field op value;…|order[ desc]`).
 ## Signals and reactions
 
 A **reaction** listens to a **signal** — of elements (`ItemEntered`, `ItemExited`, `ProcessStarted`, `ProcessEnded`,
-`ItemReady`, `ItemBlocked`, `Indexed`, `StateChanged`, `Stopped`, `Resumed`) or of the clock (`RunStarted`, `Every`,
+`ItemReady` (only a Delay), `ItemBlocked`, `Indexed`, `StateChanged`, `Stopped`, `Resumed`) or of the clock (`RunStarted`, `Every`,
 `AtTime`, `AtTimes` — a list of times, e.g. the carrier cut-offs) — and, if its condition holds, runs its
 **actions**: `SetItemLabel`, `SetElementProperty`, `Stop` (for a time, or until a `Resume`; also members of a team),
 `Resume` (only its group's stops), `PushToList`, `Release` (a Queue released on command; or a Stacker's open stacks, even partial — all of them, or the one

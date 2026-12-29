@@ -22,9 +22,18 @@ static class Program
     static int Main()
     {
         Run("Did you mean: closest names by edit distance, case-insensitive", TestSuggestions);
+        Run("A metric written as a bare KPI name says how a KPI is written", TestKpiMetricPath);
         Run("Study.Check: a valid study has no problem and runs nothing", TestValidStudy);
         Run("Study.Check: unknown target, statistic and state are errors with suggestions (a state typo read 0)", TestMetricProblems);
         Run("Study.Check: vehicles in traffic stacked on one start node are warned about", TestStackedStartWarning);
+        Run("Study.Check: places a team cannot get to over the tracks, a team with no members, a shift with no hours", TestOutOfReach);
+        Run("A place on no track that the team must go to is an error where the run stops, and a warning where it goes on", TestPlaceOnNoTrack);
+        Run("A move of a spatial team from or to an element placed nowhere is told, naming it", TestMoveWithoutAPlace);
+        Run("A place without a way that no item or member needs does not refuse a model that runs", TestPlaceNotNeededIsNotRefused);
+        Run("A run says that nobody has a way to work that waits; the diagnosis who is stuck, what is on its way and what waits for an opening", TestStuckMembers);
+        Run("A study refuses what a team or a network cannot have instead of changing it", TestImpossibleLevels);
+        Run("A study says which factor changes nothing, which metric counts nothing, and refuses an option that is not there", TestNothingToCompare);
+        Run("A team's planner that is never asked, rounds without a capacity and settings only a planner reads are told, unless the study varies what they need", TestTeamSettingsWithoutUse);
         Run("Validate info: a team on reserved nodes has parking with parkingNodes and returnHome or parkWhenIdle", TestParkingInfo);
         Run("Study.Check: a factor on a key of another distribution is a warning; an unbuildable level an error", TestFactorProblems);
         Run("A metric on a team member says which team to read; scope 'resource' points to the team", TestMemberMetrics);
@@ -41,9 +50,15 @@ static class Program
         Run("Vocabulary: every part built from the code; the built-ins resolve; one concept per argument; a model's states", TestVocabulary);
         Run("Factor paths: the key is the field path (dots); the owner is the longest known name (dots, spaces)", TestFactorPathGrammar);
         Run("Validate info: a team's member breakdowns do not interrupt a station using the team without a preemption mode", TestMemberStopInfo);
+        Run("Validate info: the stations that one downtime does not interrupt are told in one line", TestMemberStopInfoGrouped);
         Run("The agents' guide cites only statistics the engine emits, for the element type it names", TestDocStatistics);
         Run("ModelDescription: the transport network — nodes with positions and elements, tracks with lengths, teams; alone by name", TestNetworkDescription);
+        Run("ModelDescription: a node of a large network by its name - that node, its tracks and who is there, the rest counted", TestOneNodeOfALargeNetwork);
+        Run("Diagnosis of a run that stops with an error: the error and the state it left; a run that goes well has none", TestDiagnosisOfABrokenRun);
+        Run("A number of a list named by its index: the list is varied whole, with an example that works", TestFactorOnOneNumberOfAList);
         Run("Validate info: each exponential distribution by its mean", TestExponentialMeans);
+        Run("Validate info: a Transfer before outputs that close with the model's state", TestTransfersToClosingOutputs);
+        Run("The columns of a source's data table are labels of its items", TestDataTableColumnsAreLabels);
         Run("Validate info: each LogNormal / Gamma / Weibull distribution by its mean", TestShapeScaleMeans);
         Run("A connection without a type or 'Simple' is General in the build, ModelDescription and ModelLogic alike", TestConnectionTypeDefault);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
@@ -117,6 +132,21 @@ static class Program
 
     static Study MultiServer() =>new Study(ReferenceModels.MultiServer3()) { Threads = 1 }.WithRunTime(100);
 
+    static void TestKpiMetricPath()
+    {
+        string Error(string path)
+        {
+            var c = ReferenceModels.MultiServer3();
+            c.Kpis.Add("rate = stat('sink', 'input') / 100");
+            try { return string.Join(" ", new Study(c) { Threads = 1 }.WithRunTime(100).Metric("m", path).Check().Errors); }
+            catch (ArgumentException e) { return e.Message; }
+        }
+        Check(Error("rate").Contains("write 'model.kpi:rate'"), "a KPI's bare name: " + Error("rate"));
+        Check(Error("kpi:rate").Contains("write 'model.kpi:rate'"), "with kpi: in front: " + Error("kpi:rate"));
+        Check(Error("model.kpi:rate") == "", "and that path is read");
+        Check(Error("speed").Contains("Element.statistic") && Error("speed").Contains("rate"), "another bare name: both forms and the KPIs there are: " + Error("speed"));
+    }
+
     static void TestValidStudy()
     {
         var study = MultiServer().Factor("ms.capacity", 2, 3)
@@ -137,6 +167,461 @@ static class Program
         foreach (var (m, n) in spread.ResourceTeams[0].Members.Zip(new[] { "A", "D", "B" }, (m, n) => (m, n))) m.HomeNode = n;
         check = new Study(spread) { Threads = 1 }.WithRunTime(100).Metric("out", "sink.input").Check();
         Check(!check.Warnings.Any(w => w.Contains("start on node")), "members with homes of their own: no warning: " + string.Join(" | ", check.Warnings));
+    }
+
+    // P → A → B, one-way: the rack at P, a shop at each end; the van starts at `home`
+    static SimulationConfig OneWay(string home, bool back)
+    {
+        var c = new SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 200, Network = new NetworkConfig() };
+        foreach (var (id, x) in new[] { ("P", 0), ("A", 10), ("B", 20) }) c.Network.Nodes.Add(NetworkNodeConfig.Of(id, x, 0, 0));
+        foreach (var (a, b) in new[] { ("P", "A"), ("A", "B") }) c.Network.Tracks.Add(NetworkTrackConfig.Of(a, b, -1, back, SimuLean.Transport.TrackType.TravelPath));
+        ElementConfig El(string name, string type) { var e = new ElementConfig(name, type, name); c.Elements.Add(e); return e; }
+        var src = El("Orders", "Source");
+        src.Set("mode", "InterArrival");
+        src.Set("interArrivalDistribution.strategyType", "Constant");
+        src.Set("interArrivalDistribution.constantValue", 50.0);
+        var rack = El("Rack", "Queue");
+        rack.Set("capacity", 100); rack.Set("location", "P");
+        rack.Set("transportBy.team", "Vans");
+        var shop = El("Shop", "Queue");
+        shop.Set("capacity", 100); shop.Set("location", "B");
+        c.Connections.Add(new ConnectionConfig("Orders", "Rack", "General"));
+        c.Connections.Add(new ConnectionConfig("Rack", "Shop", "General"));
+        var team = new ResourceTeamConfig { Id = "Vans", Name = "Vans", Travel = TravelKind.Network, Speed = 1, Assignment = SimuLean.Resources.AssignmentMode.Batch };
+        team.Members.Add(new ResourceMemberConfig { Name = "V1", HomeNode = home });
+        c.ResourceTeams.Add(team);
+        return c;
+    }
+
+    static StudyCheck CheckOf(SimulationConfig c) => new Study(c) { Threads = 1 }.WithRunTime(200).Metric("out", "Shop.input").Check();
+
+    static void TestOutOfReach()
+    {
+        string All(StudyCheck k) => string.Join(" | ", k.Errors.Concat(k.Warnings));
+        var check = CheckOf(OneWay("P", true));
+        Check(check.Ok && !check.Warnings.Any(w => w.Contains("way") && !w.Contains("no way out")), "both ways: nothing to say: " + All(check));
+        check = CheckOf(OneWay("A", false));
+        Check(check.Warnings.Count(w => w.Contains("no member has a way from its home to 'P'") && w.Contains("'Rack'")) == 1, "cannot collect: " + All(check));
+        check = CheckOf(OneWay("P", false));
+        Check(check.Warnings.Count(w => w.Contains("delivers at 'B'") && w.Contains("takes no more")) == 1, "cannot come back: " + All(check));
+        var apart = OneWay("P", true);
+        apart.Network.Nodes.Add(NetworkNodeConfig.Of("Z", 50, 0, 0));
+        apart.Elements.Find(e => e.Name == "Shop").Set("location", "Z");
+        check = CheckOf(apart);
+        Check(check.Ok && check.Warnings.Count(w => w.Contains("'Z', where the loads of 'Rack' go ('Shop'), is on no track")) == 1, "a place with no track: " + All(check));
+        // brought at B, taken from A, which B has no way to: no member of the first team goes there
+        var belt = OneWay("P", true);
+        belt.Network.Nodes.Add(NetworkNodeConfig.Of("X", 50, 0, 0)); belt.Network.Nodes.Add(NetworkNodeConfig.Of("S", 60, 0, 0));
+        belt.Network.Tracks.Add(NetworkTrackConfig.Of("X", "S", -1, true, SimuLean.Transport.TrackType.TravelPath));
+        var shop = belt.Elements.Find(e => e.Name == "Shop");
+        shop.Set("pickupLocation", "X"); shop.Set("transportBy.team", "East");
+        var end = new ElementConfig("End", "Queue", "End"); end.Set("capacity", 100); end.Set("location", "S"); belt.Elements.Add(end);
+        belt.Connections.Add(new ConnectionConfig("Shop", "End", "General"));
+        var east = new ResourceTeamConfig { Id = "East", Name = "East", Travel = TravelKind.Network, Speed = 1 };
+        east.Members.Add(new ResourceMemberConfig { Name = "E1", HomeNode = "S" });
+        belt.ResourceTeams.Add(east);
+        check = CheckOf(belt);
+        Check(check.Ok && !check.Warnings.Any(w => w.Contains("way") && !w.Contains("no way out")), "a belt between two zones: " + All(check));
+        // one gets to the load and not to the shop, the other from there only
+        var two = OneWay("A", true);
+        two.Network.Tracks.Clear();
+        two.Network.Tracks.Add(NetworkTrackConfig.Of("A", "P", 10, true, SimuLean.Transport.TrackType.TravelPath));
+        two.Network.Nodes.Add(NetworkNodeConfig.Of("C", 30, 0, 0));
+        two.Network.Tracks.Add(NetworkTrackConfig.Of("B", "C", 10, true, SimuLean.Transport.TrackType.TravelPath));
+        two.ResourceTeams[0].Members.Add(new ResourceMemberConfig { Name = "V2", HomeNode = "B" });
+        check = CheckOf(two);
+        Check(check.Warnings.Count(w => w.Contains("no way from 'P' ('Rack') to 'B' ('Shop')")) == 1, "nobody can do the whole move: " + All(check));
+        // a storage that takes its loads at its own points, wherever it stands
+        var store = OneWay("P", true);
+        store.Network.Nodes.Add(NetworkNodeConfig.Of("MID", 5, 0, 5));
+        store.Elements.RemoveAll(e => e.Name == "Shop");
+        var wh = new ElementConfig("Shop", "StorageSystem", "Shop"); wh.Set("location", "MID"); wh.Set("locationPolicy", "FirstAvailable");
+        wh.SettingsAs<StorageSystemSettings>().Lanes = new List<StorageLaneSettings> { StorageLaneSettings.Of("L1", 0, 0, 0, 100) };
+        wh.SettingsAs<StorageSystemSettings>().IoNodes = new List<StorageIoNodeSettings> { StorageIoNodeSettings.Of("B", null) };
+        store.Elements.Add(wh);
+        check = CheckOf(store);
+        Check(check.Ok && !check.Warnings.Any(w => w.Contains("way") && !w.Contains("no way out")), "a storage with its own points: " + All(check));
+        wh.SettingsAs<StorageSystemSettings>().IoNodes[0] = StorageIoNodeSettings.Of("MID", null);
+        Check(CheckOf(store).Warnings.Any(w => w.Contains("'MID', where the loads of 'Rack' go")), "a point nobody gets to: " + All(CheckOf(store)));
+        // one of two that cannot get to the loads; a home it cannot go back to; a station nobody gets to
+        var cut = OneWay("P", true);
+        cut.ResourceTeams[0].Assignment = SimuLean.Resources.AssignmentMode.TaskFirst;
+        cut.Network.Nodes.Add(NetworkNodeConfig.Of("Z", 50, 0, 0));
+        cut.ResourceTeams[0].Members.Add(new ResourceMemberConfig { Name = "V2", HomeNode = "Z" });
+        Check(CheckOf(cut).Warnings.Count(w => w.Contains("'V2' has no way from its home to 'P'") && w.Contains("the run stops")) == 1, "one cut off: " + All(CheckOf(cut)));
+        cut.ResourceTeams[0].Assignment = SimuLean.Resources.AssignmentMode.Batch;
+        Check(!CheckOf(cut).Warnings.Any(w => w.Contains("way") && !w.Contains("no way out")), "in batches the other does it: " + All(CheckOf(cut)));
+        var home = OneWay("P", true);
+        home.Network.Nodes.Add(NetworkNodeConfig.Of("H", -10, 0, 0));
+        home.Network.Tracks.Add(NetworkTrackConfig.Of("H", "P", -1, false, SimuLean.Transport.TrackType.TravelPath));
+        home.ResourceTeams[0].Members[0].HomeNode = "H"; home.ResourceTeams[0].ReturnHome = true;
+        Check(CheckOf(home).Warnings.Count(w => w.Contains("'V1' has no way back to its home 'H' from 'B'")) == 1, "no way home: " + All(CheckOf(home)));
+        var bench = OneWay("P", true);
+        bench.Network.Nodes.Add(NetworkNodeConfig.Of("Z", 50, 0, 0));
+        var work = new ElementConfig("Bench", "MultiServer", "Bench"); work.Set("capacity", 1); work.Set("location", "Z"); work.Set("processBy.team", "Vans"); bench.Elements.Add(work);
+        bench.Connections.Add(new ConnectionConfig("Shop", "Bench", "General"));
+        Check(CheckOf(bench).Warnings.Count(w => w.Contains("'Z', where 'Bench' needs a member, is on no track")) == 1, "a station nobody gets to: " + All(CheckOf(bench)));
+        work.Set("workNodes", new List<string> { "A" });
+        Check(!CheckOf(bench).Warnings.Any(w => w.Contains("'Bench'") && !w.Contains("no way out")), "its work place can be reached: " + All(CheckOf(bench)));
+        var nobody = OneWay("P", true);
+        nobody.ResourceTeams[0].Members.Clear();
+        nobody.ResourceTeams[0].HomeNode = "P";
+        check = new Study(nobody) { Threads = 1 }.WithRunTime(200).Factor("team:Vans.members", 1).Metric("out", "Shop.input").Check();
+        Check(!check.Warnings.Any(w => w.Contains("no members")), "the study gives it one: " + All(check));
+        Check(CheckOf(nobody).Warnings.Any(w => w.Contains("'Vans' has no members")), "nobody in the team: " + All(CheckOf(nobody)));
+        var shut = OneWay("P", true);
+        shut.Downtimes.Add(new DowntimeConfig("Hours", "Shift", "Shop"));
+        Check(CheckOf(shut).Warnings.Any(w => w.Contains("'Hours'") && w.Contains("no working hours")), "a shift with no hours: " + All(CheckOf(shut)));
+    }
+
+    // What stops the run of the model; null: nothing.
+    static string Stops(SimulationConfig c)
+    {
+        using var f = new SimuLean.Headless.HeadlessModelFactory(new SimuLean.SimClock(1), enableLogging: false);
+        f.BuildModel(c);
+        f.StartModel();
+        try { f.Clock.AdvanceClock(200); return null; }
+        catch (Exception e) { return e.Message; }
+    }
+
+    static void TestPlaceOnNoTrack()
+    {
+        string All(StudyCheck k) => string.Join(" | ", k.Errors.Concat(k.Warnings));
+        SimulationConfig With(string element, SimuLean.Resources.AssignmentMode assignment)
+        {
+            var c = OneWay("A", true);
+            c.Network.Nodes.Add(NetworkNodeConfig.Of("Z", 50, 0, 0));
+            c.ResourceTeams[0].Assignment = assignment;
+            if (element == "Bench")
+            {
+                var work = new ElementConfig("Bench", "MultiServer", "Bench");
+                work.Set("capacity", 1); work.Set("processBy.team", "Vans"); c.Elements.Add(work);
+                c.Connections.Add(new ConnectionConfig("Shop", "Bench", "General"));
+            }
+            c.Elements.Find(e => e.Name == element).Set("location", "Z");
+            return c;
+        }
+        const SimuLean.Resources.AssignmentMode First = SimuLean.Resources.AssignmentMode.TaskFirst, Batch = SimuLean.Resources.AssignmentMode.Batch;
+        foreach (var (element, assignment, stops) in new[] { ("Rack", First, true), ("Shop", First, true), ("Shop", Batch, true), ("Bench", First, true), ("Rack", Batch, false), ("Bench", Batch, false) })
+        {
+            var c = With(element, assignment);
+            string run = Stops(c);
+            var check = CheckOf(c);
+            Check((run != null) == stops, $"{element}, {assignment}: the run {(stops ? "stops" : "goes on")}: {run}");
+            Check(check.Ok && check.Warnings.Count(t => t.Contains("'Z'") && t.Contains(stops ? "the run stops" : "waits for ever") && t.Contains($"'{element}'") && t.Contains("no track") && t.Contains("nodeId") && t.Contains("location")) == 1
+                  && !All(check).Contains("Check the tracks"), $"{element}, {assignment}: {All(check)}");
+        }
+        // nothing is sure to come to it: the run may well end
+        var maybe = With("Bench", First);
+        maybe.Connections.RemoveAll(x => x.TargetId == "Bench");
+        maybe.Connections.Add(new ConnectionConfig("Orders", "Bench", "General"));
+        Check(CheckOf(maybe).Ok && CheckOf(maybe).Warnings.Count(w => w.Contains("'Bench'") && w.Contains("no track")) == 1 && Stops(maybe) == null, "a bench no item gets to: " + All(CheckOf(maybe)) + Stops(maybe));
+        // one of two places it may be taken to: the run stops only when that one is chosen
+        var two = OneWay("P", true);
+        two.Network.Nodes.Add(NetworkNodeConfig.Of("Z", 50, 0, 0));
+        var spare = new ElementConfig("Spare", "Queue", "Spare"); spare.Set("capacity", 100); spare.Set("location", "Z"); two.Elements.Add(spare);
+        two.Connections.Add(new ConnectionConfig("Rack", "Spare", "General"));
+        Check(CheckOf(two).Ok && CheckOf(two).Warnings.Count(w => w.Contains("'Spare'") && w.Contains("no track")) == 1 && Stops(two) == null, "one of two: " + All(CheckOf(two)) + Stops(two));
+        // on the tracks and cut off from the others: the tracks are what to look at
+        var cut = With("Shop", First);
+        cut.Network.Nodes.Add(NetworkNodeConfig.Of("Y", 60, 0, 0));
+        cut.Network.Tracks.Add(NetworkTrackConfig.Of("Z", "Y", -1, true, SimuLean.Transport.TrackType.TravelPath));
+        Check(CheckOf(cut).Ok && CheckOf(cut).Warnings.Count(w => w.Contains("Check the tracks")) == 1, "on another piece of the network: " + All(CheckOf(cut)));
+        // everything at one place needs no track
+        var still = OneWay("P", true);
+        still.Network.Tracks.Clear();
+        still.Elements.Find(e => e.Name == "Shop").Set("location", "P");
+        Check(CheckOf(still).Ok && !All(CheckOf(still)).Contains("no track") && Stops(still) == null, "all at one place: " + All(CheckOf(still)));
+    }
+
+    // What nobody comes to, or nobody goes to, runs to its end: it is told, and never refused.
+    static void TestPlaceNotNeededIsNotRefused()
+    {
+        string All(StudyCheck k) => string.Join(" | ", k.Errors.Concat(k.Warnings));
+        SimulationConfig Lost(string at, Action<SimulationConfig> set)
+        {
+            var c = OneWay("P", true);
+            c.Network.Nodes.Add(NetworkNodeConfig.Of("Z", 50, 0, 0));
+            c.Elements.Find(e => e.Name == "Shop").Set("location", at);
+            set(c);
+            return c;
+        }
+        ElementConfig El(SimulationConfig c, string name) => c.Elements.Find(e => e.Name == name);
+        foreach (string at in new[] { "Z", "" })
+            foreach (var (why, set) in new (string, Action<SimulationConfig>)[]
+            {
+                ("its first arrival is after the end", c => El(c, "Orders").Set("interArrivalDistribution.constantValue", 500.0)),
+                ("a product that is off", c => { El(c, "Orders").Set("mode", "RateTable"); ((SourceSettings)El(c, "Orders").Settings).RatePeriods = new List<RatePeriodSettings> { RatePeriodSettings.Of(0, 0) }; }),
+                ("nobody in the team", c => c.ResourceTeams[0].Members.Clear()),
+            })
+            {
+                var c = Lost(at, set);
+                Check(Stops(c) == null && CheckOf(c).Ok, $"'{at}', {why}: {Stops(c)} {All(CheckOf(c))}");
+            }
+
+        // the members of another team do the work of the station: nobody of this one goes there
+        SimulationConfig Bench(params string[] teams) => Lost("B", c =>
+        {
+            var work = new ElementConfig("Bench", "MultiServer", "Bench");
+            work.Set("capacity", 1); work.Set("location", "Z"); work.Set("processBy.team", "Vans"); c.Elements.Add(work);
+            work.SettingsAs<ElementSettings>().ProcessBy.Requirements = teams.Select(t => RequirementSettings.Of(1, team: t)).ToList();
+            c.Connections.Add(new ConnectionConfig("Shop", "Bench", "General"));
+            c.ResourceTeams[0].Assignment = SimuLean.Resources.AssignmentMode.TaskFirst;
+            var men = new ResourceTeamConfig { Id = "Men", Name = "Men", Travel = TravelKind.Abstract };
+            men.Members.Add(new ResourceMemberConfig { Name = "M1" });
+            c.ResourceTeams.Add(men);
+        });
+        Check(Stops(Bench("Men")) == null && !All(CheckOf(Bench("Men"))).Contains("no track"), "only the other team's: " + Stops(Bench("Men")) + All(CheckOf(Bench("Men"))));
+        Check(Stops(Bench("", "Men")) != null && CheckOf(Bench("", "Men")).Warnings.Count(w => w.Contains("'Bench'") && w.Contains("no track") && w.Contains("the run stops")) == 1, "one of each: " + All(CheckOf(Bench("", "Men"))));
+
+        // a typed travel time takes the place of the way with the load, not of the way back to the next one
+        SimulationConfig Typed(SimuLean.Resources.AssignmentMode mode, string shop, bool onlyBack = false) => Lost(shop, c =>
+        {
+            El(c, "Rack").Set("transportBy.travelTime", "Constant~5");
+            c.ResourceTeams[0].Assignment = mode;
+            if (!onlyBack) return;
+            c.Network.Tracks.Clear();
+            foreach (var (a, b) in new[] { ("B", "A"), ("A", "P") }) c.Network.Tracks.Add(NetworkTrackConfig.Of(a, b, -1, false, SimuLean.Transport.TrackType.TravelPath));
+        });
+        const SimuLean.Resources.AssignmentMode First = SimuLean.Resources.AssignmentMode.TaskFirst, Batch = SimuLean.Resources.AssignmentMode.Batch;
+        foreach (var mode in new[] { First, Batch })
+        {
+            var c = Typed(mode, "B", onlyBack: true);
+            Check(Stops(c) == null && !All(CheckOf(c)).Contains("no way from") && !All(CheckOf(c)).Contains("no track"), $"{mode}, no track with the load, one back: {Stops(c)} {All(CheckOf(c))}");
+            c = Typed(mode, "Z");
+            Check((Stops(c) != null) == (mode == First), $"{mode}, no way on from there: {Stops(c)}");
+            Check(CheckOf(c).Ok && CheckOf(c).Warnings.Count(w => w.Contains("'Z'")) == 1 && CheckOf(c).Warnings.Any(w => w.Contains("no track") && w.Contains("no way on") && w.Contains(mode == First ? "the run stops" : "takes no more")), $"{mode}, no way on: {All(CheckOf(c))}");
+        }
+        var unplaced = Typed(First, "");
+        Check(Stops(unplaced) != null && CheckOf(unplaced).Warnings.Any(w => w.Contains("'Shop'") && w.Contains("is at none")), "a typed time needs the place all the same: " + All(CheckOf(unplaced)));
+
+        // two carriers for a load are not left waiting by the batch: they are sent, and the run stops
+        var pair = Lost("B", c =>
+        {
+            El(c, "Rack").Set("location", "Z");
+            El(c, "Rack").SettingsAs<ElementSettings>().TransportBy.Requirements = new List<RequirementSettings> { RequirementSettings.Of(2) };
+            c.ResourceTeams[0].Members.Add(new ResourceMemberConfig { Name = "V2", HomeNode = "P" });
+        });
+        Check(Stops(pair) != null && CheckOf(pair).Warnings.Count(w => w.Contains("'Rack'") && w.Contains("the run stops") && !w.Contains("waits for ever")) == 1, "a load for two: " + Stops(pair) + All(CheckOf(pair)));
+    }
+
+    static void TestMoveWithoutAPlace()
+    {
+        string All(StudyCheck k) => string.Join(" | ", k.Errors.Concat(k.Warnings));
+        SimulationConfig Without(string element, Action<SimulationConfig> set = null)
+        {
+            var c = OneWay("P", true);
+            c.Elements.Find(e => e.Name == element).Set("location", "");
+            set?.Invoke(c);
+            return c;
+        }
+        foreach (string element in new[] { "Rack", "Shop" })
+        {
+            var c = Without(element);
+            string run = Stops(c);
+            Check(run != null && run.Contains("need a location"), $"{element}: the run stops: {run}");
+            var check = CheckOf(c);
+            Check(check.Ok && check.Warnings.Count(w => w.Contains($"'{element}'") && w.Contains("'Vans'") && w.Contains("location") && w.Contains("the run stops")) == 1, $"{element}: {All(check)}");
+        }
+        // told once for an element of several moves; one of two destinations is told and not refused
+        var two = Without("Rack", c =>
+        {
+            var spare = new ElementConfig("Spare", "Queue", "Spare"); spare.Set("capacity", 100); c.Elements.Add(spare);
+            c.Connections.Add(new ConnectionConfig("Rack", "Spare", "General"));
+        });
+        Check(CheckOf(two).Ok && CheckOf(two).Warnings.Count(w => w.Contains("'Rack', where it collects") && w.Contains("location")) == 1 && CheckOf(two).Warnings.Count(w => w.Contains("'Spare'") && w.Contains("location")) == 1, "each once: " + All(CheckOf(two)));
+        two.Elements.Find(e => e.Name == "Rack").Set("location", "P");
+        Check(CheckOf(two).Ok && Stops(two) == null, "it is taken to the other: " + All(CheckOf(two)) + Stops(two));
+        // a team that goes nowhere needs no place; nor one whose place is known load by load
+        Check(CheckOf(Without("Shop", c => c.ResourceTeams[0].Travel = TravelKind.Abstract)).Ok, "a team without places");
+        var slots = Without("Shop", c => { c.Elements.Find(e => e.Name == "Shop").Set("slotLabel", "at"); c.Elements.Find(e => e.Name == "Shop").Set("workNodes", new List<string> { "B" }); c.Elements.Find(e => e.Name == "Orders").Set("createLabels", new List<string> { "at = 'B'" }); });
+        Check(CheckOf(slots).Ok, "a place chosen by a label: " + All(CheckOf(slots)));
+    }
+
+    static Dictionary<string, object> At(SimulationConfig c, double time) => new Study(c) { Threads = 1 }.WithRunTime(200).Diagnose(time);
+
+    static void TestStuckMembers()
+    {
+        List<string> Texts(Dictionary<string, object> d, string key) => (List<string>)d[key];
+        var stuck = At(OneWay("P", false), 180);   // one load delivered at B, and no way back
+        Check(Texts(stuck, "warnings").Count(w => w.Contains("no member has a way to 'P'") && w.Contains("'Rack'")) == 1, "said once: " + string.Join(" | ", Texts(stuck, "warnings")));
+        Check(Texts(stuck, "notes").Any(n => n.Contains("1 free member(s) have no way") && n.Contains("'V1' at 'B'")), "who is stuck: " + string.Join(" | ", Texts(stuck, "notes")));
+        var fine = At(OneWay("P", true), 180);
+        Check(!Texts(fine, "warnings").Concat(Texts(fine, "notes")).Any(n => n.Contains("way") && !n.Contains("no way out")), "both ways: nothing");
+        object InModel(double at) => ((Dictionary<string, object>)At(OneWay("P", true), at)["progress"])["itemsInModel"];
+        Check(InModel(60).Equals(1) && InModel(80).Equals(1), $"a load on its way is in the model ({InModel(60)}, {InModel(80)})");
+        // brought to a station that is stopped, and loaded at one that is
+        foreach (string stopped in new[] { "Bench", "Rack" })
+        {
+            var c = OneWay("P", true);
+            int shop = c.Elements.FindIndex(e => e.Name == "Shop");
+            var bench = new ElementConfig("Shop", "MultiServer", "Bench"); bench.Set("capacity", 1); bench.Set("location", "B"); bench.Set("delayStrategy", "Constant~1");
+            c.Elements[shop] = bench;
+            c.Elements.Add(new ElementConfig("Out", "Sink", "Out"));
+            c.Connections.Add(new ConnectionConfig("Shop", "Out", "General"));
+            c.ResourceTeams[0].Members[0].LoadTime = 8;
+            var d = new DowntimeConfig("fail", "MtbfMttr", stopped == "Rack" ? "Rack" : "Shop"); d.Set("timeToFailure", stopped == "Rack" ? "Constant~54" : "Constant~55"); d.Set("timeToRepair", "Constant~5000"); c.Downtimes.Add(d);
+            object there = ((Dictionary<string, object>)At(c, 190)["progress"])["itemsInModel"];
+            int waits = (int)((Dictionary<string, object>)((List<object>)At(c, 190)["elements"]).Cast<Dictionary<string, object>>().First(e => (string)e["name"] == "Rack"))["items"];
+            Check(there.Equals(stopped == "Rack" ? waits : waits + 1), $"{stopped} stopped: {there} in the model, {waits} in the rack");
+        }
+        // a storage counts a load that its team puts away: once
+        var wh = OneWay("P", true);
+        wh.Elements.RemoveAll(e => e.Name != "Orders");
+        var s = new ElementConfig("Shop", "StorageSystem", "Shop");
+        s.Set("location", "P"); s.Set("transportBy.team", "Vans"); s.Set("putAwayByTransport", true); s.Set("locationPolicy", "FirstAvailable");
+        s.SettingsAs<StorageSystemSettings>().Lanes = new List<StorageLaneSettings> { StorageLaneSettings.Of("L1", 20, 0, 0, 100, node: "B") };
+        wh.Elements.Add(s);
+        wh.Connections.Clear(); wh.Connections.Add(new ConnectionConfig("Orders", "Shop", "General"));
+        foreach (double when in new[] { 60.0, 90 })
+            Check(((Dictionary<string, object>)At(wh, when)["progress"])["itemsInModel"].Equals(1), $"put away by its team, at {when}: {((Dictionary<string, object>)At(wh, when)["progress"])["itemsInModel"]}");
+        // pairs of a matrix that lead there from where another trip ends
+        var pairs = OneWay("H", true);
+        pairs.Network = null;
+        foreach (bool missing in new[] { false, true })
+        {
+            pairs.TravelMatrices.Clear();
+            var m = new TravelMatrixConfig { Id = "m", Symmetric = false };
+            m.Entries = new List<TravelMatrixEntryConfig> { TravelMatrixEntryConfig.Of("H", "B", 10), TravelMatrixEntryConfig.Of("P", "B", 10) };
+            if (!missing) m.Entries.Add(TravelMatrixEntryConfig.Of("B", "P", 10));
+            pairs.TravelMatrices.Add(m);
+            pairs.ResourceTeams[0].Travel = TravelKind.Matrix; pairs.ResourceTeams[0].Matrix = "m"; pairs.ResourceTeams[0].HomeNode = "H";
+            var said = Texts(At(pairs, 120), "warnings").Where(w => w.Contains("no member has a way")).ToList();
+            Check(missing ? said.Count == 1 && said[0].Contains("no pair that ends there") : said.Count == 0, $"a matrix, missing {missing}: " + string.Join(" | ", said));
+        }
+        var later = OneWay("P", true);
+        later.Elements.Find(e => e.Name == "Rack").Set("transportBy.notBefore", "1000");
+        var team = (Dictionary<string, object>)((List<object>)At(later, 120)["teams"])[0];
+        var member = (Dictionary<string, object>)((List<object>)team["members"])[0];
+        Check(member["waitsUntil"] is double t && t == 1000, $"a member waits for the opening until {member["waitsUntil"]}");
+        Check(((List<object>)team["pending"]).Cast<Dictionary<string, object>>().Any(r => r.TryGetValue("opensAt", out var o) && o.Equals(1000.0)), "and what waits opens then");
+    }
+
+    static void TestNothingToCompare()
+    {
+        string All(StudyCheck k) => string.Join(" | ", k.Errors.Concat(k.Warnings));
+        SimulationConfig Rounds(bool rounds)
+        {
+            var c = OneWay("P", true);
+            var t = c.ResourceTeams[0];
+            t.Capacity = 3; t.Rounds = rounds ? SimuLean.Resources.RoundRule.SamePickUp : SimuLean.Resources.RoundRule.None;
+            t.Assignment = SimuLean.Resources.AssignmentMode.TaskFirst;
+            return c;
+        }
+        StudyCheck Check1(SimulationConfig c, string path, string level) => new Study(c) { Threads = 1 }.WithRunTime(200).Factor(path, level).Metric("out", "Shop.input").Check();
+        // an option by its place in the list, only where there is one
+        foreach (string bad in new[] { "7", "-1", "3" })
+        {
+            string text;
+            try { text = string.Join(" | ", Check1(Rounds(true), "team:Vans.rounds", bad).Errors); } catch (Exception e) when (e is ArgumentException || e is FormatException) { text = e.Message; }
+            Check(text.Contains("is not one of"), $"rounds = {bad} is refused: {text}");
+        }
+        foreach (var (path, level) in new[] { ("fillWait", "30"), ("oneDrop", "true"), ("maxDetour", "50"), ("dropOrder", "AsLoaded"), ("longestWait", "100"), ("planLatency", "5") })
+        {
+            bool ofRounds = path != "longestWait" && path != "planLatency";
+            var none = Check1(Rounds(false), "team:Vans." + path, level);
+            Check(none.Ok && none.Warnings.Count(w => w.Contains("changes nothing") && w.Contains(path)) == 1, $"{path} without rounds or planner: " + All(none));
+            Check(Check1(Rounds(true), "team:Vans." + path, level).Warnings.Any(w => w.Contains("changes nothing")) != ofRounds, $"{path} with rounds: " + All(Check1(Rounds(true), "team:Vans." + path, level)));
+        }
+        var both = new Study(Rounds(false)) { Threads = 1 }.WithRunTime(200).Factor("team:Vans.rounds", "None", "SamePickUp").Factor("team:Vans.fillWait", 0, 30).Metric("out", "Shop.input").Check();
+        Check(both.Ok && !both.Warnings.Any(w => w.Contains("changes nothing")), "in some scenarios it counts: " + All(both));
+        // a large study builds some of its scenarios: what one setting leaves without use another may turn on
+        var large = new Study(Rounds(false)) { Threads = 1 }.WithRunTime(200).Factor("team:Vans.assignment", "Batch", "TaskFirst").Factor("team:Vans.planner", "SavingsRounds", "")
+            .Factor("team:Vans.longestWait", 50).Factor("team:Vans.rounds", "None", "SamePickUp").Factor("team:Vans.fillWait", 0, 30)
+            .Factor("team:Vans.speed", Enumerable.Range(1, 40).Select(v => (double)v).ToArray()).Metric("out", "Shop.input").Check();
+        Check(large.Ok && !large.Warnings.Any(w => w.Contains("changes nothing")) && large.Info.Any(i => i.Contains("of the 640 scenarios")), "some of 640 scenarios: " + string.Join(" | ", large.Info) + All(large));
+        // with a planner, what waits too long goes in the team's own rounds, in their order
+        var plannedOnes = Rounds(false);
+        plannedOnes.ResourceTeams[0].Assignment = SimuLean.Resources.AssignmentMode.Batch; plannedOnes.ResourceTeams[0].Planner = "SavingsRounds"; plannedOnes.ResourceTeams[0].LongestWait = 50;
+        foreach (var (path, level, nothing) in new[] { ("dropOrder", "AsLoaded", false), ("oneDrop", "true", false), ("fillWait", "30", true), ("maxDetour", "50", true) })
+            Check(Check1(plannedOnes, "team:Vans." + path, level).Warnings.Any(w => w.Contains("changes nothing")) == nothing, $"{path} with a planner: " + All(Check1(plannedOnes, "team:Vans." + path, level)));
+        Check(Check1(Rounds(true), "team:Vans.waitAtEachPickUp", "true").Warnings.Any(w => w.Contains("AnyPickUp")), "a wait at each pick-up is for several pick-ups");
+        Check(Check1(Rounds(true), "team:Vans.planner", "SavingsRounds").Warnings.Any(w => w.Contains("assignment = Batch")), "a planner without batches");
+        // 0 late where nothing is due
+        StudyCheck Metric(SimulationConfig c, string m) => new Study(c) { Threads = 1 }.WithRunTime(200).Metric("m", "team:Vans." + m).Check();
+        foreach (string m in new[] { "late_done", "tardiness_avg", "plans", "charges" })
+            Check(Metric(Rounds(true), m).Warnings.Count(w => w.Contains("counts nothing") && w.Contains(m)) == 1, m + ": " + All(Metric(Rounds(true), m)));
+        Check(!Metric(Rounds(true), "round_loads_avg").Warnings.Any(w => w.Contains("counts nothing")), "it has a capacity: " + All(Metric(Rounds(true), "round_loads_avg")));
+        var named = Rounds(true);
+        named.ResourceTeams[0].Id = "t1";
+        named.Elements.Find(e => e.Name == "Rack").Set("transportBy.team", "t1");
+        Check(Metric(named, "late_done").Warnings.Any(w => w.Contains("counts nothing")), "a team whose id is not its name: " + All(Metric(named, "late_done")));
+        var due = Rounds(true);
+        due.Elements.Find(e => e.Name == "Rack").Set("transportBy.dueTime", "now() + 100");
+        Check(!Metric(due, "late_done").Warnings.Any(w => w.Contains("counts nothing")), "it has a due time: " + All(Metric(due, "late_done")));
+    }
+
+    // A planner told of work before it is asked for.
+    public sealed class AheadForTest : SimuLean.Planning.IFleetPlanner, SimuLean.Planning.IPlannerReads
+    {
+        private readonly SimuLean.Planning.OptimalAssignment inner = new SimuLean.Planning.OptimalAssignment();
+        public SimuLean.Planning.PlannerReads Reads => SimuLean.Planning.PlannerReads.Announced;
+        public void StartRun(SimuLean.Planning.PlannerRun run) => inner.StartRun(run);
+        public SimuLean.Planning.FleetPlan Plan(SimuLean.Planning.FleetSnapshot s) => inner.Plan(s);
+    }
+
+    static void TestTeamSettingsWithoutUse()
+    {
+        SimulationConfig Team(Action<ResourceTeamConfig> set)
+        {
+            var c = OneWay("P", true);
+            var t = c.ResourceTeams[0];
+            t.LongestWait = 100;
+            set(t);
+            return c;
+        }
+        StudyCheck Of(SimulationConfig c, params (string key, string[] levels)[] varied)
+        {
+            var study = new Study(c) { Threads = 1 }.WithRunTime(200).Metric("out", "Shop.input");
+            foreach (var (key, levels) in varied) study.Factor("team:Vans." + key, levels);
+            return study.Check();
+        }
+        string All(StudyCheck k) => string.Join(" | ", k.Errors.Concat(k.Warnings).Concat(k.Info));
+        bool Says(StudyCheck k, string text) => k.Warnings.Concat(k.Info).Any(w => w.Contains("Team 'Vans'") && w.Contains(text));
+        const string Unasked = "is never asked", OneLoad = "one load per trip", Error = "announcementError", Latency = "planLatency";
+
+        var unasked = Team(t => { t.Assignment = SimuLean.Resources.AssignmentMode.TaskFirst; t.Planner = "SavingsRounds"; t.PlanLatency = 5; });
+        var k1 = Of(unasked);
+        Check(k1.Ok && k1.Warnings.Count(w => w.Contains(Unasked) && w.Contains("'SavingsRounds'") && w.Contains("assignment = Batch")) == 1 && !Says(k1, Latency), "a planner without batches, told once: " + All(k1));
+        Check(!Says(Of(unasked, ("assignment", new[] { "TaskFirst", "Batch" })), Unasked), "the study varies the assignment: " + All(Of(unasked, ("assignment", new[] { "TaskFirst", "Batch" }))));
+        Check(!Says(Of(unasked, ("planner", new[] { "", "SavingsRounds" })), Unasked), "the study varies the planner");
+        Check(!Says(Of(Team(t => t.Planner = "OptimalAssignment")), Unasked), "a planner that is asked");
+
+        var alone = Team(t => t.Planner = "SavingsRounds");
+        Check(Of(alone).Warnings.Count(w => w.Contains(OneLoad) && w.Contains("'SavingsRounds'") && w.Contains("capacity")) == 1, "rounds without a capacity: " + All(Of(alone)));
+        Check(!Says(Of(alone, ("capacity", new[] { "0", "3" })), OneLoad), "the study varies the capacity: " + All(Of(alone, ("capacity", new[] { "0", "3" }))));
+        Check(!Says(Of(Team(t => { t.Planner = "SavingsRounds"; t.Capacity = 3; })), OneLoad), "it has a capacity");
+        Check(!Says(Of(Team(t => t.Planner = "OptimalAssignment")), OneLoad), "a planner of single loads needs none");
+        var sized = Team(t => t.Planner = "SavingsRounds");
+        sized.Elements.Find(e => e.Name == "Rack").Set("transportBy.loadSize", "1");
+        Check(Of(sized).Warnings.Count(w => w.Contains("capacity")) == 1, "with a load size the build says it, once: " + All(Of(sized)));
+
+        var error = Team(t => { t.Planner = "SavingsRounds"; t.Capacity = 3; t.AnnouncementError = 0.2; });
+        Check(Of(error).Info.Count(w => w.Contains(Error) && w.Contains("'SavingsRounds'")) == 1, "an error of what this planner does not read: " + All(Of(error)));
+        Check(!Says(Of(error, ("planner", new[] { "SavingsRounds", "OptimalAssignment" })), Error), "the study varies the planner");
+        Check(!Says(Of(Team(t => { t.Planner = nameof(AheadForTest); t.AnnouncementError = 0.2; })), Error), "a planner that looks ahead reads it: " + All(Of(Team(t => { t.Planner = nameof(AheadForTest); t.AnnouncementError = 0.2; }))));
+
+        var late = Team(t => { t.PlanLatency = 5; t.AnnouncementError = 0.2; });
+        Check(Of(late).Info.Count(w => w.Contains(Latency) && w.Contains(Error) && w.Contains("no planner")) == 1, "a latency without a planner: " + All(Of(late)));
+        Check(!Says(Of(late, ("planner", new[] { "", "OptimalAssignment" })), Latency), "the study varies the planner");
+        Check(!Says(Of(Team(t => { t.PlanLatency = 5; t.Planner = "OptimalAssignment"; })), Latency), "a planner with a latency");
+        Check(Of(Team(t => t.Planner = "")).Info.All(i => !i.Contains("planner")), "a team without any of them");
+
+        var counts = new Study(unasked) { Threads = 1 }.WithRunTime(200).Metric("m", "team:Vans.plans").Check();
+        Check(counts.Warnings.Any(w => w.Contains("counts nothing") && w.Contains("assignment = Batch")), "the metric of a planner that is not asked: " + All(counts));
+    }
+
+    static void TestImpossibleLevels()
+    {
+        var c = OneWay("P", true);
+        foreach (var (path, bad, good) in new[] { ("team:Vans.members", 0, 1), ("network:network.segmentCapacity", 0, 1), ("network:network.nodeCapacity", -1, 0) })
+        {
+            string text = "";
+            StudyCheck With(int v) => new Study(c) { Threads = 1 }.WithRunTime(100).Factor(path, v).Metric("out", "Shop.input").Check();
+            try { var k = With(bad); text = string.Join(" | ", k.Errors); } catch (ArgumentException e) { text = e.Message; }
+            Check(text.Contains("at least"), $"{path} = {bad} is refused: {text}");
+            Check(With(good).Ok, $"{path} = {good}: {string.Join(" | ", With(good).Errors)}");
+        }
     }
 
     // A team in traffic on reserved nodes is told it has no parking only when none of its free members drives to one:
@@ -162,6 +647,15 @@ static class Program
         Check(NoParking(Model(false, false), out string none), "parking nodes nobody drives to: told so: " + none);
         Check(!NoParking(Model(true, false), out string home), "returnHome to parking nodes: parking: " + home);
         Check(!NoParking(Model(false, true), out string idle), "parkWhenIdle with parking nodes: parking too: " + idle);
+        SimulationConfig Homes(params string[] nodes)
+        {
+            var c = Model(true, false);
+            c.ResourceTeams[0].ParkingNodes = new List<string>();
+            foreach (var (m, n) in c.ResourceTeams[0].Members.Zip(nodes, (m, n) => (m, n))) m.HomeNode = n;
+            return c;
+        }
+        Check(!NoParking(Homes("A", "D", "B"), out string own), "returnHome, each to a home of its own: parking too: " + own);
+        Check(NoParking(Homes("A", "A", "A"), out string one), "returnHome, all to one node: no parking: " + one);
     }
 
     static void TestMetricProblems()
@@ -457,6 +951,15 @@ static class Program
         Check(frozen.Count == 3 && frozen[0].Contains("No item has moved since t = 2410") && frozen[0].Contains("12 item(s)")
               && frozen[0].Contains("what the design does"), "a frozen model: " + string.Join(" | ", frozen));
         Check(frozen[1].Contains("'Robot' has waited 6350") && frozen[2].Contains("'Crane span 5' has been on one task for 6340"), "request and task facts");
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("es-ES");
+            string notes = string.Join(" ", SimuLean.Headless.ModelDiagnosis.Notes(1000.5, 100.25, 3, 700.125, "Robot", 600.5, "Crane", false));
+            Check(notes.Contains("t = 100.25 ") && notes.Contains("(900.25 time units") && notes.Contains("waited 700.125 ") && notes.Contains("for 600.5 "),
+                  "the notes write their figures with a decimal point whatever the computer's language: " + notes);
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
         Check(SimuLean.Headless.ModelDiagnosis.Notes(8760, 2410, 12, 6350, "Robot", 6340, "Crane", true).Count == 0, "a stall / deadlock verdict says it already");
         Check(SimuLean.Headless.ModelDiagnosis.Notes(1000, 990, 12, 5, "a", 8, "b", false).Count == 0, "a short pause is no note");
         Check(SimuLean.Headless.ModelDiagnosis.Notes(1000, 100, 0, double.NaN, null, double.NaN, null, false).Count == 0, "an empty model is no note");
@@ -688,7 +1191,36 @@ static class Program
         // the driver team of a two-team job counts too (a requirement's own team)
         d.TargetIds[0] = "drivers";
         var two = Study.MemberStopsNotInterrupting(c);
-        Check(two.Count == 2 && two.Any(l => l.Contains("'lift'")) && two.Any(l => l.Contains("'haul'")), "the lift (its driver) and the haul: " + string.Join(" | ", two));
+        Check(two.Count == 1 && two[0].Contains("'lift'") && two[0].Contains("'haul'"), "the lift (its driver) and the haul: " + string.Join(" | ", two));
+    }
+
+    static void TestMemberStopInfoGrouped()
+    {
+        var c = ReferenceModels.ResourcePrimitives();
+        var cut = c.Elements.Find(x => x.Id == "cut");
+        for (int i = 2; i <= 8; i++)
+        {
+            var more = ConfigCloner.DeepClone(cut);
+            more.Id = more.Name = "cut" + i;
+            c.Elements.Add(more);
+        }
+        DowntimeConfig Stops(string id, params string[] teams)
+        {
+            var d = new DowntimeConfig { Id = id, Kind = "MtbfMttr" };
+            d.TargetIds.AddRange(teams);
+            c.Downtimes.Add(d);
+            return d;
+        }
+        Stops("shift", "ops", "drivers");
+        var lines = Study.MemberStopsNotInterrupting(c);
+        Check(lines.Count == 1 && lines[0].StartsWith("Downtime 'shift' stops members of teams 'ops', 'drivers', but 10 stations (") && lines[0].Contains(" and 5 more)"),
+              "one downtime, one line with the first stations and how many: " + string.Join(" | ", lines));
+        c.Elements.Find(x => x.Id == "cut2").Set("processBy.preemption", "Resume");
+        Check(Study.MemberStopsNotInterrupting(c).Single().Contains("but 9 stations ("), "one with a mode is not counted");
+        Stops("strike", "drivers");
+        lines = Study.MemberStopsNotInterrupting(c);
+        Check(lines.Count == 2 && lines.Count(l => l.Contains("'strike'") && l.Contains("'lift'") && !l.Contains("'cut'")) == 1,
+              "teams that other downtimes stop have their own: " + string.Join(" | ", lines));
     }
 
     static void TestNetworkDescription()
@@ -715,6 +1247,67 @@ static class Program
         Check(!ModelDescription.Of(ReferenceModels.BasicLine()).ContainsKey("network"), "a model without nodes has no network");
     }
 
+    static void TestOneNodeOfALargeNetwork()
+    {
+        var c = ReferenceModels.TransportModel();
+        for (int i = 0; i < 100; i++)
+        {
+            c.Network.Nodes.Add(NetworkNodeConfig.Of("P" + i, 100 + i, 0, 0));
+            if (i > 0) c.Network.Tracks.Add(NetworkTrackConfig.Of("P" + (i - 1), "P" + i, -1, true, SimuLean.Transport.TrackType.TravelPath));
+        }
+        c.Elements.Find(e => e.Name == "sink").Set("location", "P90");
+        List<string> Lines(Dictionary<string, object> net, string key) => net[key] is string s ? new List<string> { s } : ((System.Collections.IEnumerable)net[key]).Cast<object>().Select(x => x.ToString()).ToList();
+        var one = (Dictionary<string, object>)ModelDescription.Of(c, only: "P90")["network"];
+        Check(Lines(one, "nodes").SequenceEqual(new[] { "P90 (190, 0): sink" }), "the node asked for: " + string.Join(" | ", Lines(one, "nodes")));
+        Check(Lines(one, "tracks").SequenceEqual(new[] { "P89 – P90: 1", "P90 – P91: 1" }), "the tracks that meet at it: " + string.Join(" | ", Lines(one, "tracks")));
+        Check(one.TryGetValue("rest", out var rest) && rest.ToString() == "101 other nodes, 98 other tracks (object=network describes them)", "the rest counted: " + rest);
+        c.Network.Nodes.Add(NetworkNodeConfig.Of("Alone", 0, 0, 90));
+        Check(Lines((Dictionary<string, object>)ModelDescription.Of(c, only: "Alone")["network"], "tracks")[0] == "none meets at it", "a node without tracks says so");
+        var all = (Dictionary<string, object>)ModelDescription.Of(c, only: "network")["network"];
+        Check(Lines(all, "nodes").Count == ModelDescription.NetworkShown + 1 && !all.ContainsKey("rest"), "the whole network as before: " + Lines(all, "nodes").Count);
+    }
+
+    static void TestDiagnosisOfABrokenRun()
+    {
+        // a van that starts where no track leads to the load: sent all the same, the run stops there
+        var cut = OneWay("P", true);
+        cut.ResourceTeams[0].Assignment = SimuLean.Resources.AssignmentMode.TaskFirst;
+        cut.Network.Nodes.Add(NetworkNodeConfig.Of("Z", 50, 0, 0));
+        cut.ResourceTeams[0].Members[0].HomeNode = "Z";
+        Dictionary<string, object> d = null;
+        try { d = At(cut, 50); } catch (Exception e) { Check(false, "the state is given, not only the error: " + e.Message); return; }
+        var errors = d.TryGetValue("errors", out var x) ? (List<string>)x : new List<string>();
+        Check((string)d["endReason"] == "Error" && errors.Count == 1 && errors[0].StartsWith("The run stopped with an error at 50: ") && errors[0].Contains("'V1' cannot reach node 'P'"),
+              "the error and when: " + d["endReason"] + " / " + string.Join(" | ", errors));
+        var member = ((List<object>)((List<object>)d["teams"]).Cast<Dictionary<string, object>>().First()["members"]).Cast<Dictionary<string, object>>().First();
+        Check((string)member["name"] == "V1" && (string)member["for"] == "Rack", "and who was doing what: " + string.Join(", ", member.Select(kv => kv.Key + "=" + kv.Value)));
+        var fine = At(OneWay("P", true), 50);
+        Check(!fine.ContainsKey("errors") && (string)fine["endReason"] != "Error", "a run that goes well: no error (" + fine["endReason"] + ")");
+    }
+
+    static void TestFactorOnOneNumberOfAList()
+    {
+        SimulationConfig Lane(params double[] lengths)
+        {
+            var c = ReferenceModels.BasicLine();
+            var belt = new ElementConfig("North", "LengthLimitedQueue", "North");
+            belt.Set("laneLengths", lengths); belt.Set("defaultItemLength", 1.0); belt.Set("speed", 1.0);
+            c.Elements.Add(belt);
+            return c;
+        }
+        string Error(SimulationConfig c, string key)
+        {
+            try { new Study(c) { Threads = 1 }.ParameterOf("North." + key, "5", "6"); return ""; } catch (ArgumentException e) { return e.Message; }
+        }
+        string two = Error(Lane(12, 8), "laneLengths[1]");
+        Check(two.Contains("is a list of 2 numbers, varied whole: each value gives all of them, e.g. North.laneLengths=12,8|12,16."), "two lanes: " + two);
+        Check(Error(Lane(12), "laneLengths[0]").Contains("a list of 1 number, varied whole: each value gives all of them, e.g. North.laneLengths=12|24."), "one lane: " + Error(Lane(12), "laneLengths[0]"));
+        var set = new Study(Lane(12, 8)) { Threads = 1 }.WithRunTime(50).Factor("North.laneLengths", "12,8", "12,16").Metric("out", "sink.input");
+        Check(set.Check().Ok, "and the example is accepted: " + string.Join(" | ", set.Check().Errors));
+        Check(Error(Lane(12, 8), "laneLengths[7]").Contains("(now 12,8)"), "an index past the end: " + Error(Lane(12, 8), "laneLengths[7]"));
+        Check(Error(Lane(12, 8), "speeed[0]").Contains("no parameter") && !Error(Lane(12, 8), "speed[0]").Contains("is a list"), "a key that is no list: " + Error(Lane(12, 8), "speed[0]"));
+    }
+
     static void TestExponentialMeans()
     {
         var lines = Study.ExponentialMeans(ReferenceModels.BasicLine());
@@ -725,6 +1318,47 @@ static class Program
         var none = ReferenceModels.BasicLine();
         none.Elements.RemoveAll(e => e.Id == "srv" || e.Id == "src");
         Check(Study.ExponentialMeans(none).Count == 0, "no exponential: no line");
+    }
+
+    // Src -> Junction (Transfer) -> two sinks, the first admitting by the condition
+    static SimulationConfig Junction(string condition)
+    {
+        var c = new SimulationConfig();
+        void Add(string type, string name, Action<ElementConfig> set = null)
+        {
+            var e = new ElementConfig { Id = name, Name = name, Type = type };
+            set?.Invoke(e);
+            c.Elements.Add(e);
+        }
+        Add("Source", "Src", e => { e.Set("mode", "InterArrival"); e.Set("interArrivalDistribution.strategyType", "Constant"); e.Set("interArrivalDistribution.constantValue", 10.0); });
+        Add("Transfer", "Junction");
+        Add("Sink", "Lane 1", e => { e.Set("inputStrategy.strategyType", "Condition"); e.Set("inputStrategy.condition", condition); });
+        Add("Sink", "Lane 2");
+        foreach (var (a, b) in new[] { ("Src", "Junction"), ("Junction", "Lane 1"), ("Junction", "Lane 2") })
+            c.Connections.Add(new ConnectionConfig { SourceId = a, TargetId = b });
+        return c;
+    }
+
+    static void TestTransfersToClosingOutputs()
+    {
+        var lines = Study.TransfersToClosingOutputs(Junction("content('Lane 2') < 5"));
+        Check(lines.Count == 1 && lines[0].Contains("'Junction'") && lines[0].Contains("'Lane 1'") && !lines[0].Contains("'Lane 2'"),
+              "the Transfer and the output that can close: " + string.Join(" | ", lines));
+        Check(Study.TransfersToClosingOutputs(Junction("item.kind == 'A'")).Count == 0, "a condition on the item never closes: no line");
+        var check = new Study(Junction("now() < 50")) { Threads = 1 }.WithRunTime(100).Check();
+        Check(check.Info.Any(i => i.Contains("'Junction'")), "in validate's info: " + string.Join(" | ", check.Info.Concat(check.Errors)));
+    }
+
+    static void TestDataTableColumnsAreLabels()
+    {
+        var c = Junction("item.wide == 1 || item.narow == 1");
+        var src = c.Elements[0];
+        src.Set("mode", "Schedule"); src.Set("dataTable", "Bags");
+        c.Tables.Add(new DataTableConfig { Name = "Bags", Columns = new Dictionary<string, List<string>> {
+            ["Time"] = new List<string> { "0" }, ["Name"] = new List<string> { "bag" }, ["Q"] = new List<string> { "1" }, ["wide"] = new List<string> { "1" } } });
+        var warnings = SimuLean.Logic.ModelLogic.UnsetLabelReads(c);
+        Check(!warnings.Any(w => w.Contains("'wide'")), "a column of the table is a label: " + string.Join(" | ", warnings));
+        Check(warnings.Any(w => w.Contains("'narow'")), "a name that is no column is still told: " + string.Join(" | ", warnings));
     }
 
     static void TestShapeScaleMeans()

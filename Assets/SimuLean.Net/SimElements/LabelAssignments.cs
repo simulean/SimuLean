@@ -34,6 +34,15 @@ namespace SimuLean
         /// <summary>The records' label names, in order.</summary>
         public IReadOnlyList<string> Names => names;
 
+        /// <summary>The values the records give <paramref name="label"/> that are known without a run (its constants, the
+        /// branches of a choice).</summary>
+        internal IEnumerable<string> KnownValues(string label)
+        {
+            for (int i = 0; i < names.Length; i++)
+                if (names[i] == label && values[i].StaticValues(null) is List<ExprValue> known)
+                    foreach (var v in known) if (!v.Missing) yield return v.ToString();
+        }
+
         /// <summary>Parses <c>name = expression</c> records (blank ones are skipped); null when there are none. A malformed
         /// record fails naming <paramref name="owner"/> (an element's name, or a description such as
         /// <c>Resource 'Op1'</c> when <paramref name="ownerIsDescribed"/>). <paramref name="purpose"/> names the labels'
@@ -128,6 +137,7 @@ namespace SimuLean
             public SimuLean.Data.ModelData Data => inner.Data;
             public SimuLean.Stochastics.Streams.IRandomEngine Random => inner.Random;
             public SimContext Model => inner.Model;
+            public Item ReadItem => null;
         }
 
         /// <summary>The value of a constant record <c>name = expression</c> (no item, element or random draw), for matching a

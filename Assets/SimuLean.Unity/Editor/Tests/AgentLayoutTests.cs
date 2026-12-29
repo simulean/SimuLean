@@ -114,6 +114,34 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void AnObjectIsAskedForByItsPathToo()
+        {
+            Line("H");
+            var rows = Layout(Root + "/HSrv;HBuf", "at")["objects"];
+            CollectionAssert.AreEquivalent(new[] { "HSrv", "HBuf" }, rows.Select(r => (string)r["name"]).ToArray());
+            var none = Assert.Throws<ArgumentException>(() => Layout("HSrw"));
+            StringAssert.Contains("HSrv", none.Message, "a name that is not there: the nearest");
+            Assert.Throws<ArgumentException>(() => Layout(Root + "/Nothing"));
+        }
+
+        [Test]
+        public void AWallAskedForByItsNameSaysWhereItStartsAndEnds()
+        {
+            Line("K");
+            var wall = new GameObject("KWall").AddComponent<UnityModularWall>();
+            wall.transform.SetParent(Test.Root.transform, false);
+            wall.transform.position = Away + new Vector3(0f, 0f, 12f);
+            wall.length = 8f;
+            wall.Rebuild();
+            var row = Layout("KWall")["objects"].Single();
+            Assert.AreEqual("Wall", (string)row["type"], row.ToString());
+            Assert.AreEqual(Away.x, (float)row["at"][0], 0.02f, "its place is its start");
+            Assert.AreEqual(8f, (float)row["footprint"][0], 0.5f, "its length along its own X");
+            StringAssert.Contains("runs 8 m along its own +X, to [5008, 5012]", (string)row["runs"]);
+            Assert.IsFalse(Layout("", "at")["objects"].Any(r => (string)r["name"] == "KWall"), "not asked for: the rows stay as they were");
+        }
+
+        [Test]
         public void TheDefaultAnswerIsTheSummaryAndTheProblemsAndSaysHowToGetTheRows()
         {
             Floor();

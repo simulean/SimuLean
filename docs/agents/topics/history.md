@@ -36,8 +36,7 @@ operation (a cut start, a weld anchor, a weld crew…) and let each station read
 another).
 
 **The table itself.** A data table of its own is added with `simulean_apply` (`{"op": "add", "type": "Data Table",
-"name": "Jobs"}`, then `tableName = Jobs`, `source = File`, `fileName = <file>`); `simulean_load_table` fills a Source's
-or a station's own table instead. A study then gives the file as a data factor (`data:Jobs.file=<file>`), so one scene
+"name": "Jobs"}`) and loaded with `{"op": "load_table", "object": "Jobs", "file": "<file>"}`. A study then gives the file as a data factor (`data:Jobs.file=<file>`), so one scene
 serves every history. The working-time columns (durations, and with a calendar the anchors below) are computed from the
 log by you: no command derives them.
 
@@ -141,6 +140,7 @@ with the unforced run. Anchored ends alone are not such a variant: once the sequ
 past and those jobs take no time (`untimed`). Holding jobs (the second step) needs the sources in the real order of entry: a held
 job waits in its station (in `SETUP`) and blocks the queue behind it.
 
+
 ## Forecasting from now (the forward scene)
 
 The simplest forward run is the forced backward run continued past now: a longer horizon, the jobs not started held to
@@ -160,4 +160,4 @@ forecast against what happens later: the end of the work and each job's end.
 - A job's run start and end are read from its station's state: exact at a station of capacity 1; at a station that
   holds several items at once, the stretch is the station's, and its crew is not told apart.
 - The backward scene's transports take times per origin (means), not each recorded move.
-- The job table is prepared by hand from the log (working-time durations and anchors): no command derives it.
+- The job table of a replay is prepared by hand from the log (working-time durations and anchors): no command derives it.

@@ -28,6 +28,11 @@ namespace SimuLean.Serialization
                     if (t != null && !string.IsNullOrEmpty(t.id))
                         tasks.Add(TaskOf(t, asy.processBy != null ? asy.processBy.team : null));
             config.Set("tasks", tasks);
+            if (asy.tasksTable != null) config.Set("tasksTable", asy.tasksTable.TableName);
+            if (asy.taskRule != TaskRule.Declared) config.Set("taskRule", asy.taskRule);
+            if (!string.IsNullOrWhiteSpace(asy.taskOrder)) config.Set("taskOrder", asy.taskOrder.Trim());
+            if (asy.useTaskTimeFactor) config.Set("taskTimeFactor", EncodeDuration(asy.taskTimeFactor ?? new RandomProcessConfig()));
+            if (asy.useWorksTimeFactor) config.Set("worksTimeFactor", EncodeDuration(asy.worksTimeFactor ?? new RandomProcessConfig()));
             // no station team, tasks with teams of their own: the Process block's settings for their uses
             if (asy.TasksUseOwnTeams) (asy.processBy ?? new ProcessResourceUse()).ExportTaskSettings(config);
             asy.setup?.Export(config);   // its setup (rule None: nothing); the crew's team in SceneExtractor
@@ -51,7 +56,13 @@ namespace SimuLean.Serialization
                 Id = t.id,
                 Priority = t.priority,
                 Duration = EncodeDuration(t.duration ?? new RandomProcessConfig()),
+                NotBefore = t.notBefore,
+                EndNotBefore = t.endNotBefore,
+                At = t.at != null ? t.at.NodeId : null,
             };
+            foreach (var r in t.relations ?? new List<TaskRelationRow>())
+                if (r != null && !string.IsNullOrWhiteSpace(r.task))
+                    (task.Relations = task.Relations ?? new List<TaskRelationSettings>()).Add(new TaskRelationSettings { Task = r.task.Trim(), Type = r.type, Lag = r.lag });
             foreach (string p in (t.predecessors ?? "").Split(','))
                 if (!string.IsNullOrWhiteSpace(p)) (task.Predecessors = task.Predecessors ?? new List<string>()).Add(p.Trim());
             if (t.materials != null)
@@ -74,6 +85,13 @@ namespace SimuLean.Serialization
                 use.OnTimeout = own.onTimeout.ToString();
             }
             if (use.Any) task.ProcessBy = use;
+            foreach (var l in t.loads ?? new List<TaskLoadRow>())
+                if (l != null)   // one without a team too: the build says that it needs one
+                    (task.Loads = task.Loads ?? new List<TaskLoadSettings>()).Add(new TaskLoadSettings
+                    {
+                        Team = l.team != null ? SceneExtractor.TeamId(l.team) : null, Members = l.members, Count = l.count,
+                        Time = EncodeDuration(l.time ?? new RandomProcessConfig()), Priority = string.IsNullOrWhiteSpace(l.priority) ? null : l.priority.Trim(),
+                    });
             return task;
         }
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using SimuLean.Planning;
 using SimuLean.Rules;
 using SimuLean.Serialization;
 using Unity.Pipeline.Commands;
@@ -60,7 +61,7 @@ namespace SimuLean.Unity.Editor
             {
                 var d = RuleData(name);
                 if (string.IsNullOrWhiteSpace(@object)) return d;
-                var model = SceneStudy.Of(null).Model;
+                var model = SceneStudy.ModelOf();
                 string owner = @object.Trim();
                 var users = Users(model, name.Trim());
                 if (!users.Any(u => (string)u["owner"] == owner))
@@ -69,7 +70,7 @@ namespace SimuLean.Unity.Editor
                 double h = horizon > 0 ? horizon : model.MaxSimulationTime;
                 long Run()
                 {
-                    var f = new SimuLean.Headless.HeadlessModelFactory(new SimClock(seed > 0 ? seed : 1), enableLogging: false);
+                    using var f = new SimuLean.Headless.HeadlessModelFactory(new SimClock(seed > 0 ? seed : 1), enableLogging: false);
                     f.BuildModel(ConfigCloner.DeepClone(model));
                     f.StartModel();
                     f.Clock.AdvanceClock(h);
@@ -87,12 +88,13 @@ namespace SimuLean.Unity.Editor
 
         [CliCommand("simulean_rule_show", "Show a choice rule: its site, label, Why, declared reads, parameters (type, default, range; " +
                                           "catalog keys <Element>.rule.<Field>), source file and hash, and the elements / teams of the " +
-                                          "scene's model that use it with their parameter values. Empty name = every rule.", Tags = new[] { Tag })]
-        public static object RuleShow([CliArg("name", "The rule's class name (empty = list every rule).")] string name = "")
+                                          "scene's model that use it with their parameter values. Empty name = every rule, and the planners " +
+                                          "a team's planner can name (the classes, and the programs registered on this computer).", Tags = new[] { Tag })]
+        public static object RuleShow([CliArg("name", "The class name of a rule or a planner, or a registered planner's name (empty = list them all).")] string name = "")
             => AgentReply.Of(() =>
             {
                 SimulationConfig model = null;
-                try { model = SceneStudy.Of(null).Model; } catch (Exception) { /* no model in the scene: the rule alone */ }
+                try { model = SceneStudy.ModelOf(); } catch (Exception) { /* no model in the scene: the rule alone */ }
                 if (string.IsNullOrWhiteSpace(name))
                     return new Dictionary<string, object>
                     {
@@ -101,11 +103,66 @@ namespace SimuLean.Unity.Editor
                             ["name"] = t.Name, ["site"] = string.Join(", ", ChoiceRules.SitesOf(t).Select(s => s.ToString().ToLowerInvariant())),
                             ["label"] = ChoiceRules.Describe(t)?.Label ?? t.Name,
                         }).ToList(),
+                        ["planners"] = FleetPlanners.Names().Select(n => (object)WithPurpose(new Dictionary<string, object> { ["name"] = n, ["kind"] = "class" }, FleetPlanners.Find(n)))
+                            .Concat(Programs().Select(p => (object)new Dictionary<string, object> { ["name"] = p.Name, ["kind"] = "program" })).ToList(),
                     };
+                if (ChoiceRules.Find(name.Trim()) == null && PlannerData(name.Trim(), model) is Dictionary<string, object> planner) return planner;
                 var d = RuleData(name);
                 if (model != null) d["usedBy"] = Users(model, name.Trim());
                 return d;
             });
+
+        // the programs registered on this computer: only their names leave here, never what they start
+        private static List<PlannerProgram> Programs()
+        {
+            try { return PlannerRegistry.Load(); }
+            catch (Exception e) when (!(e is OutOfMemoryException)) { return new List<PlannerProgram>(); }   // the build and the inspector say what is wrong with the list
+        }
+
+        // a planner of a team by its name (a class with its parameters, or a program), or null
+        private static Dictionary<string, object> PlannerData(string name, SimulationConfig model)
+        {
+            var t = FleetPlanners.Find(name);
+            if (t == null && !Programs().Exists(p => p.Name == name)) return null;
+            var d = new Dictionary<string, object>
+            {
+                ["name"] = name, ["kind"] = t != null ? "class" : "program", ["site"] = "planner",
+                ["set"] = $"a team's assignment = Batch, longestWait above 0, planner = {name}",
+            };
+            if (t != null)
+            {
+                WithPurpose(d, t);
+                d["type"] = t.FullName;
+                d["parameters"] = ChoiceRules.Parameters(t).Select(p => (object)ParameterData(p, "plannerParameters")).ToList();
+                var reads = (Activator.CreateInstance(t) as IPlannerReads)?.Reads ?? PlannerReads.None;
+                d["reads"] = reads.ToString();
+                if ((reads & PlannerReads.Rounds) != 0)
+                    d["needs"] = "the team's capacity: with 0 each trip takes one load";
+                d["looksAhead"] = (reads & PlannerReads.Announced) != 0;   // else announcementError changes nothing
+                string file = ChoiceRules.SourceFile(t);
+                if (file != null) { d["file"] = file.Replace('\\', '/'); d["sourceHash"] = ChoiceRules.SourceHash(t); }
+            }
+            else d["parameters"] = "a program tells its parameters when a run starts: see its own documentation";
+            if (model != null)
+                d["usedBy"] = model.ResourceTeams.Where(c => c != null && (c.Planner ?? "").Trim() == name).Select(c => (object)(c.Name ?? c.Id)).ToList();
+            return d;
+        }
+
+        // what a planner is for, when its class says so
+        private static Dictionary<string, object> WithPurpose(Dictionary<string, object> d, Type planner)
+        {
+            var a = ChoiceRules.Describe(planner);
+            if (!string.IsNullOrWhiteSpace(a?.Label)) d["label"] = a.Label;
+            if (!string.IsNullOrWhiteSpace(a?.Why)) d["why"] = a.Why;
+            return d;
+        }
+
+        private static Dictionary<string, object> ParameterData(RuleParameterInfo p, string key) => new Dictionary<string, object>
+        {
+            ["name"] = p.Name, ["key"] = key + "." + p.Name, ["label"] = p.Label, ["type"] = p.Type.Name,
+            ["default"] = SimuLean.Optimization.ModelDescription.Text(p.Default), ["catalog"] = p.IsNumber,
+            ["min"] = double.IsNaN(p.Min) ? null : (object)p.Min, ["max"] = double.IsNaN(p.Max) ? null : (object)p.Max,
+        };
 
         // ── helpers ──────────────────────────────────────────────────────────
 
@@ -198,12 +255,7 @@ namespace SimuLean.UserLogic
                 ["site"] = string.Join(", ", ChoiceRules.SitesOf(t).Select(s => s.ToString().ToLowerInvariant())),
                 ["label"] = a?.Label ?? t.Name,
                 ["why"] = a?.Why ?? "(none: give the rule a [ChoiceRule(Why = …)] naming the declarative form tried)",
-                ["parameters"] = ChoiceRules.Parameters(t).Select(p => (object)new Dictionary<string, object>
-                {
-                    ["name"] = p.Name, ["key"] = ChoiceRules.Key + "." + p.Name, ["label"] = p.Label, ["type"] = p.Type.Name,
-                    ["default"] = SimuLean.Optimization.ModelDescription.Text(p.Default), ["catalog"] = p.IsNumber,
-                    ["min"] = double.IsNaN(p.Min) ? null : (object)p.Min, ["max"] = double.IsNaN(p.Max) ? null : (object)p.Max,
-                }).ToList(),
+                ["parameters"] = ChoiceRules.Parameters(t).Select(p => (object)ParameterData(p, ChoiceRules.Key)).ToList(),
                 ["contract"] = ChoiceRules.ContractProblems(t),
                 ["ok"] = ChoiceRules.ContractProblems(t).Count == 0,
             };

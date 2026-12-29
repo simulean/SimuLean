@@ -54,6 +54,22 @@ namespace SimuLean.Unity
         /// <summary>The element sends items to next elements (false: sinks).</summary>
         public virtual bool HasOutput => true;
 
+        /// <summary>The place of each entry of <see cref="nextElements"/> says which output it is for (a sorter's chutes): its
+        /// extractor writes their connections, and an empty entry keeps its place.</summary>
+        public virtual bool NextElementsArePorts => false;
+
+        /// <summary>It is connected to <paramref name="next"/> by one of its outputs.</summary>
+        public virtual bool SendsTo(SElement next) => nextElements != null && nextElements.Contains(next);
+
+        /// <summary>Removes the Next Element at <paramref name="index"/>: the later ones move up, except where each has its own
+        /// place (<see cref="NextElementsArePorts"/>), which is left empty.</summary>
+        public void RemoveNextAt(int index)
+        {
+            if (!NextElementsArePorts) { nextElements.RemoveAt(index); return; }
+            nextElements[index] = null;
+            for (int i = nextElements.Count - 1; i >= 0 && nextElements[i] == null; i--) nextElements.RemoveAt(i);
+        }
+
         /// <summary>Why it cannot send to <paramref name="next"/> through its Next Elements (null = it can): an element whose
         /// connections carry something other than items (material in a pipe) says which ends fit. Read by the editor's Connect
         /// tool and <c>simulean_connect</c>.</summary>
@@ -109,6 +125,10 @@ namespace SimuLean.Unity
 
         [Tooltip("Network node where the element stands (optional): vehicles and walking operators carry its items from / to it.")]
         public UnityTransportNode location;
+
+        [Tooltip("Node its items are taken from, when that is not where they are brought (Location): a buffer filled at one end by " +
+                 "a shuttle and emptied at the other by a lift. Empty = Location.")]
+        public UnityTransportNode pickupLocation;
 
         [Tooltip("Where the resources that process here stand (network nodes around the element), apart from Location where " +
                  "items are picked up and dropped — e.g. the welders' places beside a block. Each takes a free one; empty = Location.")]

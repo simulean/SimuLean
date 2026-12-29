@@ -38,6 +38,7 @@ SimuLean.Headless -> SimuLean.Collections
 SimuLean.Headless -> SimuLean.Data
 SimuLean.Headless -> SimuLean.Downtime
 SimuLean.Headless -> SimuLean.Expressions
+SimuLean.Headless -> SimuLean.Planning # a run takes the processes of its planners before it starts, all at once
 SimuLean.Headless -> SimuLean.Resources
 SimuLean.Headless -> SimuLean.Results
 SimuLean.Headless -> SimuLean.Serialization
@@ -62,13 +63,21 @@ SimuLean.Optimization -> SimuLean.Data
 SimuLean.Optimization -> SimuLean.Expressions
 SimuLean.Optimization -> SimuLean.Headless
 SimuLean.Optimization -> SimuLean.Logic
+SimuLean.Optimization -> SimuLean.Planning # the catalog lists a planner's parameters and a search ends when a planner fails; Planning depends on nothing of it: no cycle
 SimuLean.Optimization -> SimuLean.Resources
 SimuLean.Optimization -> SimuLean.Results
 SimuLean.Optimization -> SimuLean.Rules
 SimuLean.Optimization -> SimuLean.Serialization
 SimuLean.Optimization -> SimuLean.Signals
+SimuLean.Optimization -> SimuLean.Statistics # a percentile over the replications of a study is worked out as that of a tally; Statistics depends on nothing of it: no cycle
 SimuLean.Optimization -> SimuLean.Stochastics
 SimuLean.Optimization -> SimuLean.Transport
+SimuLean.Planning -> SimuLean.Data # its messages are JSON (MiniJson)
+SimuLean.Planning -> SimuLean.Resources # a team asks it through IBatchPlanning, declared by Resources: no cycle
+SimuLean.Planning -> SimuLean.Rules # a C# planner's parameters are read as a choice rule's
+SimuLean.Planning -> SimuLean.Serialization # the parameter records and the search for classes
+SimuLean.Planning -> SimuLean.Stochastics # a planner's own random stream
+SimuLean.Planning -> SimuLean.Transport # a planner is told of the network's tracks and nodes; Transport depends on nothing: no cycle
 SimuLean.Resources -> SimuLean.Collections
 SimuLean.Resources -> SimuLean.Expressions
 SimuLean.Resources -> SimuLean.Results

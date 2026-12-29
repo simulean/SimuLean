@@ -36,6 +36,16 @@ namespace SimuLean.Unity
     /// picked from the top, no relocations).</summary>
     public enum RackAccessOverride { StyleDefault, Direct, Fifo, Lifo }
 
+    /// <summary>Settings written in single precision, as they were typed.</summary>
+    public static class TypedNumbers
+    {
+        /// <summary>The number that was typed, in double precision: a field that shows 0.7 gives 0.7, as a study's factor does, and not
+        /// 0.699999988 (three loads of 0.3 would not fit in 0.9).</summary>
+        public static double AsTyped(this float x)
+            => float.IsNaN(x) || float.IsInfinity(x) ? x
+             : double.Parse(x.ToString("R", System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     /// <summary>How a team's members travel: in straight lines between the elements (the default), no position (travel takes
     /// no time), on the transport network, by a distance matrix, by axes, around obstacles on a walk grid or with Unity
     /// physics. (Straight was added last so the scenes' saved values keep their meaning.)</summary>

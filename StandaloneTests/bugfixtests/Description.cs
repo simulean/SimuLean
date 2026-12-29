@@ -29,6 +29,23 @@ static partial class Program
         Check(bad.Count == 1 && bad[0].Contains("Src.createLabels") && bad[0].Contains("'A'") && bad[0].Contains("did you mean the text"),
               $"'type = A' reads label A, which nothing sets: {string.Join(" | ", bad)}");
         Check(SimuLean.Logic.ModelLogic.UnsetLabelReads(Model("type = 'A'")).Count == 0, "a quoted text is no read");
+        SimulationConfig Routed(string label)
+        {
+            var c = Model("dest = 'Out'");
+            var q = new ElementConfig("router", "Queue", "router");
+            q.Set("outputStrategy.strategyType", "TowardDestination");
+            q.Set("outputStrategy.destinationLabel", label);
+            c.Elements.Add(q);
+            return c;
+        }
+        var lost = SimuLean.Logic.ModelLogic.UnsetLabelReads(Routed("dock_name"));
+        Check(lost.Count == 1 && lost[0].Contains("router.outputStrategy.destinationLabel") && lost[0].Contains("'dock_name'"), "a routing by a label nothing writes: " + string.Join(" | ", lost));
+        var placed = Model("type = 1");
+        var bays = placed.Elements.Find(e => e.Id == "q");
+        bays.Set("workNodes", new List<string> { "b1" }); bays.Set("slotLabel", "bay");
+        lost = SimuLean.Logic.ModelLogic.UnsetLabelReads(placed);
+        Check(lost.Count == 1 && lost[0].Contains("Q.slotLabel") && lost[0].Contains("'bay'"), "places named by a label nothing writes: " + string.Join(" | ", lost));
+        Check(SimuLean.Logic.ModelLogic.UnsetLabelReads(Routed("dest")).Count == 0, "a routing by a label the source writes");
         Check(SimuLean.Logic.ModelLogic.UnsetLabelReads(Model("type = 1, prio = type * 2")).Count == 0, "a label set by an earlier assignment");
         Check(SimuLean.Logic.ModelLogic.UnsetLabelReads(Model("type = 1", "item.type + item.id")).Count == 0, "a label set by the source and a built-in");
         var routed = SimuLean.Logic.ModelLogic.UnsetLabelReads(Model("type = 1", "item.lot"));
@@ -38,6 +55,12 @@ static partial class Program
         table.Elements[0].Set("mode", "Schedule");
         table.Elements[0].Set("arrivalsTable", new Dictionary<string, List<string>> { ["Time"] = new List<string> { "0" }, ["lot"] = new List<string> { "x" } });
         Check(SimuLean.Logic.ModelLogic.UnsetLabelReads(table).Count == 0, "a table column sets the label");
+        var shared = Model("type = 1", "item.lot");
+        shared.Tables.Add(new SimuLean.Serialization.DataTableConfig { Name = "orders", Columns = new Dictionary<string, List<string>> { ["lot"] = new List<string> { "x" } } });
+        Check(SimuLean.Logic.ModelLogic.UnsetLabelReads(shared).Count == 1, "a column of a table that no source reads sets nothing");
+        shared.Elements[0].Set("mode", "Schedule");
+        shared.Elements[0].Set("dataTable", "orders");
+        Check(SimuLean.Logic.ModelLogic.UnsetLabelReads(shared).Count == 0, "a column of the model's table that the source reads sets the label");
         // a file read at run may set any label: nothing is flagged
         var file = Model("type = A");
         file.Elements[0].Set("fileName", "arrivals.csv");

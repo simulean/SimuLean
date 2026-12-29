@@ -132,6 +132,24 @@ namespace SimuLean.Resources
             return true;
         }
 
+        /// <summary>
+        /// Makes every one of <paramref name="points"/> reachable (<see cref="OpenTo(double, double)"/>), in the order of their
+        /// cells: a lane opened for one is a free cell for the next, so the order given would change the rows. Returns how many
+        /// opened a cell.
+        /// </summary>
+        public int OpenTo(IEnumerable<(double x, double z)> points)
+        {
+            var cells = new SortedSet<int>();
+            foreach (var (x, z) in points)
+            {
+                int ix = Cell(x, OriginX), iz = Cell(z, OriginZ);
+                if (Inside(ix, iz)) cells.Add(iz * Width + ix);
+            }
+            int opened = 0;
+            foreach (int c in cells) if (OpenTo(CenterX(c % Width), CenterZ(c / Width))) opened++;
+            return opened;
+        }
+
         // True when the free cells beside the lane (side to side: A* takes no diagonal step between blocked cells) do not all
         // belong to one free area.
         private bool JoinsTwoAreas(List<int> lane)
@@ -661,7 +679,7 @@ namespace SimuLean.Resources
     /// floor (<see cref="WalkGrid.Y"/>), a location's height ignored: a member never drives up to a rack level's point.
     /// Paths are cached per pair of locations for the run.
     /// </summary>
-    public sealed class GridTravel : ITravelModel
+    public sealed class GridTravel : ITravelModel, ITravelTimes
     {
         private readonly Dictionary<string, (double length, WayPoint[] path)> cache = new Dictionary<string, (double, WayPoint[])>();
 
@@ -688,6 +706,13 @@ namespace SimuLean.Resources
         public void Walked(IReadOnlyList<WayPoint> path, double duration) => Grid.Footfall.Record(WalkerKind, Walker, path, duration);
 
         public double Distance(string from, string to) => from == to ? 0 : Path(from, to).length;
+
+        /// <summary>The expected time of a move, without other traffic (NaN = unknown, +∞ = no way).</summary>
+        public double TimeOf(string from, string to, bool loaded) => Distance(from, to) / (loaded && SpeedLoaded > 0 ? SpeedLoaded : Speed);
+
+        public bool SameTimesAs(ITravelModel other)
+            => ReferenceEquals(other, this)
+               || (other is GridTravel g && g.Grid == Grid && g.Points == Points && g.Speed == Speed && g.SpeedLoaded == SpeedLoaded);
 
         public TravelPlan Plan(TaskExecutor executor, string from, string to)
         {

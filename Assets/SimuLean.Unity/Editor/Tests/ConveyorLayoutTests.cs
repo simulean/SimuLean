@@ -76,6 +76,35 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void WhatStandsInsideTheTurnOfABeltDoesNotOverlapItAndWhatStandsOnItDoes()
+        {
+            SimuLeanCommands.AddElement("Conveyor", "Turn", parent: Root, route: $"{P(0, 0)};{P(10, 0)};{P(10, -10)}");
+            SimuLeanCommands.AddElement("UnityQueue", "Table", Away.x + 4, 0, Away.z - 6, Root);
+            var table = GameObject.Find("Table").transform;
+            List<string> Told(float x, float z)
+            {
+                table.position = Away + new Vector3(x, 0f, z);
+                return ModelLayout.Overlaps(GameObject.Find(Root), new[] { "Table" });
+            }
+            Assert.IsEmpty(Told(4, -6), "more than 3 m clear of either straight");
+            Assert.AreEqual(1, Told(5, 0).Count, "on the first straight");
+            Assert.AreEqual(1, Told(10, -5).Count, "on the second");
+
+            // the same for a flow drawn across the inside of the turn, and for the gap to the belt
+            SimuLeanCommands.AddElement("UnityQueue", "Next", Away.x + 4, 0, Away.z - 9, Root);
+            SimuLeanCommands.Connect("Table", "Next");
+            table.position = Away + new Vector3(4f, 0f, -6f);
+            bool Says(LayoutCheck.ProblemKind kind) => LayoutCheck.CrossingConnections(LayoutCheck.Of()).Concat(LayoutCheck.NarrowGaps(LayoutCheck.Of()))
+                                                                  .Any(p => p.Kind == kind && p.Names(new[] { "Turn" }));
+            Assert.IsFalse(Says(LayoutCheck.ProblemKind.CrossingConnection), "the flow stays inside the turn");
+            Assert.IsFalse(Says(LayoutCheck.ProblemKind.NarrowGap), "far from both straights");
+            table.position = Away + new Vector3(4f, 0f, 5f);
+            Assert.IsTrue(Says(LayoutCheck.ProblemKind.CrossingConnection), "across the first straight");
+            GameObject.Find("Turn").transform.position += new Vector3(0f, 0f, 20f);
+            Assert.IsEmpty(Told(10, -5), "the belt moved away");
+        }
+
+        [Test]
         public void ARouteTurningAnyAngleLaysAnArcOfThatAngle()
         {
             SimuLeanCommands.AddElement("Conveyor", "Ra", parent: Root, route: $"{P(0, 0)};{P(6, 0)};{P(10, 4)}", laneWidth: 0.56f);
@@ -208,6 +237,144 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void AStepBetweenABeltAndAMachineGivesTheMoveOfTheBelt()
+        {
+            var belt = Lane("SIn", Vector3.zero, 0f, 4f);
+            var machine = Machine("Low", new Vector3(3f, -0.05f, 0f), 3f);
+            var after = Lane("SOut", new Vector3(7f, 0f, 0f), 0f, 4f);
+            belt.nextElements.Add(machine);
+            machine.nextElements.Add(after);
+            List<ConveyorLayout.Problem> Steps()
+            {
+                var bodies = ConveyorLayout.Bodies(GameObject.Find(Root));
+                return ConveyorLayout.Check(bodies, null, ConveyorLayout.Machines(GameObject.Find(Root), bodies)).Where(p => p.Kind == ConveyorLayout.ProblemKind.HeightStep).ToList();
+            }
+            var steps = Steps();
+            Assert.AreEqual(2, steps.Count, Describe(steps));
+            foreach (var p in steps)
+            {
+                string name = p.Objects.Single(o => o != "Low");
+                StringAssert.StartsWith("simulean_move object=" + name + " ", p.Fix);
+                // as it is written, it clears the step
+                SimuLeanEditCommands.Move(name, y: p.Fix.Substring(p.Fix.IndexOf("y=") + 2));
+            }
+            Assert.IsEmpty(Steps(), Describe(Steps()));
+            // joined to another conveyor too, moving it would only move the step there
+            belt.transform.position += new Vector3(0f, 0.05f, 0f);
+            var before = Lane("SFirst", new Vector3(-4f, 0f, 0f), 0f, 4f);
+            before.nextElements.Add(belt);
+            var step = Steps().Single(p => p.Objects.Contains("Low"));
+            Assert.IsNull(step.Fix, step.ToString());
+        }
+
+        [Test]
+        public void MachinesAsMuchLowerThanTheirBeltsAreWarnedOfOnce()
+        {
+            // belt → belt → machine → belt → belt: no belt is free to meet the machine
+            void Line(int k, float y)
+            {
+                var at = new Vector3(0f, 0f, 5f * k);
+                var lanes = new[] { Lane("First" + k, at - new Vector3(4f, 0f, 0f), 0f, 4f), Lane("In" + k, at, 0f, 4f), Machine("Machine" + k, at + new Vector3(3f, y, 0f), 3f),
+                                    Lane("Out" + k, at + new Vector3(7f, 0f, 0f), 0f, 4f), Lane("Last" + k, at + new Vector3(11f, 0f, 0f), 0f, 4f) };
+                for (int i = 0; i + 1 < lanes.Length; i++) lanes[i].nextElements.Add(lanes[i + 1]);
+            }
+            List<string> Told() => ConveyorLayout.Warnings(GameObject.Find(Root)).Where(w => w.Contains("step")).ToList();
+            Line(1, -0.05f);
+            Line(2, -0.05f);
+            string one = Told().Single();
+            StringAssert.Contains("4 joints with the same step: 'Machine1', 'Machine2' carry their items 0.05 m lower", one);
+            StringAssert.Contains("for example 'In1' → 'Machine1'", one);
+            Line(3, 0.2f);
+            var told = Told();
+            Assert.AreEqual(2, told.Count, string.Join(" | ", told));
+            StringAssert.Contains("'Machine3' carries its items 0.20 m higher", told.Single(w => w.Contains("'Machine3'")));
+        }
+
+        [Test]
+        public void ABeltAndTheOneItFeedsOverlapWhereTheyMeetWithoutBeingAProblem()
+        {
+            var a = Lane("OA", Vector3.zero, 0f, 6f);
+            var b = Lane("OB", new Vector3(5.5f, 0f, 0f), 0f, 6f);   // its start 0.5 m inside the end of the first
+            Physics.SyncTransforms();
+            int Told() => ModelLayout.Overlaps(GameObject.Find(Root)).Count(o => o.Contains("'OA'") && o.Contains("'OB'"));
+            Assert.AreEqual(1, Told(), "one on the other, and nothing joins them");
+            a.nextElements.Add(b);
+            Assert.AreEqual(0, Told(), "their joint, which the conveyors' check looks at");
+            Assert.AreEqual(1, Problems().Count(p => p.Kind == ConveyorLayout.ProblemKind.Overlap), "and tells: " + Describe(Problems()));
+            b.transform.position += new Vector3(-5f, 0f, 0f);
+            Assert.AreEqual(1, Told(), "one lies on the other along its whole length");
+
+            var station = Test.Make<UnityMultiServer>("Station");
+            var body = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            body.transform.SetParent(station.transform, false);
+            body.transform.localScale = new Vector3(2f, 1f, 2f);
+            var c = Lane("OC", new Vector3(0f, 0f, 20f), 0f, 6f);
+            station.transform.position = Away + new Vector3(0.7f, 0f, 20f);   // 0.3 m of the belt inside it
+            int At() => ModelLayout.Overlaps(GameObject.Find(Root)).Count(o => o.Contains("'OC'") && o.Contains("'Station'"));
+            Assert.AreEqual(1, At());
+            c.nextElements.Add(station);
+            Assert.AreEqual(0, At(), "the belt ends in the station it feeds");
+            station.transform.position = Away + new Vector3(-3f, 0f, 20f);
+            Assert.AreEqual(1, At(), "the station stands on the belt");
+        }
+
+        [Test]
+        public void AStationOnABeltIsToldUnlessItStandsAtTheEndThatJoinsThem()
+        {
+            var belt = Lane("EB", Vector3.zero, 0f, 6f);   // from x -6 to x 0
+            var station = Test.Make<UnityMultiServer>("Station");
+            var body = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            body.transform.SetParent(station.transform, false);
+            body.transform.localScale = new Vector3(2.4f, 1f, 0.85f);
+            bool Told(float x, float z, float turn)
+            {
+                station.transform.SetPositionAndRotation(Away + new Vector3(x, 0f, z), Quaternion.Euler(0f, turn, 0f));
+                Physics.SyncTransforms();
+                return ModelLayout.Overlaps(GameObject.Find(Root)).Any(o => o.Contains("'EB'") && o.Contains("'Station'"));
+            }
+            void OnTheBelt(string how)
+            {
+                foreach (float x in new[] { -1.5f, -3f, -4.5f }) Assert.IsTrue(Told(x, 0f, 90f), $"across it at {x}, {how}");
+                Assert.IsTrue(Told(-3f, 0.6f, 0f), "beside it, " + how);
+            }
+            belt.nextElements.Add(station);
+            OnTheBelt("fed by it");
+            Assert.IsFalse(Told(0.2f, 0f, 90f), "at its exit");
+            Assert.IsTrue(Told(-6f, 0f, 90f), "at its entry, and it feeds it");
+            belt.nextElements.Clear();
+            station.nextElements.Add(belt);
+            OnTheBelt("feeding it");
+            Assert.IsFalse(Told(-6.2f, 0f, 90f), "at its entry");
+            Assert.IsTrue(Told(0f, 0f, 90f), "at its exit, and it takes from it");
+        }
+
+        [Test]
+        public void AStepAtAMachineIsTakenOffWithTheBeltStandingOnTheFloor()
+        {
+            var belt = Lane("Sin Belt", Vector3.zero, 0f, 4f);
+            var machine = Machine("High", new Vector3(3f, 0.5f, 0f), 3f);
+            belt.nextElements.Add(machine);
+            var root = GameObject.Find(Root);
+            List<ConveyorLayout.Problem> All()
+            {
+                var bodies = ConveyorLayout.Bodies(root);
+                return ConveyorLayout.Check(bodies, null, ConveyorLayout.Machines(root, bodies));
+            }
+            var step = All().Single(p => p.Kind == ConveyorLayout.ProblemKind.HeightStep);
+            StringAssert.StartsWith("simulean_apply operations=", step.Fix);
+            Assert.IsEmpty(J(SimuLeanCommands.Apply(step.Fix.Substring("simulean_apply operations=".Length)))["errors"]);
+            Assert.IsEmpty(All(), Describe(All()));
+            Assert.IsEmpty(ConveyorLayout.RaisedLegs(root), "its legs reach the floor");
+            Assert.AreEqual(Top + 0.5f, belt.itemHeight, 1e-3f, "its items ride on its rollers");
+            Assert.AreEqual(Top + 0.5f, ConveyorLayout.StraightOf(belt).bedHeight, 1e-3f);
+
+            // a belt on a platform stays as high as it was drawn, and is moved
+            belt.transform.position += Vector3.up;
+            step = All().Single(p => p.Kind == ConveyorLayout.ProblemKind.HeightStep);
+            StringAssert.StartsWith("simulean_move object='Sin Belt' ", step.Fix);
+        }
+
+        [Test]
         public void TheCheckFindsConveyorsRunningThroughEachOther()
         {
             Lane("XA", Vector3.zero, 0f, 6f);
@@ -237,7 +404,42 @@ namespace SimuLean.Unity.Editor.Tests
             lane.nextElements.Add(sink);
             Assert.IsEmpty(Problems(), Describe(Problems()));
             var answer = J(SimuLeanCommands.Model(root: Root, section: "conveyors"));
-            StringAssert.Contains("no problems", (string)answer["conveyors"], answer.ToString());
+            string line = (string)answer["conveyors"];
+            StringAssert.Contains("no problems in them", line, answer.ToString());
+            StringAssert.Contains("2 connections not checked", line, "it says what it did not look at");
+            StringAssert.Contains("'NL' → 'NS'", line);
+        }
+
+        // a lane that moves its items through a station's model, with no bed of its own: its exit at Away + exit, the flow along +X
+        private UnityLengthLimitedQueue Machine(string name, Vector3 exit, float length)
+        {
+            var lane = Test.Make<UnityLengthLimitedQueue>(name);
+            lane.gameObject.AddComponent<StationModel>();
+            lane.transform.position = Away + exit;
+            lane.laneLengths = new List<float> { length };
+            lane.speed = 0.3f;
+            lane.itemHeight = Top;
+            return lane;
+        }
+
+        [Test]
+        public void AMachineThatMovesItsItemsIsCheckedWhereAConveyorMeetsIt()
+        {
+            var belt = Lane("MIn", new Vector3(0f, 0f, 0f), 0f, 4f);
+            var machine = Machine("Scanner", new Vector3(7f, 0f, 0f), 3f);   // its entry 4 m from the belt's end
+            var after = Lane("MOut", new Vector3(11f, 0f, 0f), 0f, 4f);      // starts at its exit
+            belt.nextElements.Add(machine);
+            machine.nextElements.Add(after);
+            JObject Look() => J(SimuLeanCommands.Model(root: Root, section: "conveyors"));
+
+            var answer = Look();
+            StringAssert.Contains("1 problems", (string)answer["conveyors"], answer.ToString());
+            StringAssert.Contains("'MIn' → 'Scanner': 4.00 m apart", (string)answer["problems"][0]);
+            Assert.AreEqual(1, ConveyorLayout.Warnings(GameObject.Find(Root)).Count(w => w.Contains("'Scanner'")), "simulean_validate says it");
+
+            belt.transform.position += new Vector3(4f, 0f, 0f);
+            answer = Look();
+            StringAssert.EndsWith("no problems", ((string)answer["conveyors"]).Split(new[] { "; rows" }, System.StringSplitOptions.None)[0], "belts that meet the machine: " + answer);
         }
     }
 }

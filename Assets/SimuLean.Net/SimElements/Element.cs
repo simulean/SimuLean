@@ -1,6 +1,7 @@
 using SimuLean.Statistics;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace SimuLean
 {
@@ -86,9 +87,17 @@ namespace SimuLean
         /// Where the element is: a location id (a transport-network node), optional. Resources carry items from
         /// and to it (travel empty to the origin's location, loaded to the destination's); a spatial resource's
         /// current location changes as it travels. Null = not placed (abstract transport only). A port element (a
-        /// Combiner's component input) is where its owner is.
+        /// Combiner's component input, a line station's, <see cref="PortOf"/>) is where its owner is.
         /// </summary>
-        public virtual string Location { get; set; }
+        public virtual string Location { get => location ?? PortOf?.Location; set => location = value; }
+        private string location;
+
+        /// <summary>The element this one is a port of (null: it is none): it stands where that one does.</summary>
+        public Element PortOf { get; protected internal set; }
+
+        /// <summary>Where carriers take its items from when it is not where they are brought (<see cref="Location"/>): the far
+        /// end of a conveyor or a transfer table. Null = the same place.</summary>
+        public string PickupLocation { get; set; }
 
         /// <summary>Where a carrier drops <paramref name="item"/> for this element (default its <see cref="Location"/>, or the
         /// place of its <see cref="Ride"/> nearest to the member it rides on). A storage with several I/O points, or one that
@@ -96,10 +105,30 @@ namespace SimuLean
         /// may reserve the place (a riding element is asked again when the carrier gets there).</summary>
         public virtual string ArrivalNodeFor(Item item) => SlotNodeOf(item) ?? (Ride != null ? Ride.CurrentNode() : Location);
 
-        /// <summary>Where a carrier picks <paramref name="item"/> up from this element (default its <see cref="Location"/>, or
-        /// its <see cref="Ride"/>'s current place): a storage's retrieved load waits at its I/O point, or in its lane when it
+        /// <summary>Where a carrier is expected to drop <paramref name="item"/>, asked before it sets off by whoever plans ahead:
+        /// the place already kept for it, else the usual one. Unlike <see cref="ArrivalNodeFor"/> it reserves nothing.</summary>
+        public virtual string ExpectedArrivalNodeFor(Item item) => SlotNodeOf(item) ?? (Ride != null ? Ride.CurrentNode() : Location);
+
+        /// <summary>The time a job with <paramref name="item"/> is expected to take here once its resources are there (NaN =
+        /// unknown): what is left of it when it has started. Draws nothing.</summary>
+        internal virtual double ExpectedWorkTime(Item item) => double.NaN;
+
+        /// <summary>Where a carrier picks <paramref name="item"/> up from this element (default its <see cref="PickupLocation"/>,
+        /// else its <see cref="Location"/>, or its <see cref="Ride"/>'s current place): a storage's retrieved load waits at its I/O point, or in its lane when it
         /// is collected there.</summary>
-        public virtual string DepartureNodeFor(Item item) => SlotNodeOf(item) ?? (Ride != null ? Ride.CurrentNode() : Location);
+        public virtual string DepartureNodeFor(Item item) => SlotNodeOf(item) ?? (Ride != null ? Ride.CurrentNode() : PickupLocation ?? Location);
+
+        /// <summary>The places where carriers collect (<paramref name="collected"/>) or bring its items, known before the run
+        /// (one of them for each item); empty: it is placed nowhere; null: the place is chosen item by item.</summary>
+        internal virtual IReadOnlyList<string> KnownPlaces(bool collected)
+        {
+            string at = collected ? PickupLocation ?? Location : Location;
+            return SlotLabel != null || Ride != null ? null : at == null ? Array.Empty<string>() : new[] { at };
+        }
+
+        /// <summary>It counts <paramref name="item"/> in its content while a member carries it (a put-away of a storage, a milk run's
+        /// load, a stacker's).</summary>
+        internal virtual bool CountsCarried(Item item) => false;
 
         /// <summary>The item label that names the item's place here (<c>slotLabel</c>; null = none, the default): an item
         /// whose label names one of the <see cref="WorkLocations"/> is set down, worked on and collected at that node — a
@@ -108,6 +137,9 @@ namespace SimuLean
         public string SlotLabel { get; set; }
 
         private bool slotMissWarned;
+        private ModelWarning slotMissTold;
+        // the values the build already told of (CheckSlotLabels)
+        private HashSet<string> slotMissesTold;
 
         /// <summary>The work node named by <paramref name="item"/>'s <see cref="SlotLabel"/>, or null (no slot label, the
         /// item has no such label, or it names no work node of this element: then its location, with a warning once).</summary>
@@ -117,13 +149,38 @@ namespace SimuLean
             string value = item.GetLabelText(SlotLabel);
             if (value == null) return null;
             foreach (string node in WorkLocations) if (string.Equals(node, value, StringComparison.Ordinal)) return node;
+            if (slotMissesTold?.Contains(value) == true) return null;
             if (!slotMissWarned)
             {
                 slotMissWarned = true;
-                SimLog.Warning($"[SimuLean] '{Name}': item {item.GetId()} has {SlotLabel} = '{value}', which is none of its work nodes " +
-                               $"({string.Join(", ", WorkLocations)}): it is placed at the element's location (warned once).");
+                string message = $"[SimuLean] '{Name}': item {item.GetId()} has {SlotLabel} = '{value}', which is none of its work nodes " +
+                                 $"({string.Join(", ", WorkLocations)}): it is placed at the element's location (warned once).";
+                if (simClock != null) slotMissTold = simClock.Context.Warn(message); else SimLog.Warning(message);
             }
+            slotMissTold?.CountItem(item);
             return null;
+        }
+
+        /// <summary>The item labels this element writes by itself, with a value that only the run gives (a count, a time, a chosen
+        /// place), whatever the model's records write in them: what the build knows of such a label is not all there is
+        /// (<see cref="SimuLean.Expressions.LabelWrites"/>). A name that ends in <c>*</c> stands for every one that begins so;
+        /// null and empty names are skipped.</summary>
+        public virtual IEnumerable<string> OwnLabels => Array.Empty<string>();
+
+        /// <summary>The build's check of the places items name (<see cref="SlotLabel"/>): warns of every value known at build
+        /// (<paramref name="labels"/>) that is a work node of no element reading that label. One that only some of them have
+        /// is no mistake: an item need not pass the others.</summary>
+        internal static void CheckSlotLabels(SimContext model, SimuLean.Expressions.LabelWrites labels)
+        {
+            foreach (var readers in model.Elements.Where(e => e.SlotLabel != null).GroupBy(e => e.SlotLabel))
+                foreach (var value in labels.Seen(readers.Key).GroupBy(v => v.value))
+                {
+                    if (string.IsNullOrEmpty(value.Key) || readers.Any(e => e.WorkLocations.Contains(value.Key))) continue;
+                    foreach (var e in readers) (e.slotMissesTold = e.slotMissesTold ?? new HashSet<string>(StringComparer.Ordinal)).Add(value.Key);
+                    model.Warn($"[SimuLean] Label {readers.Key} = '{value.Key}' (set by {value.First().by}) is no work node of " +
+                               string.Join(" nor of ", readers.Select(e => $"'{e.Name}' ({string.Join(", ", e.WorkLocations)})")) +
+                               ": its items are placed at the element's location.");
+                }
         }
 
         /// <summary>The member it rides on and its places (a crane's platform); null = it stays at its location.</summary>
@@ -398,13 +455,48 @@ namespace SimuLean
         /// offering an item only requests its carrier and the item stays here until it is loaded.</summary>
         protected bool OutputRequestsCarriers => output is Resources.ResourceTransportLink;
 
+        private bool nextOfferPending;
+
+        /// <summary>The item offered so far has left and <paramref name="next"/> is the first one now: it has not been offered
+        /// yet, and a destination that has been free all the time will not ask for it. It is offered in a moment — after the
+        /// notifications of this moment, so that the other elements waiting for the same destination keep their turns — unless
+        /// no destination takes it now (the one that frees a place asks) and none of them gives turns
+        /// (<see cref="OutputGivesTurns"/>). A list's pullers and the carriers ask by themselves.</summary>
+        protected void OfferNext(Item next)
+        {
+            if (next == null || nextOfferPending || IsOutputBlocked || OutputRequestsCarriers || output == null || output is IAdvertisingLink) return;
+            if (output is GeneralLink link && !link.GivesTurns && !link.CouldTake(next, this)) return;
+            nextOfferPending = true;
+            simClock.Schedule(() => { nextOfferPending = false; if (!IsOutputBlocked) NotifyUnblock(); }, 0);
+        }
+
+        /// <summary>True when a destination has a merge priority with a limit: this element waits there from an offer that finds
+        /// no room, so its next item is offered even then, for its turn to count.</summary>
+        protected bool OutputGivesTurns => output is GeneralLink link && link.GivesTurns;
+
         /// <summary>True when the output already requested a carrier for <paramref name="item"/>. A holder releasing its
         /// items in order passes over such an item and offers the next one, so every held item gets its own carrier
         /// (a queue as transport origin sent one truck at a time).</summary>
         protected bool AwaitsCarrier(Item item) => output is Resources.ResourceTransportLink t && t.IsRequested(item);
 
-        /// <summary>Tells the input link this element has room (no-op without an input link).</summary>
-        protected bool NotifyInput() => OfferByPriority() || (input != null && input.NotifyAvailable(this));
+        /// <summary>Tells the input link this element has room (no-op without an input link). True when an upstream element
+        /// sent something. While the place is still open after that — the item went straight on through this element, or it went to
+        /// another one — the next that waits for it is told too: nothing will leave this element to tell it later.</summary>
+        protected bool NotifyInput()
+        {
+            bool any = false;
+            for (int i = 0; i < MaxResumePulls; i++)
+            {
+                int room = GetFreeCapacity(), promised = RoomPromised;
+                long moves = simClock.Context.Moves;
+                int entered = StatsCollector.TotalInput, held = GetQueueLength();
+                if (!OfferByPriority() && !(input != null && input.NotifyAvailable(this))) return any;
+                any = true;
+                if (room <= 0 || GetFreeCapacity() < room || RoomPromised > promised || (RoomByItem && StatsCollector.TotalInput > entered && GetQueueLength() > held)
+                    || simClock.Context.Moves == moves || IsInputBlocked) break;
+            }
+            return any;
+        }
 
         // ── room promised to loads on their way here ──
         // One ledger per receiving element, shared by every link and carrier that sends a load before it can enter
@@ -438,9 +530,27 @@ namespace SimuLean
         public bool HasRoomBeyondPromises(object asker)
         {
             int free = GetFreeCapacity();
-            if (free < 0 || free - RoomPromised > 0) return true;
+            if (free < 0 || (free - RoomPromised > 0 && !roomNotice)) return true;
             if (free > 0) WaitForPromisedRoom(asker);
             return false;
+        }
+
+        /// <summary>True when <paramref name="item"/> of <paramref name="source"/> may set off for this element now: it takes the
+        /// item and has room beyond the promised one (a place promised to this very item is its own). Refused with free room
+        /// that is promised — also when the element itself says so, each free slot being kept for a load on its way —
+        /// <paramref name="asker"/> is remembered (<see cref="HasRoomBeyondPromises"/>).</summary>
+        public bool HasRoomFor(Item item, Element source, object asker)
+        {
+            if (IsInputBlocked) return false;
+            if (!CheckAvailability(item)) { WaitForKeptRoom(asker); return false; }
+            return ValidateInput(item, source) && (IsRoomPromised(item) || HasRoomBeyondPromises(asker));
+        }
+
+        /// <summary>This element has just refused an item: when it has free room, all of it kept for items on their way,
+        /// <paramref name="asker"/> is remembered (<see cref="HasRoomBeyondPromises"/>).</summary>
+        internal void WaitForKeptRoom(object asker)
+        {
+            if (RoomPromised > 0 && GetFreeCapacity() != 0) WaitForPromisedRoom(asker);
         }
 
         /// <summary>Remembers <paramref name="asker"/> as refused because the free room here is promised (see
@@ -455,23 +565,28 @@ namespace SimuLean
         public void PromiseRoom(Item item)
         {
             if (item == null) return;
-            (promisedRoom ??= new HashSet<Item>()).Add(item);
+            if ((promisedRoom ??= new HashSet<Item>()).Add(item)) simClock.Context.Moves++;
         }
 
         /// <summary>Releases the place promised to <paramref name="item"/> (it entered, or its move was dropped); false when
-        /// none was. When another asker than <paramref name="by"/> was refused for promised room, this element's input is
-        /// notified after the current event, so every upstream may try again.</summary>
+        /// none was. When another asker than <paramref name="by"/> was refused for promised room, or the place is open again
+        /// though it was the last one (<see cref="WasLastRoom"/>), this element's input is notified after the current event, so
+        /// every upstream may try again.</summary>
         public bool ReleaseRoom(Item item, object by)
         {
-            if (item == null || promisedRoom == null || !promisedRoom.Remove(item)) return false;
+            if (item == null || promisedRoom == null || !promisedRoom.Contains(item)) return false;
+            bool open = WasLastRoom();
+            promisedRoom.Remove(item);
             UnreserveRoom(item);
+            comingIn?.Remove(item);
+            if (open) NotifyRoomLater();
             if (waitingForPromisedRoom != null && waitingForPromisedRoom.Count > 0)
             {
                 bool others = waitingForPromisedRoom.Count > 1 || !waitingForPromisedRoom.Contains(by);
                 if (others)
                 {
                     waitingForPromisedRoom.Clear();
-                    simClock.Schedule(NotifyPromisedRoomFreed, 0);
+                    NotifyRoomLater();
                 }
                 else if (promisedRoom.Count == 0) waitingForPromisedRoom.Clear();
             }
@@ -484,12 +599,43 @@ namespace SimuLean
         {
             if (item == null || promisedRoom == null || !promisedRoom.Remove(item)) return;
             UnreserveRoom(item);
+            comingIn?.Remove(item);
             if (promisedRoom.Count == 0) waitingForPromisedRoom?.Clear();
         }
 
-        private void NotifyPromisedRoomFreed()
+        // The promises take all the free room, and one of them ends now with its place still free: the item went straight on (a
+        // queue that passes it), or it does not come. Nothing leaves this element then, so nobody would be told of the place — and
+        // the ones waiting for it may never have asked: the last time a place freed, it was promised to the first that did.
+        private bool WasLastRoom()
         {
-            if (!IsInputBlocked) NotifyInput();
+            int free = GetFreeCapacity();
+            return free > 0 && (RoomByItem || free <= RoomPromised);
+        }
+
+        private bool roomNotice;
+
+        private void NotifyRoomLater()
+        {
+            if (roomNotice) return;
+            roomNotice = true;
+            simClock.Schedule(() => { if (roomNotice) OfferRoom(); }, 0);
+        }
+
+        // several places may have opened at this moment: each is offered
+        private void OfferRoom()
+        {
+            roomNotice = false;
+            for (int n = System.Math.Max(1, FreeCapacityBeyondPromises()); n > 0 && !IsInputBlocked && NotifyInput(); n--) { }
+        }
+
+        /// <summary>The item of <paramref name="source"/> took the place reserved for it, or went straight on through it: with
+        /// the place open again, the ones waiting for it are told at once, before the next job of the source reserves it.</summary>
+        internal void OfferRoomLeft(Element source)
+        {
+            if (!roomNotice) return;
+            source.EnterSend();   // it is still handing its item over: told to go on in a moment
+            try { OfferRoom(); }
+            finally { source.ExitSend(); }
         }
         public void     SetOutput(ILink output)  { this.output = output; }
         public SimClock GetSimClock()           => simClock;
@@ -518,7 +664,6 @@ namespace SimuLean
         private void Wake()
         {
             wakePending = false;
-            slotMissWarned = false;
             bool offered = false;
             for (int i = 0; i < 100000 && !IsInputBlocked && GetFreeCapacity() != 0; i++)
             {
@@ -531,7 +676,11 @@ namespace SimuLean
         public virtual void Start()
         {
             wakePending = false;
+            nextOfferPending = false;
+            roomNotice = false;
             slotMissWarned = false;
+            (input as InputFanIn)?.Reset();
+            (outputStrategy as IRoutingTurns)?.Reset();
             ResetInputPriority();
             ResetTimeouts();
             ResetStateTracker();
@@ -541,6 +690,10 @@ namespace SimuLean
         public abstract int  GetQueueLength();
         public abstract int  GetFreeCapacity();
         public abstract bool CheckAvailability(Item theItem);
+
+        /// <summary>True when it never lacks room for an item (a sink; a delay without a capacity). Only its admission or a stop may
+        /// refuse one: among the exits of a <see cref="FirstAvailableStrategy"/>, those after it are never used.</summary>
+        public virtual bool AlwaysHasRoom => false;
         public abstract bool Receive(Item theItem);
 
         /// <summary>Receives <paramref name="theItem"/> from <paramref name="source"/> (the element it comes from; null when it

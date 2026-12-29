@@ -1,0 +1,191 @@
+{
+  "name": "ShipStages",
+  "description": "The steel of a merchant ship's flat double-bottom block at each stage (kit frame: length on Unity X, breadth on Z, base on the pivot). One set of frames for every piece: four plate floors at the floor pitch, centred; an open frame one pitch beyond the outer floors; longitudinals half a spacing from the edges. Size: the CutPlate's; the other pieces' sizes are values <Piece>_<length|breadth|height>.",
+  "turn": 180,
+  "size": [
+    7.2,
+    0.018,
+    2.0
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "budget": {
+    "tris": [
+      16000
+    ]
+  },
+  "values": {
+    "block_length": [
+      14.4,
+      0.001
+    ],
+    "block_breadth": [
+      12.0,
+      0.001
+    ],
+    "block_height": [
+      1.8,
+      0.001
+    ],
+    "plate_length": [
+      7.2,
+      0.001
+    ],
+    "plate_width": [
+      2.0,
+      0.001
+    ],
+    "floor_pitch": [
+      2.4,
+      0.001
+    ],
+    "longitudinal_spacing": [
+      0.75,
+      0.001
+    ],
+    "bottom_longitudinal": [
+      0.3,
+      0.001
+    ],
+    "top_longitudinal": [
+      0.25,
+      0.001
+    ],
+    "CutPlate_length": [
+      7.2,
+      0.02
+    ],
+    "CutPlate_breadth": [
+      2,
+      0.02
+    ],
+    "Panel_Plain_length": [
+      7.2,
+      0.02
+    ],
+    "Panel_Plain_breadth": [
+      6,
+      0.02
+    ],
+    "Panel_Stiffened_length": [
+      7.2,
+      0.02
+    ],
+    "Panel_Stiffened_breadth": [
+      6,
+      0.02
+    ],
+    "Panel_Stiffened_height": [
+      0.316,
+      0.02
+    ],
+    "Panel_WebPlain_length": [
+      12,
+      0.02
+    ],
+    "Panel_WebPlain_breadth": [
+      1.771,
+      0.02
+    ],
+    "Panel_Web_length": [
+      12,
+      0.02
+    ],
+    "Panel_Web_breadth": [
+      1.771,
+      0.02
+    ],
+    "Panel_Web_height": [
+      0.132,
+      0.02
+    ],
+    "Part_Shell_length": [
+      14.4,
+      0.02
+    ],
+    "Part_Shell_breadth": [
+      6,
+      0.02
+    ],
+    "Part_Shell_height": [
+      0.631,
+      0.02
+    ],
+    "Part_Floors_length": [
+      12,
+      0.02
+    ],
+    "Part_Floors_height": [
+      1.851,
+      0.02
+    ],
+    "Part_Girder_length": [
+      14.4,
+      0.02
+    ],
+    "Part_Girder_breadth": [
+      1.774,
+      0.02
+    ],
+    "Part_Girder_height": [
+      1.871,
+      0.02
+    ],
+    "Part_TankTop_length": [
+      14.4,
+      0.02
+    ],
+    "Part_TankTop_breadth": [
+      6,
+      0.02
+    ],
+    "Part_TankTop_height": [
+      0.478,
+      0.02
+    ],
+    "SB_Bottom_length": [
+      14.4,
+      0.02
+    ],
+    "SB_Bottom_breadth": [
+      12,
+      0.02
+    ],
+    "SB_Structure_length": [
+      14.4,
+      0.02
+    ],
+    "SB_Structure_breadth": [
+      12,
+      0.02
+    ],
+    "SB_TankTop_length": [
+      14.4,
+      0.02
+    ],
+    "SB_TankTop_breadth": [
+      12,
+      0.02
+    ],
+    "Block_DoubleBottom_Bare_length": [
+      14.4,
+      0.02
+    ],
+    "Block_DoubleBottom_Bare_breadth": [
+      12,
+      0.02
+    ],
+    "Block_DoubleBottom_length": [
+      14.4,
+      0.02
+    ],
+    "Block_DoubleBottom_breadth": [
+      12,
+      0.02
+    ],
+    "Part_Floors_breadth": [
+      3.6,
+      0.02
+    ]
+  }
+}

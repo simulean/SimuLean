@@ -275,6 +275,7 @@ namespace SimuLean.Unity.Editor.Healthcare
         public static GameObject OutpatientClinic(MenuCommand cmd)
         {
             var root = Group(cmd, "Outpatient Clinic");
+            PresetGroup.Mark(root);
             var sub = new MenuCommand(root);
             var arrivals = At(Arrivals(sub, "Arrivals"), 0f);
             var agenda = At(Agenda(sub, "Agenda"), 5f);
@@ -302,6 +303,7 @@ namespace SimuLean.Unity.Editor.Healthcare
         public static GameObject HomeDiagnosticTest(MenuCommand cmd)
         {
             var root = Group(cmd, "Home Test Pathway");
+            PresetGroup.Mark(root);
             var sub = new MenuCommand(root);
             var arrivals = At(Arrivals(sub, "Arrivals"), -5f);
             var line = At(WaitingLine(sub, "Device Desk Line"), 0f);
@@ -337,6 +339,7 @@ namespace SimuLean.Unity.Editor.Healthcare
         public static GameObject FollowUpLoop(MenuCommand cmd)
         {
             var root = Group(cmd, "Follow-up Loop");
+            PresetGroup.Mark(root);
             var sub = new MenuCommand(root);
             var arrivals = At(Arrivals(sub, "Arrivals"), 0f);
             var treatment = At(Virtual<UnityDelay>(sub, "Treatment at Home", "Treatment at home", d => Constant(d.delayStrategy, 2160)), 5f);
@@ -573,7 +576,10 @@ namespace SimuLean.Unity.Editor.Healthcare
         {
             var go = new GameObject("Pathway Arrows");
             go.transform.SetParent(root.transform, false);
+            // they are drawn when the component is enabled: with no root yet, along the connections of the whole scene
+            go.SetActive(false);
             go.AddComponent<UnityPathwayArrows>().root = root.transform;
+            go.SetActive(true);
         }
 
         private static void Connect(GameObject from, GameObject to)

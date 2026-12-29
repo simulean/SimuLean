@@ -83,8 +83,10 @@ namespace SimuLean.Unity
             if (labelViews.Count == 0) return;
             var views = labelViews.ToArray();   // a bound view may build looks with views of their own
             labelViews.Clear();
+            bool bound = false;
             foreach (var v in views)
-                if (v is Object o && o != null && v.Reads(label)) v.Bind(item);
+                if (v is Object o && o != null && v.Reads(label) && ShowsItem(v, item)) { v.Bind(item); bound = true; }
+            if (bound) ItemLooks.Apply(item, go);   // a model built anew keeps the colour a reaction gave the item
         }
 
         /// <summary>Binds every item view on <paramref name="go"/> (and its children) to <paramref name="item"/>, then shows the
@@ -100,9 +102,16 @@ namespace SimuLean.Unity
                 itemViews.Clear();
                 // a view may replace a look and so destroy the views under it (a look by label): skip those
                 foreach (var v in views)
-                    if (v is Object o && o != null) v.Bind(item);
+                    if (v is Object o && o != null && ShowsItem(v, item)) v.Bind(item);
             }
             ItemLooks.Apply(item, go);
+        }
+
+        // a view inside another item's visual carried by this one (a block of a launched ship) shows that other item
+        private static bool ShowsItem(IItemView view, Item item)
+        {
+            var owner = view is Component c ? ItemOf(c.gameObject, out _) : null;
+            return owner == null || ReferenceEquals(owner, item);
         }
 
         private static readonly System.Collections.Generic.List<IItemView> itemViews = new System.Collections.Generic.List<IItemView>();

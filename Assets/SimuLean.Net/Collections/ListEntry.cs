@@ -18,6 +18,9 @@ namespace SimuLean.Collections
         /// <summary>The item, for item entries (null for value entries).</summary>
         public Item Item => Value as Item;
 
+        /// <summary>The item its fields are about: the item itself, or the load of a team's request; null when there is none.</summary>
+        internal Item ReadItem => Value as Item ?? (Value as IItemFields)?.Item;
+
         /// <summary>Element holding the item (item entries), or the element that pushed the value (may be null).</summary>
         public Element Owner { get; internal set; }
 

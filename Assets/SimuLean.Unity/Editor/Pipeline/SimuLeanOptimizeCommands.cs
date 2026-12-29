@@ -25,6 +25,7 @@ namespace SimuLean.Unity.Editor
         {
             public Task<object> Task;
             public CancellationTokenSource Cancel;
+            public Optimizer.Setup Setup;
             public DateTime Started;
             public AgentReply.LogCapture Log;
             public volatile OptimizationProgress Progress;
@@ -35,17 +36,18 @@ namespace SimuLean.Unity.Editor
 
         [CliCommand("simulean_optimize_start", "Start an optimisation in the background and return at once (poll simulean_optimize_status " +
                                                "with wait). Either give the search here — factors (study paths with a range " +
-                                               "'Buffer.capacity=1..10;team:Welders.members=1..4', or options 'a|b|c', searched over those values only), metrics " +
+                                               "'Buffer.capacity=1..10;team:Welders.members=1..4', or options 'a|b|c', searched over those values only; 'Site.taskOrder=*' looks " +
+                                               "for the best order of an assembly station's tasks), metrics " +
                                                "('name=path;…' as simulean_run_headless) and fitness (maximised expression over the " +
                                                "metric names; negate to minimise) — or name a scene Optimizer set up in the inspector; " +
                                                "the other arguments override its settings. Checked before it starts. One search at a time.",
                     Tags = new[] { Tag })]
         public static object OptimizeStart(
-            [CliArg("factors", "Decision variables: 'path=lo..hi' (a range) or 'path=a|b|c' (those values only, numbers too) or JSON {\"path\": [lo, hi]} (empty = the Optimizer's).")] string factors = "",
+            [CliArg("factors", "Decision variables: 'path=lo..hi' (a range) or 'path=a|b|c' (those values only, numbers too), 'Station.taskOrder=*' (the best order of its tasks) or JSON {\"path\": [lo, hi]} (empty = the Optimizer's).")] string factors = "",
             [CliArg("metrics", "Observed values 'name=path;…' or JSON (empty = the Optimizer's).")] string metrics = "",
-            [CliArg("fitness", "Maximised expression over the metric names, e.g. 'out - 50*operators' (empty = the Optimizer's, or the only metric).")] string fitness = "",
+            [CliArg("fitness", "Maximised expression over the metric names, e.g. 'out - 50*operators'; name_p80 = what 80 of each 100 replications do not go over: '-end_p80' (empty = the Optimizer's, or the only metric).")] string fitness = "",
             [CliArg("optimizer", "A scene Optimizer (name or path) whose setup is used (empty = none: the search given here).")] string optimizer = "",
-            [CliArg("algorithm", "'genetic' or 'random' (any AlgorithmSettings type by name; empty = the Optimizer's, else genetic).")] string algorithm = "",
+            [CliArg("algorithm", "'genetic', 'annealing' (fewer runs), 'tabu' (whole numbers, options, orders), 'differential' (real numbers), 'bayesian' (the fewest runs, for slow models), 'every' (all the combinations of a small space) or 'random' (any AlgorithmSettings type by name; empty = the Optimizer's, else genetic). Several, 'genetic|annealing', are compared: three searches of each, all with the same number of candidates.")] string algorithm = "",
             [CliArg("algorithmSettings", "The algorithm's settings 'populationSize=20;generations=10' or JSON.")] string algorithmSettings = "",
             [CliArg("maxEvaluations", "Stop after this many candidates (0 = the algorithm's end; -1 = the Optimizer's).")] int maxEvaluations = -1,
             [CliArg("maxSeconds", "Stop after this many seconds (0 = no limit; -1 = the Optimizer's).")] double maxSeconds = -1,
@@ -59,13 +61,18 @@ namespace SimuLean.Unity.Editor
             [CliArg("timeline", "The best candidate's re-run also records the state intervals of every element and resource and " +
                                 "writes them to this project-relative CSV, as simulean_run_headless timeline= (empty = none).")] string timeline = "",
             [CliArg("maxScenarios", "Candidates one iteration (a generation, a batch) may build at once (0 = the project's limit, by default 10,000); a larger search is refused before it starts.")] int maxScenarios = 0,
-            [CliArg("maxRuns", MaxRunsHelp)] int maxRuns = 0)
-            => AgentReply.Of(() => OptimizeStartOf(factors, metrics, fitness, optimizer, algorithm, algorithmSettings, maxEvaluations,
-                                                   maxSeconds, replications, horizon, seed, threads, root, RunFiles.Of(file, timeline), maxScenarios, maxRuns));
+            [CliArg("maxRuns", MaxRunsHelp)] int maxRuns = 0
+            )
+            => AgentReply.Of(() =>
+            {
+                Action<SimuLean.Serialization.SimulationConfig> goOn = null;
+                return OptimizeStartOf(factors, metrics, fitness, optimizer, algorithm, algorithmSettings, maxEvaluations,
+                                       maxSeconds, replications, horizon, seed, threads, root, RunFiles.Of(file, timeline), maxScenarios, maxRuns, goOn);
+            });
 
         [CliCommand("simulean_optimize_status", "The search of simulean_optimize_start: 'running' (iteration, candidates, best so far), " +
                                                 "then 'completed' with the best candidate (fitness, values) and its metrics re-run for " +
-                                                "every replication (mean ± half-width) and 'page', as a cut study's: its note says what " +
+                                                "every replication (mean ± half-width, min, max; from 5 on p50 and p80) and 'page', as a cut study's: its note says what " +
                                                 "is read apart and next the exact call (simulean_results action=read: the best's KPIs — " +
                                                 "elements, resources, teams, lists — paged as a study, the best candidates and the " +
                                                 "convergence history), or 'failed'. wait=s answers as soon as it ends " +
@@ -81,7 +88,7 @@ namespace SimuLean.Unity.Editor
         private static object OptimizeStartOf(string factors, string metrics, string fitness, string optimizer, string algorithm,
                                               string algorithmSettings, int maxEvaluations, double maxSeconds, int replications,
                                               double horizon, int seed, int threads, string root, RunFiles files = default,
-                                              int maxScenarios = 0, int maxRuns = 0)
+                                              int maxScenarios = 0, int maxRuns = 0, Action<SimuLean.Serialization.SimulationConfig> progress = null)
         {
             if (optimizeJob != null && !optimizeJob.Task.IsCompleted)
                 throw new InvalidOperationException("A search is going on: poll simulean_optimize_status (or cancel it there).");
@@ -90,23 +97,35 @@ namespace SimuLean.Unity.Editor
             List<string> warnings = new List<string>();
             if (!string.IsNullOrWhiteSpace(optimizer))
             {
+                if (progress != null) throw new ArgumentException("progress: not with optimizer=. Put a Work Progress in the scene: its searches go on from there.");
                 var component = FindObject(optimizer).GetComponent<Optimizer>()
                                 ?? throw new ArgumentException($"'{optimizer}' has no Optimizer component.");
                 if (!string.IsNullOrWhiteSpace(factors) || !string.IsNullOrWhiteSpace(metrics))
                     throw new ArgumentException("factors / metrics come from the Optimizer when one is named: set them on it " +
                                                 "(simulean_set) or leave optimizer empty.");
                 setup = component.Prepare();
-                if (!string.IsNullOrWhiteSpace(fitness)) { setup.Objective = setup.Objective.WithFitness(fitness); setup.Fitness = fitness; }
+                if (!string.IsNullOrWhiteSpace(fitness)) { setup.Objective = setup.Objective.WithFitness(fitness); setup.Fitness = fitness; setup.Minimise = false; }
             }
-            else setup = SearchOf(factors, metrics, fitness, root, warnings);
+            else setup = SearchOf(factors, metrics, fitness, root, horizon, warnings, progress);
 
-            if (!string.IsNullOrWhiteSpace(algorithm)) setup.Algorithm = AlgorithmOf(algorithm);
+            if (!string.IsNullOrWhiteSpace(algorithm))
+            {
+                var named = algorithm.Split('|').Select(AlgorithmOf).ToList();
+                setup.Algorithm = named[0];
+                setup.CompareWith = named.Skip(1).ToList();
+            }
+            if (setup.Compares && !string.IsNullOrWhiteSpace(algorithmSettings))
+                throw new ArgumentException("algorithmSettings: for one algorithm. Those that are compared have their usual settings, or the ones they have in a scene Optimizer.");
             ApplySettings(setup.Algorithm, algorithmSettings);
             if (maxEvaluations >= 0) setup.Settings.MaxEvaluations = maxEvaluations;
             if (maxSeconds >= 0) setup.Settings.MaxSeconds = maxSeconds;
             // -1 (the default) = the Optimizer's value; anything else is used as given (a seed 0 is a seed)
             if (replications != -1) setup.Objective.Replications = replications > 0 ? replications : throw new ArgumentException($"replications: {replications} — at least 1 (-1 = the Optimizer's).");
+            if (setup.LeftOut() is string left) warnings.Add(left);
+            if (setup.Objective.TooFewReplications() is string few) warnings.Add(few);
             if (horizon != -1) setup.Objective.RunTime = horizon > 0 ? horizon : throw new ArgumentException($"horizon: {horizon} — a time > 0 (-1 = the Optimizer's).");
+            // (a search given here was checked with its horizon; an Optimizer's has its final one only now)
+            if (!string.IsNullOrWhiteSpace(optimizer) && setup.CheckWarmup() is string warmup) warnings.Add(warmup);
             if (seed != -1) { setup.Objective.BaseSeed = seed; setup.Settings.Seed = seed; }
             if (threads != -1) setup.Settings.Parallelism = threads > 0 ? threads : throw new ArgumentException($"threads: {threads} — at least 1 (-1 = the Optimizer's).");
 
@@ -114,11 +133,11 @@ namespace SimuLean.Unity.Editor
             var project = SimuLeanProjectSettings.Load();
             setup.Settings.MaxScenarios = maxScenarios > 0 ? maxScenarios : project.maxStudyScenarios;
             setup.Settings.MaxRuns = maxRuns > 0 ? maxRuns : project.maxStudyRuns;
-            string size = OptimizationEngine.SizeProblem(setup.Algorithm.Create(), setup.Objective, setup.Settings);
+            string size = setup.SizeProblem();
             if (size != null) throw new ArgumentException(size);
             if (files.Any) setup.RecordTimeline = true;   // the best candidate's re-run only, not the search
             setup.Executor = ExternalRunner.Prepare();   // main thread: each generation as one batch outside the editor, or here
-            var job = new OptimizeJob { Cancel = new CancellationTokenSource(), Started = DateTime.Now, Log = new AgentReply.LogCapture(job: true) };
+            var job = new OptimizeJob { Setup = setup, Cancel = new CancellationTokenSource(), Started = DateTime.Now, Log = new AgentReply.LogCapture(job: true) };
             string projectRoot = ResultsOutput.ProjectRoot, scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
             using (job.Log.Enter(detached: true))   // its messages go to it alone
             job.Task = Task.Run(() =>
@@ -130,7 +149,7 @@ namespace SimuLean.Unity.Editor
                     if (set != null) { Kept(set, projectRoot, scene); job.Set = set; written = files.Write(set, projectRoot, scene); }
                     else if (files.Any)
                         written = new WrittenFiles { Errors = { "file / timeline were not written: there is no re-run of a best candidate to record." } };
-                    return (object)AgentReply.With(OptimizeAnswer(result, set, setError, job, written), job.Log.Errors, job.Log.Warnings);
+                    return (object)AgentReply.With(OptimizeAnswer(result, set, setError, job, written, setup.Objective.WarmupNotReached(out _), StudySpec.StartsFrom(setup.Objective.StartedFrom)), job.Log.Errors, job.Log.Warnings);
                 }
                 finally { job.Log.Dispose(); }
             });
@@ -139,27 +158,37 @@ namespace SimuLean.Unity.Editor
             {
                 status = "running",
                 algorithm = setup.Algorithm.Describe(),
+                comparedWith = setup.Compares ? setup.CompareWith.Select(a => a.Describe()).ToList() : null,
                 factors = setup.Objective.Parameters.Select(p => p.Variable.Name).ToList(),
                 metrics = setup.Objective.Metrics.Select(m => m.Name).ToList(),
                 fitness = setup.Fitness,
+                goal = setup.Minimise ? StudySpec.Minimise : StudySpec.Maximise,
                 replications = setup.Objective.Replications,
                 horizon = setup.Objective.RunTime,
                 seed = setup.Settings.Seed,
                 maxEvaluations = setup.Settings.MaxEvaluations,
                 maxSeconds = setup.Settings.MaxSeconds,
                 threads = setup.Settings.Parallelism,
+                startsFrom = StudySpec.StartsFrom(setup.Objective.StartedFrom),
                 warnings,
             };
         }
 
         /// <summary>The search given in the call, on the scene's model, checked like a study (the metric paths on the built
         /// model).</summary>
-        private static Optimizer.Setup SearchOf(string factors, string metrics, string fitness, string root, List<string> warnings)
+        private static Optimizer.Setup SearchOf(string factors, string metrics, string fitness, string root, double horizon, List<string> warnings,
+                                                Action<SimuLean.Serialization.SimulationConfig> progress = null)
         {
             if (string.IsNullOrWhiteSpace(factors)) throw new ArgumentException("factors: give at least one (e.g. 'Buffer.capacity=1..10'), or name an optimizer.");
             if (string.IsNullOrWhiteSpace(metrics)) throw new ArgumentException("metrics: give at least one (e.g. 'out=Sink.input'), or name an optimizer.");
-            var study = SceneStudy.Of(string.IsNullOrEmpty(root) ? null : FindObject(root));
-            var ps = OptimizationParametersOf(factors).Select(p => p.options ? study.OptionsOf(p.path, p.values) : study.ParameterOf(p.path, p.values)).ToList();
+            var study = SceneStudy.Of(string.IsNullOrEmpty(root) ? null : FindObject(root), progress);
+            if (horizon > 0) study.WithRunTime(horizon);   // what is checked is what runs
+            var given = OptimizationParametersOf(factors);
+            foreach (var p in given)
+                if (!p.options && p.values.Length == 2 && double.TryParse(p.values[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double from)
+                    && double.TryParse(p.values[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double to) && from > to)
+                    warnings.Add($"'{p.path}={p.values[0]}..{p.values[1]}' is given from high to low: searched as {p.values[1]}..{p.values[0]}.");
+            var ps = study.SearchOver(given);
             foreach (var p in ps)
             {
                 string note = SimuLean.Optimization.Study.RangeNote(p);
@@ -203,7 +232,7 @@ namespace SimuLean.Unity.Editor
         }
 
         /// <summary>An algorithm's settings by name: the type name (with or without "Settings"), its display name, or the
-        /// start of either (<c>genetic</c>, <c>random</c>).</summary>
+        /// start or the end of either (<c>genetic</c>, <c>annealing</c>).</summary>
         internal static AlgorithmSettings AlgorithmOf(string name)
         {
             var types = TypeCache.GetTypesDerivedFrom<AlgorithmSettings>().Where(t => !t.IsAbstract && t.GetConstructor(Type.EmptyTypes) != null).ToList();
@@ -211,7 +240,7 @@ namespace SimuLean.Unity.Editor
             string Key(Type t) => t.Name.ToLowerInvariant().Replace("settings", "");
             string Display(Type t) => ((AlgorithmSettings)Activator.CreateInstance(t)).DisplayName.ToLowerInvariant().Replace(" ", "");
             var match = types.Where(t => Key(t) == n || Display(t) == n).ToList();
-            if (match.Count == 0) match = types.Where(t => Key(t).StartsWith(n) || Display(t).StartsWith(n)).ToList();
+            if (match.Count == 0) match = types.Where(t => Key(t).StartsWith(n) || Display(t).StartsWith(n) || Display(t).EndsWith(n)).ToList();
             if (match.Count != 1)
                 throw new ArgumentException($"algorithm: '{name}' is {(match.Count == 0 ? "not" : "more than")} one of " +
                                             string.Join(", ", types.Select(t => ((AlgorithmSettings)Activator.CreateInstance(t)).DisplayName)) + ".");
@@ -248,9 +277,10 @@ namespace SimuLean.Unity.Editor
                 return new
                 {
                     status = "running",
+                    search = job.Setup.Under is Tuple<int, int, string> at ? $"{at.Item3}, {at.Item1 + 1} of {at.Item2}" : null,
                     iteration = p?.Iteration ?? 0,
                     evaluations = p?.Evaluations ?? 0,
-                    bestFitness = p?.BestEvaluation != null ? Finite(p.BestEvaluation.Fitness) : null,
+                    bestFitness = p?.BestEvaluation != null ? Finite(job.Setup.Shown(p.BestEvaluation.Fitness)) : null,
                     best = p?.Best != null ? Values(p.Best) : null,
                     seconds = Math.Round((DateTime.Now - job.Started).TotalSeconds, 1),
                 };
@@ -298,7 +328,7 @@ namespace SimuLean.Unity.Editor
         }
 
         private static object OptimizeAnswer(OptimizationResult r, SimuLean.Results.ResultSet set, string setError, OptimizeJob job,
-                                             WrittenFiles written = null)
+                                             WrittenFiles written = null, string warmup = null, object startsFrom = null)
         {
             Dictionary<string, object> files = null;
             if (written != null)
@@ -314,8 +344,8 @@ namespace SimuLean.Unity.Editor
                 var metrics = new Dictionary<string, object>();
                 if (set != null)
                     foreach (string m in set.MetricNames)
-                        metrics[m] = SimuLean.Optimization.StudySpec.IntervalOf(set.Runs.Where(x => x.Metrics.ContainsKey(m)).Select(x => x.Metrics[m]), 0.95);
-                best = new { fitness = Finite(r.BestEvaluation.Fitness), values = Values(r.Best), metrics };
+                        metrics[m] = SimuLean.Optimization.StudySpec.IntervalOf(set.Runs.Where(x => x.Metrics.ContainsKey(m)).Select(x => x.Metrics[m]), 0.95, range: true);
+                best = new { fitness = Finite(job.Setup.Shown(r.BestEvaluation.Fitness)), values = Values(r.Best), metrics };
             }
             return new
             {
@@ -325,11 +355,13 @@ namespace SimuLean.Unity.Editor
                 evaluations = r.Evaluations,
                 failedCandidates = r.Candidates.Count(c => c.Evaluation?.Error != null),
                 firstError = r.Candidates.FirstOrDefault(c => c.Evaluation?.Error != null)?.Evaluation.Error,
+                startsFrom,
                 best,
+                algorithms = set == null ? null : StudySpec.AlgorithmsOf(set, full: false),
                 resultSet = set?.Name,
                 files,
                 warnings = (setError != null ? new List<string> { "The best candidate's re-run failed: " + setError } : new List<string>())
-                           .Concat(written?.Errors ?? new List<string>()).ToList(),
+                           .Concat(warmup != null ? new[] { warmup } : new string[0]).Concat(written?.Errors ?? new List<string>()).ToList(),
             };
         }
 

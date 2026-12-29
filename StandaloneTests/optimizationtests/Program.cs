@@ -1,4 +1,4 @@
-// Standalone tests of the optimisation core (SimuLean.Optimization): search spaces and
+﻿// Standalone tests of the optimisation core (SimuLean.Optimization): search spaces and
 // candidates, the run services every algorithm shares (parallel evaluation, cache, budget, cancellation, history),
 // the built-in algorithms (random search, genetic algorithm) and a plug-in algorithm written here.
 // Run: dotnet run  (from StandaloneTests/optimizationtests)
@@ -10,7 +10,7 @@ using SimuLean.Optimization;
 using SimuLean.Serialization;
 using SimuLean.Testing;
 
-static class Program
+static partial class Program
 {
     static int passed, failed;
 
@@ -22,18 +22,33 @@ static class Program
 
     static int Main()
     {
+        Run("plans: the order of the tasks", TestTheOrderOfTheTasks);
+        Run("plans: the order and the crews together", TestThePlanAndItsCrews);
+        Run("plans: orders given to a study", TestOrdersInAStudy);
+        Run("plans: the end that a plan can promise", TestTheEndItCanPromise);
+        Run("plans: other searches begin as they did", TestSearchesWithoutStartsAsBefore);
         Run("Space and candidates: bounds, rounding, permutations, keys", TestSpace);
         Run("Run services: cache, budget, parallel, failures, cancellation, history", TestRunServices);
         Run("A NaN fitness (metric not reached) counts as the worst, never as the best", TestNaNFitness);
         Run("The time limit and a cancellation stop a batch being evaluated, not only between batches", TestStopInsideABatch);
         Run("Random search: finds a good point, reproducible with the seed", TestRandomSearch);
         Run("Genetic algorithm: mixed space reaches the optimum; same seed = same search, also in parallel", TestGenetic);
+        Run("Simulated annealing: mixed space nears the optimum with fewer runs; same seed = same search, also in parallel", TestAnnealing);
+        Run("Tabu search: mixed space nears the optimum; same seed = same search, also in parallel", () => TestSearch(new TabuSearch { Steps = 100, Neighbours = 10 }, 1000, 9.9));
+        Run("Tabu search: leaves a hill that is only the highest nearby", TestTabuLeavesAHill);
+        Run("Differential evolution: mixed space nears the optimum; same seed = same search, also in parallel", () => TestSearch(new DifferentialEvolution { PopulationSize = 24, Generations = 60 }, 1440, 9.9));
+        Run("Differential evolution: six real numbers that depend on one another", TestDifferentialReals);
+        Run("Bayesian optimisation: mixed space nears the optimum; same seed = same search, also in parallel", () => TestSearch(new BayesianOptimizer { Candidates = 120 }, 120, 9.0));
+        Run("Bayesian optimisation: with few and noisy runs better than random ones; a small space ends when it is known", TestBayesianFewRuns);
+        Run("Every combination: each point once, and refused by its count before it starts", TestEveryCombination);
+        Run("Comparison: the same budget and seeds for every algorithm, each with its row", TestComparison);
         Run("Plug-in: an algorithm written outside the engine uses the same services", TestPlugIn);
         // the model as an optimisation problem
         Run("SimulationConfig.Clone: deep copy of every reference model (no field forgotten)", TestClone);
         Run("Catalog: every key of elements, teams and downtimes, by type or by the schema", TestCatalog);
         Run("Catalog: no key of any reference model is undecided (new types / keys must be declared)", TestEveryKeyDecided);
         Run("Config parameters: choice, bool, vector, sampler number, number list, list of numbers written back", TestEncodings);
+        Run("A list setting that holds one number is a study factor, and stays a list", TestOneNumberListFactors);
         Run("Options a|b|c are searched over those values only, numbers and properties too; a whole-number range of a real is noted", TestOptionsParameters);
         Run("Sampler parts that are integers (Binomial n, degrees of freedom, discrete bounds) are integer variables", TestSamplerIntegerParts);
         Run("A candidate's text is exact: stored values re-run as they were", TestExactCandidateText);
@@ -57,6 +72,26 @@ static class Program
         Run("A structural key is refused as a factor naming why", TestStructuralKeyRefused);
         Run("A fractional factorial is the smallest regular design of its resolution", TestFractionalDesigns);
         Run("A Latin hypercube uses every stratum of every range once, reproducibly", TestLatinHypercube);
+        Run("The keys of the types a study gives a distribution are factors with it, each used by its own types", TestTypeAndItsKeys);
+        Run("The scenarios of types and their keys are counted before they are listed, as many as are listed", TestTypesCounted);
+        Run("The check of a study takes the parameters made in code, which have no factor path", TestTheCheckOfParametersMadeInCode);
+        Run("A key of no type tried, and a type that lacks a number, are told before the run with their names", TestTypesRefused);
+        Run("Scenarios given one by one that a type makes the same are told; a value it does not use is n/a and told", TestTypesInGivenScenarios);
+        Run("A design over types and their keys runs, with a warning of the effects it mixes", TestDesignOverTypes);
+        Run("A time given by a formula is varied to a distribution with its numbers", TestTypeOfAFormula);
+        Run("Every distribution of every reference model takes a type and its keys", TestTypesEverywhere);
+        Run("A search tries types with their keys, and does not simulate twice what a type does not use", TestTypesSearched);
+        Run("A distribution's optional fields are those its reading does without", TestOptionalSamplerFields);
+        Run("A study of layouts gives each one's numbers as its model run apart, also as the runner receives it", TestLayoutsRunAsTheirModels);
+        Run("Layouts cross with the other factors; what a layout lacks is n/a there, not run twice", TestLayoutsWithOtherFactors);
+        Run("Layouts that cannot be compared, and unknown ones, are refused with the reason", TestLayoutsRefused);
+        Run("A factor crossed with the layouts that replaces what one of them sets is told, with the values", TestAFactorThatReplacesWhatALayoutSets);
+        Run("A study says what its scenarios undo in a layout, and its results which models they ran", TestLayoutsSayWhatTheyAre);
+        Run("A scenario to compare with is named by its layout when one runs it; two are refused naming them", TestCompareToALayout);
+        Run("A number that is a position and the name of another layout is refused with both readings", TestALayoutCalledByANumberAndAPosition);
+        Run("The results of a study of layouts say what each has that the base has not", TestResultsSayWhatLayoutsChange);
+        Run("The results say the replications that ran, each scenario's own when they differ", TestReplicationsKept);
+        Run("Paired differences stay in the table of an answer over the limit; without a metric to compare it is told", TestPairedInALargeAnswer);
         Run("A study with a design counts, names and refuses its scenarios as a factorial does", TestStudyWithDesign);
         Run("A list's default order and direction are study factors (list scope), written back and run; an unknown list is named", TestListFactors);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
@@ -296,6 +331,185 @@ static class Program
         var c = OptimizationEngine.Run(space, new Mixed(), ga, new OptimizationSettings { Seed = 4 });
         Check(c.Evaluations != a.Evaluations || c.History[1].BestFitness != a.History[1].BestFitness, "another seed searches differently");
         Check(a.Evaluations < 40 * 60, $"cache: fewer simulations than candidates ({a.Evaluations} < 2400)");
+    }
+
+    static void TestAnnealing()
+    {
+        var sa = new SimulatedAnnealing { Steps = 120, Neighbours = 8 };
+        double worst = double.PositiveInfinity;
+        for (int seed = 1; seed <= 10; seed++)
+        {
+            var r = OptimizationEngine.Run(MixedSpace(), new Mixed(), sa, new OptimizationSettings { Seed = seed });
+            worst = Math.Min(worst, r.BestEvaluation.Fitness);
+            Check(r.Evaluations <= 120 * 8, $"no more runs than planned ({r.Evaluations})");
+        }
+        Check(worst > 9.9, $"near the optimum 11 with every seed (the worst, {worst:F3})");
+        var a = OptimizationEngine.Run(MixedSpace(), new Mixed(), sa, new OptimizationSettings { Seed = 3 });
+        var b = OptimizationEngine.Run(MixedSpace(), new Mixed(), sa, new OptimizationSettings { Seed = 3, Parallelism = 4 });
+        Check(a.Best.Key == b.Best.Key && a.Evaluations == b.Evaluations, "same seed = same search (parallel too)");
+        var few = OptimizationEngine.Run(MixedSpace(), new Mixed(), sa, new OptimizationSettings { Seed = 3, MaxEvaluations = 37 });
+        Check(few.Evaluations == 37 && few.StopReason == "evaluation budget", $"the budget is exact ({few.Evaluations})");
+        var nan = OptimizationEngine.Run(MixedSpace(), new NaNFirst(), sa, new OptimizationSettings { Seed = 3 });
+        Check(!double.IsInfinity(nan.BestEvaluation.Fitness), "it leaves candidates without a fitness");
+        var one = OptimizationEngine.Run(new SearchSpace().Add(DecisionVariable.Integer("x", 4, 4)), new XOnly(), sa, new OptimizationSettings());
+        Check(one.Evaluations == 1, "a space of one point is evaluated once");
+    }
+
+    static void TestSearch(IOptimizationAlgorithm search, int planned, double atLeast)
+    {
+        double worst = double.PositiveInfinity;
+        for (int seed = 1; seed <= 10; seed++)
+        {
+            var r = OptimizationEngine.Run(MixedSpace(), new Mixed(), search, new OptimizationSettings { Seed = seed });
+            worst = Math.Min(worst, r.BestEvaluation.Fitness);
+            Check(r.Evaluations <= planned, $"no more runs than planned ({r.Evaluations})");
+        }
+        Check(worst > atLeast, $"near the optimum 11 with every seed (the worst, {worst:F3})");
+        var a = OptimizationEngine.Run(MixedSpace(), new Mixed(), search, new OptimizationSettings { Seed = 3 });
+        var b = OptimizationEngine.Run(MixedSpace(), new Mixed(), search, new OptimizationSettings { Seed = 3, Parallelism = 4 });
+        Check(a.Best.Key == b.Best.Key && a.Evaluations == b.Evaluations, "same seed = same search (parallel too)");
+        foreach (int budget in new[] { 1, 37 })
+        {
+            var few = OptimizationEngine.Run(MixedSpace(), new Mixed(), search, new OptimizationSettings { Seed = 3, MaxEvaluations = budget });
+            Check(few.Evaluations == budget && few.StopReason == "evaluation budget", $"the budget is exact ({few.Evaluations})");
+        }
+        var nan = OptimizationEngine.Run(MixedSpace(), new NaNFirst(), search, new OptimizationSettings { Seed = 3 });
+        Check(!double.IsInfinity(nan.BestEvaluation.Fitness), "it leaves candidates without a fitness");
+        var failed = OptimizationEngine.Run(MixedSpace(), new AllFail(), search, new OptimizationSettings { Seed = 3, MaxEvaluations = 60 });
+        Check(failed.Evaluations > 0, "candidates that all fail do not break it");
+        var one = OptimizationEngine.Run(new SearchSpace().Add(DecisionVariable.Integer("x", 4, 4)), new XOnly(), search, new OptimizationSettings());
+        Check(one.Evaluations == 1, "a space of one point is evaluated once");
+        var options = new SearchSpace().Add(DecisionVariable.Choice("rule", new[] { "a", "b", "c", "d" })).Add(DecisionVariable.Integer("x", 0, 30, 3));
+        var chosen = OptimizationEngine.Run(options, new RuleAndSum(), search, new OptimizationSettings { Seed = 5 });
+        Check(chosen.BestEvaluation.Fitness >= 95, $"an option and a vector of whole numbers ({chosen.BestEvaluation.Fitness} of 100)");
+    }
+
+    sealed class AllFail : IObjective { public Evaluation Evaluate(Candidate c) => throw new InvalidOperationException("no"); }
+
+    sealed class RuleAndSum : IObjective
+    {
+        public Evaluation Evaluate(Candidate c) => new Evaluation { Fitness = c.Values(1).Sum() + (c.Option(0) == "c" ? 10 : 0) };
+    }
+
+    // a hill at 10 (height 5), a valley, and a higher one at 30 (height 9)
+    sealed class TwoHills : IObjective
+    {
+        public Evaluation Evaluate(Candidate c)
+        {
+            double x = c.Number("x");
+            return new Evaluation { Fitness = Math.Max(5 - Math.Abs(x - 10), 9 - Math.Abs(x - 30)) };
+        }
+    }
+
+    static void TestTabuLeavesAHill()
+    {
+        for (int seed = 1; seed <= 10; seed++)
+        {
+            // from the top of the first hill: every step near it is a worse one
+            var space = new SearchSpace().Add(DecisionVariable.Integer("x", 0, 40)).StartFrom(0, new[] { 10.0 });
+            var r = OptimizationEngine.Run(space, new TwoHills(), new TabuSearch { Steps = 100, Neighbours = 4, Memory = 20 }, new OptimizationSettings { Seed = seed });
+            Check(r.BestEvaluation.Fitness == 9, $"seed {seed}: the highest one ({r.BestEvaluation.Fitness})");
+        }
+    }
+
+    sealed class Valley : IObjective   // Rosenbrock: a narrow curved valley, the best (0) at 1, 1, 1…
+    {
+        public Evaluation Evaluate(Candidate c)
+        {
+            double[] x = c.Values(0);
+            double f = 0;
+            for (int k = 0; k + 1 < x.Length; k++) f -= 100 * Math.Pow(x[k + 1] - x[k] * x[k], 2) + Math.Pow(1 - x[k], 2);
+            return new Evaluation { Fitness = f };
+        }
+    }
+
+    static void TestDifferentialReals()
+    {
+        var space = new SearchSpace().Add(DecisionVariable.Real("x", -2, 2, 6));
+        double de = 0, ga = 0;
+        for (int seed = 1; seed <= 5; seed++)
+        {
+            de += OptimizationEngine.Run(space, new Valley(), new DifferentialEvolution { PopulationSize = 30, Generations = 150 }, new OptimizationSettings { Seed = seed }).BestEvaluation.Fitness / 5;
+            ga += OptimizationEngine.Run(space, new Valley(), new GeneticOptimizer { PopulationSize = 30, Generations = 150 }, new OptimizationSettings { Seed = seed }).BestEvaluation.Fitness / 5;
+        }
+        Check(de > -3 && de > ga, $"near the bottom, and nearer than the genetic algorithm with the same runs ({de:F2}, {ga:F2})");
+    }
+
+    // two numbers that matter, one that does not, and runs that differ by chance (the same for the same candidate)
+    sealed class Noisy : IObjective
+    {
+        public static double True(Candidate c) => -Math.Pow(c.Number("x") - 13, 2) / 10 - Math.Pow(c.Number("y") - 1.5, 2) * 2;
+        public Evaluation Evaluate(Candidate c)
+        {
+            int h = 17;
+            foreach (char k in c.Key) h = unchecked(h * 31 + k);
+            return new Evaluation { Fitness = True(c) + (new Random(h).NextDouble() - 0.5) };
+        }
+    }
+
+    static void TestBayesianFewRuns()
+    {
+        var space = new SearchSpace().Add(DecisionVariable.Integer("x", 0, 40)).Add(DecisionVariable.Real("y", -5, 5)).Add(DecisionVariable.Real("z", 0, 1));
+        double learnt = 0, chance = 0;
+        for (int seed = 1; seed <= 10; seed++)
+        {
+            learnt += Noisy.True(OptimizationEngine.Run(space, new Noisy(), new BayesianOptimizer { Candidates = 40 }, new OptimizationSettings { Seed = seed }).Best) / 10;
+            chance += Noisy.True(OptimizationEngine.Run(space, new Noisy(), new RandomSearch { Samples = 40 }, new OptimizationSettings { Seed = seed }).Best) / 10;
+        }
+        Check(learnt > -1 && learnt > chance / 2, $"40 candidates: {learnt:F2} from the optimum 0, random ones {chance:F2}");
+        var small = new SearchSpace().Add(DecisionVariable.Integer("x", 1, 5)).Add(DecisionVariable.Integer("y", 1, 4));
+        var r = OptimizationEngine.Run(small, new XOnly(), new BayesianOptimizer { Candidates = 200 }, new OptimizationSettings());
+        Check(r.Evaluations == 20 && r.StopReason == "finished", $"a space of 20 is known whole and it ends ({r.Evaluations})");
+    }
+
+    sealed class XOnly : IObjective { public Evaluation Evaluate(Candidate c) => new Evaluation { Fitness = c.Number("x") }; }
+
+    static void TestComparison()
+    {
+        var space = new SearchSpace().Add(DecisionVariable.Integer("x", 0, 40)).Add(DecisionVariable.Real("y", -5, 5)).Add(DecisionVariable.Real("z", 0, 1));
+        var rivals = new[]
+        {
+            new AlgorithmComparison.Rival { Name = "random", Create = () => new RandomSearch { Samples = 500 } },
+            new AlgorithmComparison.Rival { Name = "bayesian", Create = () => new BayesianOptimizer { Candidates = 40 } },
+        };
+        Check(AlgorithmComparison.Budget(rivals, new OptimizationSettings(), space) == 40, "as many as the one that plans the fewest");
+        Check(AlgorithmComparison.Budget(rivals, new OptimizationSettings { MaxEvaluations = 25 }, space) == 25, "or the limit, when lower");
+        var all = AlgorithmComparison.Run(space, new Noisy(), rivals, 4, new OptimizationSettings { Seed = 7 });
+        Check(all.Count == 8 && all.All(s => s.Result.Evaluations == 40), "every search has them all");
+        Check(all[0].Algorithm == "random" && all[1].Algorithm == "bayesian" && all[1].Number == 1, "the first of each before the second of any");
+        var alone = OptimizationEngine.Run(space, new Noisy(), new BayesianOptimizer { Candidates = 40 }, new OptimizationSettings { Seed = 9 });
+        Check(all[5].Result.BestEvaluation.Fitness == alone.BestEvaluation.Fitness, "each is the search it is alone, with the seed of its number");
+        var tables = AlgorithmComparison.Tables(all);
+        var first = tables[0].Rows[0];
+        Check((string)first[0] == "bayesian" && (int)first[1] == 4, "the best on average first");
+        Check((double)first[3] >= (double)first[2] && (double)first[2] >= (double)first[4], "best, mean and worst in order");
+        Check((double)first[3] == AlgorithmComparison.Best(all).Result.BestEvaluation.Fitness || (double)tables[0].Rows[1][3] == AlgorithmComparison.Best(all).Result.BestEvaluation.Fitness, "the best of all is in a row");
+        var ends = tables[1].Rows.Where(r => (string)r[0] == "bayesian").ToList();
+        Check((int)ends[ends.Count - 1][1] == 40 && (double)ends[ends.Count - 1][2] == (double)first[2], "its line ends where its mean is");
+        Check(ends.Zip(ends.Skip(1), (a, b) => (double)a[2] <= (double)b[2]).All(up => up), "and never goes back");
+        Check((double)AlgorithmComparison.Tables(all, negated: true)[0].Rows[0][2] == -(double)first[2], "a fitness that is minimised is written with its own sign");
+        var stop = new CancellationTokenSource();
+        var halfway = AlgorithmComparison.Run(space, new Noisy(), rivals, 4, new OptimizationSettings(), (at, total, name, p) => { if (at == 2) stop.Cancel(); }, stop.Token);
+        Check(halfway.Count == 3 && AlgorithmComparison.Tables(halfway)[0].Rows.All(r => (int)r[1] == 1), "stopped: what had finished is compared");
+        string refused = null;
+        try { AlgorithmComparison.Run(space, new Noisy(), rivals, 4, new OptimizationSettings { MaxRuns = 300 }); } catch (StudyTooLargeException e) { refused = e.Message; }
+        Check(refused != null && refused.Contains("320"), "too large in all, though each search is not: " + refused);
+    }
+
+    static void TestEveryCombination()
+    {
+        var space = new SearchSpace().Add(DecisionVariable.Integer("x", 2, 4)).Add(DecisionVariable.Choice("rule", new[] { "a", "b" }))
+                                     .Add(DecisionVariable.Permutation("order", 3)).Add(DecisionVariable.Binary("bits", 2)).Add(DecisionVariable.Real("y", 0, 1));
+        var every = new EveryCombination { RealValues = 3, BatchSize = 50 };
+        Check(every.PlannedOver(space) == 3 * 2 * 6 * 4 * 3, $"counted ({every.PlannedOver(space)})");
+        var r = OptimizationEngine.Run(space, new XOnly(), every, new OptimizationSettings { Parallelism = 4 });
+        Check(r.Evaluations == 432 && r.Best.Number("x") == 4, $"every point once ({r.Evaluations})");
+        Check(string.Join(" ", r.Candidates.Select(c => c.Values[4].Value).Distinct().OrderBy(v => v, StringComparer.Ordinal)) == "0 0.5 1", "a real number over its whole range");
+        var wide = new SearchSpace().Add(DecisionVariable.Permutation("order", 40)).Add(DecisionVariable.Integer("x", 0, 1000000));
+        string refused = null;
+        try { OptimizationEngine.Run(wide, new XOnly(), every, new OptimizationSettings()); } catch (StudyTooLargeException e) { refused = e.Message; }
+        Check(refused != null && refused.Contains("Every combination"), "a space too large is refused before it starts: " + refused);
+        Check(OptimizationEngine.Run(wide, new XOnly(), every, new OptimizationSettings { MaxEvaluations = 60 }).Evaluations == 60, "unless the budget cuts it");
     }
 
     static void TestPlugIn()
@@ -617,6 +831,32 @@ static class Program
         var cap = study.OptionsOf("ms.capacity", "2", "4");
         Check(cap is OptionsParameter && cap.Variable.Kind == VariableKind.Choice && cap.Variable.Options.Count == 2, "Study.OptionsOf: an integer key given 2|4 is those two values, not [2, 4]");
         Check(study.ParameterOf("ms.capacity", "2", "4").Variable.Kind == VariableKind.Integer, "Study.ParameterOf: still the range");
+    }
+
+    static void TestOneNumberListFactors()
+    {
+        SimulationConfig Model()
+        {
+            var c = new SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 100 };
+            var src = new ElementConfig("src", "Source", "src");
+            src.Set("mode", "InterArrival"); src.Set("interArrivalDistribution.strategyType", "Constant"); src.Set("interArrivalDistribution.constantValue", 5.0);
+            var belt = new ElementConfig("belt", "LengthLimitedQueue", "belt");
+            belt.Set("laneLengths", new[] { 10.0 }); belt.Set("defaultItemLength", 1.0); belt.Set("speed", 1.0);
+            c.Elements.Add(src); c.Elements.Add(belt); c.Elements.Add(new ElementConfig("sink", "Sink", "sink"));
+            c.Connections.Add(new ConnectionConfig("src", "belt")); c.Connections.Add(new ConnectionConfig("belt", "sink"));
+            var stk = new ElementConfig("stk", "Stacker", "stk"); stk.Set("positionCapacities", new[] { 4 });
+            c.Elements.Add(stk);
+            return c;
+        }
+        var set = new Study(Model()) { Threads = 1 }.WithRunTime(100).Factor("belt.laneLengths", "10", "50").Metric("out", "sink.input").Run();
+        Check(set.Runs.Count == 2 && set.Runs.All(r => r.Error == null), "both lengths run: " + string.Join(" | ", set.Runs.Select(r => r.Error)));
+        var outs = set.Runs.Select(r => r.Results.Find(SimuLean.Results.ResultScope.Element, "sink")[SimuLean.Results.ResultMetrics.Input]).ToList();
+        Check(outs[0] > outs[1] && outs[1] > 0, $"the longer lane delivers later ({string.Join(", ", outs)})");
+        var cfg = Model();
+        ConfigParameter.Of(cfg, ParameterScope.Element, "belt", "laneLengths").ApplyText(cfg, "25");
+        ConfigParameter.Of(cfg, ParameterScope.Element, "stk", "positionCapacities").ApplyText(cfg, "7");
+        Check(cfg.Elements[1].Get<double[]>("laneLengths").SequenceEqual(new[] { 25.0 }), "a list of one real number is written back as a list");
+        Check(cfg.Elements.Find(e => e.Name == "stk").Get<int[]>("positionCapacities").SequenceEqual(new[] { 7 }), "and one of one integer");
     }
 
     static void TestEncodings()

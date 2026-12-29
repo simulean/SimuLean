@@ -22,8 +22,8 @@ namespace SimuLean.Unity
                  "disappearing, laid out by their position labels or in a row.")]
         public bool keepItems = false;
         [Tooltip("Kept items: the labels of their position from this sink (x along, y up, z across, m), e.g. a block's place " +
-                 "on the hull. Items without them stand in a row along +X.")]
-        public string positionLabels = "hull_x,hull_z,hull_y";
+                 "on the hull, and, fourth and optional, their turn about the vertical (degrees). Items without them stand in a row along +X.")]
+        public string positionLabels = "hull_x,hull_z,hull_y,hull_turn";
 
         private float keptRow;
         private readonly System.Collections.Generic.List<GameObject> keptViews = new System.Collections.Generic.List<GameObject>();
@@ -61,22 +61,24 @@ namespace SimuLean.Unity
             keptViews.Add(gItem);
             gItem.transform.SetParent(transform, true);
             // laid by its position labels: in the sink's axes (the labels' frame); in the row: along the flow
-            gItem.transform.SetPositionAndRotation(KeptPosition(vItem, gItem, out bool byLabels),
-                                                   byLabels ? transform.rotation : transform.rotation * ItemVisuals.AlongFlow);
+            gItem.transform.SetPositionAndRotation(KeptPosition(vItem, gItem, out bool byLabels, out float turn),
+                                                   byLabels ? transform.rotation * Quaternion.Euler(0f, turn, 0f) : transform.rotation * ItemVisuals.AlongFlow);
             // the row's length kept as it grows (it summed every kept item for each new one: O(n²))
             keptRow += ItemVisuals.SizeOf(gItem).x * 1.1f;
         }
 
         // by the item's position labels, else in a row behind the sink (+Z; the element frame: flow along +X, front −Z),
         // each item's own width apart, the items along the flow (ItemVisuals.AlongFlow)
-        private Vector3 KeptPosition(Item item, GameObject view, out bool byLabels)
+        private Vector3 KeptPosition(Item item, GameObject view, out bool byLabels, out float turn)
         {
             byLabels = false;
+            turn = 0f;
             var labels = (positionLabels ?? "").Split(',');
-            if (labels.Length == 3)
+            if (labels.Length >= 3)
             {
                 double? x = item.GetLabelValue(labels[0].Trim()), y = item.GetLabelValue(labels[1].Trim()), z = item.GetLabelValue(labels[2].Trim());
                 byLabels = x.HasValue || y.HasValue || z.HasValue;
+                if (byLabels && labels.Length > 3) turn = (float)(item.GetLabelValue(labels[3].Trim()) ?? 0);
                 if (byLabels)
                     return transform.TransformPoint(new Vector3((float)(x ?? 0), (float)(y ?? 0), (float)(z ?? 0)))
                            + transform.up * ItemVisuals.PivotHeight(view);

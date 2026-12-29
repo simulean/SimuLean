@@ -2,15 +2,16 @@
 SimuLean kit: the equipment of a ship block shop -- the dressing that makes a hull-steel workshop read as one.
 
 Run (headless):
-    blender -b --factory-startup -P Tools/Blender/assets/shipyard_shop.py -- [--quick] [--cpu] [--look] [--only A,B]
+    blender -b --factory-startup -P Tools/Blender/assets/shipyard_shop.py -- [--quick] [--cpu] [--look] [--baked] [--out DIR] [--only A,B]
 
 Outputs (a kit: one FBX per piece, one shared texture set / material ShipyardShop.mat)
     Assets/SimuLean.Packs/Shipbuilding/Art/Models/ShipyardShop/<Piece>.fbx, ShipyardShop_*.png; Tools/Blender/build/ShipyardShop.blend
 
 | piece                | what (L x B x H, m)                                                                       |
 |----------------------|-------------------------------------------------------------------------------------------|
-| PlasmaCuttingTable   | CNC plasma cutting table 9.6 x 3.4: water bed with slats, two rails, a portal with two   |
-|                      | torch carriages and a cable chain, operator desk at the front (-Z); bed top 0.70 m        |
+| PlasmaCuttingTable   | CNC plasma cutting table for plates of 12 x 3: empty water bed with slats, two rails, a   |
+|                      | portal with two torch carriages parked at the -X end, a cable chain in its tray, operator |
+|                      | desk at the front (-Z); bed top 0.70 m                                                    |
 | PlateStack           | a stack of 12 plates 7.5 x 2.2 on dunnage (plate stockyard), top 0.42 m                   |
 | ProfileRack          | a cantilever rack 6.0 x 1.6 x 2.4 with bulb flats on three arms                           |
 | WeldingMachine       | an inverter welding power source on a trolley with a wire feeder, gas bottle and cables   |
@@ -22,7 +23,8 @@ Outputs (a kit: one FBX per piece, one shared texture set / material ShipyardSho
 
 Frame (kit rules, simulean_modular): authored +X = Unity +X, authored +Y = Unity +Z, authored +Z = Unity +Y.  Each root is
 on the floor at the centre of the footprint; the operator side of the table faces Unity -Z (authored -Y).
-Nodes: PlasmaCuttingTable `Portal` (move along local X), `PlatePoint` (bed top, centre).  Generic design, no marks.
+Nodes: PlasmaCuttingTable `Portal` (at its parked place; it moves along local +X by up to the spec's `travel`),
+`PlatePoint` (bed top, centre).  Generic design, no marks.
 """
 
 import os
@@ -37,6 +39,7 @@ sys.path.insert(0, HERE)
 
 import bpy                                  # noqa: E402
 from mathutils import Euler                 # noqa: E402
+import simulean_look as LK                  # noqa: E402
 from simulean_library import library_dir    # noqa: E402
 import simulean_kit as K                    # noqa: E402
 import simulean_materials as M              # noqa: E402
@@ -84,44 +87,55 @@ def mk(name, fn, bevel=0.004):
 # =============================================================================
 
 def build_cutting_table():
-    L, B, H = 9.6, 3.4, 0.70
+    L, B, H = (LK.value('PlasmaCuttingTable', k) for k in ('bed_length', 'rail_breadth', 'bed_top'))
+    park = -(L / 2 + 0.1)                                                   # the portal's place while a plate is loaded
+    side = -(B / 2 + 0.14)                                                  # the cable tray, along the front rail
 
     def bed(p):
         p.box((0, 0, 0.30), (L, B - 0.6, 0.6), 'Grey')                     # water tank
         p.box((0, 0, 0.55), (L - 0.1, B - 0.7, 0.02), 'Water')
-        x = -L / 2 + 0.15
-        while x < L / 2:                                                    # slats
-            p.box((x, 0, H - 0.05), (0.012, B - 0.7, 0.10), 'Rust')
-            x += 0.15
         for s in (-1, 1):                                                   # rails on beams
             p.box((0, s * (B / 2 - 0.15), 0.40), (L + 1.0, 0.25, 0.8), 'Yellow')
             p.box((0, s * (B / 2 - 0.15), 0.82), (L + 1.0, 0.06, 0.04), 'Steel')
             p.box((0, s * (B / 2 - 0.05), 0.70), (L + 1.0, 0.05, 0.12), 'Dark')     # rack
-        p.box((-L / 2 + 0.5, -B / 2 - 0.6, 0.55), (0.9, 0.6, 1.1), 'Grey')         # operator desk
-        p.box((-L / 2 + 0.5, -B / 2 - 0.62, 1.2), (0.7, 0.05, 0.45), 'Screen', rot=Euler((0.2, 0, 0)))
-        p.box((-L / 2 + 0.5, -B / 2 - 0.85, 1.1), (0.8, 0.3, 0.04), 'Dark')
+        p.box((-L / 2 + 0.5, -B / 2 - 0.8, 0.55), (0.9, 0.6, 1.1), 'Grey')         # operator desk
+        p.box((-L / 2 + 0.5, -B / 2 - 0.82, 1.2), (0.7, 0.05, 0.45), 'Screen', rot=Euler((0.2, 0, 0)))
+        p.box((-L / 2 + 0.5, -B / 2 - 1.05, 1.1), (0.8, 0.3, 0.04), 'Dark')
         for x in (-L / 2 + 1.5, L / 2 - 1.0):                               # extraction duct
             p.box((x, B / 2 + 0.25, 0.3), (0.4, 0.4, 0.6), 'Grey')
         p.cylinder((-L / 2 + 1.5, B / 2 + 0.25, 0.6), (-L / 2 + 1.5, B / 2 + 0.25, 3.0), 0.18, 'Grey', n=14)
-        # a plate on the bed, part-cut
-        p.box((0.8, 0, H + 0.008), (7.2, 2.0, 0.016), 'Plate')
-        p.box((0.8, -0.3, H + 0.0165), (6.6, 0.006, 0.001), 'Dark')
-        p.box((-1.2, 0.4, H + 0.0165), (0.006, 1.0, 0.001), 'Dark')
+        p.box((0, side, 0.31), (L + 1.0, 0.22, 0.02), 'Grey')                       # cable tray on brackets
+        p.box((0, side - 0.105, 0.35), (L + 1.0, 0.01, 0.08), 'Grey')
+        for x in (-L / 2, -L / 4, 0.0, L / 4, L / 2):
+            p.box((x, side, 0.15), (0.06, 0.2, 0.30), 'Grey')
+        p.box((-L / 4 + 0.4, side, 0.355), (L / 2 - 0.8, 0.10, 0.07), 'Rubber')     # the chain's lying half, to mid-travel
+
+    def slats(p):                                                           # apart: decimation tears them
+        x = -L / 2 + 0.15
+        while x < L / 2:
+            with p.no_bevel():
+                p.box((x, 0, H - 0.05), (0.012, B - 0.7, 0.10), 'Rust')
+            x += 0.15
 
     def portal(p):
         for s in (-1, 1):
-            p.box((0, s * (B / 2 - 0.15), 1.2), (0.6, 0.3, 0.7), 'Yellow')
-        p.box((0, 0, 1.55), (0.45, B + 0.1, 0.4), 'Yellow')
-        p.box((0, -B / 2 + 0.2, 1.85), (0.5, 0.8, 0.25), 'Grey')                    # drive / cabinet
-        for y in (-0.7, 0.6):                                                       # torch carriages
-            p.box((-0.33, y, 1.45), (0.22, 0.35, 0.5), 'Grey')
-            p.cylinder((-0.36, y, 1.2), (-0.36, y, H + 0.12), 0.04, 'Steel', n=12)
-            p.cylinder((-0.36, y, H + 0.12), (-0.36, y, H + 0.05), 0.02, 'Dark', n=10)
-        p.box((0, B / 2 + 0.1, 1.95), (0.3, 0.15, 0.15), 'Dark')                     # cable chain
+            p.box((park, s * (B / 2 - 0.15), 1.2), (0.6, 0.3, 0.7), 'Yellow')
+        p.box((park, 0, 1.55), (0.45, B + 0.1, 0.4), 'Yellow')
+        p.box((park, -B / 2 + 0.4, 1.86), (0.5, 0.8, 0.25), 'Grey')                 # drive / cabinet
+        for y in (-0.8, 0.8):                                                       # torch carriages, on the bed's side
+            x = park + 0.33
+            p.box((x, y, 1.45), (0.22, 0.35, 0.5), 'Grey')
+            p.cylinder((x + 0.03, y, 1.2), (x + 0.03, y, H + 0.12), 0.04, 'Steel', n=12)
+            p.cylinder((x + 0.03, y, H + 0.12), (x + 0.03, y, H + 0.05), 0.02, 'Dark', n=10)
+        p.box((park, side, 1.10), (0.12, 0.18, 1.30), 'Yellow')                     # chain arm, from the beam's end
+        turn = [(park + 0.06 + a, side, 0.355 + b) for a, b in
+                ((0.0, 0.27), (-0.14, 0.25), (-0.22, 0.14), (-0.14, 0.03), (0.0, 0.0), (1.2, 0.0))]
+        p.sweep(turn, [(-0.05, -0.035), (0.05, -0.035), (0.05, 0.035), (-0.05, 0.035)], 'Rubber', side=(0, 1, 0))
     b = mk('PCT_Bed', bed)
+    c = mk('PCT_Slats', slats)
     g = mk('PCT_Portal', portal)
-    return KM.Piece('PlasmaCuttingTable', 'fixed', {None: [b], 'Portal': [g]}, levels=3,
-                    lod={'PCT_Bed': (0.5, 0.2), 'PCT_Portal': (0.5, 0.2)}, pivots={'Portal': (0.0, 0.0, 0.0)},
+    return KM.Piece('PlasmaCuttingTable', 'fixed', {None: [b, c], 'Portal': [g]}, levels=3,
+                    lod={'PCT_Bed': (0.5, 0.2), 'PCT_Slats': (1.0, 1.0), 'PCT_Portal': (0.5, 0.2)}, pivots={'Portal': (park, 0.0, 0.0)},
                     sockets={'PlatePoint': (0.0, 0.0, H)})
 
 
@@ -136,7 +150,7 @@ def build_plate_stack():
             z += 0.0225
         p.box((-3.0, -1.105, z - 0.06), (0.6, 0.004, 0.08), 'White')              # heat-number tag
     body = mk('PS_Body', f, bevel=0.0)
-    return KM.Piece('PlateStack', 'fixed', {None: [body]}, levels=3, lod={'PS_Body': (0.5, 0.2)},
+    return KM.Piece('PlateStack', 'fixed', {None: [body]}, levels=3, lod={'PS_Body': (1.0, 1.0)},
                     sockets={'LoadSocket': (0.0, 0.0, 0.42)})
 
 
@@ -178,7 +192,7 @@ def build_welding_machine():
 
 
 def build_gas_rack():
-    def f(p):
+    def cage(p):
         for x in (-0.75, 0.75):
             for y in (-0.28, 0.28):
                 p.box((x, y, 0.95), (0.05, 0.05, 1.9), 'Yellow')
@@ -186,15 +200,17 @@ def build_gas_rack():
             p.box((0, -0.28, z), (1.55, 0.04, 0.04), 'Yellow')
             p.box((0, 0.28, z), (1.55, 0.04, 0.04), 'Yellow')
         p.box((0, 0, 0.03), (1.55, 0.6, 0.04), 'Dark')
+        p.box((0, -0.3, 1.3), (1.5, 0.01, 0.02), 'Dark')                          # chain
+
+    def bottles(p):
         for k in range(8):
             x = -0.62 + k * 0.177
             col = 'Green' if k < 5 else ('Blue' if k < 7 else 'White')
             p.cylinder((x, 0.0, 0.05), (x, 0.0, 1.45), 0.11, col, n=14)
             p.sphere((x, 0.0, 1.45), 0.11, col)
             p.cylinder((x, 0.0, 1.55), (x, 0.0, 1.65), 0.03, 'Steel', n=8)
-        p.box((0, -0.3, 1.3), (1.5, 0.01, 0.02), 'Dark')                          # chain
-    body = mk('GR_Body', f, bevel=0.003)
-    return KM.Piece('GasRack', 'fixed', {None: [body]}, levels=3, lod={'GR_Body': (0.4, 0.12)})
+    return KM.Piece('GasRack', 'fixed', {None: [mk('GR_Cage', cage, bevel=0.003), mk('GR_Bottles', bottles, bevel=0.003)]},
+                    levels=3, lod={'GR_Cage': (1.0, 1.0), 'GR_Bottles': (0.45, 0.25)})
 
 
 def build_welding_screen():
@@ -281,25 +297,21 @@ def preview(pieces, path, cols=3, pitch=(12.0, 7.0)):
     KM.render(scene, cam, path, res=(1800, 1200), samples=48)
 
 
-def export_one_by_one(pieces):
+def export_one_by_one(pieces, out):
     for pc in pieces:
         root = KM.rig(pc)
-        K.export_fbx(root, os.path.join(OUT_DIR, f'{pc.name}.fbx'))
+        K.export_fbx(root, os.path.join(out, f'{pc.name}.fbx'))
         for o in root.children_recursive:
             if o.name in pc.sockets or o.name in pc.pivots:
                 o.name = f'{pc.name}_{o.name}'
 
 
 def main():
-    argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
     ap = argparse.ArgumentParser()
     ap.add_argument('--bake', type=int, default=4096)
     ap.add_argument('--save', type=int, default=2048)
-    ap.add_argument('--quick', action='store_true')
-    ap.add_argument('--cpu', action='store_true')
-    ap.add_argument('--look', action='store_true')
     ap.add_argument('--only', default='')
-    args = ap.parse_args(argv)
+    args = LK.parse(LK.add_args(ap))
     if args.quick:
         args.bake, args.save = 1024, 1024
     only = set(s for s in args.only.split(',') if s)
@@ -309,13 +321,28 @@ def main():
     if args.cpu:
         from rail_shuttle import use_cpu
         use_cpu(scene)
-    os.makedirs(BUILD_DIR, exist_ok=True)
+    build = args.out or BUILD_DIR
+    os.makedirs(build, exist_ok=True)
+    if args.baked:
+        for name in sorted(only) or ('PlasmaCuttingTable',):
+            LK.baked_sheet(name, os.path.join(build, f'{PREFIX}.blend'), args.out and os.path.join(args.out, LK.snake(name)),
+                           piece=name, quick=args.quick)
+        return
     pieces = build_pieces(only)
     if args.look:
-        preview(pieces, os.path.join(PREVIEW_DIR, 'shipyard_shop_look.png'))
+        ok = True
+        for pc in pieces:
+            if LK.load_spec(pc.name, required=False):
+                ok &= LK.check(pc.name, {pc.name: [pc.parts]}, sockets=dict(pc.sockets, **pc.pivots))
+                D = (-9.5, -7.5, 4.0)
+                LK.contact_sheet(pc.name, pc.parts, args.out and os.path.join(args.out, LK.snake(pc.name)), quick=args.quick, extras=[
+                    dict(name='portal and chain', loc=D, target=(-5.5, -1.5, 0.9), lens=40)])
+                for o in bpy.data.collections['PreviewProps'].objects[:]:
+                    bpy.data.objects.remove(o)
+        preview(pieces, os.path.join(args.out or PREVIEW_DIR, 'shipyard_shop_look.png'))
         print(f'[shipyard shop] look in {time.time() - t0:.1f}s')
-        return
-    out = OUT_DIR if not only else os.path.join(BUILD_DIR, 'ShipyardShop_test')
+        sys.exit(0 if ok else 1)
+    out = args.out or (OUT_DIR if not only else os.path.join(BUILD_DIR, 'ShipyardShop_test'))
     old_slot, KM.SLOT = KM.SLOT, 12.0
     try:
         KM.bake_kit(pieces, out, PREFIX, args.bake, args.save, ao_distance=0.3)
@@ -326,8 +353,8 @@ def main():
     KM.report(pieces)
     KM.rotate_to_export(pieces)
     if not only:
-        export_one_by_one(pieces)
-    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(BUILD_DIR, f'{PREFIX}.blend'))
+        export_one_by_one(pieces, out)
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(build, f'{PREFIX}.blend'))
     print(f'[shipyard shop] done in {time.time() - t0:.1f}s')
 
 

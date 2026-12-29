@@ -27,12 +27,14 @@ static class Program
         Run("1b a Queue's offer order: best first by order keys (labels or expressions), ties by arrival", TestOfferSort);
         Run("1b list queries and order keys written as expressions", TestListExpressions);
         Run("1d a team's named request orders: requestOrder names one, a study chooses among them", TestNamedRequestOrders);
+        Run("Request orders written as formulas", TestRequestOrderFormulas);
         Run("1e a team's named member orders: resourceOrder names one, a study chooses between nearest and longest idle", TestNamedMemberOrders);
         Run("1c ln, exp, clamp; triangular and lognormal with the samplers' parameters, from the use's stream", TestFunctions);
         Run("5 routing rule: = the BestScore expression it mirrors (Skip and Wait), ties by order, reads the context", TestRuleRouting);
         Run("5 release rule: = the offerSort it mirrors (FIFO and AnyAccepted); not with offerSort", TestRuleRelease);
         Run("5 dispatch rule: = the request order it mirrors, in place or as a named order; parameters reach it", TestRuleDispatch);
         Run("5 rule parameters in the catalog (rule.<Field>), varied by a study; the rule a choice of the site's rules", TestRuleCatalog);
+        Run("5 a study compares two rules of one decision, or a rule with the declarative choice, whatever parameters each has", TestRulesCompared);
         Run("5 a rule's random stream: per decision, reproducible for a seed", TestRuleRandom);
         Run("5 build errors (missing type, wrong interface, parameters, contract) and errors in a run (t=, owner, rule)", TestRuleErrors);
         Run("5 the logic viewer shows a rule, its parameters and reads; the config round-trips", TestRuleViewer);
@@ -234,12 +236,45 @@ static class Program
         Check(list.TryPull(q.ToQuery(), out e) && e.Item.GetLabelValue("prio") == 3, "then the next");
         Check(!list.TryPull(q.ToQuery(), out e), "prio 1 fails the expression condition");
 
-        // only a list of items takes expressions; a team's request order does not
+        // a member has no formulas
         string err = null;
-        try { SimuLean.Collections.ListFields.Check(SimuLean.Collections.ListQuerySpec.Decode("|priority * 2"), "|priority * 2", SimuLean.Collections.ListFields.Request,
-                                                     SimuLean.Collections.ListFields.RequestRoots, false, "team 'T'"); }
+        try { SimuLean.Collections.ListFields.Check(SimuLean.Collections.ListQuerySpec.Decode("|tasks * 2"), "|tasks * 2", SimuLean.Collections.ListFields.Member,
+                                                     SimuLean.Collections.ListFields.MemberRoots, false, "team 'T'"); }
         catch (FormatException x) { err = x.Message; }
-        Check(err != null && err.Contains("expression"), "an expression key in a request order is refused: " + err);
+        Check(err != null && err.Contains("expression"), "an expression key in a member order is refused: " + err);
+    }
+
+    static void TestRequestOrderFormulas()
+    {
+        var urgent = Served(TeamModel("|priority desc"));
+        var lowFirst = Served(TeamModel("|priority"));
+        Check(urgent != lowFirst, "the two orders differ");
+        Check(Served(TeamModel("|priority * 10 + age desc")) == urgent, "a formula over the request's fields");
+        Check(Served(TeamModel("|0 - priority desc")) == lowFirst, "the other way round");
+        Check(Served(TeamModel("|(origin.name == 'low' ? 1 : 0) desc")) == lowFirst, "over the element that asks");
+        Check(Served(TeamModel("|content('q_high') * 0 + entry.priority desc")) == urgent, "over the model");
+        var named = TeamModel("Weighted");
+        named.ResourceTeams[0].Set("namedOrders", new List<NamedOrderSettings> { NamedOrderSettings.Of("Weighted", "|priority * 10 + age desc") });
+        Check(Served(named) == urgent, "as a named order, a choice of a study");
+        string Refused(string order)
+        {
+            try { Served(TeamModel(order)); return null; }
+            catch (Exception e) { return e.Message; }
+        }
+        // the low ones are due at 10 and the high ones have no due time: last, by the field and by a formula
+        SimulationConfig Due(string order)
+        {
+            var c = TeamModel(order);
+            c.Elements.Find(e => e.Id == "low").Set("processBy.dueTime", "10");
+            return c;
+        }
+        Check(Served(Due("|dueTime")) == lowFirst, "by the due time");
+        Check(Served(Due("|dueTime - now()")) == lowFirst, "by the time left, none being last");
+        Check(Refused("|worktime(now(), requestTime)") != null, "no element whose shifts it could read");
+        string wrong = Refused("|priorty * 10 desc"), far = Refused("|distance * 2"), root = Refused("|rack.x * 2");
+        Check(wrong != null && wrong.Contains("priorty") && wrong.Contains("priority"), "an unknown field, with those there are: " + wrong);
+        Check(far != null && far.Contains("ResourceFirst"), "a distance needs the member it is measured from: " + far);
+        Check(root != null, "a root a request does not have: " + root);
     }
 
     // two stations (prio 5 and 1, three parts each at 0) sharing one operator whose requests are ordered by requestOrder
@@ -470,6 +505,162 @@ static class Program
         Check(SimuLean.Optimization.ModelParameterCatalog.ForTeam(team).Any(i => i.Key == "rule.AgeWeight" && i.Current == 0), "a team's dispatch rule parameter: team:T.rule.AgeWeight");
         var q = RuleQueued("EarliestDueDateRule", new double[] { 0 }, new double[] { 1 }).Elements.First(e => e.Id == "q");
         Check(!SimuLean.Optimization.ModelParameterCatalog.ForElement(q).Any(i => i.Key.StartsWith("rule.")), "a text parameter is not offered");
+    }
+
+    // what a study does: each factor is of the model, and a scenario is a copy of it with the levels written
+    static SimulationConfig Scenario(SimulationConfig model, SimuLean.Optimization.ParameterScope scope, string owner, params (string key, string value)[] levels)
+    {
+        var factors = levels.Select(l => SimuLean.Optimization.ConfigParameter.Of(model, scope, owner, l.key)).ToList();
+        var copy = ConfigJson.Deserialize(ConfigJson.Serialize(model));
+        for (int i = 0; i < levels.Length; i++) factors[i].ApplyText(copy, levels[i].value);
+        return ConfigJson.Deserialize(ConfigJson.Serialize(copy));   // as it goes to the runner
+    }
+
+    static void TestRulesCompared()
+    {
+        const SimuLean.Optimization.ParameterScope element = SimuLean.Optimization.ParameterScope.Element, team = SimuLean.Optimization.ParameterScope.Team;
+        void Same(string what, Func<SimulationConfig> model, Func<SimulationConfig, string> run, SimuLean.Optimization.ParameterScope scope, string owner,
+                  (string key, string value) other, Func<SimulationConfig> expected, (string key, string value)? parameter = null)
+        {
+            string want = run(expected());
+            var orders = new List<(string, string)[]> { new[] { other } };
+            if (parameter != null) { orders.Add(new[] { other, parameter.Value }); orders.Add(new[] { parameter.Value, other }); }
+            foreach (var levels in orders)
+            {
+                string got;
+                try { got = run(Scenario(model(), scope, owner, levels)); } catch (Exception e) { got = e.Message; }
+                Check(got == want, $"{what}, levels {string.Join(" then ", levels.Select(l => l.Item1 + " = " + l.Item2))}: {got} (expected {want})");
+            }
+        }
+
+        // routing: the model's rule has FreeWeight, SpeedRule has none
+        double[] speeds = { 1.0, 3, 2 };
+        Func<SimulationConfig, string> entries = c => Show(Entries(c));
+        Same("routing", () => RuleRouted("ShortestQueueRule", BestScoreFull.Skip, speeds, 0, 1, 2), entries, element, "router",
+             ("outputStrategy.rule", "SpeedRule"), () => RuleRouted("SpeedRule", BestScoreFull.Skip, speeds, 0, 1, 2), ("rule.FreeWeight", "2"));
+        // release: DueLabel, a text
+        double[] times = { 0, 1, 2, 3, 3, 4 }, prios = { 1, 3, 2, 5, 3, 0 };
+        Same("release", () => RuleQueued("EarliestDueDateRule", times, prios, OfferOrder.FIFO, true), c => Prios(Taken(c)), element, "q",
+             ("offerRule", "PrioRule"), () => RuleQueued("PrioRule", times, prios));
+        // dispatch: another rule, and none
+        SimulationConfig Ordered(string order)
+        {
+            var c = TeamModel(order);
+            c.ResourceTeams[0].Set("namedOrders", new List<NamedOrderSettings> { NamedOrderSettings.Of("Arrival", ""), NamedOrderSettings.Of("High", "rule:HighestPriorityRule"),
+                                                                                NamedOrderSettings.Of("Low", "rule:LowestPriorityRule") });
+            return c;
+        }
+        Func<SimulationConfig, string> served = c => Served(c).ToString();
+        Same("dispatch", () => Ordered("Low"), served, team, "ops", ("requestOrder", "High"), () => Ordered("High"), ("rule.Shift", "3"));
+        Same("dispatch against arrival order", () => Ordered("Low"), served, team, "ops", ("requestOrder", "Arrival"), () => Ordered("Arrival"), ("rule.Shift", "3"));
+        // assignment: which of two members the first request takes
+        SimulationConfig Batched(string rule)
+        {
+            var c = TeamModel("");
+            var t = c.ResourceTeams[0];
+            t.Members.Add(new ResourceMemberConfig { Name = "ops_2" });
+            t.Assignment = SimuLean.Resources.AssignmentMode.Batch;
+            t.AssignmentRule = rule;
+            return c;
+        }
+        string Member(SimulationConfig c)
+        {
+            var model = new HeadlessModelFactory(new SimClock(1));
+            model.BuildModel(c);
+            model.StartModel();
+            model.Clock.AdvanceClock(0.5);
+            return model.Teams.Values.Single().AssignmentRule.Rule.GetType().Name;
+        }
+        Same("assignment", () => Batched("NamedMemberRule"), Member, team, "ops", ("assignmentRule", "AnyMemberRule"), () => Batched("AnyMemberRule"), ("rule.Weight", "4"));
+
+        // a name both have: the model's rule does not leave its initial value to the other, a value given is of both
+        double Weight(params (string, string)[] levels)
+        {
+            var model = new HeadlessModelFactory(new SimClock(1));
+            model.BuildModel(Scenario(Batched("NamedMemberRule"), team, "ops", levels));
+            return ((LightMemberRule)model.Teams.Values.Single().AssignmentRule.Rule).Weight;
+        }
+        Check(Weight(("assignmentRule", "LightMemberRule")) == 0.25, "a shared name: the other rule keeps its own initial value: " + Weight(("assignmentRule", "LightMemberRule")));
+        Check(Weight(("assignmentRule", "LightMemberRule"), ("rule.Weight", "4")) == 4 && Weight(("rule.Weight", "4"), ("assignmentRule", "LightMemberRule")) == 4,
+              "and takes the value of the study's factor");
+        // scenarios by name: each runs in a comparison as it does alone, whatever parameter another one sets
+        var compared = Batched("NamedMemberRule");
+        compared.Kpis = new List<string> { "done = 1" };
+        compared.Scenarios = new List<ScenarioConfig>
+        {
+            new ScenarioConfig { Name = "heavy", Values = { "team:ops.rule.Weight=4" } },
+            new ScenarioConfig { Name = "light", Values = { "team:ops.assignmentRule=LightMemberRule" } },
+            new ScenarioConfig { Name = "any", Values = { "team:ops.assignmentRule=AnyMemberRule" } },
+        };
+        var comparison = SimuLean.Optimization.ScenarioComparison.StudyFor(compared, null, 1, 1);
+        string RunsWith(Action<SimulationConfig> apply)
+        {
+            var c = compared.Clone();
+            apply(c);
+            var model = new HeadlessModelFactory(new SimClock(1));
+            model.BuildModel(c);
+            var rule = model.Teams.Values.Single().AssignmentRule.Rule;
+            return rule.GetType().Name + " " + ((rule as LightMemberRule)?.Weight ?? (rule as NamedMemberRule)?.Weight);
+        }
+        foreach (var (name, expected) in new[] { ("heavy", "NamedMemberRule 4"), ("light", "LightMemberRule " + 0.25), ("any", "AnyMemberRule ") })
+        {
+            string alone1 = RunsWith(c => new SimuLean.Optimization.ExperimentSelection { Scenario = name }.Apply(c)), among = RunsWith(c => comparison.Apply(c, name));
+            Check(alone1 == expected && among == expected, $"scenario {name}: alone {alone1}, in the comparison {among} (expected {expected})");
+        }
+        Check(RunsWith(c => comparison.Apply(c, "as_built")) == "NamedMemberRule 1", "and the model as built keeps its rule's value");
+        // a rule the present mode does not use, with its parameters
+        SimulationConfig Kept(string order)
+        {
+            var c = Ordered(order);
+            var t = c.ResourceTeams[0];
+            t.AssignmentRule = "NamedMemberRule";
+            t.Rule = new List<PropertySettings> { PropertySettings.Number("Weight", 2) };
+            return c;
+        }
+        var batch = ("assignment", "Batch");
+        foreach (var levels in new[] { new[] { ("assignmentRule", "AnyMemberRule"), batch }, new[] { batch, ("assignmentRule", "AnyMemberRule") } })
+        {
+            string got;
+            try { got = Member(Scenario(Kept("Arrival"), team, "ops", levels)); } catch (Exception e) { got = e.Message; }
+            Check(got == "AnyMemberRule", "an assignment rule replaced while the team is not in batches: " + got);
+        }
+        string high = BuildError(Scenario(Kept("Arrival"), team, "ops", ("requestOrder", "High")));
+        Check(high == null, "a dispatch rule beside an assignment rule not used now: " + high);
+        var queue = RuleQueued("EarliestDueDateRule", times, prios);
+        var routed = queue.Elements.First(e => e.Id == "q");
+        routed.Set("outputStrategy.rule", "ShortestQueueRule");
+        routed.Set("rule", new List<PropertySettings> { PropertySettings.Number("FreeWeight", 2) });
+        string release = BuildError(Scenario(queue, element, "q", ("offerRule", "PrioRule")));
+        Check(release == null, "a release rule beside a routing rule not used now: " + release);
+        // reading the catalog writes nothing in the model
+        var read = Batched("NamedMemberRule");
+        Check(SimuLean.Optimization.ModelParameterCatalog.ForTeam(read.ResourceTeams[0]).Any(i => i.Key == "rule.Weight" && i.Current == 1) && read.ResourceTeams[0].Rule == null,
+              "the catalog offers a rule's parameter and leaves the model as it was");
+
+        // a whole study: the rule crossed with a parameter only one of them has
+        var set = new SimuLean.Optimization.Study(Ordered("Low")) { Threads = 1 }.WithRunTime(50).WithReplications(1)
+            .Factor("team:ops.requestOrder", "Low", "High", "Arrival").Factor("team:ops.rule.Shift", "0", "3").Metric("out", "sink.input").Run();
+        Check(set.Runs.Count == 6 && set.Runs.All(r => string.IsNullOrEmpty(r.Error)), "a study of 3 orders x 2 values of one's parameter: every run ends: "
+              + string.Join("; ", set.Runs.Select(r => r.Error).Where(e => !string.IsNullOrEmpty(e)).Distinct()));
+
+        // both rules' own parameters keep their values, and what is no rule's is still an error
+        var kept = Scenario(RuleRouted("ShortestQueueRule", BestScoreFull.Skip, speeds, 0), element, "router", ("outputStrategy.rule", "SpeedRule"));
+        kept.Elements.First(e => e.Id == "router").Set("rule", new List<PropertySettings> { PropertySettings.Number("FreeWeight", 1), PropertySettings.Number("FreeWeigth", 1) });
+        string typo = BuildError(kept);
+        Check(typo != null && typo.Contains("no parameter 'FreeWeigth'"), "a misspelt parameter in a scenario: " + typo);
+        var arrival = Scenario(Ordered("Low"), team, "ops", ("requestOrder", "Arrival"));
+        arrival.ResourceTeams[0].Rule = new List<PropertySettings> { PropertySettings.Number("Shift", 1), PropertySettings.Number("Shif", 1) };
+        typo = BuildError(arrival);
+        Check(typo != null && typo.Contains("Shif") && !typo.Contains("Shift,"), "a misspelt parameter where no rule is left: " + typo);
+        var alone = RuleRouted("SpeedRule", BestScoreFull.Skip, speeds, 0);
+        alone.Elements.First(e => e.Id == "router").Set("rule", new List<PropertySettings> { PropertySettings.Number("FreeWeight", 1) });
+        string other = BuildError(alone);
+        Check(other != null && other.Contains("no parameter 'FreeWeight'"), "a model of its own with another rule's parameter: " + other);
+        // the model itself is not touched by its scenarios
+        var own = Ordered("Low");
+        Scenario(own, team, "ops", ("requestOrder", "High"));
+        Check(own.ResourceTeams[0].RequestOrder == "Low" && own.ResourceTeams[0].RuleParametersOf == null, "the model keeps its rule");
+        Check(Served(own).ToString() == Served(Ordered("Low")).ToString(), "and its run");
     }
 
     static void TestRuleRandom()
@@ -730,6 +921,23 @@ public sealed class LowestPriorityRule : SimuLean.Rules.IDispatchRule
 {
     [SimuLean.Rules.RuleParameter] public double Shift = 0;
     public double Score(in SimuLean.Rules.ChoiceContext context, in SimuLean.Rules.RequestView request) => Shift - request.Priority;
+}
+
+public sealed class NamedMemberRule : SimuLean.Rules.IAssignmentRule
+{
+    [SimuLean.Rules.RuleParameter] public double Weight = 1;
+    public double Score(in SimuLean.Rules.ChoiceContext context, in SimuLean.Rules.RequestView request, in SimuLean.Rules.MemberView member) => -Weight * member.Distance;
+}
+
+public sealed class LightMemberRule : SimuLean.Rules.IAssignmentRule
+{
+    [SimuLean.Rules.RuleParameter] public double Weight = 0.25;
+    public double Score(in SimuLean.Rules.ChoiceContext context, in SimuLean.Rules.RequestView request, in SimuLean.Rules.MemberView member) => -Weight * member.Distance;
+}
+
+public sealed class AnyMemberRule : SimuLean.Rules.IAssignmentRule
+{
+    public double Score(in SimuLean.Rules.ChoiceContext context, in SimuLean.Rules.RequestView request, in SimuLean.Rules.MemberView member) => 0;
 }
 
 public sealed class RandomRule : SimuLean.Rules.IRoutingRule

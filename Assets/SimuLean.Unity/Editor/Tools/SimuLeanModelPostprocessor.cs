@@ -339,7 +339,7 @@ namespace SimuLean.Unity.Editor
             if (on) m.EnableKeyword(keyword); else m.DisableKeyword(keyword);
         }
 
-        [MenuItem("Tools/SimuLean/Reimport 3D Model Library")]
+        [MenuItem(SimuLeanMenu.Checks + "Reimport 3D Model Library", priority = SimuLeanMenu.Maintenance)]
         static void ReimportLibrary()
         {
             var paths = AssetDatabase.FindAssets("", LibraryModels.Roots().Select(r => r.TrimEnd('/')).ToArray())

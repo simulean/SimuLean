@@ -15,6 +15,8 @@ namespace SimuLean.Collections
         public string field = "";
         public ListOp op = ListOp.Equal;
         public string value = "";
+        // written in quotes though it reads as a number ('5'): a text on purpose
+        internal bool quoted;
 
         public ListCondition() { }
         public ListCondition(string field, ListOp op, string value) { this.field = field; this.op = op; this.value = value; }
@@ -36,7 +38,7 @@ namespace SimuLean.Collections
             var q = new ListQuery();
             if (conditions != null)
                 foreach (var c in conditions)
-                    if (c != null && !string.IsNullOrEmpty(c.field)) q = q.Where(c.field, c.op, c.value);
+                    if (c != null && !string.IsNullOrEmpty(c.field)) q = q.Where(c.field, c.op, c.value, c.quoted);
             foreach (var k in OrderKeys()) q = q.OrderBy(k.Key, k.Value);
             return q;
         }
@@ -117,7 +119,7 @@ namespace SimuLean.Collections
             var parts = new List<string>();
             if (conditions != null)
                 foreach (var c in conditions)
-                    if (c != null && !string.IsNullOrEmpty(c.field)) parts.Add($"{c.field} {OpText(c.op)} {c.value}");
+                    if (c != null && !string.IsNullOrEmpty(c.field)) parts.Add($"{c.field} {OpText(c.op)} {(c.quoted ? $"'{c.value}'" : c.value)}");
             return string.Join(";", parts) + "|" + (orderBy ?? "") + (descending ? " desc" : "");
         }
 
@@ -136,7 +138,7 @@ namespace SimuLean.Collections
                 // 'expression != 0'
                 // 'a == x || b == y' also reads as 'field op value' with the rest as its value, a text no entry holds:
                 // a value with a logical or comparison operator outside quotes makes the whole condition one expression
-                if (!m.Success || !TryParseOp(m.Groups[2].Value, out ListOp op) || HasOperator(m.Groups[3].Value))
+                if (!m.Success || !TryParseOp(m.Groups[2].Value, out ListOp op) || HasOperator(m.Groups[3].Value) || Calculates(m.Groups[3].Value))
                 {
                     string problem = SimuLean.Expressions.Expression.Check(cond.Trim(), SimuLean.Expressions.ExpressionContext.ListField);
                     if (problem != null)
@@ -144,7 +146,12 @@ namespace SimuLean.Collections
                                                   $"quoted, 'red') or an expression ({problem}).");
                     spec.conditions.Add(new ListCondition(cond.Trim(), ListOp.NotEqual, "0"));
                 }
-                else spec.conditions.Add(new ListCondition(m.Groups[1].Value, op, Unquote(m.Groups[3].Value)));
+                else
+                {
+                    string value = Unquote(m.Groups[3].Value);
+                    spec.conditions.Add(new ListCondition(m.Groups[1].Value, op, value)
+                        { quoted = value.Length < m.Groups[3].Length && !double.IsNaN(SimList.NumberOf(value)) });
+                }
             }
             if (halves.Count == 2)
             {
@@ -180,6 +187,16 @@ namespace SimuLean.Collections
             }
             return false;
         }
+
+        // a value that calls a function or reads an item's label (now(), item.due + 5), and is an expression: the condition
+        // compares with what it gives, not with its text. A text such as 'Box (large)' is no expression and stays a text.
+        private static bool Calculates(string value)
+            => Reads.IsMatch(QuotedText.Replace(value, "''"))
+               && SimuLean.Expressions.Expression.Check(value, SimuLean.Expressions.ExpressionContext.ListField) == null;
+
+        private static readonly System.Text.RegularExpressions.Regex
+            Reads = new System.Text.RegularExpressions.Regex(@"\b[A-Za-z_][A-Za-z0-9_]*\s*\(|\b(item|origin)\.[A-Za-z_]"),
+            QuotedText = new System.Text.RegularExpressions.Regex(@"'[^']*'|""[^""]*""");
 
         // a value quoted as in an expression ('red', "red", 'it''s') is the text inside
         private static string Unquote(string v)

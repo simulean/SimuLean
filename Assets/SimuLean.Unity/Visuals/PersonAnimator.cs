@@ -267,6 +267,33 @@ namespace SimuLean.Unity
             animator.speed = paused ? 0f : moving ? Mathf.Clamp(pace / walkCycleMetres, 0.3f, 3f) : 0.88f + 0.24f * Random01();
             if (mover != null) mover.ProceduralLimbs = false;
             Retarget();
+            if (visor != null)
+            {
+                float down = work.HasValue && !moving ? 1f : 0f;
+                VisorDown = ServiceRule.SnapsPoses ? down : Mathf.MoveTowards(VisorDown, down, paused ? 0f : dt / VisorSeconds);
+                visor.localRotation = VisorTurn(visorRest, VisorDown);
+            }
+        }
+
+        // ── a welder's visor: up as modelled, down over the face while its wearer works at a station ──────────────────
+        private Transform visor;
+        private Quaternion visorRest;
+        private const float VisorDegrees = 75f, VisorSeconds = 0.4f;   // VISOR_UP of shipyard_people.py
+
+        /// <summary>How far the shown look's visor is down (0 = up, 1 = over the face); 0 for a look without one.</summary>
+        public float VisorDown { get; private set; }
+
+        /// <summary>The local rotation of a look's <c>Visor</c> bone, <paramref name="down"/> (0–1) of the way from its rest
+        /// (flipped up) to covering the face.</summary>
+        public static Quaternion VisorTurn(Quaternion rest, float down) => rest * Quaternion.Euler(VisorDegrees * down, 0f, 0f);
+
+        private void BindVisor()
+        {
+            if (visor != null) visor.localRotation = visorRest;   // the look left: as modelled, for when it shows again
+            visor = null;
+            VisorDown = 0f;
+            foreach (var t in armature.GetComponentsInChildren<Transform>(true))
+                if (t.name == "Visor") { visor = t; visorRest = t.localRotation; break; }
         }
 
         // ── retarget: the clips are keyed on the operator's rig; every look has its own rest pose ─────────────────────
@@ -480,6 +507,7 @@ namespace SimuLean.Unity
             bool fresh = animator == null;                       // a new look: its bones are still at rest
             if (fresh) animator = armature.gameObject.AddComponent<Animator>();
             BindRetarget(armature.Find("Root") ?? armature, fresh);
+            BindVisor();
             animator.runtimeAnimatorController = controller;
             animator.applyRootMotion = false;
             // the look's meshes are siblings of the armature, not below it: culling by renderers would never update it

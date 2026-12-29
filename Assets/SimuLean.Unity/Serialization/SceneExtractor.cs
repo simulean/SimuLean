@@ -92,13 +92,9 @@ namespace SimuLean.Unity
             // Lists (ids for the PushToList / PullFromList connections)
             foreach (var l in All<UnitySimList>(root))
             {
-                string listId = "list_" + l.ListName;
-                x.ListIds[l] = listId;
-                config.Lists.Add(new ListConfig
-                {
-                    Id = listId, Name = l.ListName, DefaultOrderBy = l.defaultOrderBy ?? "", DefaultDescending = l.defaultDescending,
-                    Fields = l.fields != null ? l.fields.ConvertAll(f => f.Clone()) : new List<SimuLean.Collections.ListFieldSpec>(),
-                });
+                var lc = ListOf(l);
+                x.ListIds[l] = lc.Id;
+                config.Lists.Add(lc);
             }
 
             // Connections
@@ -175,21 +171,32 @@ namespace SimuLean.Unity
             var networks = All<UnityTransportNetwork>(root);
             if (networks.Length > 1)
                 Debug.LogWarning($"[SceneExtractor] {networks.Length} transport networks found: a model has one — '{networks[0].name}' is used.");
-            if (networks.Length > 0) config.Network = networks[0].ToConfig();
-            var known = new HashSet<string>();
+            if (networks.Length > 0) config.Network = networks[0].ToConfig(config.Warnings);
+            var known = new Dictionary<string, Vector3>();
+            var shared = new SortedSet<string>(System.StringComparer.Ordinal);
             if (config.Network != null)
-                foreach (var rec in config.Network.Nodes) known.Add(rec.Id);
+                foreach (var rec in config.Network.Nodes) known[rec.Id] = new Vector3((float)rec.X, (float)rec.Y, (float)rec.Z);
             foreach (var n in All<UnityTransportNode>(root))
             {
-                if (!known.Add(n.NodeId)) continue;
-                if (config.Network == null) config.Network = new NetworkConfig();
                 Vector3 p = n.transform.position;
+                if (known.TryGetValue(n.NodeId, out Vector3 there))
+                {
+                    if ((there - p).sqrMagnitude > 1e-4f) shared.Add(n.NodeId);
+                    continue;
+                }
+                known[n.NodeId] = p;
+                if (config.Network == null) config.Network = new NetworkConfig();
                 config.Network.Nodes.Add(NetworkNodeConfig.Of(n.NodeId, p.x, p.y, p.z));
             }
+            if (shared.Count > 0)
+                Debug.LogWarning($"[SceneExtractor] Transport nodes in different places share a name: {string.Join(", ", shared.Select(s => $"'{s}'"))}. " +
+                                 "A model has one point per name: every element and team at one of them travels to the first. Rename them.");
             foreach (var kv in x.ElementIds)
             {
                 if (kv.Key.location != null)
                     config.Elements.Find(e => e.Id == kv.Value).Set("location", kv.Key.location.NodeId);
+                if (kv.Key.pickupLocation != null)
+                    config.Elements.Find(e => e.Id == kv.Value).Set("pickupLocation", kv.Key.pickupLocation.NodeId);
                 var work = kv.Key.workNodes?.FindAll(n => n != null);   // the resources' work points
                 if (work != null && work.Count > 0)
                     config.Elements.Find(e => e.Id == kv.Value).Set("workNodes", work.ConvertAll(n => n.NodeId));
@@ -246,6 +253,19 @@ namespace SimuLean.Unity
             return x;
         }
 
+        /// <summary>The model to check or to run: <see cref="Extract"/>, and what the run should say of the walk grids and matrices it
+        /// reads (<see cref="OldGeometry"/>). That takes about as long as the extraction in a large plant, so a model that is only
+        /// looked at or compared goes without it.</summary>
+        /// <param name="progress">What makes the works go on from another progress than the scene's (null = the scene's).</param>
+        /// <param name="oneRun">The model is run once, as in Play: works with a progress go on at the pace seen, without a deviation drawn for the run.</param>
+        public static SceneExtraction ExtractForRun(GameObject root = null, bool sceneRun = false, System.Action<SimulationConfig> progress = null, bool oneRun = false)
+        {
+            var x = Extract(root, sceneRun);
+            if (progress != null) progress(x.Config);
+            x.Config.Warnings.AddRange(OldGeometry.Of(root != null ? root.scene : UnityEngine.SceneManagement.SceneManager.GetActiveScene()));
+            return x;
+        }
+
         // Requirements on a use with no team anywhere (neither the use's nor a requirement's) do nothing — said.
         private static void WarnIdleRequirements(SElement se, ResourceUse use, string key)
         {
@@ -297,7 +317,7 @@ namespace SimuLean.Unity
             {
                 SElement se = kv.Key;
                 var ec = config.Elements.Find(e => e.Id == kv.Value);
-                if (ec == null) continue;
+                if (ec == null || se is ICompositeElement) continue;   // its parts have no place of their own: nobody walks to it
                 if (se.location == null)
                 {
                     Add(AutoPointPrefix + kv.Value, UnityResourceTeam.AutoPoint(se));
@@ -341,7 +361,7 @@ namespace SimuLean.Unity
         // Straight-travel robot arms work at the station's socket: the teams that work at it — the process team, its
         // requirements' teams and the setup crew (not only the process team) — when at least one
         // is an arm team and every other spatial one is too (a walking team keeps the station's location).
-        private static bool ArmsWorkHere(SElement se)
+        public static bool ArmsWorkHere(SElement se)
         {
             var teams = new List<UnityResourceTeam>();
             if (se.processBy != null && se.processBy.IsUsed)
@@ -382,6 +402,39 @@ namespace SimuLean.Unity
                 su.Setup.ExportCrew(ec, su.Setup.setupBy.team != null ? su.Setup.setupBy.team.TeamName : "");
             return ec;
         }
+
+        /// <summary>What one object of the scene gives the model: its element (with the table of its setup times), team, list, reaction or
+        /// random downtime, and the random downtimes that stop it. Objects are named, without ids; no other object is read and no walk
+        /// grid is baked, so it can be asked at each edit.</summary>
+        public static SimulationConfig ExtractObject(GameObject go)
+        {
+            var config = new SimulationConfig();
+            if (go == null || !go.activeInHierarchy) return config;
+            var element = go.GetComponent<SElement>();
+            var team = go.GetComponent<UnityResourceTeam>();
+            if (element != null)
+            {
+                var ec = ExtractElement(element);
+                config.Elements.Add(ec);
+                if (Registry.TryGetExtractor(element.GetType().Name, out var rx) && rx is IElementReferenceExtractor refs)
+                    refs.ExtractReferences(element, ec, UnityCompat.FindAll<SElement>().ToDictionary(e => e, e => e.name));
+                if (element is ISetupUser { Setup: { IsUsed: true, matrix: UnityDataTable times } } && times != null)
+                    config.Tables.Add(times.Snapshot(ResultsOutput.DatabasePath(ResultsOutput.ProjectRoot), out _));
+            }
+            if (team != null) config.ResourceTeams.Add(UnityResourceTeamExtractor.Extract(team, team.TeamName, sceneRun: true));
+            if (go.GetComponent<UnitySimList>() is UnitySimList list && list != null) config.Lists.Add(ListOf(list));
+            if (go.GetComponent<UnityReaction>() is UnityReaction reaction && reaction != null) config.Reactions.Add(reaction.ToConfig(e => e.name, t => t.TeamName));
+            foreach (var d in UnityCompat.FindAll<UnityDowntime>())
+                if (d.kind == UnityDowntime.DowntimeKind.MtbfMttr && (d.gameObject == go || element != null && d.targets.Contains(element) || team != null && d.teamTargets.Contains(team)))
+                    config.Downtimes.Add(d.ToConfig(e => e.name, SimCalendar.Default, t => t.TeamName));
+            return config;
+        }
+
+        private static ListConfig ListOf(UnitySimList l) => new ListConfig
+        {
+            Id = "list_" + l.ListName, Name = l.ListName, DefaultOrderBy = l.defaultOrderBy ?? "", DefaultDescending = l.defaultDescending,
+            Fields = l.fields != null ? l.fields.ConvertAll(f => f.Clone()) : new List<SimuLean.Collections.ListFieldSpec>(),
+        };
 
         /// <summary>An element's own parameters: its extractor's, its user properties, routing and admission.</summary>
         private static void ExtractOwn(SElement element, ElementConfig ec)
@@ -471,7 +524,7 @@ namespace SimuLean.Unity
             bool pushes = element.PushList != null && x.ListIds.TryGetValue(element.PushList, out string pushId);
             if (pushes)
                 connections.Add(new ConnectionConfig(sourceId, x.ListIds[element.PushList], "PushToList"));
-            else if (element.nextElements != null)
+            else if (element.nextElements != null && !element.NextElementsArePorts)
             {
                 if (element.nextElements.Exists(n => n == null))   // a deleted element: the indexes shift
                     Debug.LogWarning($"[SimuLean] '{element.name}' has an empty Next Elements entry (a deleted element?): it is " +

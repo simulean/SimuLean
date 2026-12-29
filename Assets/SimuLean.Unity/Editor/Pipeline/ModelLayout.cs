@@ -168,12 +168,44 @@ namespace SimuLean.Unity.Editor
         /// as <c>simulean_model section=layout</c>: the elements and team members of the active scene, or under
         /// <paramref name="root"/> (or of <paramref name="scene"/>: a moved object's) — one plain sentence each; with <paramref name="involving"/>, only the pairs naming one
         /// of those (a team member counts as its team).</summary>
-        public static List<string> Overlaps(GameObject root = null, ICollection<string> involving = null, Scene? scene = null)
+        public static List<string> Overlaps(GameObject root = null, ICollection<string> involving = null, Scene? scene = null, ICollection<GameObject> wholes = null)
             => LayoutCheck.Overlaps(LayoutCheck.Of(root, bodiesOnly: true, scene: scene))
-                          .Where(p => p.Names(involving))
-                          .Select(p => p.Text.TrimEnd('.') + ": move one of them (its footprint is in simulean_model section=layout; a team " +
-                                       "member stands at its home node, else at the team's position).")
+                          .Where(p => p.Names(involving) && !(wholes?.Any(p.Within) ?? false))
+                          .Select(p => p.Text.TrimEnd('.') + MoveOne)
                           .ToList();
+
+        private const string MoveOne = ": move one of them (its footprint is in simulean_model section=layout; a team member stands at its home node, " +
+                                       "else at the team's position).";
+
+        /// <summary>The same overlaps, a line per cause: the elements that stand on one another (three or more, each on another of them) together,
+        /// and the rest by who overlaps with whom; with how many and the largest. The first line says what to do.</summary>
+        public static List<string> OverlapsByCause(IEnumerable<LayoutCheck.Problem> overlaps)
+        {
+            var all = overlaps.ToList();
+            // the elements joined by their overlaps
+            var heap = new Dictionary<GameObject, HashSet<GameObject>>();
+            HashSet<GameObject> Of(GameObject go) => heap.TryGetValue(go, out var with) ? with : heap[go] = new HashSet<GameObject> { go };
+            bool Elements(LayoutCheck.Problem p) => p.Severity == LayoutCheck.Severity.Error;   // a member's is a warning
+            foreach (var p in all.Where(Elements))
+            {
+                var one = Of(p.Sources[0]);
+                var other = Of(p.Sources[1]);
+                if (one == other) continue;
+                one.UnionWith(other);
+                foreach (var go in other) heap[go] = one;
+            }
+            var lines = new List<string>();
+            foreach (var cause in all.GroupBy(p => Elements(p) && Of(p.Sources[0]).Count > 2 ? (object)Of(p.Sources[0])
+                         : string.CompareOrdinal(p.Objects[0], p.Objects[1]) <= 0 ? (p.Objects[0], p.Objects[1]) : (p.Objects[1], p.Objects[0])))
+            {
+                string most = cause.OrderByDescending(p => p.Amount).First().Text.TrimEnd('.');
+                if (cause.Key is HashSet<GameObject> on)
+                    lines.Add($"{on.Count} elements stand on one another ({TravelEffects.Names(on.Select(go => go.name).OrderBy(n => n, System.StringComparer.Ordinal))}), the most: {most}");
+                else if (cause.Key is (string a, string b))
+                    lines.Add(cause.Count() == 1 ? most : $"'{a}' and '{b}' overlap {cause.Count()} times, the most: {most}");
+            }
+            return lines.Select((line, i) => line + (i == 0 ? MoveOne : ".")).ToList();
+        }
 
         // the members' edit-mode previews of every team in the open scenes, with their team
         private static IEnumerable<(GameObject go, Bounds? b, UnityResourceTeam team)> MemberPreviews()
@@ -411,8 +443,8 @@ namespace SimuLean.Unity.Editor
             /// <summary>Objects drawn as a disc (no mesh of their own) with their colour and name.</summary>
             public readonly List<(Vector3 at, Color color, string name)> Markers = new List<(Vector3, Color, string)>();
             public int Elements, Nodes, Teams, Members, Lists, Downtimes, Reactions;
-            /// <summary>The teams' members (<see cref="Members"/> = those framed by their edit-mode preview; the others, in
-            /// Play or without a preview, by their team's place).</summary>
+            /// <summary>The teams' members (<see cref="Members"/> = those framed where they are drawn: a run's view, else the
+            /// edit-mode preview; the others by their team's place).</summary>
             public int TeamMembers;
             /// <summary>The whole model (a minimum size applies) rather than named objects.</summary>
             public bool WholeModel;
@@ -430,9 +462,8 @@ namespace SimuLean.Unity.Editor
                 return "the model (" + string.Join(", ", parts) + ")";
             }
 
-            /// <summary>"2 teams (3 members)", or with members framed without a preview (in Play the previews give way to the
-            /// run's member views, which move) "2 teams (3 members: none framed by an edit-mode preview, framed at the team's
-            /// place)".</summary>
+            /// <summary>"2 teams (3 members)", or with members that are not drawn (no preview, no view in the run) "2 teams (3
+            /// members: none framed by an edit-mode preview, the rest at their team's place)".</summary>
             internal static string TeamsText(int teams, int members, int previewed)
             {
                 string head = $"{teams} team{(teams == 1 ? "" : "s")} ({members} member{(members == 1 ? "" : "s")}";
@@ -494,24 +525,27 @@ namespace SimuLean.Unity.Editor
             return content;
         }
 
-        // a team: its members' previews (TeamMemberPreviews) and, without any, a marker at the team; its home node
+        // a team: its members — in a run the views that move, else their previews (TeamMemberPreviews) — and, without any, a
+        // marker at the team; its home node, which the members of a run have left
         private static void AddTeam(Content content, UnityResourceTeam t)
         {
             content.Teams++;
             content.TeamMembers += t.members != null ? t.members.Count : 0;
             var preview = t.transform.Find(TeamMemberPreviews.Child);
             int shown = 0;
-            if (preview != null)
-                foreach (Transform m in preview)
-                {
-                    var b = BoundsOf(m.gameObject);
-                    if (b == null) continue;
-                    content.Boxes.Add(b.Value);
-                    shown++;
-                }
+            void Add(GameObject member)
+            {
+                var b = member != null ? BoundsOf(member) : null;
+                if (b == null) return;
+                content.Boxes.Add(b.Value);
+                shown++;
+            }
+            foreach (var view in t.MemberViews) Add(view);
+            bool inRun = shown > 0;
+            if (!inRun && preview != null) foreach (Transform m in preview) Add(m.gameObject);
             content.Members += shown;
             if (shown == 0) content.Mark(t, t.name);
-            if (t.homeNode != null) content.Points.Add(t.homeNode.transform.position);
+            if (t.homeNode != null && !inRun) content.Points.Add(t.homeNode.transform.position);
         }
 
         /// <summary>The connections a picture draws: <paramref name="groups"/> = group names comma-separated (flow, lists,

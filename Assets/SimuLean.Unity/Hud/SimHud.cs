@@ -102,6 +102,7 @@ namespace SimuLean.Unity
                 if (documentHost != null) Destroy(documentHost);
                 if (panelSettings != null) Destroy(panelSettings);
                 documentHost = null; document = null; panelSettings = null;
+                DestroyShotImages();
                 return;
             }
             HudScreen.IsTyping = false;

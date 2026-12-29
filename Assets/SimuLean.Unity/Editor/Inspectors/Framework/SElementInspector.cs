@@ -16,7 +16,7 @@ namespace SimuLean.Unity.Editor
     /// location node, its reactions, live statistics, buttons that build or act on one object — is summarised read-only.
     /// Each concrete inspector carries <c>[CanEditMultipleObjects]</c> (Unity does not inherit it).</para>
     /// </summary>
-    public abstract class SElementInspector : UnityEditor.Editor
+    public abstract partial class SElementInspector : UnityEditor.Editor
     {
         /// <summary>The element's parameters (capacity, times, rules…). Use <see cref="SimuLeanGUI.Field"/>.</summary>
         protected abstract void DrawParameters();
@@ -99,12 +99,15 @@ namespace SimuLean.Unity.Editor
 
         public override void OnInspectorGUI()
         {
+            using var rows = SimuLeanGUI.RoomyRows.Begin();
             serializedObject.Update();
             DrawElementHeader();
 
-            if (SimuLeanGUI.Section(Key("Parameters"), "Parameters"))
-            { EditorGUI.indentLevel++; remainingDrawn = false; DrawParameters(); if (!remainingDrawn) DrawRemaining(false); DrawProperties(); EditorGUI.indentLevel--; }
-            if (SimuLeanGUI.Section(Key("Flow"), "Flow", true, Common(FlowSummary)))
+            bool parameters = SimuLeanGUI.Section(Key("Parameters"), "Parameters");
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), Key("Parameters"));
+            if (parameters)
+            { EditorGUI.indentLevel++; remainingDrawn = false; DrawParameters(); if (!remainingDrawn) DrawParametersLeft(); DrawProperties(); EditorGUI.indentLevel--; }
+            if (SimuLeanGUI.Section(Key("Flow"), "Flow", false, Common(FlowSummary)))
             {
                 EditorGUI.indentLevel++;
                 if (Multi) DrawFlowMulti();
@@ -113,7 +116,7 @@ namespace SimuLean.Unity.Editor
                     SElementEditorHelper.DrawFlow(serializedObject, DrawsReceive);
                     DrawFlowExtra();
                 }
-                if (GUILayout.Button(new GUIContent("Edit connections in the Scene view (Shift+C)", "Opens the SimuLean Connect tool")))
+                if (GUI.Button(EditorGUI.IndentedRect(EditorGUILayout.GetControlRect()), new GUIContent("Edit connections in the Scene view (Shift+C)", "Opens the SimuLean Connect tool")))
                     SimuLeanConnectTool.Activate();
                 EditorGUI.indentLevel--;
             }
@@ -301,11 +304,11 @@ namespace SimuLean.Unity.Editor
             if (e != null)
             {
                 string s = e.CurrentState.Name;
-                badge = InspectorPalette.StateText(s);
+                badge = (Results.Charts.ChartPalette.StateSymbol(s) + " " + InspectorPalette.StateText(s)).TrimStart();
                 color = InspectorPalette.StateColor(s);
             }
-            SimuLeanGUI.Header(title, subtitle, badge, color, HeaderIcon(info));
-            if (!string.IsNullOrEmpty(info?.Description)) EditorGUILayout.LabelField(info.Description, EditorStyles.wordWrappedMiniLabel);
+            SimuLeanGUI.Header(title, subtitle, badge, color, HeaderIcon(info), info?.Description);
+            DrawFigures();
 
             var issues = new List<InspectorIssue>();
             SharedIssues(Element, issues);
@@ -323,26 +326,41 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.LabelField("Changes apply to every selected element; connections, location, reactions and statistics are per element.",
                                        EditorStyles.wordWrappedMiniLabel);
 
+            DrawMultiTools();
+
             // the "fed" check scans the scene's connections: once for all the selected elements
             var fed = DrawsReceive ? ElementChecks.FedElements() : null;
             var perElement = new List<List<InspectorIssue>>();
             foreach (var el in Elements)
             {
                 var issues = new List<InspectorIssue>();
-                ElementChecks.Collect(el, issues, fed);
-                CollectIssues(el, issues);
+                AllIssues(el, fed, issues);
                 perElement.Add(issues);
             }
             SimuLeanGUI.Issues(Aggregate(perElement));
         }
 
-        private void SharedIssues(SElement el, List<InspectorIssue> issues) => ElementChecks.Collect(el, issues, DrawsReceive);
+        /// <summary>Every problem of <paramref name="el"/>, an element of this inspector's type (the Model Check window reads them
+        /// so, with one scan of the connections for the whole scene in <paramref name="fed"/>).</summary>
+        internal void AllIssues(SElement el, ISet<SElement> fed, List<InspectorIssue> issues)
+        {
+            ElementChecks.Collect(el, issues, DrawsReceive ? fed : null);
+            ElementChecks.Distributions(el, issues);
+            CollectIssues(el, issues);
+        }
+
+        private void SharedIssues(SElement el, List<InspectorIssue> issues)
+        {
+            ElementChecks.Collect(el, issues, DrawsReceive);
+            ElementChecks.Distributions(el, issues);
+        }
 
         private static string FlowSummary(SElement el)
         {
             int outs = 0;
-            if (el.nextElements != null) foreach (var x in el.nextElements) if (x != null) outs++;
-            string send = !el.HasOutput ? null : el.sendTo == SElement.SendMode.List ? "→ list" : $"→ {outs}";
+            SElement one = null;
+            if (el.nextElements != null) foreach (var x in el.nextElements) if (x != null) { outs++; one = x; }
+            string send = !el.HasOutput ? null : el.sendTo == SElement.SendMode.List ? "→ list" : outs == 1 ? "→ " + one.name : $"→ {outs}";
             return send;
         }
 
@@ -376,14 +394,18 @@ namespace SimuLean.Unity.Editor
         protected void DrawRemaining(bool visual, params string[] skip)
         {
             remainingDrawn = true;
+            foreach (var p in Remaining(visual, skip)) SimuLeanGUI.Field(p);
+        }
+
+        private IEnumerable<SerializedProperty> Remaining(bool visual, params string[] skip)
+        {
             var it = serializedObject.GetIterator();
             bool enter = true;
             while (it.NextVisible(enter))
             {
                 enter = false;
                 if (SharedFields.Contains(it.name) || Covered.Contains(it.name) || System.Array.IndexOf(skip, it.name) >= 0) continue;
-                if (IsVisual(it) != visual) continue;
-                SimuLeanGUI.Field(it.Copy());
+                if (IsVisual(it) == visual) yield return it.Copy();
             }
         }
 

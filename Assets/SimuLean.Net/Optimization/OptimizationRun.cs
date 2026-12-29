@@ -271,6 +271,13 @@ namespace SimuLean.Optimization
             else
                 foreach (int i in todo) one(i);
 
+            // a planner that failed says nothing of the candidate, and may depend on the machine (it was late, or is not on it): to
+            // take the candidate for a bad one would give another best solution here than there
+            foreach (int i in todo)
+                if (results[i]?.Error?.StartsWith(nameof(SimuLean.Planning.PlannerException) + ": ", StringComparison.Ordinal) == true)
+                    throw new InvalidOperationException("The search ends because a planner failed (" + string.Join(", ", Enumerable.Range(0, Space.Count).Select(v => Space.Variables[v].Name + " = " + candidates[i].Text(v))) +
+                                                        "): " + results[i].Error.Substring(nameof(SimuLean.Planning.PlannerException).Length + 2));
+
             lock (sync)
             {
                 foreach (int i in todo)
@@ -339,6 +346,23 @@ namespace SimuLean.Optimization
             return c;
         }
 
+        // The values to try first that were already given out.
+        private int startsGiven;
+
+        /// <summary><paramref name="count"/> candidates to begin with: random ones, of which as many as there are, and half of them when there are other
+        /// decisions, have a value that the space says to try first (<see cref="SearchSpace.Starts"/>), each in turn. Asked for more, those that are left; then just random ones.</summary>
+        public List<Candidate> FirstCandidates(int count)
+        {
+            var first = new List<Candidate>(count);
+            for (int i = 0; i < count; i++) first.Add(RandomCandidate());
+            var starts = Space.Starts;
+            // with other decisions a value is worth trying with several of their values; alone, once
+            int left = starts.Count - startsGiven;
+            int tries = left <= 0 ? 0 : Math.Min(count, startsGiven == 0 && Space.Count > 1 ? Math.Max(left, count / 2) : left);
+            for (int i = 0; i < tries; i++, startsGiven++) first[i].SetValues(starts[startsGiven % starts.Count].variable, starts[startsGiven % starts.Count].value);
+            return first;
+        }
+
         /// <summary>A random whole number in [min, max] (both included).</summary>
         public int RandomInt(int min, int max) => min >= max ? min : Random.NextInt(min, max + 1);
 
@@ -370,7 +394,7 @@ namespace SimuLean.Optimization
             if (objective == null) throw new ArgumentNullException(nameof(objective));
             if (algorithm == null) throw new ArgumentNullException(nameof(algorithm));
             settings = settings ?? new OptimizationSettings();
-            string size = SizeProblem(algorithm, objective, settings);
+            string size = SizeProblem(algorithm, objective, settings, space);
             if (size != null) throw new StudyTooLargeException(size);
             var run = new OptimizationRun(space, objective, settings, progress, cancellation);
             algorithm.Run(run);
@@ -389,20 +413,30 @@ namespace SimuLean.Optimization
         /// (<see cref="IPlannedSearch"/>): one iteration's candidates past <see cref="OptimizationSettings.MaxScenarios"/>, or
         /// its runs (candidates × the objective's replications) or the whole search's as planned (its own end, capped by
         /// <see cref="OptimizationSettings.MaxEvaluations"/>) past <see cref="OptimizationSettings.MaxRuns"/>. An algorithm that
-        /// does not say what it plans is not checked.
+        /// does not say what it plans is not checked; one whose size depends on the space (<see cref="IPlannedOverSpace"/>) needs <paramref name="space"/>.
         /// </summary>
-        public static string SizeProblem(IOptimizationAlgorithm algorithm, IObjective objective, OptimizationSettings settings)
+        public static string SizeProblem(IOptimizationAlgorithm algorithm, IObjective objective, OptimizationSettings settings, SearchSpace space = null)
         {
-            if (!(algorithm is IPlannedSearch planned) || settings == null) return null;
+            if (settings == null || !(PlanOf(algorithm, settings, space) is (long batch, long evaluations))) return null;
             long maxScenarios = StudyLimits.Effective(settings.MaxScenarios, StudyLimits.DefaultMaxScenarios);
             long maxRuns = StudyLimits.Effective(settings.MaxRuns, StudyLimits.DefaultMaxRuns);
             var simulation = objective as SimulationObjective ?? (objective as BatchedObjective)?.Objective;
             int replications = Math.Max(1, simulation?.Replications ?? 1);
-            long batch = planned.LargestIteration, evaluations = planned.PlannedEvaluations;
-            if (settings.MaxEvaluations > 0) { evaluations = Math.Min(evaluations, settings.MaxEvaluations); batch = Math.Min(batch, settings.MaxEvaluations); }
             if (batch <= maxScenarios && StudyLimits.Multiply(batch, replications) <= maxRuns && StudyLimits.Multiply(evaluations, replications) <= maxRuns)
                 return null;
             return StudyLimits.TooLargeSearch(algorithm.Name, batch, evaluations, replications, maxScenarios, maxRuns);
+        }
+
+        /// <summary>The candidates of the largest iteration and of the whole search, at most, under the evaluation budget; null when
+        /// the algorithm does not say (or says it only of a <paramref name="space"/> and there is none).</summary>
+        public static (long iteration, long evaluations)? PlanOf(IOptimizationAlgorithm algorithm, OptimizationSettings settings, SearchSpace space)
+        {
+            long batch, evaluations;
+            if (algorithm is IPlannedOverSpace over && space != null) { batch = over.LargestIterationOver(space); evaluations = over.PlannedOver(space); }
+            else if (algorithm is IPlannedSearch planned) { batch = planned.LargestIteration; evaluations = planned.PlannedEvaluations; }
+            else return null;
+            if (settings != null && settings.MaxEvaluations > 0) { evaluations = Math.Min(evaluations, settings.MaxEvaluations); batch = Math.Min(batch, settings.MaxEvaluations); }
+            return (batch, evaluations);
         }
     }
 }

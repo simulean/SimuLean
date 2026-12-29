@@ -6,12 +6,13 @@
 # One build first: StandaloneTests.proj builds the engine library once (Engine/Engine.csproj, referenced by every suite
 # through Tests.props) and the suites in parallel, in a single MSBuild run;
 # then the built suites run in parallel, their output printed in suite order; -Serial runs them
-# one by one.
+# one by one. SIMULEAN_TEST_JOBS=<n> (environment, so that the commit gate has it too) builds and runs at most n at a
+# time: every suite still runs, on a computer whose memory is taken by open editors.
 # The EditMode layer runs in Unity (batch mode, the editor must be closed):
 #   Unity.exe -batchmode -runTests -projectPath . -testPlatform EditMode -testResults results.xml
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$suites = @('referencemodels', 'bugfixtests', 'stackertests', 'sourcestatstests', 'listtests', 'seedtests', 'resourcetests', 'propertytests', 'expressiontests', 'optimizationtests', 'experimenttests', 'probabilitytests', 'componenttests', 'fittingtests', 'resultstests', 'livetests', 'navaltests', 'datatests', 'signaltests', 'warehousetests', 'storagepickingtests', 'worksequencetests', 'asrstests', 'linesupplytests', 'milkruntests', 'sequencingtests', 'setuptests', 'preemptiontests', 'traffictests', 'primitivetests', 'allocationtests', 'energytests', 'railtests', 'carriertests', 'choicetests', 'logictests', 'maxwaittests', 'agentinterfacetests', 'runnertests', 'conformancetests', 'moduletests', 'continuoustests', 'extractiontests', 'docsymboltests', 'architecturelint')
+$suites = @('referencemodels', 'bugfixtests', 'stackertests', 'sourcestatstests', 'listtests', 'seedtests', 'resourcetests', 'propertytests', 'expressiontests', 'optimizationtests', 'experimenttests', 'probabilitytests', 'componenttests', 'fittingtests', 'resultstests', 'tasknetworktests', 'livetests', 'navaltests', 'datatests', 'signaltests', 'warehousetests', 'storagepickingtests', 'worksequencetests', 'asrstests', 'linesupplytests', 'milkruntests', 'sequencingtests', 'setuptests', 'preemptiontests', 'traffictests', 'primitivetests', 'allocationtests', 'planningtests', 'roundtests', 'energytests', 'railtests', 'carriertests', 'choicetests', 'logictests', 'maxwaittests', 'agentinterfacetests', 'runnertests', 'conformancetests', 'moduletests', 'continuoustests', 'gistests', 'extractiontests', 'docsymboltests', 'architecturelint')
 # The suites whose verdict depends on a Markdown file's text. A suite that starts reading one must be added here, or
 # the gate's documents-only run would skip it.
 $docSuites = @('agentinterfacetests', 'docsymboltests')
@@ -19,6 +20,10 @@ $serial = $args -contains '-Serial'
 $docsOnly = $args -contains '-Docs'
 $suiteArgs = @($args | Where-Object { $_ -ne '-Serial' -and $_ -ne '-Docs' })
 $failed = @()
+$jobs = 0   # 0: all at once
+if ($env:SIMULEAN_TEST_JOBS -and (-not [int]::TryParse($env:SIMULEAN_TEST_JOBS, [ref]$jobs) -or $jobs -lt 1)) {
+    Write-Host "run-all.ps1: SIMULEAN_TEST_JOBS is '$($env:SIMULEAN_TEST_JOBS)': a whole number from 1 on is expected" -ForegroundColor Red; exit 1
+}
 
 # Every suite folder is listed above (perfbench is a benchmark, built but not run; Engine is the library).
 $folders = @(Get-ChildItem -Path $root -Directory | Where-Object { Test-Path (Join-Path $_.FullName "$($_.Name).csproj") } |
@@ -46,7 +51,7 @@ $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a native co
 # documents only: its two suites, one after the other (each build also builds the engine library they share)
 $projects = if ($docsOnly) { @($suites | ForEach-Object { Join-Path $root "$_/$_.csproj" }) } else { @(Join-Path $root 'StandaloneTests.proj') }
 foreach ($project in $projects) {
-    $build = & dotnet build $project -m -v quiet --nologo -clp:NoSummary 2>&1 | ForEach-Object { "$_" }
+    $build = & dotnet build $project $(if ($jobs -gt 0) { "-m:$jobs" } else { '-m' }) -v quiet --nologo -clp:NoSummary 2>&1 | ForEach-Object { "$_" }
     $code = $LASTEXITCODE
     if ($code -ne 0) {
         $build | Where-Object { $_ -match 'error' } | Select-Object -Unique | Write-Host
@@ -71,6 +76,7 @@ if ($serial) {
     $procs = @{}
     try {
         foreach ($s in $suites) {
+            while ($jobs -gt 0 -and @($procs.Values | Where-Object { -not $_.HasExited }).Count -ge $jobs) { Start-Sleep -Milliseconds 50 }
             $argLine = "`"$(Get-SuiteDll $s)`" $quoted"
             $procs[$s] = Start-Process -FilePath 'dotnet' -ArgumentList $argLine -NoNewWindow -PassThru `
                 -RedirectStandardOutput (Join-Path $out "$s.out") -RedirectStandardError (Join-Path $out "$s.err")
@@ -96,6 +102,20 @@ Write-Host '== commandreference' -ForegroundColor Cyan
 if (Get-Command python -ErrorAction SilentlyContinue) {
     python (Join-Path $root '../Tools/Docs/command_reference.py') --check   # '/': a separator on every OS
     if ($LASTEXITCODE -ne 0) { $failed += 'commandreference' }
+} else { Write-Host '  skipped: no python on the PATH' }
+# The Python module that evaluates models (Tools/Python), against the runner of these sources. Needs Python; skipped without it.
+Write-Host '== python' -ForegroundColor Cyan
+if (Get-Command python -ErrorAction SilentlyContinue) {
+    dotnet build (Join-Path $root '../Tools/Runner/simulean.csproj') -c Release -v q --nologo
+    $built = $LASTEXITCODE -eq 0
+    # beside it there may be those published for other systems
+    $runner = 'simulean.exe', 'simulean' | ForEach-Object { Join-Path $root "../Tools/Runner/bin/Release/net10.0/$_" } |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $built -or -not $runner) { $failed += 'python' }
+    else {
+        python (Join-Path $root '../Tools/Python/test_simulean.py') $runner
+        if ($LASTEXITCODE -ne 0) { $failed += 'python' }
+    }
 } else { Write-Host '  skipped: no python on the PATH' }
 # The healthcare showcase tables (Tools/Healthcare/listgen.py): a fixed seed gives the same bytes, the committed
 # tables are current and every value is inside its declared range. Needs Python; skipped without it.

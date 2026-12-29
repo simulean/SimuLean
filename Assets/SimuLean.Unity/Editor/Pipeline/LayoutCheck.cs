@@ -90,6 +90,9 @@ namespace SimuLean.Unity.Editor
             /// <summary>It is about one of <paramref name="objects"/>.</summary>
             public bool Concerns(ICollection<GameObject> objects) => Sources.Any(objects.Contains);
 
+            /// <summary>It is only about parts of <paramref name="whole"/>.</summary>
+            public bool Within(GameObject whole) => Sources.Count > 0 && Sources.All(s => s != null && s.transform.IsChildOf(whole.transform));
+
             public override string ToString() => Text;
         }
 
@@ -100,6 +103,8 @@ namespace SimuLean.Unity.Editor
             public GameObject Object;
             public Bounds Box;
             public Footprint Plan;
+            /// <summary>The rectangles it is made of when one is much more than it covers (a conveyor that turns), else null.</summary>
+            public List<Footprint> Parts;
             /// <summary>Where it would stand after a planned move (<see cref="Move"/>); null = where it stands.</summary>
             public Vector3? Planned;
 
@@ -119,6 +124,8 @@ namespace SimuLean.Unity.Editor
             public Bounds? Box;
             /// <summary>Its footprint on the floor in its own frame (a team: its members' in the team's frame); null = none.</summary>
             public Footprint? Plan;
+            /// <summary>An element's footprint in parts (<see cref="Body.Parts"/>); null: one rectangle.</summary>
+            public List<Footprint> Parts;
             /// <summary>A team's members: each preview with its box and footprint.</summary>
             public readonly List<Body> Members = new List<Body>();
             /// <summary>A team of cranes, or a crane placed as decoration: carried by its runway or legs, above what it
@@ -131,12 +138,13 @@ namespace SimuLean.Unity.Editor
 
             /// <summary>Where it would stand after a planned move (<see cref="Move"/>); null = where it stands.</summary>
             public Vector3? Planned;
+            internal Pose? Moved;
 
             public Vector3 Position => Planned ?? Object.transform.position;
             /// <summary>Its centre on the floor (x, z): its footprint's, else its position.</summary>
             public Vector2 FloorCenter => Plan?.Center ?? new Vector2(Position.x, Position.z);
             /// <summary>It stands on the floor as a body (an element with renderers).</summary>
-            public Body AsBody => Box != null && Plan != null ? new Body { Object = Object, Box = Box.Value, Plan = Plan.Value, Planned = Planned } : null;
+            public Body AsBody => Box != null && Plan != null ? new Body { Object = Object, Box = Box.Value, Plan = Plan.Value, Parts = Parts, Planned = Planned } : null;
         }
 
         /// <summary>The layout of a scene: its objects, floors, building and flow steps.</summary>
@@ -227,7 +235,7 @@ namespace SimuLean.Unity.Editor
                 layout.Items.Add(new Item
                 {
                     Object = e.gameObject, Name = e.name, Kind = ItemKind.Element, Type = SimuLeanCommands.WithoutUnityPrefix(e.GetType().Name),
-                    Box = ModelLayout.BoundsOf(e.gameObject), Plan = ModelLayout.FootprintOf(e.gameObject), Model = ModelName(e.gameObject),
+                    Box = ModelLayout.BoundsOf(e.gameObject), Plan = ModelLayout.FootprintOf(e.gameObject), Parts = PartsOf(e.gameObject), Model = ModelName(e.gameObject),
                 });
             foreach (var t in UnityCompat.FindAllInHierarchyOrder<UnityResourceTeam>().Where(InModel))
             {
@@ -418,8 +426,10 @@ namespace SimuLean.Unity.Editor
                 if (MoveOf(moves, i.Object.transform) is Pose p)
                 {
                     i.Planned = p.Apply(i.Object.transform.position);
+                    i.Moved = p;
                     if (i.Box != null) i.Box = Carry(i.Box.Value, p);
                     if (i.Plan != null) i.Plan = Carry(i.Plan.Value, p);
+                    i.Parts = i.Parts?.ConvertAll(f => Carry(f, p));
                 }
                 foreach (var m in i.Members)
                     if (MoveOf(moves, m.Object.transform) is Pose q)
@@ -480,8 +490,9 @@ namespace SimuLean.Unity.Editor
 
         /// <summary>Footprints overlapping on the floor by more than <see cref="Touch"/> (their turned rectangles, separating
         /// axes): two elements (an error) or an element and a team member, or two members of two teams (a warning: a member
-        /// stands where it works); an element and one nested in it, two members of one team, and a crane team's members (they
-        /// run above what they serve) are not compared.</summary>
+        /// stands where it works); an element and one nested in it, two members of one team, a crane team's members (they
+        /// run above what they serve), a member and an element its team serves (it stands there to work) and a conveyor and what it
+        /// feeds or is fed by where they meet (the joint of two conveyors is for their own check) are not compared.</summary>
         public static IEnumerable<Problem> Overlaps(Layout layout)
         {
             var bodies = Bodies(layout);
@@ -491,13 +502,77 @@ namespace SimuLean.Unity.Editor
                     var a = bodies[i];
                     var b = bodies[j];
                     if (a.item == b.item && a.item.Kind == ItemKind.Team) continue;
-                    var o = PlanOverlap(a.body.Plan, b.body.Plan);
+                    var o = PlanOverlap(a.body, b.body);
                     if (o.depth <= Touch || Nested(a.body.Object, b.body.Object)) continue;
                     bool member = a.item.Kind == ItemKind.Team || b.item.Kind == ItemKind.Team;
+                    if (member ? WorksAt(a.item, b.item) || WorksAt(b.item, a.item) : MeetAtAJoint(a.item, a.body, b.item, b.body)) continue;
                     yield return new Problem(ProblemKind.Overlap, member ? Severity.Warning : Severity.Error,
                         $"{a.label} ({Dims(a.body.Plan)} m at {At(a.body.Position)}) and {b.label} ({Dims(b.body.Plan)} m at {At(b.body.Position)}) " +
                         $"overlap on the floor by {M(o.first)} × {M(o.second)} m.", o.depth, a.item.Name, b.item.Name).About(a.item.Object, b.item.Object);
                 }
+        }
+
+        // the team works at the element or sets it up; who carries from it stands beside it
+        private static bool WorksAt(Item team, Item element)
+        {
+            if (team.Kind != ItemKind.Team || element.Kind != ItemKind.Element) return false;
+            var its = team.Object.GetComponent<UnityResourceTeam>();
+            return its != null && element.Object.GetComponents<SElement>().Any(e => TravelEffects.WorkersOf(e).Contains(its));
+        }
+
+        // a conveyor gives its items to the other element, or takes them from it, and they overlap at the end that joins them: its exit when it
+        // feeds, its entry when it is fed. A station across the belt before it is no joint, nor a belt that lies along the other. A conveyor meets a Transfer or a sorter anywhere on its body: its rectangle holds the ports, and the
+        // room inside a loop
+        private static bool MeetAtAJoint(Item a, Body pa, Item b, Body pb)
+        {
+            var ea = a.Object.GetComponent<SElement>();
+            var eb = b.Object.GetComponent<SElement>();
+            bool Module(SElement e) => e is UnityTransfer || e is UnityCrossBeltSorter;
+            bool Moves(SElement e) => Module(e) || e is UnityLengthLimitedQueue;
+            bool Feeds(SElement from, SElement to) => from.nextElements != null && from.nextElements.Contains(to) && !(from.transportBy != null && from.transportBy.IsUsed);
+            if (ea == null || eb == null || !Moves(ea) && !Moves(eb) || !Feeds(ea, eb) && !Feeds(eb, ea)) return false;
+            if (Moves(ea) && Moves(eb) && (Module(ea) || Module(eb))) return true;
+            if (Inside(pa.Plan, pb.Plan) > 0.5f || Inside(pb.Plan, pa.Plan) > 0.5f) return false;
+            bool Ends(Item belt, SElement e, SElement other, Body on)
+                => e is UnityLengthLimitedQueue lane && new[] { true, false }.Where(exits => exits ? Feeds(e, other) : Feeds(other, e)).SelectMany(exits => EndsOf(belt, lane, exits))
+                                                                             .Any(p => (on.Parts ?? new List<Footprint> { on.Plan }).Any(f => Reaches(f, p)));
+            return Module(ea) || Module(eb) || Ends(a, ea, eb, pb) || Ends(b, eb, ea, pa);
+        }
+
+        // where a conveyor's lanes give their items (or take them), on the floor, where the item would stand
+        private static IEnumerable<Vector2> EndsOf(Item belt, UnityLengthLimitedQueue lane, bool exits)
+        {
+            Vector2 Placed(Vector3 p)
+            {
+                if (belt.Moved is Pose moved) p = moved.Apply(p);
+                return new Vector2(p.x, p.z);
+            }
+            if (ConveyorLayout.LaneBody(lane) is ConveyorLayout.Body drawn) { yield return Placed(exits ? drawn.Exit : drawn.Entry); yield break; }
+            for (int k = 0; k < (lane.laneLengths?.Count ?? 0); k++)
+            {
+                lane.PoseOnLane(k, exits ? 0f : lane.LaneLength(k), out Vector3 at, out _);
+                yield return Placed(at);
+            }
+        }
+
+        private static bool Reaches(Footprint f, Vector2 p)
+        {
+            var l = f.Local(p);
+            return Mathf.Abs(l.x) <= f.Half.x + Touch && Mathf.Abs(l.y) <= f.Half.y + Touch;
+        }
+
+        // the share of a rectangle's long centre line that lies inside another
+        private static float Inside(Footprint f, Footprint of)
+        {
+            const int points = 20;
+            var along = f.Half.x >= f.Half.y ? f.AxisX * f.Half.x : f.AxisZ * f.Half.y;
+            int within = 0;
+            for (int i = 0; i < points; i++)
+            {
+                var d = f.Center + along * (2f * (i + 0.5f) / points - 1f) - of.Center;
+                if (Mathf.Abs(Vector2.Dot(d, of.AxisX)) <= of.Half.x && Mathf.Abs(Vector2.Dot(d, of.AxisZ)) <= of.Half.y) within++;
+            }
+            return within / (float)points;
         }
 
         /// <summary>Above this height (m) a model whose pivot is its top — a lamp, a cable tray, a sign: its suspension point —
@@ -597,17 +672,23 @@ namespace SimuLean.Unity.Editor
                 foreach (var c in elements)
                 {
                     if (c == a || c == b) continue;
-                    var plan = c.Plan.Value;
-                    Vector2 half = plan.Half - new Vector2(Touch, Touch);
-                    if (half.x <= 0f || half.y <= 0f) continue;
-                    Vector2 lp = plan.Local(p), lq = plan.Local(q);
-                    if (Inside(lp, half) || Inside(lq, half)) continue;   // an end inside it: an overlap, said as such
-                    if (!SegmentHitsBox(lp, lq, -half, half)) continue;
+                    var plans = c.Parts ?? new List<Footprint> { c.Plan.Value };
+                    if (plans.Any(f => Holds(f, p) || Holds(f, q))) continue;   // an end inside it: an overlap, said as such
+                    if (!plans.Any(f => Meets(f, p, q))) continue;
                     if (Nested(c.Object, a.Object) || Nested(c.Object, b.Object)) continue;
                     yield return new Problem(ProblemKind.CrossingConnection, Severity.Warning,
                         $"The flow '{a.Name}' → '{b.Name}' crosses '{c.Name}' on the floor.", 0f, a.Name, b.Name, c.Name).About(a.Object, b.Object, c.Object);
                 }
             }
+        }
+
+        // the footprint, pulled in by Touch, holds the point; is met by the segment
+        private static bool Holds(Footprint plan, Vector2 p) => Inside(plan.Local(p), plan.Half - new Vector2(Touch, Touch));
+
+        private static bool Meets(Footprint plan, Vector2 p, Vector2 q)
+        {
+            Vector2 half = plan.Half - new Vector2(Touch, Touch);
+            return half.x > 0f && half.y > 0f && SegmentHitsBox(plan.Local(p), plan.Local(q), -half, half);
         }
 
         /// <summary>Decoration entering an element's or a team member's body by more than <see cref="Touch"/> on the floor
@@ -623,7 +704,7 @@ namespace SimuLean.Unity.Editor
                 foreach (var (item, body, label) in bodies)
                 {
                     if (Overlap1(db.min.y, db.max.y, body.Box.min.y, body.Box.max.y) <= Touch) continue;
-                    var o = PlanOverlap(dp, body.Plan);
+                    var o = PlanOverlap(new Body { Plan = dp }, body);
                     if (o.depth <= Touch) continue;
                     if (Encloses(dp, db, body)) continue;
                     yield return new Problem(ProblemKind.DecorInElement, Severity.Warning,
@@ -652,7 +733,7 @@ namespace SimuLean.Unity.Editor
                 {
                     if (Nested(piece, body.Object)) continue;
                     if (Overlap1(box.min.y, box.max.y, body.Box.min.y, body.Box.max.y) <= Touch) continue;
-                    var o = PlanOverlap(plan.Value, body.Plan);
+                    var o = PlanOverlap(new Body { Plan = plan.Value }, body);
                     if (o.depth <= Touch) continue;
                     yield return new Problem(ProblemKind.BuildingInElement, Severity.Warning,
                         $"The building's {what} '{piece.name}' stands in {label} ({M(o.first)} × {M(o.second)} m on the floor).", o.depth, piece.name, item.Name)
@@ -745,15 +826,16 @@ namespace SimuLean.Unity.Editor
                 {
                     Item a = elements[i], b = elements[j];
                     if (linked.Contains((a, b))) continue;
-                    Footprint pa = a.Plan.Value, pb = b.Plan.Value;
-                    // the axis that separates them the most, and how much of their sides face each other across it
+                    // of a belt that turns, the part nearest to the other
+                    Footprint pa = default, pb = default;
                     Vector2 axis = Vector2.zero;
-                    float gap = float.MinValue;
-                    foreach (var n in Axes(pa, pb))
-                    {
-                        float sep = -Overlap(pa, pb, n);
-                        if (sep > gap) { gap = sep; axis = n; }
-                    }
+                    float gap = float.MaxValue;
+                    foreach (var fa in a.Parts ?? new List<Footprint> { a.Plan.Value })
+                        foreach (var fb in b.Parts ?? new List<Footprint> { b.Plan.Value })
+                        {
+                            var (apart, across) = Separation(fa, fb);
+                            if (apart < gap) { gap = apart; axis = across; pa = fa; pb = fb; }
+                        }
                     // to the centimetre the answers give: an aisle laid exactly (an arrangement far from the origin) is not narrower
                     if (gap <= Touch || gap >= aisle - 0.005f) continue;
                     if (Overlap(pa, pb, new Vector2(-axis.y, axis.x)) < MinFacing) continue;
@@ -778,6 +860,18 @@ namespace SimuLean.Unity.Editor
 
         private static Vector2[] Axes(Footprint a, Footprint b) => new[] { a.AxisX, a.AxisZ, b.AxisX, b.AxisZ };
 
+        // the axis that separates the two the most, and by how much: their sides face each other across it
+        private static (float apart, Vector2 across) Separation(Footprint a, Footprint b)
+        {
+            var most = (apart: float.MinValue, across: Vector2.zero);
+            foreach (var n in Axes(a, b))
+            {
+                float sep = -Overlap(a, b, n);
+                if (sep > most.apart) most = (sep, n);
+            }
+            return most;
+        }
+
         // how much the two rectangles overlap along the unit axis n (negative: the gap between them)
         private static float Overlap(Footprint a, Footprint b, Vector2 n)
         {
@@ -796,6 +890,54 @@ namespace SimuLean.Unity.Editor
             bool square = a.Aligned && b.Aligned;
             Vector2 u = square ? Vector2.right : a.AxisX, v = square ? Vector2.up : a.AxisZ;
             return (depth, Overlap(a, b, u), Overlap(a, b, v));
+        }
+
+        /// <summary>The same of two bodies: of the parts that overlap the most, when either is made of several.</summary>
+        internal static (float depth, float first, float second) PlanOverlap(Body a, Body b)
+        {
+            var whole = PlanOverlap(a.Plan, b.Plan);
+            if (whole.depth <= 0f || (a.Parts == null && b.Parts == null)) return whole;
+            var most = (depth: 0f, first: 0f, second: 0f);
+            foreach (var p in a.Parts ?? new List<Footprint> { a.Plan })
+                foreach (var q in b.Parts ?? new List<Footprint> { b.Plan })
+                {
+                    var o = PlanOverlap(p, q);
+                    if (o.depth > most.depth) most = o;
+                }
+            return most;
+        }
+
+        // The strips of an element whose bed turns — one along each straight, short ones round each corner — and the rest of its
+        // model as one rectangle a renderer; null when no bed of it turns.
+        private static List<Footprint> PartsOf(GameObject go)
+        {
+            var beds = go.GetComponentsInChildren<UnityRollerConveyor>().Where(b => b.IsShaped).ToList();
+            if (beds.Count == 0) return null;
+            var own = ModelLayout.OwnRenderers(go).ToList();
+            var parts = new List<Footprint>();
+            foreach (var bed in beds)
+            {
+                var mine = own.Where(r => r.transform.IsChildOf(bed.transform)).ToList();
+                if (!(ModelLayout.FootprintOf(bed.transform, mine) is Footprint all)) continue;
+                own = own.Except(mine).ToList();
+                var line = bed.CentreLineWorld();
+                float half = bed.width * 0.5f + bed.railWidth;
+                for (int i = 0; i + 1 < line.Count;)
+                {
+                    Vector3 way = Flat(line[i + 1] - line[i]);
+                    int k = i + 1;
+                    while (k + 1 < line.Count && Vector3.Angle(way, Flat(line[k + 1] - line[k])) < 1f) k++;
+                    Vector3 a = line[i], b = line[k];
+                    float length = Flat(b - a).magnitude;
+                    if (length > 1e-3f)
+                        parts.Add(new Footprint(new Vector2((a.x + b.x) * 0.5f, (a.z + b.z) * 0.5f), Quaternion.LookRotation(Flat(b - a)).eulerAngles.y, new Vector2(half, length * 0.5f), all.MinY, all.MaxY));
+                    i = k;
+                }
+            }
+            parts.AddRange(own.Select(r => ModelLayout.FootprintOf(r.transform, new[] { r })).Where(f => f != null).Select(f => f.Value));
+            return parts.Count > 0 ? parts : null;
+
+            static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
         }
 
         // the decoration's footprint and height hold the whole body (a hall, a tent over it)

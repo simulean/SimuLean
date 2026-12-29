@@ -11,11 +11,12 @@ namespace SimuLean.Unity.Editor
     {
         private List<WalkGridReach.Spot> unreachable;
         private List<string> checkedRows;
+        private SceneLook older;
 
         public override void OnInspectorGUI()
         {
             serializedObject.Update();
-            DrawPropertiesExcluding(serializedObject, "m_Script", "rows", "bakedWith");
+            DrawPropertiesExcluding(serializedObject, "m_Script", "rows", "bakedWith", "bakedFrom");
             serializedObject.ApplyModifiedProperties();
             var g = (UnityWalkGrid)target;
             EditorGUILayout.Space();
@@ -23,6 +24,7 @@ namespace SimuLean.Unity.Editor
             {
                 Undo.RecordObject(g, "Bake walk grid");
                 g.Bake();
+                older?.Again();
                 EditorUtility.SetDirty(g);
                 SceneView.RepaintAll();
             }
@@ -33,6 +35,12 @@ namespace SimuLean.Unity.Editor
             if (total > 0 && g.NeedsBake)
                 EditorGUILayout.HelpBox("The Exclude / Include lists changed since the last bake: bake again (a run bakes first).",
                                         MessageType.Warning);
+
+            if (total > 0 && !g.NeedsBake)
+            {
+                older ??= new SceneLook(g.OlderThanScene);
+                if (older.Answer) EditorGUILayout.HelpBox(OldGeometry.TextOf(g), MessageType.Warning);
+            }
 
             // the places it cannot reach (read again after a bake, or on demand)
             if (total > 0 && !g.NeedsBake)

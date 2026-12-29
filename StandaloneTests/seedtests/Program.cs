@@ -42,6 +42,8 @@ static class Program
         Run("duplicate keys get distinct streams; deterministic samplers consume none", TestDuplicateKeys);
         Run("discrete process strategies draw from their element stream", TestDiscreteStrategies);
 
+        GeneratorTests.All(Run, Check);
+
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
@@ -77,12 +79,12 @@ static class Program
     static void TestDerivation()
     {
         // Pinned: a change here changes every seeded result (and Unity ↔ headless parity) — on purpose only.
-        int a = SimContext.DeriveStreamSeed(12345, "Lathe/delay");
-        int b = SimContext.DeriveStreamSeed(12345, "Src/interArrival");
+        ulong a = SimContext.DeriveStreamSeed(12345, "Lathe/delay");
+        ulong b = SimContext.DeriveStreamSeed(12345, "Src/interArrival");
         Console.WriteLine($"  DeriveStreamSeed(12345, Lathe/delay) = {a}, (12345, Src/interArrival) = {b}");
         Check(a == PinnedLathe, $"pinned Lathe/delay value ({a} vs {PinnedLathe})");
         Check(b == PinnedSrc, $"pinned Src/interArrival value ({b} vs {PinnedSrc})");
-        Check(a >= 0 && b >= 0, "non-negative");
+        Check(SimContext.DeriveIntSeed(12345, "Lathe/delay") == PinnedLatheInt, "the 31-bit seed a planner outside is told");
         Check(a != b, "different keys differ");
         Check(SimContext.DeriveStreamSeed(12346, "Lathe/delay") != a, "different model seeds differ");
         Check(SimContext.DeriveStreamSeed(12345, "Lathe/delay") == a, "repeatable");
@@ -90,8 +92,9 @@ static class Program
     }
 
     // Values of DeriveStreamSeed(12345, …) — FNV-1a 64 + SplitMix64, see SimContext.
-    const int PinnedLathe = 310627052;   // cross-checked with an independent Python implementation
-    const int PinnedSrc = 446228524;
+    const ulong PinnedLathe = 6563804013527341589UL;   // cross-checked with an independent Python implementation
+    const ulong PinnedSrc = 15931003952356565916UL;
+    const int PinnedLatheInt = 310627052;
 
     static void TestSameSeed()
     {

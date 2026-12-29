@@ -172,18 +172,24 @@ namespace SimuLean.Rules
             if (t == null) return problems;
             if (SitesOf(t).Count == 0) problems.Add($"{t.Name} implements no site's interface (IRoutingRule, IReleaseRule, IDispatchRule, IAssignmentRule)");
             if (SitesOf(t).Count > 1) problems.Add($"{t.Name} implements several sites' interfaces: one rule, one decision");
+            AddClassProblems(t, "rule", problems);
+            return problems;
+        }
+
+        // What breaks the contract of any class of the user's that decides (a rule, a planner): its constructor and its fields.
+        internal static void AddClassProblems(Type t, string noun, List<string> problems)
+        {
             if (t.GetConstructor(Type.EmptyTypes) == null) problems.Add($"{t.Name} has no public constructor without arguments");
             for (Type x = t; x != null && x != typeof(object); x = x.BaseType)
                 foreach (var f in x.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly))
                 {
                     if (f.IsLiteral) continue;
-                    if (f.IsStatic && !f.IsInitOnly) problems.Add($"static field '{f.Name}': a rule keeps no static state (its instance fields are its memory within a run)");
-                    if (Forbidden(f.FieldType)) problems.Add($"field '{f.Name}' is a {f.FieldType.Name}: draw from context.Random, no threads or I/O");
+                    if (f.IsStatic && !f.IsInitOnly) problems.Add($"static field '{f.Name}': a {noun} keeps no static state (its instance fields are its memory within a run)");
+                    if (Forbidden(f.FieldType)) problems.Add($"field '{f.Name}' is a {f.FieldType.Name}: draw from {(noun == "rule" ? "context.Random" : "the random stream of its run")}, no threads or I/O");
                     var a = Attribute.GetCustomAttribute(f, typeof(RuleParameterAttribute));
                     if (a != null && (f.IsStatic || !f.IsPublic)) problems.Add($"parameter '{f.Name}' must be a public instance field");
                     if (a != null && !Supported(f.FieldType)) problems.Add($"parameter '{f.Name}' is a {f.FieldType.Name} (a number, whole number, yes / no, text or option)");
                 }
-            return problems;
         }
 
         private static bool Forbidden(Type t)
@@ -200,43 +206,59 @@ namespace SimuLean.Rules
         /// <summary>
         /// A new instance of the rule <paramref name="name"/> for <paramref name="site"/>, its parameters set from
         /// <paramref name="records"/> (the owner's <c>rule</c> records; a missing one keeps the field's initial value). A record
-        /// that is no parameter of any of <paramref name="ownerRules"/> (the rules the owner uses), a value of the wrong kind or out
+        /// that is no parameter of any of <paramref name="ownerRules"/> (the rules the owner uses) nor of
+        /// <paramref name="replaced"/> (those it used before a study set another), a value of the wrong kind or out
         /// of range, and a contract problem fail the build naming the owner.
         /// </summary>
-        public static IChoiceRule Create(string name, RuleSite site, IEnumerable<PropertySettings> records, IEnumerable<string> ownerRules, string owner)
+        public static IChoiceRule Create(string name, RuleSite site, IEnumerable<PropertySettings> records, IEnumerable<string> ownerRules, string owner,
+                                         IEnumerable<string> replaced = null)
         {
             var t = Resolve(name, site, owner);
             var problems = ContractProblems(t);
             if (problems.Count > 0) throw new FormatException($"{owner}: rule '{t.Name}' breaks the rule contract: {string.Join("; ", problems)}.");
             var rule = (IChoiceRule)Activator.CreateInstance(t);
+            SetParameters(rule, "rule", records, ParameterNames((ownerRules ?? new[] { name }).Concat(replaced ?? Enumerable.Empty<string>())), owner);
+            return rule;
+        }
+
+        /// <summary>The names of the parameters of <paramref name="rules"/> (one that is not found has none).</summary>
+        internal static List<string> ParameterNames(IEnumerable<string> rules)
+            => (rules ?? Enumerable.Empty<string>()).Select(Find).Where(t => t != null).SelectMany(Parameters).Select(p => p.Name).ToList();
+
+        /// <summary><paramref name="replaced"/> with the rules of <paramref name="before"/> that are not in
+        /// <paramref name="after"/>: what an owner's records may be of once one of its settings has changed.</summary>
+        internal static List<string> Replaced(List<string> replaced, List<string> before, List<string> after)
+        {
+            var gone = before.Where(r => !after.Contains(r) && !(replaced?.Contains(r) ?? false)).ToList();
+            return gone.Count == 0 ? replaced : (replaced ?? new List<string>()).Concat(gone).ToList();
+        }
+
+        /// <summary>Sets the parameters of <paramref name="target"/> (a rule or a planner, named by <paramref name="noun"/>) from
+        /// its owner's records; <paramref name="known"/>: names that are another one's of the same owner, passed over.</summary>
+        internal static void SetParameters(object target, string noun, IEnumerable<PropertySettings> records, List<string> known, string owner)
+        {
+            var t = target.GetType();
             var parameters = Parameters(t);
-            var known = new List<string>();
-            foreach (string r in ownerRules ?? new[] { name })
-            {
-                var rt = Find(r);
-                if (rt != null) known.AddRange(Parameters(rt).Select(p => p.Name));
-            }
             foreach (var rec in records ?? Enumerable.Empty<PropertySettings>())
             {
                 if (rec == null) continue;
                 string n = (rec.Name ?? "").Trim();
-                if (n.Length == 0) throw new FormatException($"{owner}: a rule parameter without a name.");
+                if (n.Length == 0) throw new FormatException($"{owner}: a {noun} parameter without a name.");
                 var p = parameters.FirstOrDefault(x => x.Name == n);
                 if (p == null)
                 {
                     if (known.Contains(n)) continue;   // another rule's of the same owner
-                    throw new FormatException($"{owner}: rule '{t.Name}' has no parameter '{n}'" +
+                    throw new FormatException($"{owner}: {noun} '{t.Name}' has no parameter '{n}'" +
                                               (parameters.Count == 0 ? " (it has none)." : $" ({string.Join(", ", parameters.Select(x => x.Name))}).") +
                                               NameSuggestions.DidYouMean(n, parameters.Select(x => x.Name)));
                 }
-                p.Field.SetValue(rule, Value(p, rec, owner, t.Name));
+                p.Field.SetValue(target, Value(p, rec, owner, noun, t.Name));
             }
-            return rule;
         }
 
-        private static object Value(RuleParameterInfo p, PropertySettings rec, string owner, string rule)
+        private static object Value(RuleParameterInfo p, PropertySettings rec, string owner, string noun, string name)
         {
-            string where = $"{owner}: rule '{rule}' parameter '{p.Name}'";
+            string where = $"{owner}: {noun} '{name}' parameter '{p.Name}'";
             Type t = p.Type;
             if (t == typeof(string)) return rec.Kind == PropertyValueKind.Number ? rec.Value.ToString("R", CultureInfo.InvariantCulture) : rec.Text ?? "";
             if (t.IsEnum)
@@ -277,18 +299,16 @@ namespace SimuLean.Rules
 
         /// <summary>
         /// <paramref name="records"/> with a record added for every parameter of <paramref name="rules"/> it does not have (at the
-        /// field's initial value), so the catalog lists every parameter of the rules the owner uses. The same list (created when
-        /// null and something is added).
+        /// field's initial value), so the catalog lists every parameter of the rules the owner uses. Another list with the same
+        /// records: the initial values of one rule must not stay in the model, where another would take them for its own.
         /// </summary>
         public static List<PropertySettings> Complete(List<PropertySettings> records, IEnumerable<string> rules)
         {
+            var all = new List<PropertySettings>(records ?? new List<PropertySettings>());
             foreach (string r in rules ?? Enumerable.Empty<string>())
                 foreach (var p in Parameters(Find(r)))
-                {
-                    if (records != null && records.Any(x => x != null && (x.Name ?? "").Trim() == p.Name)) continue;
-                    (records ?? (records = new List<PropertySettings>())).Add(RecordOf(p, p.Default));
-                }
-            return records;
+                    if (!all.Any(x => x != null && (x.Name ?? "").Trim() == p.Name)) all.Add(RecordOf(p, p.Default));
+            return all;
         }
 
         /// <summary>The rules an element's settings name (its routing rule, its release rule).</summary>
@@ -302,6 +322,15 @@ namespace SimuLean.Rules
             if (s is QueueSettings q && !string.IsNullOrWhiteSpace(q.OfferRule)) list.Add(q.OfferRule.Trim());
             return list;
         }
+
+        /// <summary>The rules an element's settings name, those its present mode does not use too: its records may be of any.</summary>
+        public static List<string> NamedBy(ElementSettings s) => Named(s?.OutputStrategy?.Rule, (s as QueueSettings)?.OfferRule);
+
+        /// <summary>The rules a team's settings name, the assignment rule of a team that is not in batches too.</summary>
+        public static List<string> NamedBy(ResourceTeamConfig t) => Named(RuleOf(t), t?.AssignmentRule);
+
+        private static List<string> Named(params string[] rules)
+            => rules.Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r.Trim()).Distinct().ToList();
 
         /// <summary>The dispatch rule a team's request order names (<c>rule:X</c> written in place or as a named order's query), or null.</summary>
         public static string RuleOf(ResourceTeamConfig t)

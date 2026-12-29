@@ -172,6 +172,10 @@ namespace SimuLean.Unity
             }
         }
 
+        // the slabs are translucent and write no depth: left to the distance to the camera, a wide floor would cover the
+        // zones lying on it from some angles. Painted by height (1 cm steps), always before the captions (order 0)
+        private static int PaintOrder(float height) => Mathf.Clamp(Mathf.RoundToInt(height * 100f) - 1000, -2000, -1);
+
         private static void Slab(Transform parent, string name, Vector3 at, Vector3 scale, Color c)
         {
             var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -186,6 +190,7 @@ namespace SimuLean.Unity
             r.sharedMaterial = material;
             r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             r.receiveShadows = false;
+            r.sortingOrder = PaintOrder(go.transform.position.y);
             var block = new MaterialPropertyBlock();
             block.SetColor("_Color", c);
             r.SetPropertyBlock(block);

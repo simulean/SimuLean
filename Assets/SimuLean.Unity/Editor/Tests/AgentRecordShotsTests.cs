@@ -81,6 +81,16 @@ namespace SimuLean.Unity.Editor.Tests
             CollectionAssert.AreEqual(new[] { "views", "customize", "kpis", "run", "seed", "help" }, SimHud.MenuNames.ToArray(), "the menus by name");
         }
 
+        [Test]
+        public void APictureOfTheGameViewKeepsItsProportions()
+        {
+            Assert.AreEqual(600, SimuLeanCommands.ScreenHeight(960, 540, new Vector2(1600, 1000)), "16:10: the width asked, the view's height");
+            Assert.AreEqual(1920, SimuLeanCommands.ScreenHeight(1080, 540, new Vector2(1080, 1920)), "a tall view");
+            Assert.AreEqual(540, SimuLeanCommands.ScreenHeight(960, 540, new Vector2(1920, 1080)), "the same proportions: as asked");
+            Assert.AreEqual(540, SimuLeanCommands.ScreenHeight(960, 540, new Vector2(1919, 1080)), "within a pixel: as asked");
+            Assert.AreEqual(540, SimuLeanCommands.ScreenHeight(960, 540, Vector2.zero), "a size not known: as asked");
+        }
+
         // ── a tracking shot ──────────────────────────────────────────────────
 
         [Test]
@@ -248,6 +258,16 @@ namespace SimuLean.Unity.Editor.Tests
             var problems = Strings(bad["problems"]);
             Assert.IsTrue(problems.Any(p => p.Contains("kpi") && p.Contains("Nobody")), bad.ToString());
             Assert.IsTrue(problems.Any(p => p.Contains("focus 'Ghost'")), bad.ToString());
+
+            var dashboard = new GameObject("Dashboard").AddComponent<UnityDashboard>();
+            var gantt = ScriptableObject.CreateInstance<ChartDefinition>();
+            gantt.name = "Pieces";
+            gantt.spec.Kind = SimuLean.Results.Charts.ChartKind.JobGantt;
+            dashboard.charts.Add(gantt);
+            J(SimuLeanRecordCommands.RecordShot(recorder: "HudRecorder", shot: "Server", kpis: "H2.output", charts: "Pieces;Nothing", focus: "H1"));
+            var charts = RecorderShotCheck.Of(r, 16f / 9f);
+            Assert.IsFalse(charts.Blocking.Any(p => p.Contains("Pieces")), "a chart of the dashboard, by its name: " + string.Join(" | ", charts.Blocking));
+            Assert.IsTrue(charts.Blocking.Any(p => p.Contains("Nothing")), string.Join(" | ", charts.Blocking));
 
             Assert.Throws<ArgumentException>(() => SimuLeanRecordCommands.RecordShot(recorder: "HudRecorder", shot: "Server", hud: "fancy"),
                                              "a hud that names no preset is refused");

@@ -150,6 +150,9 @@ namespace SimuLean.Healthcare
 
         public double SlotLength => slotLength;
 
+        /// <summary>The item labels it writes itself.</summary>
+        public override IEnumerable<string> OwnLabels => new[] { "booked_at", "appt_time", "lead_time", "rescheduled", "no_show" };
+
         public override void Start()
         {
             slots.Clear();
@@ -185,6 +188,9 @@ namespace SimuLean.Healthcare
         public override int GetQueueLength() => waiting.Count + due.Count;
         public override int GetFreeCapacity() => -1;
         public override bool CheckAvailability(Item theItem) => true;
+
+        /// <summary>It never lacks room for an item (no limit of places): always.</summary>
+        public override bool AlwaysHasRoom => true;
 
         /// <summary>Patients waiting for their appointment, then those due that could not leave yet.</summary>
         public IEnumerable<Item> Items

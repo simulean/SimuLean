@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using SimuLean.Collections;
 using SimuLean.Downtime;
 using SimuLean.Serialization;
@@ -15,7 +16,7 @@ namespace SimuLean.Headless
     /// Element creation is delegated to registered <see cref="IElementHandler"/> implementations
     /// via <see cref="ElementHandlerRegistry"/> — no switch statement required.
     /// </summary>
-    public class HeadlessModelFactory
+    public class HeadlessModelFactory : IDisposable
     {
         private readonly Dictionary<string, Element> createdElements = new Dictionary<string, Element>();
         private readonly List<DowntimeGenerator> downtimeGenerators = new List<DowntimeGenerator>();
@@ -36,6 +37,9 @@ namespace SimuLean.Headless
 
         /// <summary>Resource teams built by the last <see cref="BuildModel"/>, by id.</summary>
         public IReadOnlyDictionary<string, SimuLean.Resources.ResourceDispatcher> Teams => teams;
+
+        /// <summary>The moves its teams make between elements.</summary>
+        internal IReadOnlyList<SimuLean.Resources.ResourceTransportLink> TransportLinks => transportLinks;
 
         /// <summary>Every team member (all teams).</summary>
         public IReadOnlyList<SimuLean.Resources.TaskExecutor> Executors => executors;
@@ -105,17 +109,38 @@ namespace SimuLean.Headless
         //  Public API
         // =====================================================================
 
+        /// <summary>The id of the composite element (<see cref="ICompositeHandler"/>) of each part of the model, by the part's id:
+        /// known from the start of <see cref="BuildModel"/>, before the views are asked for.</summary>
+        public IReadOnlyDictionary<string, string> CompositeOf => compositeOf;
+        private readonly Dictionary<string, string> compositeOf = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        /// <summary>A warning for each storage of the built model that is connected to a next element and never sends it a
+        /// load (<see cref="SimuLean.Storage.StorageSystem.NeverReleases"/>, and no other storage's work sequence takes from it): it
+        /// fills up in silence.</summary>
+        public IEnumerable<string> StoragesThatKeepAll()
+        {
+            var stores = GetAllElements().Values.OfType<SimuLean.Storage.StorageSystem>().ToList();
+            foreach (var s in stores)
+                if (s.NeverReleases && !stores.Exists(o => o.LookAheadFrom.Contains(s)))
+                    yield return $"Storage '{s.Name}' has a next element but nothing sends its loads there: it keeps every one. Set releaseAfterDwell = true " +
+                                 "(with minimumDwellTime, the time each stays at least), or publish its stock to a list (publishTo) that the element after it pulls from.";
+        }
+
         /// <summary>
         /// Builds the complete model and returns a dictionary of id -> Element.
         /// </summary>
         public Dictionary<string, Element> BuildModel(SimulationConfig config)
         {
             Timing.Clear();
+            var given = config;
+            compositeOf.Clear();
+            var watches = new List<Action<IReadOnlyDictionary<string, Element>, SimClock>>();
+            config = CompositeExpansion.Expand(config, registry, compositeOf, watches);   // a composite element (a sorter) is built from its parts
             // every expression parsed while building is checked once the model exists
             SimuLean.Expressions.ExpressionCheck.Begin();
             Dictionary<string, Element> built;
             List<SimuLean.Expressions.Expression> parsed;
-            try { built = BuildModelCore(config); }
+            try { built = BuildModelCore(config, given); }
             finally { parsed = SimuLean.Expressions.ExpressionCheck.End(); }
             var setByReactions = new HashSet<string>(StringComparer.Ordinal);
             // the item-label writes the build sees besides the label records: a reaction's number, a source's arrivals table, a
@@ -130,22 +155,34 @@ namespace SimuLean.Headless
                 }
             foreach (var e in clock.Context.Elements)
             {
+                foreach (string label in e.OwnLabels) labels.Unknown(label);
                 if (e is SourceBase source)
                     foreach (var (label, value, origin) in source.TableLabelWrites()) labels.Add(label, value, origin);
                 else if (e is SimuLean.Storage.StorageSystem storage)
                 {
                     foreach (var (label, value, origin) in storage.TableLabelWrites()) labels.Add(label, value, origin);
-                    // its lane labels take the value of whichever lane a load lands in: not known at build
-                    foreach (string label in storage.LaneLabels) labels.Unknown(label);
-                    // the caller's name on what it delivers for a pull or a call: known only at run
-                    if (storage.PublishTo != null && !string.IsNullOrEmpty(storage.CallerLabel)) labels.Unknown(storage.CallerLabel);
+                    // the caller's name on what it delivers for a pull or a call: which one, known only at run
+                    if (storage.PublishTo != null && !string.IsNullOrEmpty(storage.CallerLabel)) labels.ElementName(storage.CallerLabel, $"'{storage.Name}' (callerLabel)");
                 }
             }
             var problems = SimuLean.Expressions.ExpressionCheck.Problems(parsed, clock.Context, setByReactions, labels);
             if (problems.Count > 0)
                 throw new FormatException("The model's expressions read names it does not have:\n- " + string.Join("\n- ", problems));
+            problems = SimuLean.Expressions.ExpressionCheck.OutputProblems(parsed, clock.Context, labels);
+            if (problems.Count > 0)
+                throw new FormatException("The model's routing expressions do not give an output:\n- " + string.Join("\n- ", problems));
+            foreach (string message in given.Warnings.Distinct()) clock.Context.Warn("[SimuLean] " + message);
+            var decided = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var e in parsed)
+                foreach (string message in e.DecidedDraws()) if (decided.Add(message)) clock.Context.Warn("[SimuLean] " + message);
+            foreach (string message in UnjoinedStations(config)) clock.Context.Warn("[SimuLean] " + message);
+            foreach (string message in EndsLeftOpen(config)) clock.Context.Warn("[SimuLean] " + message);
+            foreach (string message in ExitsNeverUsed(config)) clock.Context.Warn("[SimuLean] " + message);
+            foreach (var watch in watches) watch(createdElements, clock);
             // destination routings: their route graph built now, the destinations known at build checked
             TowardDestinationStrategy.CheckAtBuild(clock.Context, labels);
+            // the places items name (slotLabel) known at build
+            Element.CheckSlotLabels(clock.Context, labels);
             // how KPIs are shown: each name a KPI or a metric path the model has
             KpiDisplays = SimuLean.Results.Live.KpiDisplayCheck.Build(config.KpiDisplay, this);
             // a property an admission condition reads wakes its element when written: watched from now on
@@ -154,15 +191,222 @@ namespace SimuLean.Headless
             return built;
         }
 
+        // the types whose items only come by a connection and only leave by one
+        private static readonly HashSet<string> Stations = new HashSet<string>(StringComparer.Ordinal)
+            { "Delay", "MultiServer", "Combiner", "Separator", "AssemblyStation" };
+
+        /// <summary>A message for each station that nothing is connected to and that is connected to nothing: it does no work, and
+        /// its results are 0. Not for one that a reaction names, which may be there for it.</summary>
+        private static IEnumerable<string> UnjoinedStations(SimulationConfig config)
+        {
+            var joined = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var c in config.Connections) if (c != null) { joined.Add(c.SourceId ?? ""); joined.Add(c.TargetId ?? ""); }
+            foreach (var r in config.Reactions)
+            {
+                if (r?.Sources != null) foreach (string s in r.Sources) joined.Add(s ?? "");
+                if (r?.Settings?.Actions != null) foreach (var a in r.Settings.Actions) joined.Add(a?.Target ?? "");
+            }
+            foreach (var e in config.Elements)
+                if (e?.Type != null && Stations.Contains(e.Type) && !joined.Contains(e.Id ?? "") && !joined.Contains(e.Name ?? ""))
+                    yield return $"'{e.Name}' ({e.Type}) is connected to nothing, neither before nor after it: no item reaches it. Connect it or remove it.";
+        }
+
+        // the types whose items must have a way out: a store may keep its loads, a sink takes them away
+        private static readonly HashSet<string> PassOn = new HashSet<string>(Stations, StringComparer.Ordinal)
+            { "Source", "Queue", "LengthLimitedQueue", "Stacker", "PacedLine", "Transfer", "ResequencingBuffer" };
+
+        /// <summary>The queues whose items stay in them by design, as far as the model tells: they have no way out, and what goes
+        /// into them has another one before (a stock of empties, a reject). Told as a note; one that fills up is warned in the run.</summary>
+        public IReadOnlyList<string> StocksAtTheEnd => stocksAtTheEnd;
+        private readonly List<string> stocksAtTheEnd = new List<string>();
+
+        /// <summary>A message for each element that is left open at one end: items come to it and have no way out (a connection, a list, a
+        /// milk run), or it leads on and nothing brings it any (nor a reaction or another element names it).</summary>
+        private IEnumerable<string> EndsLeftOpen(SimulationConfig config)
+        {
+            HashSet<string> named = null, stocks = null;
+            // the lists that nothing takes from (and the elements that only put in those), and those that nothing puts in
+            var taken = new HashSet<string>(StringComparer.Ordinal);
+            var given = new HashSet<string>(StringComparer.Ordinal);
+            var values = new HashSet<string>(StringComparer.Ordinal);   // those a reaction puts in: values, never an item to take
+            foreach (var c in config.Connections)
+                if (c?.ConnectionType == "PullFromList") taken.Add(c.SourceId ?? "");
+                else if (c?.ConnectionType == "PushToList") given.Add(c.TargetId ?? "");
+            foreach (var r in config.Reactions)
+                if (r?.Settings?.Actions != null)
+                    foreach (var a in r.Settings.Actions)
+                        if (a?.Kind == SimuLean.Signals.ReactionActionKind.PushToList) values.Add(a.Name?.Trim() ?? "");
+            bool Known(HashSet<string> ends, string list)
+                => ends.Contains(list) || ends.Contains(ListName(list)) || (named ??= NamedByOthers(config)).Contains(list) || named.Contains(ListName(list));
+            var putsIn = new Dictionary<string, List<string>>(StringComparer.Ordinal);   // by element: null once it has another way out
+            foreach (var c in config.Connections)
+            {
+                if (c?.SourceId == null || !elementConfigs.ContainsKey(c.SourceId)) continue;
+                if (c.ConnectionType != "PushToList" || Known(taken, c.TargetId ?? "")) putsIn[c.SourceId] = null;
+                else if (!putsIn.TryGetValue(c.SourceId, out var into)) putsIn[c.SourceId] = new List<string> { ListName(c.TargetId) };
+                else into?.Add(ListName(c.TargetId));
+            }
+            foreach (var g in config.Connections.Where(c => c?.ConnectionType == "PullFromList" && !Known(given, c.SourceId ?? "")).GroupBy(c => c.SourceId))
+            {
+                var by = g.Select(c => createdElements.TryGetValue(c.TargetId ?? "", out var p) ? p.Name : c.TargetId).Distinct().ToList();
+                string only = values.Contains(g.Key) || values.Contains(ListName(g.Key)) ? "only a reaction puts anything in it: a value, and no item" : "nothing puts any in it";
+                yield return $"{Quoted(by)} {(by.Count == 1 ? "takes" : "take")} items from the list '{ListName(g.Key)}', and {only}. " +
+                             "Connect to the list what should fill it, or take from another list.";
+            }
+            foreach (var kv in elementConfigs)
+            {
+                var ec = kv.Value;
+                if (ec?.Type == null || !PassOn.Contains(ec.Type) || compositeOf.ContainsKey(kv.Key) || !createdElements.TryGetValue(kv.Key, out var e)) continue;
+                bool source = ec.Type == "Source", fed = source || e.GetInput() != null;
+                var lists = putsIn.TryGetValue(kv.Key, out var loose) ? loose : null;
+                bool leads = e.GetOutput() != null && lists == null;
+                if (leads)
+                {
+                    if (fed) continue;
+                    named ??= NamedByOthers(config);
+                    if (named.Contains(kv.Key) || named.Contains(e.Name)) continue;
+                    yield return $"'{e.Name}' ({ec.Type}) leads on, and nothing brings it an item: no connection, no list. Connect what comes before it, or remove it.";
+                }
+                else if (fed)
+                {
+                    stocks ??= BesideAnExit(config);
+                    if (lists == null && e is ItemsQueue && stocks.Contains(kv.Key))
+                    {
+                        stocksAtTheEnd.Add(e.Name);
+                        TellWhenFull(e);
+                        continue;
+                    }
+                    if (lists != null)
+                        yield return $"'{e.Name}' ({ec.Type}) puts its items in the list {Quoted(lists)}, and nothing takes them from it{(e.TimeoutTarget == null ? ": they never leave it" : "")}. " +
+                                     "Connect to the list what should take them, or put them in another list.";
+                    else yield return $"'{e.Name}' ({ec.Type}) has no way out: its items never leave it{(source || e.AlwaysHasRoom ? "" : ", and once it is full those before it wait too")}. " +
+                                 "Connect it to what comes next, or to a Sink where they leave the model.";
+                }
+            }
+        }
+
+        private string ListName(string id) => id != null && lists.TryGetValue(id, out var link) && !string.IsNullOrEmpty(link.List.Name) ? link.List.Name : id;
+
+        private static string Quoted(List<string> names)
+            => string.Join(", ", names.Take(5).Select(n => $"'{n}'")) + (names.Count > 5 ? $" and {names.Count - 5} more" : "");
+
+        // the ids that come after an element from which some way leads to where items leave the model, or are stored
+        private HashSet<string> BesideAnExit(SimulationConfig config)
+        {
+            Dictionary<string, List<string>> before = new Dictionary<string, List<string>>(StringComparer.Ordinal), after = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (var c in config.Connections)
+            {
+                if (c?.SourceId == null || c.TargetId == null) continue;
+                Join(before, c.TargetId, c.SourceId);
+                Join(after, c.SourceId, c.TargetId);
+            }
+            // where the items that wait too long go: wired apart from the connections
+            foreach (var kv in createdElements)
+                if (kv.Value.TimeoutTarget is Element lost)
+                    foreach (var to in createdElements)
+                        if (to.Value == lost) { Join(before, to.Key, kv.Key); Join(after, kv.Key, to.Key); }
+            var exits = createdElements.Where(kv => (kv.Value.GetOutput() == null || kv.Value is SimuLean.Storage.StorageSystem)
+                                                    && elementConfigs.TryGetValue(kv.Key, out var ec) && ec?.Type != null && !PassOn.Contains(ec.Type)).Select(kv => kv.Key);
+            return Reached(Reached(exits, before), after);
+
+            static void Join(Dictionary<string, List<string>> ways, string from, string to)
+            {
+                if (!ways.TryGetValue(from, out var list)) ways[from] = list = new List<string>();
+                list.Add(to);
+            }
+        }
+
+        private static HashSet<string> Reached(IEnumerable<string> starts, Dictionary<string, List<string>> ways)
+        {
+            var found = new HashSet<string>(StringComparer.Ordinal);
+            var next = new Stack<string>(starts);
+            while (next.Count > 0)
+                if (ways.TryGetValue(next.Pop(), out var list))
+                    foreach (string s in list) if (found.Add(s)) next.Push(s);
+            return found;
+        }
+
+        private void TellWhenFull(Element stock)
+        {
+            void Entered(Element e, Item item)
+            {
+                if (e.GetFreeCapacity() > 0) return;
+                e.ItemEntered -= Entered;
+                clock.Context.Warn($"[SimuLean] '{e.Name}' is full since t = {clock.GetSimulationTime().ToString("G6", System.Globalization.CultureInfo.InvariantCulture)} and has no way out: " +
+                                   "what comes next waits before it. Give it more capacity, or connect it to a Sink.");
+            }
+            stock.ItemEntered += Entered;
+        }
+
+        // what a reaction or an element's settings name
+        private static HashSet<string> NamedByOthers(SimulationConfig config)
+        {
+            var named = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var r in config.Reactions)
+            {
+                if (r?.Sources != null) foreach (string s in r.Sources) named.Add(s ?? "");
+                if (r?.Settings?.Actions != null) foreach (var a in r.Settings.Actions) named.Add(a?.Target ?? "");
+            }
+            foreach (var c in config.Elements)
+                if (c != null)
+                    foreach (var (_, value) in c.Values())
+                        if (value is string text) named.Add(text.Trim());
+                        else if (value is IEnumerable<string> list) foreach (string s in list) named.Add(s?.Trim() ?? "");
+            return named;
+        }
+
+        // each element (or port) and the exits its items leave by, in the order of its connections, as they were wired
+        private readonly List<(Element source, List<Element> exits)> wiredExits = new List<(Element, List<Element>)>();
+
+        /// <summary>A message for each element that sends an item to its first exit that takes it, with an exit that takes every
+        /// item before others: those get none. Quiet when that exit may refuse (a place of its own, an admission, a merge
+        /// priority, a stop) and with any other routing.</summary>
+        private IEnumerable<string> ExitsNeverUsed(SimulationConfig config)
+        {
+            var stopped = new HashSet<string>(StringComparer.Ordinal);
+            bool anyStopped = false;   // a reaction to any element's signal stops the one it comes from
+            foreach (var d in config.Downtimes) if (d?.TargetIds != null) stopped.UnionWith(d.TargetIds.Where(t => t != null));
+            foreach (var r in config.Reactions)
+                if (r?.Settings?.Actions != null)
+                    foreach (var a in r.Settings.Actions)
+                    {
+                        if (a == null || a.Kind != SimuLean.Signals.ReactionActionKind.Stop || !string.IsNullOrWhiteSpace(a.Team)) continue;
+                        if (!string.IsNullOrWhiteSpace(a.Target)) stopped.Add(a.Target.Trim());
+                        else if (r.Sources == null || r.Sources.Count == 0) anyStopped = true;
+                        else stopped.UnionWith(r.Sources.Where(s => s != null));
+                    }
+            if (anyStopped) yield break;
+            var idOf = new Dictionary<Element, string>();
+            foreach (var kv in createdElements) idOf[kv.Value] = kv.Key;
+            foreach (var (source, exits) in wiredExits)
+            {
+                if (!(source.GetOutputStrategy() is FirstAvailableStrategy)) continue;
+                int k = exits.FindIndex(e => TakesEveryItem(e) && !stopped.Contains(e.Name) && !(idOf.TryGetValue(e, out string id) && stopped.Contains(id)));
+                if (k < 0) continue;
+                var never = exits.Skip(k + 1).Where(e => exits.IndexOf(e) > k).Select(e => $"'{e.Name}'").Distinct().ToList();
+                if (never.Count == 0) continue;
+                yield return $"'{source.Name}' sends each item to the first of its exits that takes it (outputStrategy FirstAvailable), and '{exits[k].Name}' takes every one: " +
+                             $"{string.Join(", ", never)}, connected after it, never get{(never.Count == 1 ? "s" : "")} an item from it. Connect '{exits[k].Name}' last, choose the " +
+                             "exit with another outputStrategy.strategyType (Expression, Probability…), or remove the connection.";
+            }
+        }
+
+        // An element that never refuses an item: no limit of places, no admission, no turns among those that send to it.
+        private static bool TakesEveryItem(Element e)
+        {
+            var admission = e.GetInputStrategy();
+            return e.AlwaysHasRoom && (admission == null || admission is DefaultStrategy) && e.InputPriorityLimit <= 0;
+        }
+
         /// <summary>Where the start-up of the model went (wall-clock), phase by phase: the build passes of
         /// <see cref="BuildModel"/> and <see cref="StartModel"/>'s (<see cref="StartupTiming.FactoryPhases"/>); a scene run
         /// adds its own phases. Measuring only.</summary>
         public StartupTiming Timing { get; } = new StartupTiming();
 
         // The build, pass by pass, in this order: each pass needs what the ones before it made.
-        private Dictionary<string, Element> BuildModelCore(SimulationConfig config)
+        private Dictionary<string, Element> BuildModelCore(SimulationConfig config, SimulationConfig given)
         {
-            ResetBuild(config);
+            ResetBuild(config, given);
             SetUpCalendar(config);
             Timing.Lap(StartupTiming.Locations);
             // The model's data tables next: the snapshot every handler reads by name; a table without one is read
@@ -187,7 +431,7 @@ namespace SimuLean.Headless
             BuildDowntimes(config);             // pass 4
             Timing.Lap(StartupTiming.Downtimes);
             BuildReactions(config);             // pass 5
-            Kpis = SimuLean.Expressions.ModelKpis.Parse(config.Kpis);   // checked with the other expressions below
+            Kpis = SimuLean.Expressions.ModelKpis.Parse(config.Kpis, () => warmupTime);   // checked with the other expressions below
             Timing.Lap(StartupTiming.Reactions);
 
             Log($"HeadlessModelFactory: built {createdElements.Count} elements " +
@@ -196,9 +440,11 @@ namespace SimuLean.Headless
             return createdElements;
         }
 
-        private void ResetBuild(SimulationConfig config)
+        private void ResetBuild(SimulationConfig config, SimulationConfig given)
         {
             createdElements.Clear();
+            wiredExits.Clear();
+            stocksAtTheEnd.Clear();
             downtimeGenerators.Clear();
             reactionsById.Clear();
             clock.Context.Signals.Clear();   // a model built again on this clock: the former subscriptions go
@@ -206,7 +452,7 @@ namespace SimuLean.Headless
             clock.Context.ClearTeams();
             warmupTime = config.WarmupTime;
             lastConfig = config;
-            clock.Context.Parameters = new ConfigParameters(config);
+            clock.Context.Parameters = new ConfigParameters(config, given);
         }
 
         /// <summary>
@@ -215,12 +461,16 @@ namespace SimuLean.Headless
         /// keys <c>simulean_params</c> lists and a study varies: <c>takt.constantValue</c>, <c>capacity</c>), read once per
         /// element. A study's scenario is built from its own config, so the values follow the scenario.
         /// </summary>
-        private sealed class ConfigParameters : IElementParameters
+        private sealed class ConfigParameters : IElementParameters, SimuLean.Expressions.IParameterOwners
         {
-            private readonly SimulationConfig config;
+            private readonly SimulationConfig config, given;
             private readonly Dictionary<string, Dictionary<string, object>> byElement = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
 
-            public ConfigParameters(SimulationConfig config) { this.config = config; }
+            /// <param name="config">What the model was built from.</param>
+            /// <param name="given">The same before its composite elements were replaced by their parts: a sorter's settings.</param>
+            public ConfigParameters(SimulationConfig config, SimulationConfig given) { this.config = config; this.given = given; }
+
+            public bool HasOwner(string element) => given.Elements.Exists(x => x != null && x.Name == element);
 
             public string Get(string element, string key, out double number, out string text)
             {
@@ -229,7 +479,8 @@ namespace SimuLean.Headless
                 lock (byElement)
                     if (!byElement.TryGetValue(element ?? "", out keys))
                     {
-                        var e = config.Elements.Find(x => x != null && x.Name == element) ?? config.Elements.Find(x => x != null && x.Id == element);
+                        var e = config.Elements.Find(x => x != null && x.Name == element) ?? config.Elements.Find(x => x != null && x.Id == element)
+                                ?? given.Elements.Find(x => x != null && x.Name == element);
                         keys = e == null ? null : new Dictionary<string, object>(StringComparer.Ordinal);
                         if (e != null) foreach (var (path, value) in e.Values()) keys[path] = value;
                         byElement[element ?? ""] = keys;
@@ -304,7 +555,9 @@ namespace SimuLean.Headless
         // teams travel between them).
         private void BuildLocations(SimulationConfig config)
         {
-            Network = TransportStorageConfigCodec.BuildNetwork(config.Network);
+            Network = TransportStorageConfigCodec.BuildNetwork(config.Network, clock.Context.Calendar.SecondsPerUnit);
+            foreach (string message in NetworkCheck.HighFactors(config.Network)) clock.Context.Warn("[SimuLean] " + message);
+            if (NetworkCheck.HighLimits(config.Network) is string limits) clock.Context.Warn("[SimuLean] " + limits);
             Space = new ModelSpace { Network = Network };
             if (Network != null)
             {
@@ -318,6 +571,8 @@ namespace SimuLean.Headless
                         throw new FormatException($"Network: traffic zone '{z.Id}' needs an id without '.' or ':' (its results are traffic.zone:<id>:<statistic>).");
                     if (Network.GetNode(id) != null || config.Network.Tracks.Exists(t => t != null && t.From + "-" + t.To == id))
                         throw new FormatException($"Network: traffic zone '{id}' has the name of a node or a track; give it a name of its own.");
+                    if (config.Network.Profiles?.Exists(p => p?.Id?.Trim() == id) ?? false)
+                        throw new FormatException($"Network: traffic zone '{id}' has the name of a track profile; give it a name of its own.");
                     try { Space.Traffic.DeclareZone(id, z.Nodes, z.Capacity); }
                     catch (ArgumentException e) { throw new FormatException("Network: " + e.Message); }
                 }
@@ -343,6 +598,7 @@ namespace SimuLean.Headless
                         throw new ArgumentException($"Element '{elementConfig.Name}': location '{location}' is neither a network node nor in a travel matrix.");
                     element.Location = location;
                 }
+                PlacePickup(element, elementConfig);
                 // Work points of the resources processing here: locations too.
                 foreach (string node in elementConfig.Settings?.WorkNodes ?? new List<string>())
                 {
@@ -354,6 +610,20 @@ namespace SimuLean.Headless
                 element.SlotLabel = SlotLabelOf(elementConfig, element);
                 HooksOf(elementConfig)?.Place(element, elementConfig, Space);
             }
+        }
+
+        // Where carriers take its items from, when that is another place than where they bring them.
+        private void PlacePickup(Element element, ElementConfig ec)
+        {
+            string at = ec.Settings?.PickupLocation;
+            if (string.IsNullOrEmpty(at)) return;
+            if (!Space.IsLocation(at))
+                throw new ArgumentException($"Element '{ec.Name}': pickupLocation '{at}' is neither a network node nor in a travel matrix.");
+            if (string.IsNullOrEmpty(element.Location))
+                throw new ArgumentException($"Element '{ec.Name}': pickupLocation is where its items are taken from; say also where they are brought (location).");
+            if (element is Storage.StorageSystem)
+                throw new ArgumentException($"Element '{ec.Name}': a storage hands its loads over at its I/O points (ioNodes), not at a pickupLocation.");
+            element.PickupLocation = at;
         }
 
         // The item label naming each item's place among the element's work nodes (slotLabel): the Multi-Server, the Queue,
@@ -426,7 +696,10 @@ namespace SimuLean.Headless
             foreach (var ec in config.Elements) if (ec != null && ec.Id != null) elementConfigs[ec.Id] = ec;
             foreach (var tc in config.ResourceTeams)
                 if (tc != null && !string.IsNullOrEmpty(tc.Id))
-                    teams[tc.Id] = ResourceBuild.BuildTeam(tc, clock, executors, Space);
+                {
+                    var team = teams[tc.Id] = ResourceBuild.BuildTeam(tc, clock, executors, Space);
+                    team.Planning = SimuLean.Planning.FleetPlanning.Of(tc, team);
+                }
             // a team's turnaround crew may be a team later in the list: once every team exists
             foreach (var tc in config.ResourceTeams)
                 if (tc?.Turnaround != null && !string.IsNullOrEmpty(tc.Id) && teams.TryGetValue(tc.Id, out var td))
@@ -553,8 +826,16 @@ namespace SimuLean.Headless
             {
                 Element source = portSources.TryGetValue(kvp.Key, out Element portSource) ? portSource : createdElements[kvp.Key];
                 var targets = kvp.Value;
+                wiredExits.Add((source, targets));
+                if (targets.Count > 0 && source.GetOutputStrategy() is ProbabilityRoutingStrategy drawn && !AnyWeight(drawn.Weights, targets.Count))
+                    clock.Context.Warn($"[SimuLean] '{source.Name}': its Probability routing has no weight above 0 for its {targets.Count} output(s), so its items " +
+                                       "never leave — give outputStrategy.weights, one per output in connection order.");
                 var transportUse = elementConfigs.TryGetValue(kvp.Key, out var srcCfg) && HooksOf(srcCfg)?.OutputByTransport(srcCfg) != false
                     ? ResourceBuild.TransportUse(srcCfg, teams, source) : null;
+                if (transportUse?.LoadSize != null && !(transportUse.Dispatcher.Capacity > 0))
+                    clock.Context.Warn($"[SimuLean] '{source.Name}': its transportBy.loadSize is not used: the team '{transportUse.Dispatcher.Name}' has no " +
+                                       "capacity — give it one (how much a member carries), and rounds to take several loads per trip.");
+                if (transportUse != null) ResourceBuild.CheckLoadSize(source, srcCfg, transportUse);
                 var walk = srcCfg != null ? ResourceBuild.WalkTravel(srcCfg, Space, clock.Context.Calendar.SecondsPerUnit) : null;
                 if (walk != null && transportUse != null)
                     SimLog.Warning($"[HeadlessModelFactory] '{source.Name}': its items are carried by a transport team and also walk — the team carries them.");
@@ -581,6 +862,13 @@ namespace SimuLean.Headless
                     Log($"  Wired {source.Name} -> [{string.Join(", ", targets.ConvertAll(t => t.Name))}]");
                 }
             }
+        }
+
+        // Whether some output can be drawn: a weight above 0 among those of the outputs there are.
+        private static bool AnyWeight(IReadOnlyList<double> weights, int outputs)
+        {
+            for (int i = 0; i < weights.Count && i < outputs; i++) if (weights[i] > 0) return true;
+            return false;
         }
 
         // Pass 2b – max waits of queued items and list pulls, once the links exist
@@ -840,9 +1128,14 @@ namespace SimuLean.Headless
         /// headless run that records no timeline turns it off before <see cref="StartModel"/>: memory flat with the run.</summary>
         public bool KeepStateLogs { get; set; } = true;
 
+        /// <summary>How long (s of real time) the start waits for a planner's process that other runs hold (default: as long as
+        /// they use it). A run that somebody watches does not wait: it says so.</summary>
+        public double PlannerPatience { get; set; } = double.PositiveInfinity;
+
         public void StartModel()
         {
             Timing.Restart();
+            SimuLean.Planning.FleetPlanning.Reserve(teams.Values, PlannerPatience);
             foreach (var element in createdElements.Values) element.KeepStateLog = KeepStateLogs;
             foreach (var ex in executors) ex.KeepStateLog = KeepStateLogs;
             foreach (var link in lists.Values) { link.Reset(); link.List.Reset(); }
@@ -887,6 +1180,13 @@ namespace SimuLean.Headless
             warmup.Add(Monitor);   // the end condition's count starts with the observed period
             Element.ScheduleWarmup(clock, warmup, warmupTime);
             Timing.Lap(StartupTiming.StartMonitor);
+        }
+
+        /// <summary>The run is over, failed or was given up: what the model holds outside this program (the process of a team's
+        /// planner) is given back. The model may still be read, and started again.</summary>
+        public void Dispose()
+        {
+            foreach (var d in teams.Values) d.Planning?.EndRun();
         }
 
         /// <summary>The model's own KPIs (null: none), evaluated when its results are captured.</summary>
@@ -987,6 +1287,7 @@ namespace SimuLean.Headless
                     throw new FormatException($"Connection '{c.SourceId}' -> '{c.TargetId}': the target is not an element of the model.");
                 if (!targets.Contains(target)) targets.Add(target);
             }
+            wiredExits.Add((returns, targets));
             var use = elementConfigs.TryGetValue(sourceId, out var stationCfg) ? ResourceBuild.TransportUse(stationCfg, teams, source) : null;
             if (use != null)
             {

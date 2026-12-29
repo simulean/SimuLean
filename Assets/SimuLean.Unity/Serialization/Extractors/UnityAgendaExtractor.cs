@@ -13,8 +13,8 @@ namespace SimuLean.Serialization
         {
             if (!(element is UnityAgenda a)) return;
             config.Set("sessions", a.sessions ?? "");
-            config.Set("slotMinutes", (double)a.slotMinutes);
-            config.Set("leadDays", (double)a.leadDays);
+            config.Set("slotMinutes", a.slotMinutes.AsTyped());
+            config.Set("leadDays", a.leadDays.AsTyped());
             config.Set("reservedPerSession", a.reservedPerSession);
             config.Set("priorityLabel", a.priorityLabel ?? "");
             config.Set("overflow", a.overflow.ToString());

@@ -151,6 +151,8 @@ namespace SimuLean.Unity.Editor
             public readonly List<string> Notes = new List<string>();
             /// <summary>The elements it makes (a Transfer, a split lane's downstream part).</summary>
             public readonly List<string> Creates = new List<string>();
+            /// <summary>How much longer (m) the way through the two conveyors gets; null = not told (a connection only).</summary>
+            internal float? PathChange;
             internal readonly List<Action> Build = new List<Action>();     // elements made and wired, in order
             internal readonly List<LaneEdit> Edits = new List<LaneEdit>();  // then the lanes
             internal readonly List<Action> Finish = new List<Action>();    // then the bodies and markers built from them
@@ -176,6 +178,10 @@ namespace SimuLean.Unity.Editor
                 foreach (var a in Finish) a();
                 var answer = new Dictionary<string, object> { ["joint"] = What };
                 if (lanes.Count > 0) answer["lanes"] = lanes;
+                if (PathChange is float change)
+                    answer["path"] = Mathf.Abs(change) < 0.005f
+                        ? "the way through both keeps its length" + (Creates.Count > 0 ? ": what the lanes lose, the Transfer carries at their speed" : "")
+                        : $"the way through both is {F(Mathf.Abs(change))} m {(change > 0f ? "longer" : "shorter")}";
                 if (Creates.Count > 0) answer["elements"] = Creates.ToList();
                 if (Notes.Count > 0) answer["notes"] = Notes.ToList();
                 return answer;
@@ -236,6 +242,7 @@ namespace SimuLean.Unity.Editor
             catch (ArgumentException e)
             {
                 Debug.LogWarning($"[SimuLean] Connect '{a.name}' → '{b.name}': {e.Message} Connected without a joint.", a);
+                Notice.InScene($"Connected without a joint: {e.Message}");
                 return false;
             }
             Undo.IncrementCurrentGroup();
@@ -249,6 +256,7 @@ namespace SimuLean.Unity.Editor
             }
             Undo.CollapseUndoOperations(group);
             foreach (var n in joint.Notes) Debug.Log($"[SimuLean] Connect '{a.name}' → '{b.name}': {n}", a);
+            Notice.InScene(string.Join(" ", joint.Notes));
             return true;
         }
 
@@ -304,8 +312,11 @@ namespace SimuLean.Unity.Editor
             if (Mathf.Abs(along) > 1e-4f)
             {
                 if (a.ExitStraight >= 0f && a.ExitStraight + along >= (a.Straight ? MinLane : 0.05f) && a.Length + along >= MinLane)
+                {
                     EditOf(joint, a).ExitShift += along;
-                else eb.Move += -a.ExitDir * along;
+                    joint.PathChange = along;
+                }
+                else { eb.Move += -a.ExitDir * along; joint.PathChange = 0f; }
             }
             joint.What = joint.Edits.Any(e => e.Changes) ? "in line: the joint closed" : "in line: they meet end to end (nothing to lay)";
             joint.Build.Add(() => Wire(a.Q, b.Q));
@@ -333,6 +344,7 @@ namespace SimuLean.Unity.Editor
             float legOut = UnityTransfer.Leg(length, width, turn);
             EditOf(joint, a).ExitShift += tA - length / 2f;
             EditOf(joint, b).EntryShift += legOut - tB;
+            joint.PathChange = tA + tB;
             CheckEdits(joint);
             string name = FreeName(a.Name + " Corner");
             joint.What = $"corner: Transfer '{name}' ({turn:0}°) between them";
@@ -370,6 +382,7 @@ namespace SimuLean.Unity.Editor
             eb.BedAt = new Vector3(start.x, b.Bed.transform.position.y, start.z);
             eb.BedRotation = Quaternion.LookRotation(a.ExitDir, Vector3.up);
             EditOf(joint, a).ExitShift += tA - tangent;
+            joint.PathChange = tA + tB - 2f * tangent + r * angle * Mathf.Deg2Rad;
             CheckEdits(joint);
             joint.What = $"curve: an arc of {angle:0}° (radius {F(r)} m) at the start of '{b.Name}'";
             joint.Build.Add(() => Wire(a.Q, b.Q));
@@ -409,6 +422,7 @@ namespace SimuLean.Unity.Editor
             float leg = UnityTransfer.Leg(length, width, turn);
             if (merge) EditOf(joint, side).ExitShift += tSide - leg;
             else EditOf(joint, side).EntryShift += leg - tSide;
+            joint.PathChange = tSide;
             // the run: its upstream part keeps its name, ending at the module; the downstream part a copy starting after it
             EditOf(joint, run).ExitShift += s - length / 2f - run.Length;
             string partName = FreeName(run.Name + " 2");
@@ -495,7 +509,13 @@ namespace SimuLean.Unity.Editor
             string where = SideName(t, port);
             var taken = t.InputPorts().Concat(t.OutputPorts()).FirstOrDefault(p => p.element != lane.Q && SideName(t, p) == where);
             if (taken != null)
-                throw new ArgumentException($"{pair}: the {where} of '{t.name}' is taken by '{(taken.element != null ? taken.element.name : "?")}'. Nothing changed.");
+            {
+                // a lane at a small angle still meets the module's end: say from which angle it meets a side
+                float off0 = OffAxis(heading), corner = Mathf.Atan2(t.moduleWidth, t.moduleLength) * Mathf.Rad2Deg;
+                string how = off0 >= corner ? "" : $" This lane runs {off0:0}° from the module's own line; from {Mathf.Ceil(corner):0}° on it meets a side instead " +
+                                                   "(moduleWidth ÷ moduleLength): turn it more, or use another Transfer.";
+                throw new ArgumentException($"{pair}: the {where} of '{t.name}' is taken by '{(taken.element != null ? taken.element.name : "?")}'.{how} Nothing changed.");
+            }
             Vector3 socket = t.Socket(port);
             Vector3 d = socket - end;
             float along = Vector3.Dot(d, dir), side = Vector3.Dot(d, RightOf(dir));
@@ -527,6 +547,13 @@ namespace SimuLean.Unity.Editor
                 }
             });
             if (!joint.Finish.Any()) joint.Finish.Add(() => t.RebuildBody());
+        }
+
+        // the angle between a heading and the module's through line (0 to 90 degrees)
+        private static float OffAxis(float heading)
+        {
+            float a = Mathf.Abs(Mathf.DeltaAngle(0f, heading));
+            return a > 90f ? 180f - a : a;
         }
 
         // the side of the module a port's edge is on
@@ -617,7 +644,9 @@ namespace SimuLean.Unity.Editor
             {
                 // a straight lane: its exit is its origin, its length the field's (the bed is fitted to them)
                 q.transform.position += e.Lane.ExitDir * e.ExitShift;
-                q.laneLengths[0] = Mathf.Max(0.1f, q.laneLengths[0] + e.ExitShift - e.EntryShift);
+                // the shifts are differences of world coordinates: without the rounding a lane far from the origin keeps their noise
+                float shift = e.ExitShift - e.EntryShift;
+                if (shift != 0f) q.laneLengths[0] = Mathf.Max(0.1f, (float)Math.Round(q.laneLengths[0] + shift, 4));
             }
             bed.Rebuild();
             q.FitLaneViews();

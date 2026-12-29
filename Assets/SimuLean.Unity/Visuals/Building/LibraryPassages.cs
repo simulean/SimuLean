@@ -7,7 +7,8 @@ namespace SimuLean.Unity
     /// The library models, and parts of models, that people walk through — a wall's door piece, a bay's curtain: the
     /// packs' model metadata a walk grid reads (<see cref="WalkGridModels"/>), so a door in a wall or a curtained bay front
     /// is not an obstacle while the wall or the bay is. An entry is a library model id (<c>Folder/File.fbx</c>, see
-    /// <see cref="LibraryModels.IdOf"/>), the whole model or some of its nodes (a node's LOD meshes included). Read in the
+    /// <see cref="LibraryModels.IdOf"/>), the whole model or some of its nodes (a node's LOD meshes included, or one of them by its
+    /// own name). Read in the
     /// editor, where a mesh's model is known: a built player keeps the grid it was baked with.
     /// </summary>
     public static class LibraryPassages
@@ -21,6 +22,8 @@ namespace SimuLean.Unity
             Add(SimuLeanPacks.Healthcare, "EdTreatmentBay/EdTreatmentBay.fbx", "Curtain", "Curtain_Open");
             Add(SimuLeanPacks.Healthcare, "PacuBay/PacuBay.fbx", "Curtain", "Curtain_Open");
             Add(SimuLeanPacks.Healthcare, "PreOpBay/PreOpBay.fbx", "Curtain", "Curtain_Open");
+            // its far mesh draws the walls with the doors shut; the near ones, with the openings, are the walls
+            Add(SimuLeanPacks.Healthcare, "Theatre/Theatre.fbx", "Door_In", "Door_Out", "Door_Core", "Body_LOD2");
             Add(SimuLeanPacks.Healthcare, "ConsultationBox/ConsultationBox.fbx", "Curtain");
         }
 
@@ -67,7 +70,7 @@ namespace SimuLean.Unity
             for (var t = r.transform; t != null; t = t.parent)
             {
                 string node = NodeName(t.name);
-                foreach (var n in nodes) if (node == n) return true;
+                foreach (var n in nodes) if (node == n || t.name == n) return true;
             }
             return false;
         }

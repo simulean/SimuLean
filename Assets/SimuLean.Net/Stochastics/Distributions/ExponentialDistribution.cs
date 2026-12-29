@@ -38,7 +38,7 @@ namespace SimuLean.Stochastics.Distributions
         }
 
         public double Rate => rate;
-        public double Mean => 1.0 / rate;
+        public override double Mean => 1.0 / rate;
 
         public void SetRate(double value)
         {

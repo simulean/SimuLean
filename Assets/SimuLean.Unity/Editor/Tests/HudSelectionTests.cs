@@ -127,6 +127,24 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void SharesAndRatesCountFromTheWarmUpAndAVehicleShowsWhatItCarries()
+        {
+            var clock = new SimClock(1);
+            var van = new TaskExecutor("Van", clock);
+            van.Start();
+            clock.AdvanceClock(60);
+            van.ResetStatistics();
+            clock.AdvanceClock(100);
+            var context = new ElementInspectorContext { Clock = clock, Now = 100 };
+            var view = ElementInspectorReport.Build(van, context, false);
+            Assert.AreEqual(40, context.Observed, 1e-9, "the time observed");
+            Assert.IsTrue(view.Kpis.Any(r => r.Value == "100.0 %"), "idle all of it, not 40 %");
+            Assert.AreEqual("0.500 / s", context.Rate(20));
+            Assert.IsTrue(view.Kpis.Any(r => r.Label == "Carrying" && r.Value == "0 loads"));
+            Assert.IsFalse(view.Kpis.Any(r => r.Label == "Input" || r.Label == "Content"), "a vehicle has no input or output");
+        }
+
+        [Test]
         public void ATeamRowOpensTheTeamsStatisticsAndAMemberItsOwn()
         {
             var clock = new SimClock(1);

@@ -159,9 +159,9 @@ namespace SimuLean.Unity
             s.PositionCount = Mathf.Max(1, positionCount);
             s.Capacity = Mathf.Max(1, capacity);
             s.PositionCapacities = positionCapacities != null && positionCapacities.Count > 0 ? positionCapacities.ToArray() : null;
-            s.MaxHeight = maxHeight;
+            s.MaxHeight = maxHeight.AsTyped();
             s.HeightLabel = heightLabel ?? "";
-            s.DefaultItemHeight = defaultItemHeight;
+            s.DefaultItemHeight = defaultItemHeight.AsTyped();
             s.AcceptOversizeOnEmpty = acceptOversizeOnEmpty;
             s.SelectionRule = selectionRule;
             s.PositionLabel = positionLabel ?? "";

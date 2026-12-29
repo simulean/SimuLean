@@ -104,21 +104,23 @@ static class Program
             var open = ParameterSchema.Undecided(type);
             Check(open.Count == 0, "kind", name, "undecided settings (declare their role): " + string.Join(", ", open));
         }
-        // the network's keys, on a model that has every kind of owner (the network, a node, a track)
+        // the network's keys, on a model that has every kind of owner (the network, a node, a track, a zone, a class of tracks)
         var model = new SimulationConfig { Network = new NetworkConfig() };
         model.Network.Nodes.Add(NetworkNodeConfig.Of("a", 0, 0, 0));
         model.Network.Nodes.Add(NetworkNodeConfig.Of("b", 1, 0, 0));
         model.Network.Tracks.Add(NetworkTrackConfig.Of("a", "b", -1, true, SimuLean.Transport.TrackType.TravelPath));
         model.Network.Zones.Add(NetworkZoneConfig.Of("z", 1, "a", "b"));
+        model.Network.Profiles.Add(NetworkProfileConfig.Of("slow", 1));
         var undecided = ModelParameterCatalog.Undecided(model);
         Check(undecided.Count == 0, "kind", "network", "undecided keys: " + string.Join(", ", undecided));
         // every public member of the network records is a key the network scope knows (a new field must be decided there)
         foreach (var (owner, t, keys) in new[] { ("network", typeof(NetworkConfig), ModelParameterCatalog.ForNetwork(model).Select(p => p.Key)),
                                                  ("node", typeof(NetworkNodeConfig), ModelParameterCatalog.ForNetwork(model, "a").Select(p => p.Key).Concat(new[] { "x", "y", "z", "id" })),
-                                                 ("track", typeof(NetworkTrackConfig), ModelParameterCatalog.ForNetwork(model, "a-b").Select(p => p.Key).Concat(new[] { "from", "to" })),
-                                                 ("zone", typeof(NetworkZoneConfig), ModelParameterCatalog.ForNetwork(model, "z").Select(p => p.Key).Concat(new[] { "id", "nodes" })) })
+                                                 ("track", typeof(NetworkTrackConfig), ModelParameterCatalog.ForNetwork(model, "a-b").Select(p => p.Key).Concat(new[] { "from", "to", "profile" })),
+                                                 ("zone", typeof(NetworkZoneConfig), ModelParameterCatalog.ForNetwork(model, "z").Select(p => p.Key).Concat(new[] { "id", "nodes" })),
+                                                 ("profile", typeof(NetworkProfileConfig), ModelParameterCatalog.ForNetwork(model, "slow").Select(p => p.Key).Concat(new[] { "id" })) })
         {
-            var known = new HashSet<string>(keys, StringComparer.OrdinalIgnoreCase) { "nodes", "tracks", "zones" };
+            var known = new HashSet<string>(keys, StringComparer.OrdinalIgnoreCase) { "nodes", "tracks", "zones", "profiles" };
             foreach (string m in t.GetFields(BindingFlags.Public | BindingFlags.Instance).Select(f => f.Name)
                                   .Concat(t.GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => p.CanWrite).Select(p => p.Name)))
                 Check(known.Contains(m), "kind", $"{owner}.{m}", "a member of the network records the network scope does not decide (ModelParameterCatalog.NetworkBag)");

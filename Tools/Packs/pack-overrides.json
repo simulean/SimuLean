@@ -1,5 +1,7 @@
 {
   "folders": {
+    "AircraftDoubleDeck": "Airport",
+    "AircraftSingleAisle": "Airport",
     "Ambulance": "Healthcare",
     "AmbulanceStretcher": "Healthcare",
     "AnteroomTrolleyWall": "Healthcare",
@@ -8,8 +10,12 @@
     "IcuBed": "Healthcare",
     "PacuBay": "Healthcare",
     "PreOpBay": "Healthcare",
+    "CraneLoadGear": "Shipbuilding",
+    "FlatBlockBays": "Shipbuilding",
     "ShipyardPeople": "Shipbuilding",
+    "AirportPeople": "Airport",
     "SterileContainer": "Healthcare",
+    "Suitcases": "Airport",
     "Theatre": "Healthcare",
     "XRayRoom": "Healthcare"
   },

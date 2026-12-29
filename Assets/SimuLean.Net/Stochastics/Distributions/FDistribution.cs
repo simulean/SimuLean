@@ -91,7 +91,7 @@ namespace SimuLean.Stochastics.Distributions
         /// Gets the mean of the distribution.
         /// Mean = d2/(d2-2) for d2 > 2, undefined otherwise.
         /// </summary>
-        public double Mean
+        public override double Mean
         {
             get
             {

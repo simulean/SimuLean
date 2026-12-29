@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using UnityEditor;
 using UnityEngine;
@@ -36,6 +37,7 @@ namespace SimuLean.Unity.Editor
         static ModelHierarchy()
         {
             ObjectChangeEvents.changesPublished += OnChanges;
+            Undo.undoRedoPerformed += LeaveRestored;
         }
 
         // ── which group ──────────────────────────────────────────────────────
@@ -116,6 +118,15 @@ namespace SimuLean.Unity.Editor
             return t;
         }
 
+        /// <summary>A data table name that no table of the open scenes has: a model finds its tables by name.</summary>
+        internal static string FreeTableName(string wanted)
+        {
+            var taken = new HashSet<string>(UnityCompat.FindAll<UnityDataTable>(true).Where(t => t != null).Select(t => t.TableName));
+            if (!taken.Contains(wanted)) return wanted;
+            for (int k = 2; ; k++)
+                if (!taken.Contains($"{wanted} {k}")) return $"{wanted} {k}";
+        }
+
         /// <summary>Moves <paramref name="go"/> into its group (world placement kept). False when it has none.</summary>
         public static bool Place(GameObject go)
         {
@@ -127,6 +138,16 @@ namespace SimuLean.Unity.Editor
             return true;
         }
 
+        [MenuItem(SimuLeanMenu.Root + "Organize Hierarchy", true)]
+        private static bool CanOrganize() => SimuLeanMenu.CanEdit;
+
+        [MenuItem(SimuLeanMenu.Root + "Organize Hierarchy", priority = SimuLeanMenu.Scene + 2)]
+        private static void OrganizeFromMenu()
+        {
+            int moved = OrganizeOpenScenes();
+            Notice.InScene(moved == 0 ? "Every object is in its group" : $"{moved} object(s) put in their group");
+        }
+
         /// <summary>Every SimuLean object at the root of the open scenes into its group; returns how many moved
         /// (SimuLean window ▸ Model / Settings).</summary>
         public static int OrganizeOpenScenes()
@@ -134,6 +155,7 @@ namespace SimuLean.Unity.Editor
             int n = 0;
             for (int i = 0; i < SceneManager.sceneCount; i++) n += Organize(SceneManager.GetSceneAt(i));
             Debug.Log($"[SimuLean] Organize Hierarchy: {n} object(s) placed in their groups.");
+            Notice.InScene(n == 0 ? "Every object is in its group already" : n == 1 ? "1 object placed in its group" : $"{n} objects placed in their groups");
             return n;
         }
 
@@ -149,15 +171,32 @@ namespace SimuLean.Unity.Editor
 
         // ── automatic placement of what is created ───────────────────────────
 
+        // the root objects an undo brought back: they stay where they were
+        private static readonly HashSet<EntityId> restored = new HashSet<EntityId>();
+
+        /// <summary>The objects now at the scene root are left there by the next automatic placement: Unity tells of an object
+        /// an undo restored as of one just created, and moving it would change the scene the undo gives back — and, with the
+        /// order of its elements, the model.</summary>
+        public static void LeaveRestored()
+        {
+            for (int i = 0; i < SceneManager.sceneCount; i++)
+            {
+                var scene = SceneManager.GetSceneAt(i);
+                if (scene.isLoaded) foreach (var go in scene.GetRootGameObjects()) restored.Add(UnityCompat.Entity(go));
+            }
+        }
+
         private static void OnChanges(ref ObjectChangeEventStream stream)
         {
+            var leave = new HashSet<EntityId>(restored);
+            restored.Clear();
             if (!AutoOrganize || Application.isPlaying) return;
             for (int i = 0; i < stream.length; i++)
             {
                 if (stream.GetEventType(i) != ObjectChangeKind.CreateGameObjectHierarchy) continue;
                 stream.GetCreateGameObjectHierarchyEvent(i, out var e);
                 // published after the creating code has run, so its components are already there
-                if (UnityCompat.EditorObjectFromId(e.entityId) is GameObject go && go != null && go.transform.parent == null)
+                if (UnityCompat.EditorObjectFromId(e.entityId) is GameObject go && go != null && go.transform.parent == null && !leave.Contains(e.entityId))
                     Place(go);
             }
         }

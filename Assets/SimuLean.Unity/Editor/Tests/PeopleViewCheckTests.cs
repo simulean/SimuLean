@@ -85,6 +85,73 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void PeopleHiddenByALabelAreNotPassed()
+        {
+            using (var test = new TestScene("Model"))
+            {
+                var waiting = Chairs(test, out var seats);
+                waiting.Items.Add(Drawn(Person(test, "Patient#1", new Vector3(seats[0].position.x, 0f, seats[0].position.z)), "Waiting"));
+                var snap = new ViewStateCheck.Snapshot();
+                snap.Elements.Add(waiting);
+                string Verdict()
+                {
+                    var tally = new PeopleViewCheck.Tally();
+                    tally.Take(snap, null);
+                    return (string)tally.Answer(false)["verdict"];
+                }
+                Assert.AreEqual("pass", Verdict(), "everybody seen");
+
+                var hidden = new ViewStateCheck.ElementView { Object = test.Make<UnityQueue>("Behind").gameObject, Name = "Behind", LabelHides = true };
+                for (int k = 2; k <= 6; k++)
+                {
+                    var item = Drawn(Person(test, "Patient#" + k, new Vector3(k * 3f, 0f, 9f)), "Behind");
+                    item.Shown = false;
+                    item.Box = null;
+                    hidden.Items.Add(item);
+                }
+                snap.Elements.Add(hidden);
+                StringAssert.StartsWith("incomplete: 5 not checked: hidden by a label (at Behind)", Verdict());
+                snap.Elements.Remove(waiting);
+                StringAssert.StartsWith("nothing checked: 5 not checked", Verdict());
+                snap.Elements.Clear();
+                StringAssert.StartsWith("nothing checked: nobody", Verdict());
+            }
+        }
+
+        [Test]
+        public void AMemberDrawnAtWorkAwayFromItsStationIsNotPassed()
+        {
+            using (var test = new TestScene("Model"))
+            {
+                var desk = new ViewStateCheck.ElementView
+                {
+                    Object = test.Make<UnityMultiServer>("Desk 1").gameObject, Name = "Desk 1", Type = "MultiServer",
+                    Plan = new ModelLayout.Footprint(Vector2.zero, 0f, new Vector2(1f, 0.5f), 0f, 1f),
+                };
+                string Verdict(string travel, Vector3 feet, string worksAt = "Desk 1", Vector3? node = null)
+                {
+                    var agent = Person(test, "Agent", feet);
+                    var team = new ViewStateCheck.TeamView { Name = "Agents", Travel = travel };
+                    team.Members.Add(new ViewStateCheck.MemberView { Name = "Agents_1", View = agent, WorksAt = worksAt, Place = node });
+                    var snap = new ViewStateCheck.Snapshot();
+                    snap.Elements.Add(desk);
+                    snap.Teams.Add(team);
+                    var tally = new PeopleViewCheck.Tally();
+                    tally.Take(snap, null);
+                    return (string)tally.Answer(false)["verdict"];
+                }
+                var far = new Vector3(0f, 0f, 8.5f);
+                string said = Verdict("Abstract", far);
+                StringAssert.StartsWith("incomplete: 1 drawn at work away from the station, up to 8 m (Agents at Desk 1)", said);
+                StringAssert.Contains("travel = Straight", said);
+                StringAssert.StartsWith("fail: 1 drawn at work away", Verdict("Straight", far));
+                Assert.AreEqual("pass", Verdict("Abstract", new Vector3(0f, 0f, 1.2f)), "beside its desk");
+                Assert.AreEqual("pass", Verdict("Abstract", far, worksAt: null), "with no work it may stand anywhere");
+                Assert.AreEqual("pass", Verdict("Network", far, node: far), "at the node of the station, off it on purpose");
+            }
+        }
+
+        [Test]
         public void APatientOnACouchDrawnStandingIsAPoseMismatch()
         {
             using (var test = new TestScene("Model"))
@@ -203,6 +270,35 @@ namespace SimuLean.Unity.Editor.Tests
                 Assert.AreEqual(2, Of(tally, "Ward", PeopleViewCheck.CarriersOverlap), "two beds on one spot");
                 Assert.AreEqual(0, Of(tally, "Ward", PeopleViewCheck.LyingUnsupported), "the two on their beds");
                 StringAssert.StartsWith("fail", (string)tally.Answer(false)["verdict"], "over the limits in one sample");
+            }
+        }
+
+        [Test]
+        public void AWheelchairDrawnInsideFurnitureIsCountedEvenAtItsCouch()
+        {
+            using (var test = new TestScene("Model"))
+            {
+                Vector3 o = test.Root.transform.position;
+                var couch = new GameObject(ServicePlaces.NameOf(PlaceRole.Occupant, PlacePose.Lie, 0)).transform;
+                couch.SetParent(test.Root.transform, false);
+                couch.position = o + new Vector3(3.5f, 0.7f, 1.5f);
+                var inCouch = Person(test, "Patient#8", o + new Vector3(3.5f, 0f, 1.5f));
+                var beside = Person(test, "Patient#9", o + new Vector3(6.5f, 0f, 1.5f));
+                foreach (var p in new[] { inCouch, beside })
+                {
+                    var c = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    c.name = ItemCarrier.CarrierChild;
+                    c.transform.SetParent(p.transform, false);
+                    c.transform.localScale = new Vector3(0.65f, 0.9f, 1f);
+                }
+                var furniture = new WalkGrid(o.x, o.z, 1, 10, 4, o.y);
+                foreach (var (x, z) in new[] { (3, 1), (2, 1), (4, 1), (3, 0), (3, 2) }) furniture.SetWalkable(x, z, false);
+                var tally = new PeopleViewCheck.Tally { Furniture = furniture };
+                tally.Take(new List<PeopleViewCheck.Person>
+                {
+                    AsPerson(inCouch, "Triage", PersonAnimator.Pose.Sit), AsPerson(beside, "Triage", PersonAnimator.Pose.Sit),
+                }, new ViewStateCheck.Snapshot { DefaultGround = o.y }, null);
+                Assert.AreEqual(1, Of(tally, "Triage", PeopleViewCheck.InFurniture), "the wheelchair inside the couch, not the one beside it");
             }
         }
 

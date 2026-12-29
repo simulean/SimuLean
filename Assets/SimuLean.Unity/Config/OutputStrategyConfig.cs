@@ -41,6 +41,17 @@ namespace SimuLean.Unity
         [Tooltip("For Rule: the rule's parameters (its [RuleParameter] fields) and their values; one not listed keeps the rule's own value")]
         public System.Collections.Generic.List<RuleParameterValue> ruleParameters = new System.Collections.Generic.List<RuleParameterValue>();
 
+        [Tooltip("For TowardDestination: the item label naming the element the item is going to")]
+        public string destinationLabel = TowardDestinationStrategy.DefaultLabel;
+
+        [Tooltip("For TowardDestination: metres added to a next element's route per item already on it (0 = distance only)")]
+        [Min(0f)] public float loadWeight = 0f;
+
+        [Tooltip("For TowardDestination: on, only the next elements with room now are candidates; off, the item waits for the one on the shortest route")]
+        public bool requireRoom = false;
+
+        [Tooltip("For TowardDestination: the next element (0 = first) taken when none on a route can be used, e.g. a recirculation; -1 = none")]
+        [Min(-1)] public int fallbackOutput = -1;
     }
 
     /// <summary>
@@ -76,6 +87,9 @@ namespace SimuLean.Unity
         BestScore,
 
         [Tooltip("A choice rule (C# in Assets/SimuLean.UserLogic) scores each next element; the highest wins")]
-        Rule
+        Rule,
+
+        [Tooltip("The next element on the shortest route to the element named by the item's label (conveyor lanes count their length)")]
+        TowardDestination
     }
 }

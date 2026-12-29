@@ -8,7 +8,7 @@ say where each file belongs from who uses it; --check fails when a file lies som
 
 Who uses what:
   - code: the ids (model folders) named in the C# of a sector's code (Editor/Automotive, Editor/Healthcare,
-    Editor/Naval and Naval, Editor/Ports) or of a module's (Assets/SimuLean.Continuous) count for that pack; a statement that carries `Pack = SimuLeanPacks.X` or a
+    Editor/Naval and Naval, Editor/Ports, Editor/Airport) or of a module's (Assets/SimuLean.Continuous) count for that pack; a statement that carries `Pack = SimuLeanPacks.X` or a
     `[SimuLeanDecor(SimuLeanPacks.X, …)]` counts for X; all other code (Intralogistics and Manufacturing included) is the
     core's. Tests are left out (a test that needs a pack is marked so).
   - assets: every scene, prefab, material, controller and asset file references others by GUID.
@@ -52,11 +52,13 @@ SECTOR_DIRS = {
     'Assets/SimuLean.Unity/Editor/Naval/': 'Shipbuilding',
     'Assets/SimuLean.Unity/Naval/': 'Shipbuilding',
     'Assets/SimuLean.Unity/Editor/Ports/': 'Ports',
+    'Assets/SimuLean.Unity/Editor/Airport/': 'Airport',
+    'Assets/SimuLean.Gis/': 'Roads',
     'Assets/SimuLean.Continuous/': 'Continuous',        # a module pack: its code is the module's own folder
 }
 # the packs with content of their own: the sectors and the Continuous module (Manufacturing and Intralogistics stay in
 # the core)
-PACKS = ('Automotive', 'Shipbuilding', 'Ports', 'Healthcare', 'Continuous')
+PACKS = ('Automotive', 'Shipbuilding', 'Ports', 'Healthcare', 'Roads', 'Airport', 'Continuous')
 # code that names every sector's content (registries, developer tools): it decides no folder's pack
 NEUTRAL_FILES = {'Assets/SimuLean.Unity/Editor/Tools/LibraryIconRenderer.cs',
                  'Assets/SimuLean.Unity/Editor/Tools/PeopleAnimationBuilder.cs',
@@ -69,7 +71,8 @@ SOFT = set()           # core files whose references to packs are allowed: regis
 # the sector an example scene shows: the models only it uses go to that sector's pack (Intralogistics is the core's)
 SCENE_SECTOR = {'Automotive_Plant': 'Automotive', 'Container_Terminal': 'Ports', 'Shipyard_Block_Workshop': 'Shipbuilding',
                 'Walk_In_Clinic': 'Healthcare', 'Emergency_Department': 'Healthcare', 'Surgical_Block': 'Healthcare',
-                'Dairy_Line': 'Continuous'}
+                'Dairy_Line': 'Continuous', 'Road_Map': 'Roads',
+                'Europe_Stores': 'Roads', 'Shop_Rounds': 'Roads'}
 GUID = re.compile(rb'guid: ([0-9a-f]{32})')
 STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
 PACK_ATTR = re.compile(r'SimuLeanPacks\.(\w+)')

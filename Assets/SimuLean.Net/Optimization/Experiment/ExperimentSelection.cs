@@ -72,7 +72,14 @@ namespace SimuLean.Optimization
         {
             if (config == null) throw new ArgumentNullException(nameof(config));
             ApplyTables(config, Tables);
-            var values = ValuesFor(config);
+            ApplyValues(config, ValuesFor(config));
+        }
+
+        /// <summary>Writes the values (path → value) into <paramref name="config"/>, as a study writes a scenario's.</summary>
+        internal static void ApplyValues(SimulationConfig config, List<KeyValuePair<string, string>> values)
+        {
+            // a lever may move a number of the distribution that the model has while the scenario gives it another type
+            values = values.Where(kv => !DistributionKeys.Idle(kv.Key, type => values.Find(v => v.Key == type).Value)).ToList();
             if (values.Count == 0) return;
             var study = new Study(config);
             foreach (var kv in values) study.Factor(kv.Key, kv.Value);

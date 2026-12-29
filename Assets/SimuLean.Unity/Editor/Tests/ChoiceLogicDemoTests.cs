@@ -36,7 +36,7 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
-        public void TheModelLogicWindowShowsTheRunTimeCountersOfARun()
+        public void TheMapShowsTheRunTimeCountersOfARun()
         {
             using (var iso = new IsolatedScene(Demo))
             {
@@ -58,14 +58,13 @@ namespace SimuLean.Unity.Editor.Tests
                 StringAssert.Contains(" for item ", routing.LiveText, "the last choice names its item and labels");
                 Assert.Greater((long)report.Find("Pack Queue").Decisions.First(d => d.Site == "order").Live["released"], 0);
                 Assert.Greater((long)report.Find("Pack Queue").Decisions.First(d => d.Site == "routing").Live["ruleCalls"], 0);
-                var window = ScriptableObject.CreateInstance<ModelLogicWindow>();
+                var window = ScriptableObject.CreateInstance<ModelMapWindow>();
                 try
                 {
                     window.ShowLive(factory);
-                    var lines = window.VisibleLines();
-                    string all = string.Join("\n", lines);
-                    Assert.IsTrue(lines.Any(l => l.StartsWith("    live: routed Cell A ")), all);
-                    Assert.IsTrue(lines.Any(l => l.StartsWith("    live: fired ")), "the reaction's fires: " + all);
+                    string all = window.LogicText();
+                    StringAssert.Contains(" | run: routed Cell A ", all);
+                    StringAssert.Contains(" | run: fired ", all, "the reaction's fires");
                 }
                 finally { Object.DestroyImmediate(window); }
             }

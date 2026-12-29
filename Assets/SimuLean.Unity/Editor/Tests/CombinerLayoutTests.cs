@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
+using SimuLean.Resources;
 
 namespace SimuLean.Unity.Editor.Tests
 {
@@ -323,6 +324,62 @@ namespace SimuLean.Unity.Editor.Tests
                 Object.DestroyImmediate(lane);
                 Object.DestroyImmediate(chassis);
                 if (box != null) Object.DestroyImmediate(box);
+            }
+        }
+
+        // Reverted (no rest place for a main item): a crane lowered a block through the supports of an outfitting station to
+        // the ground, and the block jumped up onto them once it was in.
+        [TestCase(10f)]
+        [TestCase(0f)]   // from the main items' own width: the one coming counts before it is in
+        public void ACraneIsToldWhereTheStationDrawsItsMainItemAndTheCarrierOfItsPartsIsNot(float spacing)
+        {
+            var station = new GameObject("Outfitting");
+            var support = new GameObject("ItemPoint").transform;
+            var first = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var second = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var combiner = station.AddComponent<UnityCombiner>();
+            try
+            {
+                support.SetParent(station.transform, false);
+                support.localPosition = new Vector3(0f, 1.2f, 0f);
+                second.transform.localScale = new Vector3(4f, 3f, 2f);
+                (combiner.itemPosition, combiner.assemblySpacing, combiner.requirements) = (support, spacing, new[] { 1 });
+
+                var clock = new SimClock(1);
+                var engine = new Combiner(new[] { 1 }, new ConstantRandomProcess(5), "Outfitting", clock, capacity: 2) { Location = "Outfitting Point" };
+                var welding = new ItemsQueue(5, "Welding", clock);
+                var kits = new ItemsQueue(5, "Kits", clock);
+                var cranes = new ResourceDispatcher("Cranes", clock);
+                var agvs = new ResourceDispatcher("AGVs", clock);
+                ResourceTransportLink.Create(welding, new SimuLean.Element[] { engine }, new StationResources(cranes));
+                ResourceTransportLink.Create(kits, new[] { engine.GetInputPort(1) }, new StationResources(agvs));
+                engine.Start();
+                UnityEngine.TestTools.LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("input\\(s\\) are fed"));
+                combiner.Bind(engine);   // no feeders in the scene: the combiner says so
+                var crane = new TaskExecutor("Crane 1", clock);
+                crane.Execute(new TaskSequence(TaskType.Transport, welding, "Move 1").Hold());
+                var agv = new TaskExecutor("AGV 1", clock);
+                agv.Execute(new TaskSequence(TaskType.Transport, kits, "Move 2").Hold());
+
+                foreach (var go in new[] { first, second })   // the second goes to the assembly beside the first
+                {
+                    var item = new Item(go == first ? 1 : 2) { vItem = go };
+                    Assert.IsFalse(ItemRestPlaces.Find(item, "Outfitting Point", agv, out _), "the AGV of the kits stays on the floor");
+                    Assert.IsFalse(ItemRestPlaces.Find(item, "Elsewhere", crane, out _), "not at another point");
+                    Assert.IsTrue(ItemRestPlaces.Find(item, "Outfitting Point", crane, out Vector3 told), "the crane asks the station");
+                    Assert.AreEqual(1.2f + go.transform.localScale.y / 2f, told.y, 1e-3f, "its bottom on the support");
+                    Assert.IsTrue(engine.Receive(item));
+                    ((IStagePlaces)combiner).PlaceItems(item);
+                    Assert.Less(Vector3.Distance(go.transform.position, told), 1e-3f, "where the station draws it");
+                }
+                Assert.IsFalse(ItemRestPlaces.Find(new Item(3) { vItem = first }, "Outfitting Point", crane, out _), "no free assembly");
+            }
+            finally
+            {
+                ItemRestPlaces.Unregister(combiner);
+                Object.DestroyImmediate(station);
+                Object.DestroyImmediate(first);
+                Object.DestroyImmediate(second);
             }
         }
     }

@@ -76,7 +76,12 @@ namespace SimuLean
         public override int  GetFreeCapacity()              => int.MaxValue;
         public override bool CheckAvailability(Item theItem) => false;   // outbound-only port
         public override bool Receive(Item theItem)           => false;
-        public override bool Unblock()                       => TryFlush();
+        public override bool Unblock()
+        {
+            int before = pending.Count;
+            TryFlush();
+            return pending.Count < before;   // true only when something left: the others waiting for the place are told else
+        }
     }
 
     /// <summary>Which open order a <see cref="PickingStation"/> holding several (<see cref="PickingStation.OpenOrders"/>)
@@ -510,6 +515,9 @@ namespace SimuLean
 
         /// <summary>Returns port — wire its output link to the returns destination.</summary>
         public ReturnsPort GetReturnsPort() => returnsPort;
+
+        /// <summary>The item labels it writes itself.</summary>
+        public override IEnumerable<string> OwnLabels => new[] { FaceLabel, StockLabelPrefix + "*" };
 
         public override void Start()
         {

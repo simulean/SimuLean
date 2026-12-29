@@ -65,14 +65,19 @@ namespace SimuLean.Unity
                 }
             }
 
-            // a vertical leg from the floor (y = 0) up to `top` under the point `at`
+            // a pair of square legs from the floor (y = 0) up to `top` under the point `at`, flush with the frame as the straight
+            // bed's
             void AddLeg(Vector3 at, Vector3 heading, float top)
             {
                 if (!(top > 0.05f) || !spec.legs) return;
-                var leg = Box(new Vector3(Mathf.Max(0.05f, spec.width - spec.frameDepth), top, Mathf.Max(0.015f, spec.legSize)));
+                float size = Mathf.Clamp(spec.legSize, 0.015f, 0.3f);
+                var leg = Box(new Vector3(size, top, size));
                 temporary.Add(leg);
-                var floor = new Vector3(at.x, 0f, at.z);
-                frame.Add(new CombineInstance { mesh = leg, subMeshIndex = 0, transform = Matrix4x4.TRS(floor + Vector3.up * (top / 2f), Quaternion.LookRotation(heading, Vector3.up), Vector3.one) });
+                var middle = new Vector3(at.x, top / 2f, at.z);
+                var turn = Quaternion.LookRotation(heading, Vector3.up);
+                Vector3 aside = turn * Vector3.right * Mathf.Max(0f, (spec.width - size) / 2f);
+                foreach (var foot in new[] { middle - aside, middle + aside })
+                    frame.Add(new CombineInstance { mesh = leg, subMeshIndex = 0, transform = Matrix4x4.TRS(foot, turn, Vector3.one) });
             }
 
             if (segments != null)

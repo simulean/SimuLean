@@ -10,6 +10,8 @@ PlaceConventionTests checks the library against the convention.
 PLACE_TURNS = {
     'AnteroomTrolleyWall': {'Place_Staff_Work_0': 90},
     'ConsultationBox': {'Place_Staff_Sit_0': 180, 'Place_Companion_Sit_0': -55},
+    'BaggageScreener': {'Place_Staff_Work_0': 180},
+    'CheckInDesk': {'Place_Occupant_Stand_0': 180},
     'CTGantry': {'Place_Staff_Work_0': -90, 'Place_Staff_Stand_1': 90},
     'DecantStation': {'Place_Staff_Work_0': 180},
     'G2PStation': {'Place_Staff_Work_0': 180},

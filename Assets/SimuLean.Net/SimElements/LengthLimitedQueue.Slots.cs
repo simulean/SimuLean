@@ -113,6 +113,11 @@ namespace SimuLean
             return SlotNode(kept.lane, kept.slot) ?? base.ArrivalNodeFor(item);
         }
 
+        /// <summary>The node of the slot already kept for <paramref name="item"/>, else the element's location.</summary>
+        public override string ExpectedArrivalNodeFor(Item item)
+            => Slotted && item != null && slotHeldFor.TryGetValue(item, out var kept)
+               ? SlotNode(kept.lane, kept.slot) ?? base.ExpectedArrivalNodeFor(item) : base.ExpectedArrivalNodeFor(item);
+
         /// <summary>With slot nodes, the node of the slot <paramref name="item"/> stands in (its carrier collects it there).</summary>
         public override string DepartureNodeFor(Item item)
         {
@@ -120,6 +125,8 @@ namespace SimuLean
                 return SlotNode(p.lane, p.slot) ?? base.DepartureNodeFor(item);
             return base.DepartureNodeFor(item);
         }
+
+        internal override IReadOnlyList<string> KnownPlaces(bool collected) => Slotted ? null : base.KnownPlaces(collected);
 
         // ── internals (called by the hooks of LengthLimitedQueue.cs) ──────────
 

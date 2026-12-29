@@ -11,10 +11,10 @@ namespace SimuLean.Unity.Editor
     /// <see cref="SimVisualDetail"/>) and a <see cref="SimCameraController"/> on the main camera, all
     /// wired to each other, and a 100 × 100 m floor when the scene has no ground (<see cref="SceneFloor"/>). Editor-only (nothing is added at run time); the views never change
     /// simulation results.
-    /// <para>Runs: from <i>Tools ▸ SimuLean ▸ Set Up Scene</i>; when the clock is created from the
+    /// <para>Runs: from <i>SimuLean ▸ Set Up Scene</i>; when the clock is created from the
     /// SimuLean window or added by hand; automatically in every new scene and, once per project, in the
     /// scene open when SimuLean is first loaded — both switchable with
-    /// <i>Tools ▸ SimuLean ▸ Auto Set-Up New Scenes</i> (project setting,
+    /// <i>Auto Set-Up New Scenes</i> in the SimuLean window ▸ Settings (project setting,
     /// <c>ProjectSettings/SimuLeanSettings.json</c>). Never in batch mode.</para>
     /// </summary>
     [InitializeOnLoad]
@@ -89,7 +89,10 @@ namespace SimuLean.Unity.Editor
 
         // ── set-up ───────────────────────────────────────────────────────────
 
-        [MenuItem("Tools/SimuLean/Set Up Scene", priority = 100)]
+        [MenuItem(SimuLeanMenu.Root + "Set Up Scene", true)]
+        private static bool CanSetUp() => SimuLeanMenu.CanEdit;
+
+        [MenuItem(SimuLeanMenu.Root + "Set Up Scene", priority = SimuLeanMenu.Scene)]
         public static void SetUpActiveScene() => Selection.activeObject = SetUpScene(SceneManager.GetActiveScene());
 
         /// <summary>Ensures the scene has a clock with its default views and a navigation camera.

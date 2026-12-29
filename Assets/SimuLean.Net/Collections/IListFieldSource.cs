@@ -14,4 +14,12 @@ namespace SimuLean.Collections
         /// <summary>Text value of <paramref name="field"/>, or null if it has none.</summary>
         string GetListText(string field);
     }
+
+    /// <summary>A source whose fields are about an item (a resource request: its load), so that what is told of them counts
+    /// items.</summary>
+    public interface IItemFields : IListFieldSource
+    {
+        /// <summary>The item, or null when it has none.</summary>
+        Item Item { get; }
+    }
 }

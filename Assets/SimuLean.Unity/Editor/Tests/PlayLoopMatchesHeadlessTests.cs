@@ -72,6 +72,15 @@ namespace SimuLean.Unity.Editor.Tests
 
                 AssertSameResults(headless.Results, play);
                 Assert.Greater(play.Find(ResultScope.Element, "Out")[ResultMetrics.Input], 1000, "the model did work");
+
+                // what a dashboard captures: the same statistics, with only the part of the timeline its charts draw
+                var bars = new SimuLean.Results.Charts.ChartQuery { Kind = SimuLean.Results.Charts.ChartKind.Bar };
+                var states = new SimuLean.Results.Charts.ChartQuery { Kind = SimuLean.Results.Charts.ChartKind.Gantt, Last = MaxTime / 100 };
+                RunResults forBars = clock.CaptureFor(new[] { bars }), forStates = clock.CaptureFor(new[] { bars, states }), whole = clock.CaptureLive(true);
+                AssertSameResults(play, forBars);
+                Assert.AreEqual(0, forBars.Timeline.Count, "no chart draws the timeline");
+                Assert.AreEqual(whole.Timeline.FindAll(t => t.End > MaxTime * 0.99).Count, forStates.Timeline.Count, "the last hundredth of the run");
+                Assert.That(forStates.Timeline.Count, Is.GreaterThan(0).And.LessThan(whole.Timeline.Count / 10));
             }
         }
 

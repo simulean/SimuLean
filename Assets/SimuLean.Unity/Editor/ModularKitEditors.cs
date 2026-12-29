@@ -46,7 +46,10 @@ namespace SimuLean.Unity
         static void Rebuild(ModularAssetBehaviour asset)
         {
             Undo.RegisterFullObjectHierarchyUndo(asset.gameObject, "Rebuild " + asset.name);
-            asset.Rebuild();
+            if (asset is SimuLean.Unity.Naval.UnityBerth berth) SimuLean.Unity.Editor.Naval.NavalPresets.FitBerth(berth);   // with what stands by it
+            else if (asset is SimuLean.Unity.Naval.UnityBlockStation places) places.Fit();
+            else if (asset is SimuLean.Unity.Naval.UnityBlockTurner turner) turner.Fit();
+            else asset.Rebuild();
             EditorUtility.SetDirty(asset);
             if (!Application.isPlaying)
                 UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(asset.gameObject.scene);
@@ -67,6 +70,8 @@ namespace SimuLean.Unity
         }
 
         [SimuLeanPresetIcon("IndustrialBuilding/Wall_Window.fbx")]
+        [SimuLeanPresetDescription("A wall of the building kit, with windows and doors. Its place is its start, not its middle: it runs " +
+                                   "along its own +X for its length, the outside facing its own −Z.")]
         [MenuItem(Menu + "Wall", false, 30)]
         static void CreateWall(MenuCommand cmd) => Create<UnityModularWall>(cmd, "Wall");
 

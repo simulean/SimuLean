@@ -174,7 +174,7 @@ namespace SimuLean
         {
             foreach (var l in lanes) l.Clear();
             foreach (var l in arriving) l.Clear();
-            frontSince.Clear(); laneOf.Clear(); placeOf.Clear(); leaving.Clear(); joined.Clear(); joins = 0;
+            frontSince.Clear(); frontWaits.Clear(); laneOf.Clear(); placeOf.Clear(); leaving.Clear(); joined.Clear(); joins = 0;
             cameIn.Clear(); travelAt = double.PositiveInfinity;
             expected = FirstSequence;
             releasing = false; releaseScheduled = false; lastGroup = null; anyReleased = false; runLength = 0;
@@ -250,18 +250,36 @@ namespace SimuLean
                 at = lanes[lane].Count;
             }
             laneEntries[lane]++;
-            if (at == 0 && lanes[lane].Count > 0) frontSince.Remove(lanes[lane][0]);   // no longer the front
+            Item was = null;
+            if (at == 0 && lanes[lane].Count > 0) { was = lanes[lane][0]; frontSince.Remove(was); }   // no longer the front
             lanes[lane].Insert(at, theItem);
             double now = simClock.GetSimulationTime();
             if (at == 0) frontSince[theItem] = now;
             if (LaneTravelTime > 0) cameIn[theItem] = now;
             vElement.LoadItem(theItem);
-            if (MaxWait > 0 && at == 0)
-                ScheduleWork(new ActionEvent(() => Release()), MaxWait);   // its wait at the front may run out
+            if (at == 0) StartFrontWait(theItem);
+            if (was != null) EndFrontWait(was);
             // released in a same-time event: not inside the hand-over that brought the item (no re-entry upstream)
             if (!releaseScheduled) { releaseScheduled = true; ScheduleWork(new ActionEvent(() => { releaseScheduled = false; Release(); }), 0); }
             UpdateState();
             return true;
+        }
+
+        private readonly Dictionary<Item, WorkHandle> frontWaits = new Dictionary<Item, WorkHandle>();
+
+        // its wait at the front may run out: the release is tried then
+        private void StartFrontWait(Item front)
+        {
+            if (MaxWait > 0) frontWaits[front] = ScheduleWork(new ActionEvent(() => Release()), MaxWait);
+        }
+
+        // It is not the front any more: its wait is over, and no work in hand that a stop would wait for. Called once the wait of the
+        // front after it has started, which is.
+        private void EndFrontWait(Item item)
+        {
+            if (!frontWaits.TryGetValue(item, out var wait)) return;
+            frontWaits.Remove(item);
+            wait.Cancel();
         }
 
         // The lane an entering item takes by the rule (−1: the bank is full).
@@ -333,13 +351,19 @@ namespace SimuLean
             return NodeOf(lane, placeOf[item]);
         }
 
+        /// <summary>The node of the place already kept for <paramref name="item"/>, else the bank's location.</summary>
+        public override string ExpectedArrivalNodeFor(Item item)
+            => item == null || SlotNodes == null || !laneOf.TryGetValue(item, out int lane) ? Location : NodeOf(lane, placeOf[item]);
+
         /// <summary>With <see cref="SlotNodes"/>, the node of the item's place (its carrier takes it there); else the bank's
         /// <see cref="Element.Location"/>.</summary>
         public override string DepartureNodeFor(Item item)
         {
-            if (item == null || SlotNodes == null || !laneOf.TryGetValue(item, out int lane)) return Location;
+            if (item == null || SlotNodes == null || !laneOf.TryGetValue(item, out int lane)) return PickupLocation ?? Location;
             return NodeOf(lane, placeOf[item]);
         }
+
+        internal override IReadOnlyList<string> KnownPlaces(bool collected) => SlotNodes != null && SlotNodes.Count > 0 ? null : base.KnownPlaces(collected);
 
         /// <summary>The carrier of the output loads <paramref name="item"/>, a released front: it leaves now.</summary>
         public override bool SendHeldItem(Item item)
@@ -528,10 +552,11 @@ namespace SimuLean
             if (lanes[lane].Count > 0)
             {
                 frontSince[lanes[lane][0]] = now;
-                if (MaxWait > 0) ScheduleWork(new ActionEvent(() => Release()), MaxWait);
+                StartFrontWait(lanes[lane][0]);
             }
             vElement.UnloadItem(item);
             vElement.ReportState("Exit");
+            EndFrontWait(item);
         }
 
         private void UpdateState()

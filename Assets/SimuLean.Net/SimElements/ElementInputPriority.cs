@@ -74,6 +74,7 @@ namespace SimuLean
         {
             var p = inputPriority;
             if (p == null || origin == null) return true;
+            if (onlyAsking) { Element holder = p.TurnOf(this); return holder == null || holder == origin; }
             p.Count(p.Tried, origin);
             Element turn = p.TurnOf(this);
             if (turn == null || turn == origin) return true;
@@ -83,14 +84,27 @@ namespace SimuLean
         }
 
         // the admission (input strategy) refused the item: its origin does not wait for room here
-        private void PriorityNotWaiting(Element origin) => inputPriority?.Forget(origin);
+        private void PriorityNotWaiting(Element origin) { if (!onlyAsking) inputPriority?.Forget(origin); }
 
         // an origin asked whether this element can take its item and there is no room: it waits (a routing that skips a
         // full element asks here, without offering the item)
         private void PriorityNoRoom(Element origin)
         {
             var p = inputPriority;
-            if (p != null && origin != null) p.Wait(this, origin);
+            if (p != null && origin != null && !onlyAsking) p.Wait(this, origin);
+        }
+
+        // a question about the state, no offer: no origin waits, tries or loses its turn by it
+        [ThreadStatic] private static bool onlyAsking;
+
+        /// <summary><see cref="CanAccept"/> as a question: nothing is recorded, as no item is offered (a queue's state, whether the
+        /// next item in line is worth offering).</summary>
+        internal bool CouldAccept(Item item, Element origin)
+        {
+            bool was = onlyAsking;
+            onlyAsking = true;
+            try { return CanAccept(item, origin); }
+            finally { onlyAsking = was; }
         }
 
         /// <summary>A hand-over from <paramref name="source"/> to this element ended: entered or refused (for room).</summary>
@@ -123,6 +137,7 @@ namespace SimuLean
                 // its turn spent without an item here (it sent elsewhere or could not send), or it did not even try:
                 // nothing of it waits here
                 if (o == turn || (!sent && p.CountOf(p.Tried, o) == tried && !o.IsSending)) p.Forget(o);
+                if (o == turn && !o.IsSending) p.Pass(this, o);
             }
             return false;
         }
@@ -150,7 +165,7 @@ namespace SimuLean
 
             public InputPriorityState(List<string> names, int limit) { Names = names; Limit = limit; }
 
-            public void Reset() { waiting.Clear(); nextTurn = 0; streak = 0; runRank = -1; Tried.Clear(); EnteredFrom.Clear(); origins = null; }
+            public void Reset() { waiting.Clear(); nextTurn = 0; streak = 0; runRank = -1; Tried.Clear(); EnteredFrom.Clear(); passed.Clear(); origins = null; }
 
             public int Rank(Element e)
             {
@@ -172,6 +187,17 @@ namespace SimuLean
 
             public void Forget(Element origin) { if (origin != null) waiting.Remove(origin); }
 
+            // The origin had the turn and could not use it: it waits again as soon as it is asked, and with the turn back at the
+            // same moment, with nothing moved, the others would be refused for it without end.
+            private readonly Dictionary<Element, (double time, long moves)> passed = new Dictionary<Element, (double, long)>();
+
+            public void Pass(Element owner, Element origin) => passed[origin] = Moment(owner);
+
+            private bool Passed(Element owner, Element origin) => passed.TryGetValue(origin, out var at) && at.Equals(Moment(owner));
+
+            private static (double, long) Moment(Element owner)
+                => (owner.simClock.GetSimulationTime(), owner.simClock.Context.Moves);
+
             public void Entered(Element owner, Element source)
             {
                 Count(EnteredFrom, source);
@@ -191,7 +217,7 @@ namespace SimuLean
                 if (Limit <= 0 || streak < Limit || waiting.Count == 0) return null;
                 Element best = null; long bestTurn = long.MaxValue;
                 foreach (var kv in waiting)
-                    if (Rank(kv.Key) > runRank && kv.Value < bestTurn) { best = kv.Key; bestTurn = kv.Value; }
+                    if (Rank(kv.Key) > runRank && kv.Value < bestTurn && !Passed(owner, kv.Key)) { best = kv.Key; bestTurn = kv.Value; }
                 return best;
             }
 

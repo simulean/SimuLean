@@ -77,6 +77,16 @@ namespace SimuLean.Resources
         internal readonly List<TaskSequence> Tasks = new List<TaskSequence>();
         internal StationResources.Assignment Assignment;
 
+        // The work of its member k, kept when the job asks again for it: two members lost by one job are two works. The
+        // first is the job itself.
+        private object[] works;
+        internal object WorkOf(int k)
+        {
+            if (k == 0) return this;
+            if (works == null || works.Length <= k) Array.Resize(ref works, k + 1);
+            return works[k] ?? (works[k] = new object());
+        }
+
         /// <summary>The station's process of this job, set by a station that can pause it (<see cref="IInterruptibleStation"/>):
         /// only then its resources can be taken while it works. Null before the process starts.</summary>
         public WorkHandle Work { get; private set; }
@@ -171,7 +181,7 @@ namespace SimuLean.Resources
             closedInterruptedTime = 0; statisticsSince = now;
             if (newRun)
             {
-                pausedJobs.Clear(); aheadPending = null; aheadGranted.Clear(); traveling.Clear();
+                pausedJobs.Clear(); ahead.Clear(); askedFor.Clear(); granted = 0; reviewing = false; traveling.Clear();
                 // a new run: the timers of the last one's waits are cancelled (none may fire into this run)
                 foreach (var a in timed.ToArray()) a.StopTimer();
                 timed.Clear();
@@ -225,6 +235,9 @@ namespace SimuLean.Resources
         /// (a downtime's repair — the stopped element is the requester, the repair its process). Null = the requester,
         /// if it is an <see cref="IInterruptibleStation"/>.</summary>
         public IInterruptibleStation Host { get; set; }
+
+        /// <summary>The turn of its requests (<see cref="ResourceRequest.Turn"/>).</summary>
+        public int Turn { get; set; }
 
         /// <summary>Where this use's members work (null = the station's work points, else its location): a part of a larger
         /// element — a paced line's station — that has a place of its own.</summary>
@@ -410,6 +423,21 @@ namespace SimuLean.Resources
         /// item and the station (<see cref="SimuLean.Serialization.ResourceBuild.PriorityOf"/>).</summary>
         public Func<Item, double> Priority { get; set; }
 
+        /// <summary><see cref="Priority"/> draws random numbers: it is not asked before the work is (<see cref="AnnouncedWork"/>),
+        /// which would change what the others draw.</summary>
+        internal bool PriorityDraws { get; set; }
+
+        /// <summary>When the work of an item should have ended (absolute model time; null = no due times, NaN = this one has
+        /// none), read when it is asked for. The team counts how late its work ends (<see cref="ResourceDispatcher.Lateness"/>).</summary>
+        public Func<Item, double> DueTime { get; set; }
+
+        /// <summary>A transport: how much of its carrier's capacity an item takes (null = 1; NaN = this one says nothing: 1).</summary>
+        public Func<Item, double> LoadSize { get; set; }
+
+        /// <summary>A transport: when the destination takes an item from (absolute model time; null or NaN = at any time). A
+        /// carrier that comes earlier waits.</summary>
+        public Func<Item, double> NotBefore { get; set; }
+
         /// <summary>
         /// Acquire before entry: the station secures its process
         /// resources <b>before it takes the part</b> (default false; the Multi-Server only — the build refuses it elsewhere).
@@ -442,14 +470,7 @@ namespace SimuLean.Resources
         // item offered again asks again
         private void DropAhead(ResourceJob job, Element station)
         {
-            if (aheadPending == job) aheadPending = null;
-            else if (aheadGranted.Contains(job))
-            {
-                var rest = new List<ResourceJob>(aheadGranted);
-                rest.Remove(job);
-                aheadGranted.Clear();
-                foreach (var j in rest) aheadGranted.Enqueue(j);
-            }
+            for (int i = ahead.Count - 1; i >= 0; i--) if (ahead[i].Job == job) Forget(ahead[i]);
             station?.NotifyInputLater();
         }
 
@@ -463,9 +484,11 @@ namespace SimuLean.Resources
             job.Assignment = a;
             job.Request = new ResourceRequest(old.Station, Task, a.OnAssigned, JobRequirements(old.Station, old.Item))
             {
-                Priority = m.Priority, Preempt = m.Preempt, Location = m.Location, OldestItemTime = m.OldestItemTime,
+                Priority = m.Priority, Turn = m.Turn, Preempt = m.Preempt, Location = m.Location, OldestItemTime = m.OldestItemTime, DueTime = m.DueTime,
                 ServeWhileDown = m.ServeWhileDown, Item = m.Item, Destination = m.Destination, Lane = m.Lane,
+                Work = job.WorkOf(0), Estimate = a,
             };
+            Dispatcher.WorkAsked(job.Request, false);
             if (UsesParts) a.AskParts();
             else Dispatcher.Request(job.Request);
             a.StartTimer();
@@ -480,46 +503,184 @@ namespace SimuLean.Resources
             if (mine != null) foreach (string p in mine) occupied.Remove(p);
         }
 
-        private ResourceJob aheadPending;                                   // asked, not granted yet (one at a time)
-        private readonly Queue<ResourceJob> aheadGranted = new Queue<ResourceJob>();   // there, waiting for an item
-
-        /// <summary>Jobs whose resources are there, waiting for an item.</summary>
-        public int GrantedAhead => aheadGranted.Count;
-
-        /// <summary>A job's resources asked before the part and not granted yet.</summary>
-        public bool AskedAhead => aheadPending != null;
-
-        /// <summary>True when an item may enter now (resources there, or the option off). A state: no side effects.</summary>
-        public bool ReadyForEntry => !AcquireBeforeEntry || aheadGranted.Count > 0;
-
-        /// <summary>Step 1: the station admits <paramref name="offered"/> but its resources are not there — it asks for
-        /// one job's resources when none is asked yet and its <paramref name="freeSlots"/> are not all covered by grants
-        /// (priority and max wait evaluated for the offered item). The station's input is told when they are there.</summary>
-        public void RequestAhead(Element station, Item offered, int freeSlots)
+        // One job's resources asked before the part: for an item that waits to enter, until some item enters with them.
+        private sealed class Ahead
         {
-            if (!AcquireBeforeEntry || aheadPending != null || freeSlots <= aheadGranted.Count) return;
-            bool now = false;
-            ResourceJob job = null;
-            job = Acquire(station, null, () => { if (job == null) now = true; else AheadGranted(station, job); }, double.NaN, false, true, offered);
-            if (now) { aheadGranted.Enqueue(job); station.NotifyInputLater(); return; }   // there at once: offered again now
-            aheadPending = job;
+            public ResourceJob Job;
+            public Item Item;        // the waiting item it was asked for (it may enter with another job's: see TakeForEntry)
+            public Element Origin;   // the element that item waits in (null = on its way here)
+            public bool Further;     // given back when no item needs it (else it waits for the next one)
+            public bool Unusable;    // its item waits where it could not use it now
+            public bool ItemLeft;    // that item left the element it waited in, by another way or on its way here
+            public Element Exit;     // where that item would reserve its place downstream (null = nothing to reserve)
+            public long Granted;     // when its resources got there, in order (0 = not yet)
         }
 
-        private void AheadGranted(Element station, ResourceJob job)
+        private readonly List<Ahead> ahead = new List<Ahead>();   // in the order asked
+        private readonly Dictionary<Item, Ahead> askedFor = new Dictionary<Item, Ahead>();   // by their waiting item
+        private int granted;                                      // how many of them are there
+        private long grants;
+        private bool reviewing;                                   // GiveBack is due
+        private HashSet<Element> watchedOrigins;                  // elements whose departures it listens to
+
+        /// <summary>Jobs whose resources are there, waiting for an item.</summary>
+        public int GrantedAhead => granted;
+
+        /// <summary>Some job's resources asked before the part and not granted yet.</summary>
+        public bool AskedAhead => ahead.Count > granted;
+
+        /// <summary>Jobs asked before the part, their resources there or not, that no item has entered with yet.</summary>
+        internal int EntryAsks => ahead.Count;
+
+        /// <summary>True when a job's resources are asked for <paramref name="item"/>, which waits to enter.</summary>
+        internal bool IsAskedFor(Item item) => item != null && askedFor.ContainsKey(item);
+
+        internal int EntryAsksFrom(Element origin)
         {
-            if (aheadPending == job) aheadPending = null;
-            aheadGranted.Enqueue(job);
-            station.NotifyInputLater();   // an item may come in now
+            int n = 0;
+            foreach (var a in ahead) if (a.Origin == origin && !a.ItemLeft) n++;
+            return n;
+        }
+
+        /// <summary>The items asked for, other than <paramref name="item"/>, that would reserve a place at
+        /// <paramref name="exit"/>.</summary>
+        internal int AsksCountingOn(Element exit, Item item)
+        {
+            int n = 0;
+            foreach (var a in ahead) if (a.Exit == exit && a.Item != item) n++;
+            return n;
+        }
+
+        /// <summary>True when <paramref name="item"/> may enter <paramref name="station"/>, or set off for it, now: a job's
+        /// resources are there for it, besides those the items on their way count on (or the option is off). A state: no side
+        /// effects.</summary>
+        public bool ReadyForEntry(Element station, Item item)
+            => !AcquireBeforeEntry || granted > (station.IsComingIn(item) ? 0 : station.ComingIn);
+
+        /// <summary>Step 1: the station admits <paramref name="offered"/>, waiting in <paramref name="origin"/>, but its resources
+        /// are not there — it asks for one job's resources for it (priority and max wait evaluated for that item), one job per
+        /// waiting item and no more jobs than <paramref name="freeSlots"/>. The station's input is told when they are there. A
+        /// job asked for an item that went elsewhere is this item's now. <paramref name="exit"/>: where the item would reserve its
+        /// place downstream (null = nothing to reserve). <paramref name="further"/>: see <see cref="Element.PrepareForEntry"/>;
+        /// any job beyond the station's first is given back too when no item needs it. Returns true when a job is asked for the
+        /// item, now or before.</summary>
+        public bool RequestAhead(Element station, Item offered, Element origin, int freeSlots, Element exit = null, bool further = false)
+        {
+            if (!AcquireBeforeEntry) return false;
+            if (station.IsRoomPromised(offered)) origin = null;   // it left: it comes, or waits at the door
+            if (askedFor.TryGetValue(offered, out var known))
+            {
+                AskFor(station, known, offered, origin, exit);   // it may wait elsewhere now
+                return true;
+            }
+            foreach (var a in ahead)
+                if (a.ItemLeft && !station.IsRoomPromised(a.Item)) { AskFor(station, a, offered, origin, exit); return true; }
+            if (freeSlots <= ahead.Count) return false;
+            if (Order == AcquireOrder.InOrder && AskedAhead) return false;   // two jobs would each hold a part and wait for the other's
+            var ask = new Ahead { Further = further || ahead.Count > 0 };
+            AskFor(station, ask, offered, origin, exit);
+            ahead.Add(ask);
+            // the resources may be there at once: before the job is returned
+            ask.Job = Acquire(station, null, () => { ask.Granted = ++grants; granted++; station.NotifyInputLater(); }, double.NaN, false, true, offered);
+            return true;
+        }
+
+        // The job is for this waiting item. When it leaves the element it waits in for another destination, the job is the next one's.
+        private void AskFor(Element station, Ahead ask, Item item, Element origin, Element exit)
+        {
+            if (ask.Item != null && askedFor.TryGetValue(ask.Item, out var of) && of == ask) askedFor.Remove(ask.Item);
+            ask.Item = item; ask.Origin = origin; ask.Exit = exit;
+            ask.ItemLeft = ask.Unusable = false;
+            askedFor[item] = ask;
+            if (origin != null && (watchedOrigins ??= new HashSet<Element>()).Add(origin)) origin.ItemExited += (_, i) => OnWaitingItemLeft(station, origin, i);
+        }
+
+        private void Forget(Ahead ask)
+        {
+            ahead.Remove(ask);
+            if (ask.Granted > 0) granted--;
+            if (askedFor.TryGetValue(ask.Item, out var of) && of == ask) askedFor.Remove(ask.Item);
+        }
+
+        // An item left the element it waited in: into this station (its job goes with it), on its way here, or elsewhere.
+        private void OnWaitingItemLeft(Element station, Element origin, Item item)
+        {
+            if (!askedFor.TryGetValue(item, out var ask) || ask.Origin != origin) return;   // it is offered from elsewhere already
+            ask.ItemLeft = true;
+            if (ask.Further) GiveBackLater(station);
+        }
+
+        /// <summary>See <see cref="Element.KeepEntryAsks"/>.</summary>
+        internal void KeepEntryAsks(Element station, Element origin, HashSet<Item> usable)
+        {
+            foreach (var a in ahead)
+            {
+                if (a.Origin != origin || a.ItemLeft) continue;
+                a.Unusable = !usable.Contains(a.Item);
+                if (a.Unusable) GiveBackLater(station);
+            }
+        }
+
+        /// <summary>See <see cref="Element.DropEntryAsk"/>.</summary>
+        internal void DropAsk(Element station, Item item)
+        {
+            if (!askedFor.TryGetValue(item, out var ask) || ask.ItemLeft) return;
+            ask.Unusable = true;
+            GiveBackLater(station);
+        }
+
+        /// <summary>The jobs beyond the first are given back: the station takes nothing now (it asks again when it does).</summary>
+        internal void GiveBackFurther(Element station)
+        {
+            foreach (var a in ahead) if (a.Further) { a.Unusable = true; GiveBackLater(station); }
+        }
+
+        // The jobs no waiting item can use are given back, once the moves of this moment are over (another item may take one over).
+        private void GiveBackLater(Element station)
+        {
+            if (reviewing) return;
+            reviewing = true;
+            Dispatcher.Clock.Schedule(() =>
+            {
+                reviewing = false;
+                bool any = false;
+                foreach (var a in ahead.ToArray())
+                    if ((a.Unusable || (a.Further && a.ItemLeft && !station.IsRoomPromised(a.Item))) && ahead.Contains(a)
+                        && (a.Granted == 0 || granted > station.ComingIn || station.IsInputBlocked))   // else an item on its way
+                    {
+                        Forget(a);
+                        a.Job.Assignment.Withdraw();
+                        any = true;
+                    }
+                if (any && !station.IsInputBlocked) station.NotifyInputLater();   // the place is open to other items
+            }, 0);
         }
 
         /// <summary>Step 2: the job secured for <paramref name="item"/>, entering now (null = none: the option is off,
-        /// or no grant). Its wait ends here: its max wait stops, so it can no longer give up while the item is in
+        /// or no grant): the one asked for it, else one whose item went elsewhere, else the first granted, whose item takes
+        /// over the job asked for this one. Its wait ends here: its max wait stops, so it can no longer give up while the item is in
         /// (it would run on while the station waited for room downstream, and a GiveUp would leave the station without its
         /// operator).</summary>
         public ResourceJob TakeForEntry(Item item)
         {
-            if (!AcquireBeforeEntry || aheadGranted.Count == 0) return null;
-            var job = aheadGranted.Dequeue();
+            if (!AcquireBeforeEntry) return null;
+            Ahead mine, taken = null;
+            askedFor.TryGetValue(item, out mine);
+            foreach (var a in ahead)
+            {
+                if (a.Granted > 0 && (taken == null || Rank(a) < Rank(taken) || (Rank(a) == Rank(taken) && a.Granted < taken.Granted))) taken = a;
+            }
+            int Rank(Ahead a) => a.Item == item ? 0 : a.ItemLeft ? 1 : 2;
+            if (taken == null) return null;
+            Forget(taken);
+            if (mine != null && mine != taken)
+            {
+                bool left = taken.ItemLeft, unusable = taken.Unusable;
+                AskFor(taken.Job.Assignment.Station, mine, taken.Item, taken.Origin, taken.Exit);
+                mine.ItemLeft = left; mine.Unusable = unusable;
+                if (left || unusable) GiveBackLater(mine.Job.Assignment.Station);
+            }
+            var job = taken.Job;
             job.ItemIn = true;
             job.Assignment?.StopTimer();
             if (job.Assignment != null) job.Assignment.Item = item;
@@ -536,6 +697,8 @@ namespace SimuLean.Resources
             job.WorkStarted = true;
             job.Assignment?.StopTimer();
             if (job.Assignment != null) job.Assignment.Item = item;
+            if (DueTime != null) job.Request.DueTime = DueTime(item);   // of the item that came in, not of the one offered
+            if (DueTime != null) Dispatcher.WorkAsked(job.Request, true, item);
             if (Release == ProcessRelease.AtElement && HoldFor == null && item != null)
             {
                 if (!traveling.TryGetValue(item, out var jobs)) traveling[item] = jobs = new List<ResourceJob>();
@@ -552,6 +715,25 @@ namespace SimuLean.Resources
         public ResourceJob Acquire(Element station, Item item, Action onReady, double oldestItemTime)
             => Acquire(station, item, onReady, oldestItemTime, false);
 
+        /// <summary>Asks for the resources of a piece of work inside a job that is under way (a load for an assembly task):
+        /// they work <paramref name="time"/> (their own time, in place of a value of <see cref="HoldFor"/> for each) and are
+        /// free. <paramref name="onReady"/>: they are all there; <paramref name="onOver"/>: the last one has done its time and
+        /// is about to be free, so what is asked for now is in the queue when it is. <paramref name="inHand"/>: whether that
+        /// job goes on now, though the station may be stopped (<see cref="ResourceRequest.ForWorkInHand"/>).</summary>
+        internal ResourceJob AcquireFor(Element station, Item item, double time, Func<bool> inHand, Action<ResourceJob> onReady, Action<ResourceJob> onOver)
+        {
+            var assignment = new Assignment { Owner = this, Station = station, Item = item, LimitItem = item, OwnTime = time, InHand = inHand, OnOver = onOver };
+            assignment.OnReady = () => onReady(assignment.Job);
+            return Acquire(assignment, double.NaN, false, false, item);
+        }
+
+        /// <summary>Its teams look at their requests again: what kept some of them waiting has changed.</summary>
+        internal void Retry()
+        {
+            if (UsesParts) foreach (var d in Teams) d.Retry();
+            else Dispatcher.Retry();
+        }
+
         /// <summary>As <see cref="Acquire(Element, Item, Action)"/> for a job whose resources first set the station up
         /// (<see cref="ResourceJob.WithSetup"/>): <paramref name="onReady"/> starts the setup; the station calls
         /// <see cref="SetupEnded"/> when it is over, then processes with the same resources (no new request).</summary>
@@ -562,15 +744,27 @@ namespace SimuLean.Resources
                                     bool beforeEntry = false, Item priorityOf = null)
         {
             if (onReady == null) throw new ArgumentNullException(nameof(onReady));
-            var assignment = new Assignment { Owner = this, Station = station, Item = item, OnReady = onReady, LimitItem = priorityOf ?? item };
+            return Acquire(new Assignment { Owner = this, Station = station, Item = item, OnReady = onReady, LimitItem = priorityOf ?? item },
+                           oldestItemTime, withSetup, beforeEntry, priorityOf);
+        }
+
+        private ResourceJob Acquire(Assignment assignment, double oldestItemTime, bool withSetup, bool beforeEntry, Item priorityOf)
+        {
+            var station = assignment.Station;
+            var item = assignment.Item;
             var request = new ResourceRequest(station, Task, assignment.OnAssigned, JobRequirements(station, item));   // Setup for a setup crew
             request.Priority = Priority?.Invoke(priorityOf ?? item) ?? 1;
+            request.Turn = Turn;
             request.Preempt = preempt;
             request.Location = WorkAt ?? station.Location;   // "nearest operator" rules
             request.Item = item;                              // item.x of request orders
             request.OldestItemTime = oldestItemTime;
+            request.DueTime = DueTime?.Invoke(priorityOf ?? item) ?? double.NaN;
             request.ServeWhileDown = ServeWhileDown;
+            request.ForWorkInHand = assignment.InHand;
             var job = assignment.Job = new ResourceJob(request) { WithSetup = withSetup, Assignment = assignment, BeforeEntry = beforeEntry };
+            request.Work = job.WorkOf(0);
+            request.Estimate = assignment;
             if (Release == ProcessRelease.AtElement && HoldFor == null && item != null)
             {
                 if (!traveling.TryGetValue(item, out var jobs)) traveling[item] = jobs = new List<ResourceJob>();
@@ -582,6 +776,7 @@ namespace SimuLean.Resources
                 if (UsesParts) { var teams = Teams; station.Resumed += (e, token) => { foreach (var d in teams) d.Retry(); }; }
                 else station.Resumed += (e, token) => Dispatcher.Retry();
             }
+            Dispatcher.WorkAsked(request, !beforeEntry);   // (before entry, no item is in it yet: it may give up, or its item go elsewhere)
             if (UsesParts) assignment.AskParts();   // per team all at once, or in order
             else Dispatcher.Request(request);
             if (MaxWait != null) assignment.StartTimer();   // still waiting: its max wait starts now
@@ -590,10 +785,17 @@ namespace SimuLean.Resources
 
         // One job's assignment: its state, read by the resources' task steps through these methods (no closures).
         // It is also the owner of the job's tasks when one is interrupted.
-        internal sealed class Assignment : ITaskInterruption
+        /// <summary>Whether a member's task is for a job of this use, and not of another one of the station.</summary>
+        internal bool AskedFor(TaskSequence task) => task?.Interruption is Assignment a && a.Owner == this;
+
+        internal sealed class Assignment : ITaskInterruption, IWorkEstimate, IStepEstimate
         {
             public StationResources Owner; public Element Station; public Item Item; public Action OnReady; public ResourceJob Job;
             public Item LimitItem;                    // the item its max wait is evaluated for (the offered one)
+            public double OwnTime = double.NaN;       // AcquireFor: the time drawn for all of them
+            public Func<bool> InHand;
+            public Action<ResourceJob> OnOver;
+            private int atWork;                       // AcquireFor: those who have not done their time
             private int walking;
 
             // ── max wait ──
@@ -620,6 +822,12 @@ namespace SimuLean.Resources
 
             private void TimedOut(WaitTimer t)
             {
+                if (Job.BeforeEntry && Job.Request.State == RequestState.Assigned && Owner.granted > 0 && Owner.granted <= Station.ComingIn)
+                {
+                    timer = null;   // an item on its way counts on it
+                    Owner.timed.Remove(this);
+                    return;
+                }
                 if (t != timer) return;
                 timer = null;
                 Owner.timed.Remove(this);
@@ -639,9 +847,10 @@ namespace SimuLean.Resources
 
             // GiveUp: the pending requests withdrawn, the members already granted free — at once when they hold at the
             // station, when they get there if they are on their way (their remaining steps pass)
-            private void Withdraw()
+            internal void Withdraw()
             {
                 withdrawn = true;
+                Owner.Dispatcher.WorkGone(Job.WorkOf(0));
                 StopTimer();
                 if (parts != null)
                 {
@@ -739,7 +948,7 @@ namespace SimuLean.Resources
                 var m = Job.Request;
                 part.Request = new ResourceRequest(Station, Owner.Task, part.OnAssigned, reqs)
                 {
-                    Priority = m.Priority, Preempt = m.Preempt, Location = m.Location, OldestItemTime = m.OldestItemTime,
+                    Priority = m.Priority, Turn = m.Turn, Preempt = m.Preempt, Location = m.Location, OldestItemTime = m.OldestItemTime, DueTime = m.DueTime,
                     ServeWhileDown = m.ServeWhileDown, Item = m.Item, Destination = m.Destination, Lane = m.Lane,
                 };
                 partTeams[part] = team;
@@ -784,6 +993,7 @@ namespace SimuLean.Resources
             internal void CancelParts()
             {
                 cancelled = true;
+                Owner.Dispatcher.WorkGone(Job.WorkOf(0));
                 StopTimer();
                 foreach (var part in parts)
                     if (part.Request.State == RequestState.Pending) partTeams[part].Cancel(part.Request);
@@ -817,6 +1027,7 @@ namespace SimuLean.Resources
                 // One count per walker plus one for this loop, released after it: a walk of zero length ends inside its
                 // own Execute, and the process must start once, after every resource has its task.
                 walking = 1;
+                atWork = got.Count;
                 for (int k = 0; k < got.Count; k++) if (Walks(got[k], at[k])) walking++;
                 for (int k = 0; k < got.Count; k++)
                 {
@@ -845,7 +1056,8 @@ namespace SimuLean.Resources
                 {
                     // their own time (a resource taking over goes on with what was left, or starts it again: Restart)
                     if (double.IsNaN(ownTime)) task.Process(HoldTime);
-                    else task.Process(() => withdrawn ? 0 : ownTime);
+                    else task.Process(() => withdrawn ? 0 : ownTime).Expecting(double.NaN);   // what is left of a drawn time: not told ahead
+                    if (OnOver != null) task.Callback(OwnTimeOver);
                 }
                 else
                 {
@@ -859,6 +1071,13 @@ namespace SimuLean.Resources
                     if (Owner.Release == ProcessRelease.ItemLeaves || Owner.Release == ProcessRelease.AtElement)
                         task.HoldUntil(Released, ResourceStates.HELD);
                 }
+            }
+
+            private void OwnTimeOver()
+            {
+                if (withdrawn || --atWork > 0) return;
+                Owner.ProcessEnded(Job);
+                OnOver(Job);
             }
 
             private void Arrived()
@@ -1036,7 +1255,24 @@ namespace SimuLean.Resources
                 if (ownTimes == null) { ownTimes = new double[Job.Tasks.Count]; for (int i = 0; i < ownTimes.Length; i++) ownTimes[i] = double.NaN; }
                 if (k < ownTimes.Length) ownTimes[k] = t;
             }
-            private double HoldTime() => withdrawn ? 0 : SimuLean.Expressions.Samplers.Sample(Owner.HoldFor, Item, Station);
+            private double HoldTime() => withdrawn ? 0 : !double.IsNaN(OwnTime) ? OwnTime : SimuLean.Expressions.Samplers.Sample(Owner.HoldFor, Item, Station);
+            // What the work is expected to take (read by a planner: nothing drawn). A setup kept for the process, or resources
+            // held until the item leaves, last for a time nobody knows.
+            string IWorkEstimate.EndPlace => Job.Request.Location;
+            double? IWorkEstimate.Load => null;
+            double? IWorkEstimate.Unload => null;
+            double? IWorkEstimate.Travel => null;
+            double IWorkEstimate.Work
+                => Owner.HoldFor != null ? ExpectedHold()
+                 : Owner.Release != ProcessRelease.EndOfProcess ? double.NaN : ExpectedProcess();
+            double IStepEstimate.ExpectedOf(TaskStep step)
+                => step.Kind == StepKind.Process ? ExpectedHold()
+                 : step.Kind == StepKind.Hold && step.Ready == (Func<bool>)ProcessEnded ? ExpectedProcess() : double.NaN;
+            private double ExpectedHold() => withdrawn ? 0 : SimuLean.Expressions.Samplers.Expected(Owner.HoldFor, Item, Station);
+            // (the station tells its process: a crew that sets it up, or resources that do before they work, take another time)
+            private double ExpectedProcess()
+                => ProcessEnded() ? 0 : Owner.Task != TaskType.Process || (Job.WithSetup && !Job.SetupEnded) ? double.NaN
+                 : Station?.ExpectedWorkTime(Item) ?? double.NaN;
             // a withdrawn assignment's steps pass (its members go free; the job has a new assignment)
             private bool ProcessEnded() => withdrawn || Job.ProcessEnded;
             private bool SetupEnded() => withdrawn || Job.SetupEnded;
@@ -1067,9 +1303,11 @@ namespace SimuLean.Resources
             var request = new ResourceRequest(assignment.Station, Task, again.OnAssigned,
                                               ResourceRequirement.OneOf(need))
             {
-                Priority = job.Request.Priority, Preempt = job.Request.Preempt, Location = job.Request.Location,
-                OldestItemTime = job.Request.OldestItemTime, ServeWhileDown = job.Request.ServeWhileDown,
+                Priority = job.Request.Priority, Turn = job.Request.Turn, Preempt = job.Request.Preempt, Location = job.Request.Location,
+                OldestItemTime = job.Request.OldestItemTime, DueTime = job.Request.DueTime,
+                ServeWhileDown = job.Request.ServeWhileDown || assignment.OnOver != null,   // a load on its way goes on while the station is stopped
                 Item = job.Request.Item, Destination = job.Request.Destination, Lane = job.Request.Lane,
+                Work = job.WorkOf(k), Estimate = assignment,
             };
             assignment.Asked(request);
             team.Request(request);
@@ -1116,6 +1354,7 @@ namespace SimuLean.Resources
         {
             if (job == null || job.ProcessEnded || job.Request.State != RequestState.Assigned) return;
             job.ProcessEnded = true;
+            Dispatcher.WorkEnded(job.WorkOf(0), job.Request.DueTime);
             if (Release == ProcessRelease.EndOfProcess) job.Released = true;
             Next(job);
         }
@@ -1143,12 +1382,12 @@ namespace SimuLean.Resources
             job?.Assignment?.StopTimer();
             if (job == null || job.Request.State != RequestState.Pending) return;
             if (job.Assignment != null && job.Assignment.HasPendingParts) job.Assignment.CancelParts();
-            else Dispatcher.Cancel(job.Request);
+            else { Dispatcher.WorkGone(job.WorkOf(0)); Dispatcher.Cancel(job.Request); }
         }
 
         private void Next(ResourceJob job)
         {
-            if (job.Released) job.Assignment?.ReleasedNow();
+            if (job.Released) { job.Assignment?.ReleasedNow(); Dispatcher.WorkGone(job.WorkOf(0)); }   // (its item left it before the end)
             if (job.Released && occupied.Count > 0)   // its work points are free again (not one taken by a later job)
             {
                 List<string> mine = null;

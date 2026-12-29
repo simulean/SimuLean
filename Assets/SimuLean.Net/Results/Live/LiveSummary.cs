@@ -525,7 +525,7 @@ namespace SimuLean.Results.Live
                     }
                 if (count > 0) tiles.Add(Plain("Time in system", weighted / count, ResultMetrics.TimeUnitName(r.Info.TimeUnitSeconds), ""));
             }
-            double wip = 0;
+            double wip = r.Now?.LoadsUnderWay ?? 0;   // what no element's content has, known only where the model is read live
             foreach (var o in r.Of(ResultScope.Element))
                 if (o.Group.Length == 0 && o.Type != "Sink" && !o.Type.EndsWith("Source", StringComparison.Ordinal))
                     wip += Get(o, ResultMetrics.Content, 0);

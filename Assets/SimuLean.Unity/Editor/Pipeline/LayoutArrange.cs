@@ -215,7 +215,12 @@ namespace SimuLean.Unity.Editor
         /// <see cref="MaxProblems"/>.</summary>
         internal static List<string> ProblemsOf(Scene scene, ICollection<string> names, float aisle = LayoutCheck.DefaultAisle,
                                                 params LayoutCheck.ProblemKind[] except)
-            => Capped(LayoutCheck.Check(LayoutCheck.Of(scene: scene), aisle).Where(p => p.Names(names) && !except.Contains(p.Kind)).Select(p => p.Text).ToList(),
+            => ProblemsOf(scene, names, null, aisle, except);
+
+        /// <summary>As the other, without those only about parts of <paramref name="whole"/> (a group placed by a preset; null = none).</summary>
+        internal static List<string> ProblemsOf(Scene scene, ICollection<string> names, GameObject whole, float aisle, params LayoutCheck.ProblemKind[] except)
+            => Capped(LayoutCheck.Check(LayoutCheck.Of(scene: scene), aisle)
+                                 .Where(p => p.Names(names) && !except.Contains(p.Kind) && !(whole != null && p.Within(whole))).Select(p => p.Text).ToList(),
                       MaxProblems, "simulean_model section=layout problems=only");
 
         /// <summary>The first <paramref name="max"/> rows, then how many more and where to read them.</summary>
@@ -406,10 +411,14 @@ namespace SimuLean.Unity.Editor
             var locatedAt = new Dictionary<UnityTransportNode, List<GameObject>>();
             foreach (var e in UnityCompat.FindAll<SElement>())
             {
-                if (e == null || e.location == null || e.gameObject.scene != scene) continue;
-                if (!locatedAt.TryGetValue(e.location, out var list)) locatedAt[e.location] = list = new List<GameObject>();
-                var top = TopOf(e.gameObject);
-                if (!list.Contains(top)) list.Add(top);
+                if (e == null || e.gameObject.scene != scene) continue;
+                foreach (var node in new[] { e.location, e.pickupLocation })
+                {
+                    if (node == null) continue;
+                    if (!locatedAt.TryGetValue(node, out var list)) locatedAt[node] = list = new List<GameObject>();
+                    var top = TopOf(e.gameObject);
+                    if (!list.Contains(top)) list.Add(top);
+                }
             }
             var teamsAt = new Dictionary<Transform, List<UnityResourceTeam>>();
             foreach (var t in UnityCompat.FindAll<UnityResourceTeam>())

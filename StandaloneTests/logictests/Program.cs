@@ -50,6 +50,7 @@ static partial class Program
         Run("as data: compact, one owner, JSON", TestData);
         Run("diagnosis marks: the decisions where items wait", TestMarks);
         Run("every reference model reported, unchanged", TestReferenceModels);
+        Run("a list of conditions: each entry is an expression of its own", TestListOfConditions);
         Run("applicability: each strategy or mode shows and reads only the settings it uses", TestApplicability);
         Run("defaults: values written at their default are defaults (an extractor writes every value)", TestDefaults);
         Run("sentences: one plain-language line per decision, links, the default view", TestSentences);
@@ -251,6 +252,20 @@ static partial class Program
         m2.Set("inputStrategy.condition", "get('m2', item.family) == 1");
         Check(ModelLogic.Of(c).WakeUps.Any(w => w.Element == "m2" && w.Property == null), "a computed name: any property");
 
+        // a part of a composite element is an element of the model that runs: its flow wakes it; a name nobody has does not
+        var parts = ReferenceModels.CrossBeltSorterElement();
+        var sorter = parts.Elements.First(e => e.Type == "CrossBeltSorter");
+        string part = CompositeExpansion.PartNames(sorter).First(n => n != sorter.Name);
+        var into = parts.Elements.First(e => e.Id == "packer");
+        into.Set("inputStrategy.strategyType", "Condition");
+        into.Set("inputStrategy.condition", $"content('{part}') < 3");
+        var ofPart = ModelLogic.Of(parts).Find(into.Name, "element");
+        Check(ofPart.WokenBy.SequenceEqual(new[] { $"an item entering or leaving '{part}'" }) && ofPart.Notes.Count == 0,
+              "a part read: woken by its flow, no note: " + string.Join(" | ", ofPart.WokenBy.Concat(ofPart.Notes)));
+        into.Set("inputStrategy.condition", $"content('{part}_') < 3");
+        ofPart = ModelLogic.Of(parts).Find(into.Name, "element");
+        Check(ofPart.WokenBy.Count == 0 && ofPart.Notes.Count == 1, "a name nobody has stays noted: " + string.Join(" | ", ofPart.Notes));
+
         // a list read: woken by the list's pushes and pulls, no Retry note for it
         c.Elements.First(e => e.Id == "gate").Set("inputStrategy.condition", "list('orders', 'content') < 3 && rand() < 0.9");
         var g = ModelLogic.Of(c).Find("gate", "element");
@@ -302,6 +317,20 @@ static partial class Program
         Check(marks.Any(x => x.StartsWith("next m2: Admit when element.open == 1"))
               && marks.Any(x => x.Contains("which no reaction writes")), "the marks on q: " + string.Join(" | ", marks));
         Check(ConfigJson.Serialize(c) == before, "the diagnosis leaves the model as it was");
+    }
+
+    static void TestListOfConditions()
+    {
+        DecisionSite Site(params string[] conditions)
+        {
+            var c = ReferenceModels.CrossBeltSorterElement();
+            c.Elements.First(e => e.Type == "CrossBeltSorter").SettingsAs<SimuLean.Intralogistics.CrossBeltSorterSettings>().ChuteConditions = conditions.ToList();
+            return ModelLogic.Of(c).Owners.SelectMany(o => o.Sites).First(s => s.Key == "chuteConditions");
+        }
+        var site = Site("item.weight < 5", "", "content('Buffer') == 0");
+        Check(site.Problem == null, "every entry parses: " + site.Problem);
+        Check(site.Reads.Contains("item.weight") && site.Refs.Contains("Buffer"), "what each entry reads: " + string.Join(", ", site.Reads));
+        Check(Site("item.weight < 5", "item.weight <").Problem != null, "an entry that does not parse is reported");
     }
 
     static void TestReferenceModels()

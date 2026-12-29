@@ -232,16 +232,23 @@ namespace SimuLean.Data
         /// <summary>
         /// Writes <paramref name="columns"/> (name → cells, e.g. a CSV / Excel file) as the table <paramref name="name"/>
         /// (import into the project database): a column is REAL when every non-empty cell is a number
-        /// (invariant), else TEXT; empty cells are NULL. <paramref name="replace"/> drops an existing table first, else
+        /// (invariant), else TEXT; empty cells are NULL. A column keeps its name whatever it has (<c>CI 95% low</c>); one that is
+        /// not <see cref="PlainName"/> goes between double quotes in SQL. <paramref name="replace"/> drops an existing table first, else
         /// the rows are appended (its columns must match). One transaction; returns the rows written.
         /// </summary>
         public int ImportTable(string name, IDictionary<string, List<string>> columns, bool replace = true)
         {
-            if (!SafeIdentifier(name)) throw new ArgumentException($"Import: '{name}' is not a valid table name (letters, digits, '_', not starting with a digit).");
+            if (!PlainName(name)) throw new ArgumentException($"Import: '{name}' is not a valid table name (letters, digits, '_', not starting with a digit).");
             if (columns == null || columns.Count == 0) throw new ArgumentException($"Import into '{name}': no columns.");
             var names = new List<string>(columns.Keys);
+            // before an existing table is dropped: SQLite does not tell the case of a column's name
+            var known = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (string c in names)
-                if (!SafeIdentifier(c)) throw new ArgumentException($"Import into '{name}': '{c}' is not a valid column name (letters, digits, '_').");
+            {
+                if (string.IsNullOrWhiteSpace(c)) throw new ArgumentException($"Import into '{name}': a column has no name.");
+                if (known.TryGetValue(c, out string twin)) throw new ArgumentException($"Import into '{name}': the columns '{twin}' and '{c}' differ only in case, and the database takes them for one: rename one in the file.");
+                known[c] = c;
+            }
             int rows = -1;
             foreach (var kv in columns)
             {
@@ -272,15 +279,18 @@ namespace SimuLean.Data
             {
                 if (replace) Execute($"DROP TABLE IF EXISTS \"{name}\"");
                 var defs = new List<string>();
-                for (int c = 0; c < names.Count; c++) defs.Add($"\"{names[c]}\" {(numeric[c] ? "REAL" : "TEXT")}");
+                for (int c = 0; c < names.Count; c++) defs.Add($"{Quoted(names[c])} {(numeric[c] ? "REAL" : "TEXT")}");
                 Execute($"CREATE TABLE \"{name}\" ({string.Join(", ", defs)})");
             }
-            string cols = string.Join(", ", names.ConvertAll(c => "\"" + c + "\""));
+            string cols = string.Join(", ", names.ConvertAll(Quoted));
             string marks = string.Join(", ", names.ConvertAll(_ => "?"));
             return ExecuteBatch($"INSERT INTO \"{name}\" ({cols}) VALUES ({marks})", data);
         }
 
-        private static bool SafeIdentifier(string s)
+        private static string Quoted(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
+
+        /// <summary>Whether SQL takes <paramref name="s"/> as a name without quotes: letters, digits and '_', no digit first.</summary>
+        public static bool PlainName(string s)
         {
             if (string.IsNullOrEmpty(s) || char.IsDigit(s[0])) return false;
             foreach (char ch in s) if (!(char.IsLetterOrDigit(ch) || ch == '_')) return false;

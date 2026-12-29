@@ -282,7 +282,13 @@ namespace SimuLean.Unity.Editor
             Undo.RecordObject(c.Owner, "Disconnect");
             switch (c.Kind)
             {
-                case ConnectionKind.Flow: ((SElement)c.Owner).nextElements.RemoveAt(c.Index); break;
+                case ConnectionKind.Flow:
+                    if (c.Index < 0) ((UnityCrossBeltSorter)c.Owner).rejectTo = null;
+                    else ((SElement)c.Owner).RemoveNextAt(c.Index);
+                    break;
+                case ConnectionKind.Timeout:
+                    if (c.Index == 0) ((UnityQueue)c.Owner).timeoutTarget = null; else ((SElement)c.Owner).processBy.timeoutTarget = null;
+                    break;
                 case ConnectionKind.PushList: { var e = (SElement)c.Owner; e.pushToList = null; e.sendTo = SElement.SendMode.Elements; break; }
                 case ConnectionKind.PullList: { var e = (SElement)c.Owner; e.pullFromList = null; e.receiveFrom = SElement.ReceiveMode.Connections; break; }
                 case ConnectionKind.CombinerListInput: ((UnityCombiner)c.Owner).listInputs.RemoveAt(c.Index); break;
@@ -290,13 +296,17 @@ namespace SimuLean.Unity.Editor
                     if (c.Index >= SceneConnections.UseRequirements && c.Owner is UnityAssemblyStation asy)
                     {
                         int t = c.Index / SceneConnections.UseRequirements - 1, r = c.Index % SceneConnections.UseRequirements;
-                        asy.tasks[t].requirements[r].team = null;
+                        if (r >= SceneConnections.TaskLoads) asy.tasks[t].loads[r - SceneConnections.TaskLoads].team = null;
+                        else asy.tasks[t].requirements[r].team = null;
                     }
                     else ClearUse(((SElement)c.Owner).processBy, c.Index);
                     break;
                 case ConnectionKind.SetupCrew: ClearUse(((ISetupUser)c.Owner).Setup.setupBy, c.Index); break;
                 case ConnectionKind.TransportTeam: ClearUse(((SElement)c.Owner).transportBy, c.Index); break;
-                case ConnectionKind.Location: ((SElement)c.Owner).location = null; break;
+                case ConnectionKind.Location:
+                    if (c.Index == SceneConnections.PickupLocation) ((SElement)c.Owner).pickupLocation = null;
+                    else ((SElement)c.Owner).location = null;
+                    break;
                 case ConnectionKind.HomeNode: ((UnityResourceTeam)c.Owner).homeNode = null; break;
                 case ConnectionKind.NetworkEdge: ((UnityTransportNetwork)c.Owner).edges.RemoveAt(c.Index); break;
                 case ConnectionKind.ReactionSource: ((UnityReaction)c.Owner).sources.RemoveAt(c.Index); break;
@@ -336,7 +346,7 @@ namespace SimuLean.Unity.Editor
         public static bool CanReverse(Connection c)
         {
             if (c.Kind == ConnectionKind.NetworkEdge) return true;
-            return c.Kind == ConnectionKind.Flow && c.To is SElement b && b.HasOutput && c.From is SElement a && a.TakesConnections
+            return c.Kind == ConnectionKind.Flow && c.Index >= 0 && c.To is SElement b && b.HasOutput && c.From is SElement a && a.TakesConnections
                    && (b.nextElements == null || !b.nextElements.Contains(a)) && SElement.ConnectionRefusal(b, a) == null;
         }
 
@@ -354,7 +364,7 @@ namespace SimuLean.Unity.Editor
             }
             var a = (SElement)c.From; var b = (SElement)c.To;
             Undo.RecordObjects(new Object[] { a, b }, "Reverse");
-            a.nextElements.Remove(b);
+            a.RemoveNextAt(c.Index);
             if (b.nextElements == null) b.nextElements = new List<SElement>();
             b.nextElements.Add(a);
             if (a is UnityCombiner comb) comb.NoteConnected(b);

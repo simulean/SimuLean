@@ -54,7 +54,7 @@ namespace SimuLean.Unity.Editor
             return summary.result == BuildResult.Succeeded;
         }
 
-        private static string Argument(string name)
+        internal static string Argument(string name)
         {
             string[] args = Environment.GetCommandLineArgs();
             int i = Array.IndexOf(args, name);

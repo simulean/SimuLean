@@ -47,13 +47,20 @@ namespace SimuLean.Serialization
                 elementConfig.Set(key + ".whenBestFull", strategyConfig.whenBestFull);
                 RuleParameterValue.Extract(elementConfig, strategyConfig.ruleParameters);
             }
+            if (strategyConfig.strategyType == OutputStrategyType.TowardDestination)
+            {
+                elementConfig.Set(key + ".destinationLabel", (strategyConfig.destinationLabel ?? "").Trim());
+                elementConfig.Set(key + ".loadWeight", strategyConfig.loadWeight.AsTyped());
+                elementConfig.Set(key + ".requireRoom", strategyConfig.requireRoom);
+                elementConfig.Set(key + ".fallbackOutput", strategyConfig.fallbackOutput);
+            }
             if (strategyConfig.strategyType == OutputStrategyType.Probability)
             {
                 // each weight as its shortest text, read back as a double (0.9f is 0.9, as it always was)
                 var weights = new List<double>();
                 if (strategyConfig.weights != null)
                     foreach (float w in strategyConfig.weights)
-                        weights.Add(double.Parse(w.ToString("R", System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture));
+                        weights.Add(w.AsTyped());
                 elementConfig.Set(key + ".weights", weights.ToArray());
             }
         }

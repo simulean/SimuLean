@@ -83,7 +83,7 @@ no third-party numerics); everything else compiles into Unity's `Assembly-CSharp
   a Unity `<Type>Extractor` (`SimuLean.Unity/Serialization/Extractors`), registered in both registries (architecture §3.5).
 - **Every property is parameterisable.** The optimiser / Experimenter catalog walks every config key: numbers, bools and
   number arrays by their type; a **text or list key must be declared** through its setting's `[Setting]` / `ParameterSchema`
-  kind (`Choice`, `Sampler`, `NumberList`, `Numbers`, `Properties`, `Expression`, `Structural`; team / downtime settings
+  kind (`Choice`, `Sampler`, `NumberList`, `Numbers`, `Properties`, `Expression`, `MachineName`, `Structural`; team / downtime settings
   by the `[Setting]` of `ResourceTeamConfig` / `DowntimeSettings`). The gate fails on an undecided key
   (`ParameterCatalogTests`, `optimizationtests`) — decide it, never list parameters by hand (architecture §3.19).
 - **A new element, parameter or statistic is done when the conformance suite passes** (`conformancetests`: kind,
@@ -105,7 +105,7 @@ no third-party numerics); everything else compiles into Unity's `Assembly-CSharp
 - **`AdvanceClock(t)` leaves the clock at `t`** (not at the last event), so end-of-run statistics include the final interval.
 - **Scene set-up vs. optional components.** Only the editor-only `SimuLeanSceneSetup` adds components (the `UnitySimClock`
   with `SimHud`, `ElementInspector`, `SimVisualDetail`; a `SimCameraController`; a 100 × 100 m `SceneFloor`
-  when there is no ground) — in new scenes, on first load, when the clock is created, and from *Tools ▸ SimuLean ▸ Set Up
+  when there is no ground) — in new scenes, on first load, when the clock is created, and from *SimuLean ▸ Set Up
   Scene* (switch *Auto Set-Up New Scenes*, `ProjectSettings/SimuLeanSettings.json`). Never add anything at run time
   (`RuntimeInitializeOnLoadMethod`); keep the other optional pieces (`FloorPlanUnderlay`, building kit, 3D models, paced /
   max-speed clock) opt-in; new `UnitySimClock` options default to the current behaviour. Views, inspector contributors

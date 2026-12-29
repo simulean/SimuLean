@@ -6,6 +6,15 @@ using SimuLean.Resources;
 
 namespace SimuLean.Results
 {
+    /// <summary>The part of a run's timeline that a capture keeps: which of its three records, and between which times (whole entries that touch them).
+    /// A chart followed live asks for what it draws (<see cref="Charts.ChartBuilder.Needs"/>), so that its cost does not grow with the run.</summary>
+    public sealed class TimelinePart
+    {
+        public bool States, Jobs, Tasks;
+        public double From = double.NegativeInfinity, To = double.PositiveInfinity;
+        public static TimelinePart All => new TimelinePart { States = true, Jobs = true, Tasks = true };
+    }
+
     /// <summary>One statistic of one object per interval: <see cref="Times"/> are the interval ends.</summary>
     /// <summary>One state interval of an object: <c>[Start, End)</c> in <see cref="State"/>.</summary>
     public sealed class TimelineEntry

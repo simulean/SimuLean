@@ -136,6 +136,151 @@ namespace SimuLean.Unity.Editor.Tests
             }
         }
 
+        // a room whose team walks on a grid of its own, baked with cells of the size
+        private static UnityWalkGrid GridRound(GameObject room, float cell)
+        {
+            var g = new GameObject("Room Grid").AddComponent<UnityWalkGrid>();
+            g.size = new Vector2(16f, 16f);
+            g.cellSize = cell;
+            var team = room.GetComponentInChildren<UnityResourceTeam>();
+            team.travel = TeamTravel.Grid;
+            team.walkGrid = g;
+            g.Bake();
+            return g;
+        }
+
+        [RequiresPack(SimuLeanPacks.Healthcare)]
+        [TestCase("Consultation Box")] [TestCase("Triage Room")] [TestCase("Majors Bay Row")] [TestCase("Resus Bay")]
+        [TestCase("Imaging Room")] [TestCase("Operating Theatre")] [TestCase("Pre-op Bay Row")] [TestCase("Recovery Bay Row")]
+        public void AFineWalkGridReachesTheStaffPlacesOfEveryRoom(string name)
+        {
+            var room = Place(name, SimuLeanPacks.Healthcare);
+            var closed = WalkGridReach.Unreachable(GridRound(room, 0.1f)).Where(s => s.Element != null).ToList();
+            Assert.IsEmpty(closed, $"{name}: {string.Join("; ", closed)}");
+        }
+
+        [RequiresPack(SimuLeanPacks.Healthcare)]
+        [Test]
+        public void AGridTooCoarseForARoomSaysTheCellThatReachesIt()
+        {
+            var g = GridRound(Place("Consultation Box", SimuLeanPacks.Healthcare), 0.25f);
+            var rows = g.rows;
+            string told = WalkGridReach.ProblemsIn(null).Single();
+            StringAssert.Contains("cells of 0.25 m are too coarse", told);
+            var cell = System.Text.RegularExpressions.Regex.Match(told, @"key=cellSize value=(0\.\d+)");
+            Assert.IsTrue(cell.Success, told);
+            Assert.AreEqual(0.25f, g.cellSize, "the check changes nothing");
+            Assert.AreSame(rows, g.rows, "nor the baked rows");
+            g.cellSize = float.Parse(cell.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            g.Bake();
+            Assert.IsEmpty(WalkGridReach.ProblemsIn(null), "what it says works");
+        }
+
+        [RequiresPack(SimuLeanPacks.Healthcare)]
+        [Test]
+        public void ARepeatedRoomHasItsOwnNames_AndIsRemovedWholeByItsName()
+        {
+            string[] Contents(object answer)
+                => Newtonsoft.Json.Linq.JObject.FromObject(answer)["contains"].Select(t => (string)t).ToArray();
+            var first = Contents(SimuLeanCommands.AddElement("Consultation Box", "Booth 1"));
+            var second = Contents(SimuLeanCommands.AddElement("Consultation Box", "Booth 2", x: 6f));
+            CollectionAssert.AreEqual(new[] { "Consultation (UnityMultiServer)", "Doctors (UnityResourceTeam)" }, first);
+            CollectionAssert.AreEqual(new[] { "Consultation (2) (UnityMultiServer)", "Doctors (2) (UnityResourceTeam)" }, second);
+
+            SimuLeanEditCommands.MoveOf("Booth 2", 9f, 2f);
+            Assert.AreEqual(9f, GameObject.Find("Consultation (2)").transform.position.x, 1e-3f, "the room moves with what it holds");
+            SimuLeanCommands.Set("Consultation", "processBy.team", "Doctors (2)");
+            var removed = Newtonsoft.Json.Linq.JObject.FromObject(SimuLeanEditCommands.Remove("Booth 2"));
+            Assert.IsNull(GameObject.Find("Booth 2"));
+            Assert.IsNull(GameObject.Find("Doctors (2)"), "its team goes with it");
+            StringAssert.Contains("Consultation.processBy.team", removed["referencesCleared"].ToString());
+            Assert.IsNotNull(GameObject.Find("Booth 1"), "the other room stays");
+
+            var group = new GameObject("Area");
+            GameObject.Find("Booth 1").transform.SetParent(group.transform);
+            StringAssert.Contains("It holds 'Consultation', 'Doctors'",
+                                  Assert.Throws<System.ArgumentException>(() => SimuLeanEditCommands.Remove("Area")).Message, "an organiser group is not a room");
+
+            GameObject.Find("Booth 1").transform.SetParent(null);
+            var grid = new GameObject("Model Grid").AddComponent<UnityWalkGrid>();
+            grid.transform.SetParent(GameObject.Find("Booth 1").transform);
+            Assert.Throws<System.ArgumentException>(() => SimuLeanEditCommands.Remove("Booth 1"), "nor is a group that holds a tool of the model");
+            Assert.IsNotNull(GameObject.Find("Consultation"), "nothing is removed then");
+        }
+
+        // a person drawn as a box, in a wheelchair when asked, away from the room until the service rule places it
+        private static Item Patient(string name, bool wheelchair)
+        {
+            var p = new GameObject(name);
+            p.transform.position = new Vector3(0f, 0f, -40f);
+            var body = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            Object.DestroyImmediate(body.GetComponent<Collider>());
+            body.transform.SetParent(p.transform, false);
+            body.transform.localPosition = new Vector3(0f, 0.9f, 0f);
+            body.transform.localScale = new Vector3(0.45f, 0.9f, 0.3f);
+            p.AddComponent<PersonAnimator>();
+            if (wheelchair) ItemCarrier.Mount(p, LibraryModels.Load("Wheelchair/Wheelchair.fbx"));
+            return new Item(0) { vItem = p };
+        }
+
+        private static Bounds ChairOf(Item patient)
+        {
+            var rs = ItemCarrier.Of((GameObject)patient.vItem).GetComponentsInChildren<Renderer>();
+            var b = rs[0].bounds;
+            foreach (var r in rs) b.Encapsulate(r.bounds);
+            return b;
+        }
+
+        [RequiresPack(SimuLeanPacks.Healthcare)]
+        [TestCase("Triage Room")]
+        [TestCase("Consultation Box")]
+        public void AWheelchairStopsBesideTheCouchNotInsideIt(string name)
+        {
+            var room = Place(name, SimuLeanPacks.Healthcare);
+            var element = TheElement(room);
+            var couch = element.GetComponentsInChildren<Transform>().First(t => ServicePlaces.Is(t, PlaceRole.Occupant, PlacePose.Lie));
+            var patient = Patient("Patient", true);
+            Assert.IsTrue(ServiceRule.Arrange(element, new[] { patient }));
+            var chair = ChairOf(patient);
+            Vector3 aside = room.transform.InverseTransformVector(chair.center - couch.position);
+            Assert.Greater(Mathf.Abs(aside.x), 0.6f, $"{name}: clear of the couch across it ({aside})");
+            var furniture = PeopleViewCheck.FurnitureOf(scene, new[] { ((GameObject)patient.vItem).transform }, 0f);
+            Assert.IsTrue(furniture.IsWalkable(furniture.Cell(chair.center.x, furniture.OriginX), furniture.Cell(chair.center.z, furniture.OriginZ)),
+                          $"{name}: on free floor");
+            Vector3 centre = room.transform.InverseTransformPoint(chair.center);
+            Assert.Less(Mathf.Max(Mathf.Abs(centre.x), Mathf.Abs(centre.z)), 1.6f, $"{name}: inside the room ({centre})");
+            Assert.IsTrue(ServiceRule.PivotOf(element, patient, out Vector3 pivot));
+            Assert.Less(Vector3.Distance(pivot, ((GameObject)patient.vItem).transform.position), 1e-3f, "where the rule says it is");
+
+            var walker = Patient("Walker", false);
+            ServiceRule.Arrange(element, new[] { walker });
+            Vector3 d = ((GameObject)walker.vItem).transform.position - couch.position; d.y = 0f;
+            Assert.Less(d.magnitude, 0.2f, $"{name}: who comes on foot lies on the couch");
+        }
+
+        [RequiresPack(SimuLeanPacks.Healthcare)]
+        [TestCase("Small Waiting Room", 5f, 2f)]
+        [TestCase("Large Waiting Room", 5f, 2.5f)]
+        public void WheelchairsWaitInsideTheWaitingRoom(string name, float halfWidth, float halfDepth)
+        {
+            var room = Place(name, SimuLeanPacks.Healthcare);
+            var q = (UnityQueue)TheElement(room);
+            var patients = Enumerable.Range(0, q.capacity).Select(i => Patient("P" + i, i % 3 == 0 && i < 12)).ToList();
+            Assert.IsTrue(ServiceRule.Arrange(q, patients));
+            var chairs = patients.Where(p => ItemCarrier.Of((GameObject)p.vItem) != null).Select(ChairOf).ToList();
+            Assert.AreEqual(4, chairs.Count);
+            foreach (var c in chairs)
+            {
+                Vector3 min = room.transform.InverseTransformPoint(c.min), max = room.transform.InverseTransformPoint(c.max);
+                Assert.IsTrue(min.x > -halfWidth && max.x < halfWidth && min.z > -halfDepth && max.z < halfDepth, $"{name}: a wheelchair from {min} to {max}");
+            }
+            for (int i = 0; i < chairs.Count; i++)
+                for (int j = i + 1; j < chairs.Count; j++)
+                    Assert.IsFalse(chairs[i].Intersects(chairs[j]), $"{name}: two wheelchairs on one spot");
+            foreach (var p in patients.Where(p => ItemCarrier.Of((GameObject)p.vItem) == null))
+                Assert.AreEqual(PlacePose.Sit, ServiceRule.PlaceOf(q, p)?.Pose, $"{name}: who comes on foot has a seat");
+        }
+
         [RequiresPack(SimuLeanPacks.Healthcare)]
         [Test]
         public void ABayRowHasAPatientPlacePerBay()

@@ -16,8 +16,10 @@ namespace SimuLean.Naval
     /// <para><b>Columns</b> (names are case-insensitive): <c>block</c>, <c>sub</c> (required); <c>kind</c>,
     /// <c>turn</c> (0 / 1), <c>length</c>, <c>breadth</c>, <c>depth</c> (m), <c>weight</c> (t), <c>erect_seq</c>,
     /// <c>erect_after</c> (blocks erected first, separated by spaces, commas or semicolons), <c>hull_x</c> /
-    /// <c>hull_y</c> / <c>hull_z</c> (m), any <c>t_&lt;stage&gt;</c> (work content, model time units); other columns are
-    /// carried as labels. Block-level columns (<c>erect_seq</c>, <c>erect_after</c>, <c>hull_*</c>) may be written on one
+    /// <c>hull_y</c> / <c>hull_z</c> (m), <c>hull_turn</c> (degrees: 180 = the block drawn for one side on the other), any
+    /// <c>t_&lt;stage&gt;</c> (work content, model time units); other columns are
+    /// carried as labels. Block-level columns (<c>erect_seq</c>, <c>erect_after</c>, <c>hull_*</c>, and what the assembled block is when
+    /// it is not as its sub-blocks: <c>block_kind</c>, <c>block_length</c>, <c>block_breadth</c>, <c>block_depth</c>) may be written on one
     /// row of the block or repeated (equal values).</para>
     /// </summary>
     public sealed class BlockBreakdown
@@ -46,8 +48,17 @@ namespace SimuLean.Naval
             public readonly List<SubBlock> SubBlocks = new List<SubBlock>();
             public int ErectSeq;
             public readonly List<int> ErectAfter = new List<int>();
-            public double HullX, HullY, HullZ;
+            public double HullX, HullY, HullZ, HullTurn;
             public double Weight => SubBlocks.Sum(s => s.Weight);
+            /// <summary>What the table says of the assembled block (<c>block_kind</c>, <c>block_length</c>…); empty / 0 = from its sub-blocks.</summary>
+            public string OwnKind = "";
+            public double OwnLength, OwnBreadth, OwnDepth;
+            /// <summary>Its own kind, else that of its first sub-block that has one.</summary>
+            public string Kind => !string.IsNullOrEmpty(OwnKind) ? OwnKind : SubBlocks.Select(s => s.Kind).FirstOrDefault(k => !string.IsNullOrEmpty(k)) ?? "";
+            /// <summary>The size of the block (m): its own, else the largest of its sub-blocks on each axis.</summary>
+            public double Length => OwnLength > 0 ? OwnLength : SubBlocks.Select(s => s.Length).DefaultIfEmpty(0).Max();
+            public double Breadth => OwnBreadth > 0 ? OwnBreadth : SubBlocks.Select(s => s.Breadth).DefaultIfEmpty(0).Max();
+            public double Depth => OwnDepth > 0 ? OwnDepth : SubBlocks.Select(s => s.Depth).DefaultIfEmpty(0).Max();
         }
 
         /// <summary>A problem found by <see cref="Validate"/>.</summary>
@@ -166,6 +177,17 @@ namespace SimuLean.Naval
             SetNum("hull_x", () => b.HullX, v => b.HullX = v);
             SetNum("hull_y", () => b.HullY, v => b.HullY = v);
             SetNum("hull_z", () => b.HullZ, v => b.HullZ = v);
+            SetNum("hull_turn", () => b.HullTurn, v => b.HullTurn = v);
+            SetNum("block_length", () => b.OwnLength, v => b.OwnLength = v);
+            SetNum("block_breadth", () => b.OwnBreadth, v => b.OwnBreadth = v);
+            SetNum("block_depth", () => b.OwnDepth, v => b.OwnDepth = v);
+            string kind = Get(row, "block_kind")?.Trim();
+            if (!string.IsNullOrEmpty(kind))
+            {
+                if (b.OwnKind != "" && !string.Equals(b.OwnKind, kind, StringComparison.OrdinalIgnoreCase))
+                    bd.loadIssues.Add(new Issue(true, $"block {b.Number}: 'block_kind' differs between its rows ({b.OwnKind} / {kind})."));
+                b.OwnKind = kind;
+            }
             string after = Get(row, "erect_after");
             if (!string.IsNullOrWhiteSpace(after))
             {
@@ -290,7 +312,7 @@ namespace SimuLean.Naval
         /// The table of a generated part, in the form a Schedule source reads (<c>Name</c>, <c>Time</c>, <c>Q</c> and the
         /// label columns): <see cref="Part.SubBlocks"/> one kit per sub-block (every breakdown column + <c>nsub</c>),
         /// <see cref="Part.Blocks"/> one order per block (<c>block</c>, <c>nsub</c> = its sub-blocks — the assembly's
-        /// component count —, <c>weight</c>, <c>erect_seq</c>, <c>erect_after</c>, <c>hull_*</c>, <c>level</c>),
+        /// component count —, <c>weight</c>, <c>erect_seq</c>, <c>erect_after</c>, <c>hull_*</c>, <c>level</c>, its <c>kind</c> and size),
         /// <see cref="Part.Erection"/> one erection token per block in erection order. Rows follow the erection order;
         /// times from <paramref name="options"/>.
         /// </summary>
@@ -313,6 +335,7 @@ namespace SimuLean.Naval
                     ["block"] = Text(b.Number), ["nsub"] = Text(b.SubBlocks.Count), ["weight"] = Text(b.Weight),
                     ["erect_seq"] = Text(seq), ["erect_after"] = string.Join(" ", b.ErectAfter),
                     ["hull_x"] = Text(b.HullX), ["hull_y"] = Text(b.HullY), ["hull_z"] = Text(b.HullZ),
+                    ["hull_turn"] = Text(b.HullTurn),
                     ["level"] = Text(levels[b.Number]),
                 };
                 switch (part)
@@ -333,6 +356,11 @@ namespace SimuLean.Naval
                     {
                         var r = Row(options.BlockName, t);
                         foreach (var kv in blockCols) r[kv.Key] = kv.Value;
+                        // the assembly uses the sub-blocks up: the block itself has to say what it is and how large
+                        if (b.Kind != "") r["kind"] = b.Kind;
+                        if (b.Length > 0) r["length"] = Text(b.Length);
+                        if (b.Breadth > 0) r["breadth"] = Text(b.Breadth);
+                        if (b.Depth > 0) r["depth"] = Text(b.Depth);
                         rows.Add(r);
                         break;
                     }

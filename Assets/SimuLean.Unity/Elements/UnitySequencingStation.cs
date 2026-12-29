@@ -134,7 +134,7 @@ namespace SimuLean.Unity
             s.CarrierCapacity = Mathf.Max(1, carrierCapacity);
             s.CapacityLabel = capacityLabel ?? "";
             s.LotSize = lotSize;
-            s.OldestOrderMaxWait = oldestOrderMaxWait;
+            s.OldestOrderMaxWait = oldestOrderMaxWait.AsTyped();
             s.WaitForFullCarrier = waitForFullCarrier;
             s.ReferenceLabel = referenceLabel ?? "";
             s.PieceField = pieceField ?? "";

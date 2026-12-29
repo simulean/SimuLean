@@ -171,6 +171,11 @@ namespace SimuLean.Unity
     [Serializable]
     public class ProcessResourceUse : WaitingResourceUse
     {
+        [Tooltip("When the work of an item should have ended, in model time: an expression over the item and the element (e.g. due, or " +
+                 "now() + 600); empty = none. The team counts how late it ends; its Request Order can serve what is due first (dueTime).")]
+        [SimuLean.Unity.SimuLeanExpression("dueTime")]
+        public string dueTime = "";
+
         [Tooltip("End Of Process: free as soon as the process ends. Item Leaves: kept (HELD) while the station is blocked, until the item leaves. " +
                  "At Element: the resource goes with the item (a device lent to a patient) until it enters Release At.")]
         public ProcessRelease release = ProcessRelease.EndOfProcess;
@@ -193,7 +198,7 @@ namespace SimuLean.Unity
 
         [Tooltip("Secure the resources before taking the part: when an item it would take cannot be sent, the station first " +
                  "asks for its resources and takes an item only once they are there (walked in); the part waits upstream " +
-                 "meanwhile. The grant is for the next item that comes in. The Multi-Server only.")]
+                 "meanwhile. Each waiting item asks for its own, up to the free places. The grant is for the next item that comes in. The Multi-Server only.")]
         public bool acquireBeforeEntry;
 
         [Tooltip("Reroute: where the item goes when its job gives up waiting for the resources (e.g. a Sink, or another " +
@@ -205,6 +210,7 @@ namespace SimuLean.Unity
         public void Export(ElementConfig ec, string teamId, System.Func<SElement, string> elementId = null)
         {
             ExportUse(ec, teamId, "processBy.team", "processBy.requirements", "processBy.priority");
+            if (!string.IsNullOrWhiteSpace(dueTime)) ec.Set("processBy.dueTime", dueTime.Trim());
             ExportPreemption(ec, "processBy.preemption", "processBy.preemptable");
             ExportAcquire(ec, "processBy.acquire");
             if (!string.IsNullOrWhiteSpace(crew)) ec.Set("processBy.crew", crew.Trim());
@@ -226,6 +232,7 @@ namespace SimuLean.Unity
         public void ExportTaskSettings(ElementConfig ec)
         {
             if (!string.IsNullOrWhiteSpace(priority)) ec.Set("processBy.priority", priority);
+            if (!string.IsNullOrWhiteSpace(dueTime)) ec.Set("processBy.dueTime", dueTime.Trim());
             ExportPreemption(ec, "processBy.preemption", "processBy.preemptable");
             ExportAcquire(ec, "processBy.acquire");
             ExportMaxWait(ec, "processBy.maxWait", "processBy.onTimeout");
@@ -240,6 +247,19 @@ namespace SimuLean.Unity
     [Serializable]
     public class TransportResourceUse : ResourceUse
     {
+        [Tooltip("When the work of an item should have ended, in model time: an expression over the item and the element (e.g. due, or " +
+                 "now() + 600); empty = none. The team counts how late it ends; its Request Order can serve what is due first (dueTime).")]
+        [SimuLean.Unity.SimuLeanExpression("dueTime")]
+        public string dueTime = "";
+        [Tooltip("How much of its carrier an item takes, in the unit of the team's Capacity (boxes, kilos): an expression over the item and " +
+                 "the element (e.g. item.kilos); empty = 1.")]
+        [SimuLean.Unity.SimuLeanExpression("loadSize")]
+        public string loadSize = "";
+        [Tooltip("When the destination takes an item from, in model time: an expression over the item and the element (e.g. item.opens); " +
+                 "empty = at any time. A carrier that comes earlier waits there.")]
+        [SimuLean.Unity.SimuLeanExpression("notBefore")]
+        public string notBefore = "";
+
         [Tooltip("Travel time of each move (abstract teams; a team on the network takes it from the route).")]
         public RandomProcessConfig travelTime = new RandomProcessConfig { strategyType = RandomProcessType.Constant, constantValue = 0 };
 
@@ -256,6 +276,9 @@ namespace SimuLean.Unity
         public void Export(ElementConfig ec, string teamId)
         {
             ExportUse(ec, teamId, "transportBy.team", "transportBy.requirements", "transportBy.priority");
+            if (!string.IsNullOrWhiteSpace(dueTime)) ec.Set("transportBy.dueTime", dueTime.Trim());
+            if (!string.IsNullOrWhiteSpace(loadSize)) ec.Set("transportBy.loadSize", loadSize.Trim());
+            if (!string.IsNullOrWhiteSpace(notBefore)) ec.Set("transportBy.notBefore", notBefore.Trim());
             ExportPreemption(ec, "transportBy.preemption", "transportBy.preemptable");
             if (release != TransportRelease.AtDelivery) ec.Set("transportBy.release", release.ToString());
             if (travelTime != null && !OnNetwork) ec.Set("transportBy.travelTime", travelTime.ToSettings());
@@ -297,7 +320,7 @@ namespace SimuLean.Unity
         public void Export(ElementConfig ec, Func<Component, string> spaceId)
         {
             if (!IsUsed) return;
-            ec.Set("walkBy.speed", (double)speed);
+            ec.Set("walkBy.speed", speed.AsTyped());
             ec.Set("walkBy.route", route.ToString());
             if (waitAtDoor) ec.Set("walkBy.waitAtDoor", true);
             if (route == WalkRoute.Grid && grid != null) ec.Set("walkBy.grid", spaceId(grid));

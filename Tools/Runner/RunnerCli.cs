@@ -163,7 +163,9 @@ namespace SimuLean.Runner
         /// and compiles once. It answers <c>{"kind": "ready", "engine", …}</c>, then reads one JSON line per request on its
         /// standard input — a batch envelope with an <c>id</c> (<c>{"format", "kind": "batch", "id", "batch"}</c>), answered
         /// as with <c>run --stream</c> (each run, then the set) with that <c>id</c> on every line; <c>{"kind": "cancel",
-        /// "id"}</c> stops that batch (the runs done come back); <c>{"kind": "exit"}</c> or the end of the input ends it.
+        /// "id"}</c> stops that batch (the runs done come back); <c>{"kind": "release"}</c> closes the planners' programs kept ready
+        /// for the next batch and answers <c>{"kind": "released"}</c> once they have ended; <c>{"kind": "exit"}</c> or the end of the input ends it.
+        /// A program that only wants evaluations sends <c>load</c>, <c>describe</c>, <c>evaluate</c> and <c>save</c> (<see cref="ModelSession"/>).
         /// Batches run one after another; a failed one answers <c>{"kind": "error", "id", "message"}</c> and the session goes on.
         /// </summary>
         private static int Serve(TextReader input, TextWriter output, TextWriter error, CancellationToken token)
@@ -207,18 +209,26 @@ namespace SimuLean.Runner
                 })));
                 output.Flush();
             }
+            var session = new ModelSession();
             foreach (var request in requests.GetConsumingEnumerable(token))
             {
                 string kind = request.TryGetValue("kind", out object k) ? k as string : null;
                 if (kind == "exit") break;
+                if (kind == "release")
+                {
+                    SimuLean.Planning.ExternalPlanner.CloseUnused();
+                    lock (output) { output.WriteLine(MiniJson.Serialize(Envelope("released", new Dictionary<string, object>()))); output.Flush(); }
+                    continue;
+                }
                 string id = request.TryGetValue("id", out object i) ? Convert.ToString(i, System.Globalization.CultureInfo.InvariantCulture) : "";
                 using (var cancel = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     lock (gate) { current = cancel; currentId = id; }
                     try
                     {
-                        if (kind != "batch") throw new ArgumentException($"Unknown request '{kind}' (batch, cancel, exit).");
-                        Batch(StudyBatch.FromEnvelope(request), null, false, true, null, output, error, cancel.Token, id);
+                        if (kind == "batch") Batch(StudyBatch.FromEnvelope(request), null, false, true, null, output, error, cancel.Token, id);
+                        else if (kind == "load" || kind == "describe" || kind == "evaluate" || kind == "save") Model(session, kind, request, id, output, error, cancel.Token);
+                        else throw new ArgumentException($"Unknown request '{kind}' (batch, load, describe, evaluate, save, cancel, release, exit).");
                     }
                     catch (Exception e)
                     {
@@ -231,6 +241,45 @@ namespace SimuLean.Runner
                 }
             }
             return 0;
+        }
+
+        // a request on the model the session keeps loaded (ModelSession): each run of an evaluation on its own line, then the answer
+        private static void Model(ModelSession session, string kind, Dictionary<string, object> request, string id, TextWriter output, TextWriter error, CancellationToken token)
+        {
+            var logged = new List<string>();
+            var oldWarning = SimLog.WarningSink;
+            var oldError = SimLog.ErrorSink;
+            SimLog.WarningSink = SimLog.ErrorSink = m => { lock (logged) logged.Add(m); error.WriteLine("[SimuLean] " + m); };
+            try
+            {
+                var clock = Stopwatch.StartNew();
+                Dictionary<string, object> answer;
+                switch (kind)
+                {
+                    case "load": answer = session.Load(request); break;
+                    case "describe": answer = session.Describe(token); break;
+                    case "save": answer = session.Save(request, token); break;
+                    default:
+                        answer = session.Evaluate(request, run =>
+                        {
+                            run["kind"] = "evaluation";
+                            run["id"] = id;
+                            string line = MiniJson.Serialize(run);
+                            lock (output) { output.WriteLine(line); output.Flush(); }
+                        }, token);
+                        break;
+                }
+                answer["id"] = id;
+                answer["cancelled"] = token.IsCancellationRequested;
+                answer["warnings"] = Merge(answer.TryGetValue("warnings", out object w) ? (List<object>)w : new List<object>(), logged);
+                answer["seconds"] = Math.Round(clock.Elapsed.TotalSeconds, 3);
+                lock (output) { output.WriteLine(MiniJson.Serialize(Envelope(kind == "load" ? "loaded" : kind == "describe" ? "description" : kind == "save" ? "saved" : "evaluated", answer))); output.Flush(); }
+            }
+            finally
+            {
+                SimLog.WarningSink = oldWarning;
+                SimLog.ErrorSink = oldError;
+            }
         }
 
         private static int Batch(StudyBatch batch, int? threads, bool quiet, bool stream, string outFile, TextWriter output, TextWriter error,
@@ -294,7 +343,7 @@ namespace SimuLean.Runner
             var all = answer.Select(x => (object)x).ToList();
             lock (logged)
                 foreach (string m in logged.Distinct().Take(50))
-                    if (!all.Contains(m)) all.Add(m);
+                    if (!Results.RunWarning.Says(all.Select(x => x as string), m)) all.Add(m);
             return all;
         }
 

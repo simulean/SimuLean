@@ -256,6 +256,11 @@ namespace SimuLean.Storage
         /// <see cref="MinimumDwellTime"/> (retrieved, then handed over when the receiver takes it). Off (default): a store.</summary>
         public bool ReleaseAfterDwell { get; set; }
 
+        /// <summary>True when it has an element to send its loads to and nothing of its own ever sends one there: no
+        /// <see cref="ReleaseAfterDwell"/>, no list its stock is pulled from, no work sequence. Only a retrieval asked by
+        /// another part of the model (<see cref="RequestRetrieval(ListQuery, Action{Item})"/>) then empties it.</summary>
+        public bool NeverReleases => !ReleaseAfterDwell && GetOutput() != null && PublishedList == null && !HasWorkSequence;
+
         /// <summary>Time a load stays at least before it is released (<see cref="ReleaseAfterDwell"/>); ≥ 0.</summary>
         public double MinimumDwellTime { get; set; }
 
@@ -296,7 +301,7 @@ namespace SimuLean.Storage
             initialContents.AddRange(list);
             if (initialContents.Count > 0 && initialSource == null)
             {
-                initialSource = new OutboundPort(Name + "/initial", simClock, generates: true);   // a generator: no content
+                initialSource = new OutboundPort(Name + "/initial", simClock, generates: true) { PortOf = this };   // a generator: no content
                 initialLink = new DirectLink(this);
             }
         }
@@ -343,7 +348,6 @@ namespace SimuLean.Storage
         private readonly List<Item> due = new List<Item>();   // dwell over, waiting for their release (oldest first)
         private int releasing;          // releases on their way to the outbound point
         private bool releaseScheduled;
-        private int run;                // dwell events of an earlier run are ignored
 
         private int waitingInbound;     // taken in, not loaded by the team yet
         private int putAwaysInProgress; // taken in, not placed yet
@@ -354,6 +358,16 @@ namespace SimuLean.Storage
 
         /// <summary>Put-aways taken in and not placed yet (waiting at the inbound point or on their way).</summary>
         public int PutAwaysInProgress => putAwaysInProgress;
+
+        // the loads taken in that wait at the inbound point for the member that puts them away
+        private readonly HashSet<Item> awaitingPutAway = new HashSet<Item>();
+
+        /// <summary>True while <paramref name="item"/>, taken in, waits at the inbound point for the member that puts it away
+        /// (read only: a view keeps it drawn where it was set down).</summary>
+        public bool AwaitsPutAway(Item item) => item != null && awaitingPutAway.Contains(item);
+
+        /// <summary>Raised when a member has loaded a load that waited at the inbound point (<see cref="AwaitsPutAway"/>).</summary>
+        public event Action<Item> PutAwayLoaded;
 
         /// <summary>True when the load fits one position of <paramref name="lane"/> (always without
         /// <see cref="PhysicalDimensions"/>).</summary>
@@ -605,6 +619,10 @@ namespace SimuLean.Storage
             StartDwell(item);
         }
 
+        /// <summary>The node of the lane already kept for <paramref name="item"/>, else its I/O node.</summary>
+        public override string ExpectedArrivalNodeFor(Item item)
+            => DeliverToLane && item != null && arriving.TryGetValue(item, out StorageLane promised) ? NodeOf(promised) : IoNodeFor(item);
+
         /// <summary>Its I/O node; with <see cref="DeliverToLane"/>, the node of the lane the load is given now (its place
         /// reserved until it is delivered).</summary>
         public override string ArrivalNodeFor(Item item)
@@ -617,6 +635,16 @@ namespace SimuLean.Storage
             arriving[item] = chosen;
             return NodeOf(chosen);
         }
+
+        internal override IReadOnlyList<string> KnownPlaces(bool collected)
+        {
+            if (DeliverToLane) return null;
+            if (ioNodes.Count > 0) return ioNodes.ConvertAll(io => io.Node);
+            var at = base.KnownPlaces(collected);
+            return collected && at?.Count == 0 ? null : at;   // it may be collected in its lane
+        }
+
+        internal override bool CountsCarried(Item item) => records.ContainsKey(item);
 
         /// <summary>Where a retrieved load waits for its carrier: its lane (collected there), the point it was delivered to,
         /// else its I/O node.</summary>
@@ -636,6 +664,7 @@ namespace SimuLean.Storage
             string at = IoNodeFor(item) ?? "";
             waitingAt[at] = (waitingAt.TryGetValue(at, out int n) ? n : 0) + 1;
             putAwaysInProgress++;
+            awaitingPutAway.Add(item);
             var record = new StoredItem { Item = item, StoredTime = simClock.GetSimulationTime() };
             records[item] = record;   // in no lane while it travels (as a relocated blocker)
             Move(item, IoNodeFor(item), NodeOf(lane), placed =>
@@ -651,6 +680,8 @@ namespace SimuLean.Storage
             {
                 waitingInbound--;
                 if (waitingAt.TryGetValue(at, out int w)) waitingAt[at] = w - 1;
+                awaitingPutAway.Remove(item);
+                PutAwayLoaded?.Invoke(item);
                 GetInput()?.NotifyAvailable(this);   // room at the inbound point
             }, lane: lane);
         }
@@ -888,6 +919,7 @@ namespace SimuLean.Storage
                     entries.Remove(target.Item);
                     if (stockIndexed) IndexRemove(target.Item);
                     records.Remove(target.Item);
+                    EndDwell(target.Item);
                     retrieving.Remove(target.Item);
                     sourceLane.RetrievalsInProgress--;
                     TotalRetrievals++;
@@ -903,7 +935,7 @@ namespace SimuLean.Storage
                 // delivered to the lane and carried out by the output's carriers (a transport team on the connection, a milk
                 // run): the carrier collects it in its lane — the team moves only what it puts away
                 bool collected = DeliverToLane && (GetOutput() is ResourceTransportLink || GetOutput() is SimuLean.Resources.MilkRun);
-                if (collected || !Move(target.Item, NodeOf(sourceLane), deliverTo, onArrival, null, keepAt, options, sourceLane))
+                if (collected || !Move(target.Item, NodeOf(sourceLane), deliverTo, onArrival, null, keepAt, options, sourceLane, leaving: true))
                 {
                     // no team move: it waits in its lane, its place kept until it leaves
                     if (DeliverToLane) { sourceLane.Reserve(target.Item); departing[target.Item] = sourceLane; }
@@ -998,9 +1030,10 @@ namespace SimuLean.Storage
         /// team or a node — the caller moves it at once. Its request carries <paramref name="lane"/>, the lane the move works
         /// at (<c>lane.x</c> of the team's requirements and orders: a shuttle bound to its level).</summary>
         private bool Move(Item item, string from, string to, Action<Item> onArrival, Action<Item> onLoaded = null, Element keepAt = null,
-                          MoveOptions options = null, StorageLane lane = null)
+                          MoveOptions options = null, StorageLane lane = null, object work = null, bool leaving = false)
         {
             if (Transport == null || from == null || to == null) return false;
+            if (work == null) work = new object();   // the same move when it asks again
             var request = new ResourceRequest(this, TaskType.Transport, (r, got) =>
             {
                 Func<double> load = MoveLoadTime != null ? () => MoveLoadTime(item) : (Func<double>)null;
@@ -1019,7 +1052,7 @@ namespace SimuLean.Storage
                     Priority = r.Priority, Preemptable = Transport.Preemptable,
                 };
                 // its carrier can be taken on its way, empty, to `from` (preemption): the move asks for a carrier again
-                task.Interruption = new EmptyLegMove(() => Move(item, from, to, onArrival, onLoaded, keepAt, options, lane));
+                task.Interruption = new EmptyLegMove(() => Move(item, from, to, onArrival, onLoaded, keepAt, options, lane, work, leaving));
                 // a work sequence's move may first wait where the member is (its vehicle not there yet)
                 // (approaching before the start: it waits at `from`, where the move starts)
                 if (options?.StartWhen != null) task.HoldUntil(options.StartWhen, options.WaitState, options.Approach ? from : null);
@@ -1038,16 +1071,29 @@ namespace SimuLean.Storage
                 }
                 options?.Assigned?.Invoke(got[0], task);
                 got[0].Execute(task);
+                if (leaving && keepAt == null) AnnounceLeaving(item, got[0], to);
             }, options?.Member != null ? new[] { new ResourceRequirement(1, ListQuery.All.Where("name", ListOp.Equal, options.Member), options.Member) }
                                        : new List<ResourceRequirement>(Transport.Requirements).ToArray());
             request.Priority = Transport.Priority?.Invoke(item) ?? 1;
             request.Preempt = Transport.Preempt;
             request.Location = from;
+            request.Work = work;
             request.Item = item;   // item.x of the team's request order
             request.Lane = lane;   // lane.x: the lane it works at
             request.DropLocation = to;
             Transport.Dispatcher.Request(request);
             return true;
+        }
+
+        // A crane brings a load out: the team that carries it away from its output point, or from the queue it is put down in,
+        // may know of it before it is there.
+        private void AnnounceLeaving(Item item, TaskExecutor crane, string to)
+        {
+            if (AnnouncesOutput) { AnnounceBrought(item, crane, to); return; }
+            if (!(GetOutput() is GeneralLink link)) return;
+            Element queue = RidingOutput(crane.Name);
+            if (queue != null) queue.AnnounceArrival(item, crane, to);
+            else if (link.Outputs.Count == 1) link.Outputs[0].AnnounceArrival(item, crane);
         }
 
         /// <summary>How a move of a work sequence is made: by a named member, waiting before it starts and after it delivers
@@ -1111,13 +1157,22 @@ namespace SimuLean.Storage
         private void StartDwell(Item item)
         {
             if (!ReleaseAfterDwell || GetOutput() == null || GetOutput() is ListLink) return;   // a connection (a carrier's too), not a list
-            int thisRun = run;
-            simClock.Schedule(() =>
+            dwells[item] = simClock.Schedule(() =>
             {
-                if (thisRun != run || !records.ContainsKey(item)) return;
+                dwells.Remove(item);
                 due.Add(item);
                 ReleaseDue();
             }, Math.Max(0, MinimumDwellTime));
+        }
+
+        // The dwell of a load is that of its stay: taken out before it is over, or released otherwise, nothing of it is left for
+        // a later stay.
+        private readonly Dictionary<Item, EventHandle> dwells = new Dictionary<Item, EventHandle>();
+
+        private void EndDwell(Item item)
+        {
+            if (dwells.TryGetValue(item, out var end)) { dwells.Remove(item); end.Cancel(); }
+            else if (due.Count > 0) due.Remove(item);
         }
 
         private void ScheduleRelease()
@@ -1232,14 +1287,29 @@ namespace SimuLean.Storage
         }
 
         // Starts the waiting published retrievals that can start now, in the order they were pulled.
+        // A move that takes no time hands its load over within its start, which calls this again (Unblock): the running loop
+        // looks at them all once more. The load may even be back and pulled again by then: its pull is taken off before it starts.
         private void ProcessWaitingPulls()
         {
-            for (int i = 0; i < waitingPulls.Count;)
+            if (startingPulls) { pullsAgain = true; return; }
+            startingPulls = true;
+            try
             {
-                if (TryStartPublished(waitingPulls[i])) waitingPulls.RemoveAt(i);
-                else i++;
+                do
+                {
+                    pullsAgain = false;
+                    for (int i = 0; i < waitingPulls.Count;)
+                    {
+                        Item item = waitingPulls[i];
+                        waitingPulls.RemoveAt(i);
+                        if (!TryStartPublished(item)) waitingPulls.Insert(i++, item);
+                    }
+                }
+                while (pullsAgain);
             }
+            finally { startingPulls = false; }
         }
+        private bool startingPulls, pullsAgain;
 
         private bool TryStartPublished(Item item)
         {
@@ -1360,6 +1430,9 @@ namespace SimuLean.Storage
             return free;
         }
 
+        /// <summary>The item labels it writes itself.</summary>
+        public override IEnumerable<string> OwnLabels => LaneLabels;   // the value of whichever lane a load lands in
+
         /// <summary>Model reset: empties every lane, the entity list and the counters.</summary>
         public override void Start()
         {
@@ -1367,6 +1440,8 @@ namespace SimuLean.Storage
                 lane.Clear();
             stock.Reset();
             records.Clear();
+            foreach (var end in dwells.Values) end.Cancel();
+            dwells.Clear();
             entries.Clear();
             retrieving.Clear();
             outbound.Clear();
@@ -1374,6 +1449,7 @@ namespace SimuLean.Storage
             waitingScheduled = false;
             waitingInbound = 0;
             waitingAt.Clear();
+            awaitingPutAway.Clear();
             ForgetExitReservations();
             warnedFilter = false;
             callerStamped?.Clear();
@@ -1381,7 +1457,6 @@ namespace SimuLean.Storage
             due.Clear();
             releasing = 0;
             releaseScheduled = false;
-            run++;
             arriving.Clear();
             departing.Clear();
             departFrom.Clear();

@@ -8,7 +8,7 @@ namespace SimuLean.Unity
     /// <summary>
     /// View of a crane resource (a <see cref="TaskExecutor"/> with axis travel) on the library's
     /// crane model through its <see cref="ICraneRig"/> — the library's gantry (<see cref="GantryRig"/>, the same gantry a
-    /// stacker animates by itself when it cycles by time), the hall overhead crane or a travelling-leg gantry (Goliath,
+    /// stacker animates by itself when it cycles by time), the hall overhead crane, a travelling-leg gantry (Goliath,
     /// welding gantry: <see cref="TravelingGantryRig"/>). Driven by the engine, never changing it:
     /// <list type="bullet">
     /// <item><b>Travel:</b> the head travels with the travel leg; with <see cref="AxisTravel"/> each horizontal axis follows
@@ -80,7 +80,7 @@ namespace SimuLean.Unity
             // Horizontal: along the leg (axis profiles) or at its location.
             Vector2 plan = rig.Plan;
             var leg = executor.CurrentLeg;
-            if (leg != null) plan = rig.PlanOf(AlongLeg(leg, now));
+            if (leg != null) plan = AlongLeg(leg, now);
             else if (Node(executor.Location, out Vector3 at)) plan = rig.PlanOf(at);
 
             // Vertical: up, except while loading / unloading.
@@ -88,6 +88,7 @@ namespace SimuLean.Unity
             var step = executor.CurrentStep;
             Item gripped = null;
             bool releasedStepItem = false;
+            float reach = 0f;   // of the load gear towards the step's item
             if (step != null && (step.Kind == StepKind.Load || step.Kind == StepKind.Unload))
             {
                 float u = StepFraction(now);
@@ -95,6 +96,7 @@ namespace SimuLean.Unity
                 float down = lowerShare, up = 1f - lowerShare;
                 float k = u < down ? Ease(u / down) : u < up ? 1f : 1f - Ease((u - up) / (1f - up));
                 cup = Mathf.Lerp(rig.RestCup, target, k);
+                reach = k;
                 // over the place where the load lies / will rest (a platform's socket beside the point), there and back
                 // with the head's way down and up
                 if (over.HasValue) plan = Vector2.Lerp(plan, rig.PlanOf(over.Value), k);
@@ -112,6 +114,20 @@ namespace SimuLean.Unity
             foreach (var item in executor.Carried)
                 if (!(releasedStepItem && item == step.Item)) Hang(item, cupW);
             if (gripped != null && !Contains(executor.Carried, gripped)) Hang(gripped, cupW);
+            HoldWithGear(gripped, releasedStepItem, step, reach);
+        }
+
+        // The crane's load gear (a spreader beam) holds the load that hangs, and reaches for the one it goes down to / lets go
+        private void HoldWithGear(Item gripped, bool released, TaskStep step, float reach)
+        {
+            var gear = rig.LoadGear;
+            if (gear == null) return;
+            Item held = gripped;
+            foreach (var item in executor.Carried)
+                if (held == null && !(released && item == step.Item)) held = item;
+            if (held != null) gear.Hold(held.vItem as GameObject, 1f);
+            else if (step != null) gear.Hold(step.Item?.vItem as GameObject, reach);
+            else gear.Release();
         }
 
         /// <summary>Copies a team's idle pose and load heading (<see cref="CraneViewOptions"/>) onto this view.</summary>
@@ -182,11 +198,12 @@ namespace SimuLean.Unity
         }
 
         // Only the plan (x / z) is used: the head stays up while travelling.
-        private Vector3 AlongLeg(TravelLeg leg, double now)
+        private Vector2 AlongLeg(TravelLeg leg, double now)
         {
             Node(leg.From, out Vector3 a);
             Node(leg.To, out Vector3 b);
-            return AxisLegPath.Along(executor.TravelModel, leg, a, b, now);
+            return rig.PlanBetween(rig.PlanOf(a), rig.PlanOf(b), (float)leg.Fraction(now),
+                                   rig.PlanOf(AxisLegPath.Along(executor.TravelModel, leg, a, b, now)));
         }
 
         private float StepFraction(double now)
@@ -267,9 +284,20 @@ namespace SimuLean.Unity
                  "place draws it as it lays its loads out.")]
         public bool loadKeepsHeading;
 
-        /// <summary>Puts the geometry options on a travelling gantry's rig (other rigs have none).</summary>
+        [Tooltip("What the hall crane carries under its hook to hold long, wide loads: a load gear model such as the Shipbuilding " +
+                 "pack's SpreaderBeam, whose slings reach the load's lugs. A finish of the crane: the run does not change. " +
+                 "Empty = the crane prefab's own, the bare hook by default. Hall cranes only.")]
+        public GameObject loadGear;
+
+        [Tooltip("Floor to the rails of the hall crane (m), when the loads it carries must pass over others: a hall for ship blocks is " +
+                 "20 m high and more. 0 (default) = from the points the crane works at. Hall cranes only.")]
+        [Min(0f)] public float railHeight;
+
+        /// <summary>Puts the geometry options on a travelling gantry's rig, the load gear on a hall crane's.</summary>
         public void ApplyTo(ICraneRig rig)
         {
+            if (loadGear != null && rig is UnityOverheadCrane hall) hall.loadGear = loadGear;
+            if (railHeight > 0f && rig is UnityOverheadCrane high) high.railHeight = Mathf.Max(high.railHeight, railHeight);
             if (!(rig is TravelingGantryRig g)) return;
             if (fixedGeometry) g.fixedGeometry = true;
             if (trolleyRange.x < trolleyRange.y) g.trolleyRange = trolleyRange;

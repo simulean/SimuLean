@@ -6,8 +6,8 @@ namespace SimuLean.Unity
 {
     /// <summary>
     /// An element view that says where a load set down at one of its points will rest — a storage lane's next tier, on top
-    /// of what is stacked there; a buffer riding on a crane, its free socket on the crane's platform; a combiner laying its
-    /// parts on the main item's load, the place on that load. Read only and cheap: a carrier's view
+    /// of what is stacked there; a buffer riding on a crane, its free socket on the crane's platform; a combiner, its
+    /// main item's work point and, laying its parts on the main item's load, the place on that load. Read only and cheap: a carrier's view
     /// (<see cref="CraneResourceView"/>) asks it while it lowers the load, so the load goes down onto the stack (over it, at
     /// its height) instead of through it or onto the ground.
     /// </summary>

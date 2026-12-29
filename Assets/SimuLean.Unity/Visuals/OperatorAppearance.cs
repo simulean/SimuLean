@@ -95,6 +95,7 @@ namespace SimuLean.Unity
         {
             var l = CurrentLook;
             if (l == null || l.male == null) return;
+            if (builtLook == null) Adopt();
             bool female = Shown == Gender.Female && l.female != null;
             if (builtLook == look && (female ? femaleModel != null : builtMale != null)) return;
 #if UNITY_EDITOR
@@ -108,6 +109,19 @@ namespace SimuLean.Unity
             }
             if (female) femaleModel = Spawn(l.female, look + "_Female");
             else builtMale = Spawn(l.male, look + "_Male");
+        }
+
+        // A copy of a figure (a scene object used as an item's or a member's model) comes with the models its original had
+        // built: they are its own from now on, else they would stay in view under the ones it builds.
+        private void Adopt()
+        {
+            foreach (Transform c in transform)
+            {
+                if (c.name == look + "_Male") builtMale = c.gameObject;
+                else if (c.name == look + "_Female") femaleModel = c.gameObject;
+                else continue;
+                builtLook = look;
+            }
         }
 
         private GameObject Spawn(GameObject model, string name)

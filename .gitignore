@@ -71,6 +71,8 @@ Tools/FloorPlan/work/
 # EditMode tests: temporary copy of a scene that is open in the editor (IsolatedScene)
 /Assets/__SimuLeanTestScene__.unity
 /Assets/__SimuLeanTestScene__.unity.meta
+# the working copy made while a layout is saved (LayoutReplay)
+/Assets/__SimuLeanLayout__.*
 
 # SimuLean outputs written in the project folder (recorder takes, project database, results)
 /Recordings/

@@ -117,10 +117,10 @@ namespace SimuLean.Unity
         public RandomProcessConfig firstFailure = new RandomProcessConfig();
         [Tooltip("Calendar Time: the time to failure always runs. Busy Time: only while the element is in a busy state.")]
         [SimuLeanHelp("CalendarTime: each time to failure is drawn when the repair ends and counts from then (a wait for the repair " +
-                      "crew is part of the downtime); BusyTime: it counts only while the target is in busyStates (PROCESSING).")]
+                      "crew is part of the downtime); BusyTime: it counts only while the target is in one of busyStates.")]
         public DowntimeBasis basis = DowntimeBasis.CalendarTime;
-        [Tooltip("States counted as busy for the BusyTime basis.")]
-        public List<string> busyStates = new List<string> { "PROCESSING" };
+        [Tooltip("States counted as busy for the BusyTime basis (empty = PROCESSING; of a member of a team, all those it works in: travelling, loading…).")]
+        public List<string> busyStates = new List<string>();
         [Tooltip("Stop code of the failures (reports).")]
         public string failureCode = "MTBF";
 
@@ -234,7 +234,7 @@ namespace SimuLean.Unity
         public DowntimeConfig ToConfig(Func<SElement, string> idOf, SimCalendar calendar, Func<UnityResourceTeam, string> teamIdOf)
         {
             var cfg = new DowntimeConfig { Id = ConfigId, Kind = kind.ToString() };
-            var keyToId = new Dictionary<string, string>(StringComparer.Ordinal);
+            var keyToId = new List<KeyValuePair<string, string>>();   // several targets may share a key: each gets its rows
 
             for (int i = 0; i < targets.Count; i++)
             {
@@ -244,7 +244,7 @@ namespace SimuLean.Unity
                 if (tid == null) continue;
                 cfg.TargetIds.Add(tid);
                 string key = i < targetKeys.Count && !string.IsNullOrEmpty(targetKeys[i]) ? targetKeys[i] : se.gameObject.name;
-                keyToId[key] = tid;
+                keyToId.Add(new KeyValuePair<string, string>(key, tid));
             }
             if (teamIdOf != null)
                 foreach (var team in teamTargets)
@@ -254,7 +254,7 @@ namespace SimuLean.Unity
                         tid = SimuLean.Serialization.DowntimeBuilder.MemberGroupTarget(tid, teamMembers);
                     if (tid == null || cfg.TargetIds.Contains(tid)) continue;
                     cfg.TargetIds.Add(tid);
-                    if (!keyToId.ContainsKey(team.gameObject.name)) keyToId[team.gameObject.name] = tid;
+                    if (!keyToId.Exists(k => k.Key == team.gameObject.name)) keyToId.Add(new KeyValuePair<string, string>(team.gameObject.name, tid));
                 }
             if (teamIdOf != null && kind != DowntimeKind.Shift && repairBy != null && repairBy.IsUsed)
             {
@@ -277,7 +277,7 @@ namespace SimuLean.Unity
                     cfg.Set(SimuLean.Serialization.DowntimeKeys.TimeToRepair, timeToRepair.ToSettings());
                     if (useFirstFailure) cfg.Set(SimuLean.Serialization.DowntimeKeys.FirstFailure, firstFailure.ToSettings());
                     cfg.Set(SimuLean.Serialization.DowntimeKeys.Basis, basis.ToString());
-                    cfg.Set(SimuLean.Serialization.DowntimeKeys.BusyStates, new List<string>(busyStates));
+                    if (busyStates.Count > 0) cfg.Set(SimuLean.Serialization.DowntimeKeys.BusyStates, new List<string>(busyStates));
                     cfg.Set(SimuLean.Serialization.DowntimeKeys.FailureCode, failureCode);
                     break;
 
@@ -306,17 +306,17 @@ namespace SimuLean.Unity
             return cfg;
         }
 
-        private List<SimuLean.Serialization.DowntimeIntervalSettings> BuildIntervalRecords(Dictionary<string, string> keyToId, SimCalendar calendar)
+        private List<SimuLean.Serialization.DowntimeIntervalSettings> BuildIntervalRecords(List<KeyValuePair<string, string>> keyToId, SimCalendar calendar)
         {
             var records = new List<SimuLean.Serialization.DowntimeIntervalSettings>();
 
             foreach (var r in rows)
             {
                 if (r == null) continue;
-                string tid = "";
+                var ids = keyToId.FindAll(k => k.Key == r.target).ConvertAll(k => k.Value);
                 // a target the model does not know (a team member's name) goes as written: the build refuses it, naming it
                 // (it was skipped, so the stop silently never happened)
-                if (!string.IsNullOrEmpty(r.target) && !keyToId.TryGetValue(r.target, out tid)) tid = r.target;
+                if (ids.Count == 0) ids.Add(r.target ?? "");
                 double start;
                 if (!double.TryParse(r.start, NumberStyles.Float, CultureInfo.InvariantCulture, out start)
                     && !calendar.TryParseSimTime(r.start, out start))
@@ -326,7 +326,7 @@ namespace SimuLean.Unity
                 }
                 // A row has no mode of its own, and its state only when the row gives one: left absent, the build takes the
                 // downtime's (stateName, mode), so a study that varies them reaches every row.
-                records.Add(SimuLean.Serialization.DowntimeIntervalSettings.Of(tid, start, r.duration,
+                foreach (string tid in ids) records.Add(SimuLean.Serialization.DowntimeIntervalSettings.Of(tid, start, r.duration,
                     string.IsNullOrEmpty(r.state) ? null : ElementState.Of(r.state).Name, null, r.code, r.reason));
             }
 
@@ -334,7 +334,7 @@ namespace SimuLean.Unity
         }
 
         /// <summary>The data table and its column mapping: the engine builds the stops from the run's snapshot.</summary>
-        private void ExportTableMapping(DowntimeConfig cfg, Dictionary<string, string> keyToId)
+        private void ExportTableMapping(DowntimeConfig cfg, List<KeyValuePair<string, string>> keyToId)
         {
             cfg.Set(DowntimeBuilder.DataTableKey, dataTable.TableName);
             cfg.Set(SimuLean.Serialization.DowntimeKeys.TargetColumn, targetColumn ?? "");

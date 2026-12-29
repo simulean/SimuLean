@@ -65,3 +65,23 @@ MonoBehaviour:
     male: {fileID: -927199367670048503, guid: d8ab636f477f4484962d39f0386f5787, type: 3}
     female: {fileID: -927199367670048503, guid: 0cce0e53095e40dfb2ad418d41b60200, type: 3}
     helmet: 1
+  - name: TravellerCasual
+    male: {fileID: 919132149155446097, guid: 2a771ae713a6c984bb659f75570608d4, type: 3}
+    female: {fileID: 919132149155446097, guid: 6ba73e886be696e479d9d778a2cd37da, type: 3}
+    helmet: 0
+  - name: TravellerBusiness
+    male: {fileID: 919132149155446097, guid: ba1c6dc9c7deac64f9c71be7abd2f1bc, type: 3}
+    female: {fileID: 919132149155446097, guid: 7ebb23733b1b7794a98f9a41c8d498b4, type: 3}
+    helmet: 0
+  - name: TravellerSummer
+    male: {fileID: 919132149155446097, guid: 41564f72c0673054eb8acd7dec7a2dda, type: 3}
+    female: {fileID: 919132149155446097, guid: bf8d49323a4d00b43b82bc7d8028069a, type: 3}
+    helmet: 0
+  - name: CheckInAgent
+    male: {fileID: 919132149155446097, guid: d2a1b035a74d7054290f22e9f02f8138, type: 3}
+    female: {fileID: 919132149155446097, guid: af795e0aa98696145a90a0087bf5ec9e, type: 3}
+    helmet: 0
+  - name: SecurityOfficer
+    male: {fileID: 919132149155446097, guid: 12b277a923ce993488837da9da32eaa8, type: 3}
+    female: {fileID: 919132149155446097, guid: 2d79ba202c7e8b74394cdc7d00cecace, type: 3}
+    helmet: 0

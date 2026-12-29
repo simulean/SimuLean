@@ -42,7 +42,7 @@ namespace SimuLean.Optimization
         /// <summary>A reaction's statistics: fired, not_met.</summary>
         public static IReadOnlyList<string> ReactionStatistics => ResultMetrics.Reaction;
         /// <summary>The traffic's statistics (<c>traffic.deadlocks_resolved</c>; no target): waits, wait_total,
-        /// deadlocks_resolved, idle_passes and uncertified_entries (0 on a network that does not reserve its nodes).</summary>
+        /// deadlocks_resolved, wait_max, idle_passes and uncertified_entries (the last two 0 on a network that does not reserve its nodes).</summary>
         public static readonly IReadOnlyList<string> TrafficStatistics = new[]
             { ResultMetrics.Waits, ResultMetrics.WaitTotal, ResultMetrics.DeadlocksResolved, ResultMetrics.IdlePasses, ResultMetrics.UncertifiedEntries, ResultMetrics.WaitMax };
         /// <summary>A downtime's statistics (<c>downtime:Id.stops</c>): stops, downtime_total (time stopped),
@@ -56,14 +56,18 @@ namespace SimuLean.Optimization
         // Fleet distances likewise: only a team that moves has them; a study may switch its travel between scenarios.
         // Energy likewise: only a team with an energy group has it (its mean charge reads NaN without one). Re-routes
         // likewise: only a team that re-routes round closed crossings counts them; re-targets only a team that follows riding
-        // elements.
+        // elements. A planner's counts likewise: a study compares a team with one and without; the lateness of a team without
+        // due times is 0, and so are the rounds of one without a capacity.
         private static readonly string[] TeamPreemption =
             { ResultMetrics.Preemptions, ResultMetrics.Interruptions, ResultMetrics.Distance, ResultMetrics.DistanceLoaded, ResultMetrics.DistanceEmpty, ResultMetrics.EmptyTrips,
-              ResultMetrics.ChargeAvg, ResultMetrics.ChargingAvg, ResultMetrics.Charges, ResultMetrics.Reroutes, ResultMetrics.Retargets };
+              ResultMetrics.ChargeAvg, ResultMetrics.ChargingAvg, ResultMetrics.Charges, ResultMetrics.Reroutes, ResultMetrics.Retargets,
+              ResultMetrics.Plans, ResultMetrics.ServedOutsidePlan, ResultMetrics.PlanChanges, ResultMetrics.PlanDropped, ResultMetrics.PredictionErrorAvg,
+              ResultMetrics.DueDone, ResultMetrics.LateDone, ResultMetrics.TardinessAvg, ResultMetrics.TardinessMax, ResultMetrics.LateOpen,
+              ResultMetrics.Rounds, ResultMetrics.RoundLoadsAvg, ResultMetrics.RoundFillAvg, ResultMetrics.RoundTimeAvg };
 
         /// <summary>Every statistic a team metric (<c>team:T.statistic</c>) reads: <see cref="ResultMetrics.Team"/> and the
         /// preemption counts (0 without a preemption mode), the fleet distances (0 for a team that does not move) and the
-        /// energy (charges and charging 0, the mean charge NaN without an energy group); <c>state:NAME</c> comes on top.</summary>
+        /// energy (charges and charging 0, the mean charge NaN without an energy group) and the planner's counts (0 without one); <c>state:NAME</c> comes on top.</summary>
         public static IReadOnlyList<string> TeamMetricStatistics => System.Linq.Enumerable.ToList(System.Linq.Enumerable.Concat(ResultMetrics.Team, TeamPreemption));
         private static readonly string[] ElementPreemption = { ResultMetrics.Interruptions, ResultMetrics.InterruptedTime, ResultMetrics.InterruptedTimeAvg,
                                                                // setups: a station without a setup rule set up 0 times
@@ -103,7 +107,7 @@ namespace SimuLean.Optimization
             }
             if (o.TryGet(statistic, out double v)) return v;
             // a network that does not reserve its nodes drives past no idle vehicle (a study may switch node capacity)
-            if (scope == ResultScope.Traffic && (statistic == ResultMetrics.IdlePasses || statistic == ResultMetrics.UncertifiedEntries || statistic == ResultMetrics.WaitMax)) return 0;
+            if (scope == ResultScope.Traffic && (statistic == ResultMetrics.IdlePasses || statistic == ResultMetrics.UncertifiedEntries)) return 0;
             // on-shift utilisation of an element never off shift (no shift, or a run that ends before one): its utilisation
             if (scope == ResultScope.Element && statistic == ResultMetrics.UtilizationOnShift && ElementOf(o, model) is Element ue
                 && !(ue.GetStateRatio(ElementState.OFF_SHIFT) >= 1))
@@ -116,6 +120,8 @@ namespace SimuLean.Optimization
                 return tallyStat == ResultMetrics.TallyCount ? 0 : double.NaN;
             // a model time not reached (no makespan: nothing reached a sink; no deadlock / empty time) is NaN
             if (scope == ResultScope.Model && System.Linq.Enumerable.Contains(ResultMetrics.Model, statistic)) return double.NaN;
+            // the time of the last entry or exit of an element nothing entered or left: not reached, as a model time
+            if (scope == ResultScope.Element && (statistic == ResultMetrics.LastEntry || statistic == ResultMetrics.LastExit)) return double.NaN;
             // A state never entered or a field never recorded is 0; anything else is not a statistic of the scope.
             if ((ResultMetrics.IsState(statistic) && (scope == ResultScope.Element || scope == ResultScope.Team)) || (ResultMetrics.IsField(statistic) && scope == ResultScope.List)) return 0;
             // a team without batteries has no mean charge (0 would read as always flat); its charges and charging are 0
@@ -131,6 +137,9 @@ namespace SimuLean.Optimization
         // a statistic only some element types keep: which, and what to use elsewhere
         private static string OwnerHint(ResultScope scope, string statistic)
         {
+            // the network's traffic is one object for the model, whichever team drives on it
+            if (scope == ResultScope.Team && statistic.StartsWith(Results.Live.MetricPath.TrafficPrefix, StringComparison.Ordinal))
+                return $" The traffic is the model's, not a team's: write '{statistic}'.";
             if (scope != ResultScope.Element) return "";
             if (System.Linq.Enumerable.Contains(ResultMetrics.QueueStay, statistic))
                 return $" '{statistic}' is a Queue's (the only element that keeps its stays); elsewhere label the entry (entryLabels = tin = now()) and tally on the next element (tallies = stay = now() - item.tin), read as tally:stay:p90.";
@@ -217,7 +226,7 @@ namespace SimuLean.Optimization
                     catch (ArgumentException e) { return e.Message + $" Statistics of a downtime: {string.Join(", ", DowntimeStatistics)}." + NameSuggestions.DidYouMean(statistic, DowntimeStatistics); }
                 }
                 return $"Metric '{m.Name}': no {kind} '{m.Target}' in the model ({kind}s: " +
-                       (names.Count == 0 ? "none" : string.Join(", ", names)) + ")." + MemberHint(m, results) + ScopeHint(m, results) +
+                       (names.Count == 0 ? "none" : string.Join(", ", names)) + ")." + MemberHint(m, results) + ScopeHint(m, results) + PartsHint(m, results, model) +
                        NameSuggestions.DidYouMean(m.Target, names);
             }
             if ((scope == ResultScope.Element || scope == ResultScope.Team || scope == ResultScope.Resource) && ResultMetrics.IsState(statistic))
@@ -336,6 +345,22 @@ namespace SimuLean.Optimization
             return "";
         }
 
+        // an element that is several in the model (a cross-belt sorter): its results are its parts'
+        private static string PartsHint(ModelMetric m, RunResults results, HeadlessModelFactory model)
+        {
+            if (m.Scope != MetricScope.Element || model == null || string.IsNullOrEmpty(m.Target)) return "";
+            // a part is named after its element: <element>_<part>
+            string owner = null;
+            foreach (var x in results.Of(ResultScope.Element))
+                if (x.Name.StartsWith(m.Target + "_", StringComparison.Ordinal) && x.Name.LastIndexOf('_') == m.Target.Length
+                    && model.CompositeOf.TryGetValue(x.Id ?? "", out owner)) break;
+            var parts = new List<string>();
+            foreach (var x in results.Of(ResultScope.Element))
+                if (owner != null && model.CompositeOf.TryGetValue(x.Id ?? "", out string of) && of == owner) parts.Add(x.Name);
+            return parts.Count == 0 ? "" : $" '{m.Target}' is several elements in the results, its first the one items enter by: {string.Join(", ", parts)}. " +
+                                           $"Write e.g. '{parts[0]}.{(string.IsNullOrEmpty(m.Statistic) ? ResultMetrics.Input : m.Statistic)}'.";
+        }
+
         /// <summary>The sentence of <see cref="MemberHint(ModelMetric, RunResults)"/> for a member of <paramref name="team"/>.</summary>
         public static string MemberHint(string member, string team, string statistic)
             => $" '{member}' is a member of team '{team}': a metric reads the team, e.g. " +
@@ -416,7 +441,8 @@ namespace SimuLean.Optimization
     /// seeds <see cref="BaseSeed"/>, +1, … (the same for every candidate: common random numbers) — the
     /// <see cref="Metrics"/> are averaged and the <see cref="Fitness"/> expression (the common syntax; metric names as
     /// variables, and the numeric parameters by name — e.g. <c>throughput - 50 * operators</c> with a team-size parameter
-    /// <c>operators</c>) is maximised. Thread-safe.
+    /// <c>operators</c>) is maximised. <c>&lt;metric&gt;_p80</c> is the value that 80 of each 100 replications do not go over (any whole
+    /// number from 0 to 100): a plan by the end it can promise, not by the mean one. Thread-safe.
     /// </summary>
     public sealed class SimulationObjective : IObjective
     {
@@ -429,6 +455,24 @@ namespace SimuLean.Optimization
         public int BaseSeed { get; set; }
         /// <summary>Simulated time of each run (0 = the config's MaxSimulationTime).</summary>
         public double RunTime { get; set; }
+        /// <summary>What is wrong when the runs end before the model's warm-up does; null when they do not
+        /// (<see cref="Study.WarmupNotReached(out bool)"/>).</summary>
+        public string WarmupNotReached(out bool never) => Study.WarmupNotReached(template, TimeOf(template), false, out never);
+
+        /// <summary>Writes in <paramref name="set"/> that its runs ended before the model's warm-up did, and which one it was
+        /// (<see cref="Study.WarmupNotReachedKey"/>, <see cref="Study.ModelWarmupKey"/>), so that whoever reads the figures later is
+        /// told as the one who asked for them was. Nothing when they got past it.</summary>
+        /// <returns>Whether it was written.</returns>
+        public bool NoteWarmup(ResultSet set)
+        {
+            if (!(WarmupNotReached(out _) is string told)) return false;
+            set.Metadata.Add(new KeyValuePair<string, string>(Study.WarmupNotReachedKey, told));
+            set.Metadata.Add(new KeyValuePair<string, string>(Study.ModelWarmupKey, template.WarmupTime.ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
+            return true;
+        }
+        /// <summary>The works that its runs go on with from their progress (<see cref="SimulationConfig.StartedFrom"/>).</summary>
+        public IReadOnlyList<WorksStarted> StartedFrom => template.StartedFrom;
+        private double TimeOf(SimulationConfig config) => RunTime > 0 ? RunTime : config.MaxSimulationTime > 0 ? config.MaxSimulationTime : 100.0;
         /// <summary>Interval of the time series recorded in the runs handed to an inspector (<see cref="Run"/>,
         /// <see cref="Replicate"/>; <see cref="SeriesRecorder"/>); 0 = none. Plain evaluations never record them.</summary>
         public double SeriesInterval { get; set; }
@@ -472,8 +516,34 @@ namespace SimuLean.Optimization
             }
             fitness = Expression.Parse(string.IsNullOrWhiteSpace(fitnessExpression) ? "0" : fitnessExpression, ExpressionContext.Fitness);
             foreach (string r in fitness.References)
-                if (!names.Contains(r)) throw new ArgumentException($"Fitness: '{r}' is not a metric or a numeric parameter (a parameter's path is written with _: B1_capacity).");
+                if (!names.Contains(r) && PercentileOf(r) is (string metric, double share)) percentiles.Add((r, metric, share));
+                else if (!names.Contains(r)) throw new ArgumentException($"Fitness: '{r}' is not a metric or a numeric parameter (a parameter's path is written with _: B1_capacity).");
+            foreach (var p in Parameters.OfType<ParameterOfAType>())
+                if (p.Variable.IsNumber && fitness.References.Contains(FitnessName(p.Variable.Name)) && Parameters[p.TypeIndex].Variable.Options.Any(o => !DistributionKeys.Uses(o, p.Key)))
+                    throw new ArgumentException($"Fitness: '{FitnessName(p.Variable.Name)}' has no value in the candidates whose distribution does not use it: leave it out of the fitness, or its type out of the search.");
             BaseSeed = template.UseFixedSeed ? template.Seed : 1;
+        }
+
+        // the percentiles of the replications that the fitness reads: their name in it, the metric and the share
+        private readonly List<(string name, string metric, double share)> percentiles = new List<(string, string, double)>();
+
+        private (string metric, double share)? PercentileOf(string name)
+        {
+            int at = name.LastIndexOf("_p", StringComparison.Ordinal);
+            return at > 0 && Metrics.Any(m => m.Name == name.Substring(0, at))
+                   && int.TryParse(name.Substring(at + 2), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int p) && p <= 100
+                 ? (name.Substring(0, at), p / 100.0) : ((string, double)?)null;
+        }
+
+        /// <summary>What is wrong with a fitness that reads a percentile and too few replications to have one; null when nothing is.</summary>
+        public string TooFewReplications()
+        {
+            if (percentiles.Count == 0) return null;
+            var (name, _, share) = percentiles.OrderByDescending(p => Math.Abs(p.share - 0.5)).First();
+            int needed = (int)Math.Ceiling(1 / Math.Max(0.01, Math.Min(share, 1 - share)) - 1e-9);   // one of them, at least, beyond it
+            return Replications >= needed ? null
+                 : $"The fitness reads {name} with {Replications} replication{(Replications == 1 ? "" : "s")}: too few to tell that percentile from {(Replications == 1 ? "the only value" : "an extreme one")}. " +
+                   $"Give it at least {needed}; more, for a steady one.";
         }
 
         /// <summary>The decision variables, in parameter order (the candidate's variable i is parameter i).</summary>
@@ -481,6 +551,11 @@ namespace SimuLean.Optimization
         {
             var space = new SearchSpace();
             foreach (var p in Parameters) space.Add(p.Variable);
+            for (int i = 0; i < Parameters.Count; i++)
+            {
+                if (Parameters[i] is ParameterOfAType typed) space.UseOnlyWhen(i, typed.Used);
+                foreach (var value in Parameters[i].Starts) space.StartFrom(i, value);
+            }
             return space;
         }
 
@@ -518,19 +593,23 @@ namespace SimuLean.Optimization
         private Evaluation Measure(Candidate candidate, int[] seeds, Action<RunResults> inspect)
         {
             var config = ConfigFor(candidate);
-            double time = RunTime > 0 ? RunTime : config.MaxSimulationTime > 0 ? config.MaxSimulationTime : 100.0;
+            double time = TimeOf(config);
             var values = new List<double>[Metrics.Count];
             for (int k = 0; k < values.Length; k++) values[k] = new List<double>(seeds.Length);
             for (int r = 0; r < seeds.Length; r++)
             {
                 var clock = new SimClock(seeds[r]);
-                var model = new HeadlessModelFactory(clock) { KeepStateLogs = inspect != null && RecordTimeline };
+                using var model = new HeadlessModelFactory(clock) { KeepStateLogs = inspect != null && RecordTimeline };
                 model.BuildModel(r == seeds.Length - 1 ? config : config.Clone());   // building may keep references into the config
                 if (inspect != null && RecordTimeline) JobRecorder.Attach(model);   // the job Gantt
                 model.StartModel();
                 var recorder = inspect != null && SeriesInterval > 0 ? new SeriesRecorder(model, SeriesInterval) : null;
                 if (recorder != null) recorder.RunTo(time);
                 else clock.AdvanceClock(time);
+                // (a run shorter than the warm-up is the study's to tell: Study.WarmupNotReached)
+                if (model.WarmupTime < time && clock.GetSimulationTime() < model.WarmupTime)
+                    clock.Context.Warn(string.Format(System.Globalization.CultureInfo.InvariantCulture, "[SimuLean] The run ended at t = {0:G6}, before its warm-up ({1:G6}) did: " +
+                                                     "its statistics are of the whole run. Give it a shorter warm-up, or another end.", clock.GetSimulationTime(), model.WarmupTime));
                 if (Metrics.Count == 0 && inspect == null) continue;
                 var results = RunResults.Capture(model, null, inspect != null && RecordTimeline, footfall: inspect != null && RecordTimeline);
                 recorder?.AddTo(results);
@@ -551,6 +630,7 @@ namespace SimuLean.Optimization
                 e.Metrics[Metrics[k].Name] = sum / replications;
                 e.MetricValues[Metrics[k].Name] = values[k];
             }
+            foreach (var (name, metric, share) in percentiles) e.Metrics[name] = StudySpec.PercentileOf(e.MetricValues[metric], share);
             var variables = new Dictionary<string, double>(e.Metrics);
             for (int i = 0; i < Parameters.Count; i++)
                 if (Parameters[i].Variable.IsNumber) variables[FitnessName(Parameters[i].Variable.Name)] = candidate.Number(i);

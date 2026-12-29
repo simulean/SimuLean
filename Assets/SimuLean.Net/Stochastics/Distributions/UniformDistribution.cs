@@ -43,7 +43,7 @@ namespace SimuLean.Stochastics.Distributions
 
         public double Min => min;
         public double Max => max;
-        public double Mean => (min + max) / 2.0;
+        public override double Mean => (min + max) / 2.0;
         public double Variance => Math.Pow(max - min, 2) / 12.0;
 
         public void SetMin(double value)

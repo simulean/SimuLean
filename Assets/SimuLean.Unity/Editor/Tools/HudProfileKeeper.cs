@@ -40,6 +40,7 @@ namespace SimuLean.Unity.Editor
             JsonUtility.FromJsonOverwrite(kept.Substring(nl + 1), hud.profile);
             EditorUtility.SetDirty(hud);
             UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(hud.gameObject.scene);
+            AgentModels.ByHand(hud.gameObject.scene);
             Debug.Log("[SimuLean] The HUD's profile from Play is kept in the scene (save the scene to keep it).");
         }
     }

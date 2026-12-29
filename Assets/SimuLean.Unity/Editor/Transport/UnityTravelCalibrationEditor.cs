@@ -10,6 +10,8 @@ namespace SimuLean.Unity.Editor
     {
         public override bool RequiresConstantRepaint() => Application.isPlaying;
 
+        private readonly ToldStrip told = new ToldStrip();
+
         public override void OnInspectorGUI()
         {
             DrawDefaultInspector();
@@ -28,13 +30,14 @@ namespace SimuLean.Unity.Editor
                     if (GUILayout.Button("Fit from this run"))
                     {
                         if (team.calibration == null) team.calibration = CreateAsset(team);
-                        cal.FitFromRun();
+                        told.Listen(() => cal.FitFromRun(), "Nothing to fit yet: start the run and let the team move.");
                         EditorUtility.SetDirty(team.calibration);
                         AssetDatabase.SaveAssets();
                     }
                     using (new EditorGUI.DisabledScope(team.calibration == null || team.calibration.IsEmpty))
-                        if (GUILayout.Button("Compare with headless (calibrated)")) cal.Compare();
+                        if (GUILayout.Button("Compare with headless (calibrated)")) told.Listen(cal.Compare, "Compared up to now.");
                 }
+                told.Draw();
             }
             else EditorGUILayout.HelpBox("Run the scene (paced clock, a moderate time scale), then fit here in Play mode.", MessageType.None);
 

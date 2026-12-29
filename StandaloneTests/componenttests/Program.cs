@@ -52,7 +52,7 @@ static partial class Program
         Run("Destination routing: an exit reserved before the job never sends an item off its route (both variants route by rule)", TestTowardDestinationReservedExit);
         Run("Destination routing: routes of equal length go by fewer hand-overs, so a zero-length rework loop is not taken", TestTowardDestinationZeroLengthTies);
         Run("Destination routing: a combiner through its component inputs, a separator's outbound port, a milk run's flows", TestTowardDestinationPortsAndMilkRuns);
-        Run("Destination routing: a milk run carries a load only toward its destination, waiting for room there", TestTowardDestinationMilkRun);
+        Run("Destination routing: a round carries a load only toward its destination, waiting for room there", TestTowardDestinationRounds);
         Run("Destination routing: the catalog offers its keys only on such routings, the fallback output bounded by the outputs", TestTowardDestinationCatalog);
         Run("Input priority: a freed place goes to the input served first while it has items, then to the others", TestStrictInputPriority);
         Run("Input priority: after the limit of items in a row, the input that waits takes the next place (1 = alternate)", TestInputPriorityLimitAvoidsStarvation);

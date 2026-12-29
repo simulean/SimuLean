@@ -18,16 +18,9 @@ namespace SimuLean
             : base(name, simClock, vElement)
         {
             this.owner = owner;
+            PortOf = owner;   // carriers deliver components there (a crane that serves a bay through a list targets this port)
             this.inputId = inputId;
             inputStrategy = new PortStrategy(owner, inputId);   // the assemblies' matching, checked by the links
-        }
-
-        /// <summary>The combiner's location: carriers deliver components there (a spatial crane serving
-        /// a bay through a list targets this port, which has no node of its own).</summary>
-        public override string Location
-        {
-            get => base.Location ?? owner.Location;
-            set => base.Location = value;
         }
 
         /// <summary>Components waiting on this input (every assembly).</summary>

@@ -75,8 +75,11 @@ namespace SimuLean.Unity
         public GameObject Owner;
         /// <summary>Simulation time of this refresh.</summary>
         public double Now;
-        /// <summary>Label of one simulation time unit when the calendar is the default one (e.g. "s", "min", "tu").</summary>
-        public string TimeUnitLabel = "s";
+        /// <summary>The time the statistics cover: <see cref="Now"/>, less a warm-up (set by the reports).</summary>
+        public double Observed { get => double.IsNaN(observed) ? Now : observed; set => observed = value; }
+        private double observed = double.NaN;
+        /// <summary>The model's time unit as the clock has it ("s", "min", "h"): written after a time when there is no start date.</summary>
+        public string TimeUnitLabel => SimuLean.Results.ResultMetrics.TimeUnitName(Calendar.SecondsPerUnit);
         /// <summary>Length (sim units) of one column of the state-split chart; set by the panel.</summary>
         public double Period;
         /// <summary>Label of a period ("day" with a calendar).</summary>
@@ -110,12 +113,20 @@ namespace SimuLean.Unity
         public string Instant(double simTime, string dateFormat = "yyyy-MM-dd HH:mm")
             => HasCalendar ? Calendar.Format(simTime, dateFormat) : N(simTime, "N0") + " " + TimeUnitLabel;
 
-        /// <summary>A rate given a count over <see cref="Now"/>: per hour with a calendar, per time unit otherwise.</summary>
+        /// <summary>The time <paramref name="e"/>'s states cover (each state's time adds up to it).</summary>
+        internal double ObservedOf(Element e)
+        {
+            double sum = 0;
+            foreach (double t in e.GetStateSnapshot().Values) sum += t;
+            return sum > 0 ? sum : Now;
+        }
+
+        /// <summary>A rate given a count over <see cref="Observed"/>: per hour with a calendar, per time unit otherwise.</summary>
         public string Rate(double count)
         {
-            if (Now <= 0) return "–";
-            if (!HasCalendar) return N(count / Now, "N3") + " / " + TimeUnitLabel;
-            double hours = Calendar.ToSeconds(Now) / 3600.0;
+            if (Observed <= 0) return "–";
+            if (!HasCalendar) return N(count / Observed, "N3") + " / " + TimeUnitLabel;
+            double hours = Calendar.ToSeconds(Observed) / 3600.0;
             return hours > 0 ? N(count / hours, "N1") + " / h" : "–";
         }
     }
@@ -138,6 +149,10 @@ namespace SimuLean.Unity
 
         /// <summary>A state's colour (<see cref="ChartPalette.StateColor"/>: one palette for the inspector and every chart).</summary>
         public static Color StateColor(string name) => ToColor(ChartPalette.StateColor(name));
+
+        /// <summary>Black or white, whichever reads on <paramref name="background"/>.</summary>
+        public static Color TextOn(Color background)
+            => 0.299f * background.r + 0.587f * background.g + 0.114f * background.b > 0.5f ? new Color(0.08f, 0.08f, 0.08f) : Color.white;
 
         /// <summary>0xRRGGBB → colour, and back.</summary>
         public static Color ToColor(int rgb) { var (r, g, b) = ChartPalette.ToFloats(rgb); return new Color(r, g, b); }

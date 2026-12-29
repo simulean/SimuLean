@@ -196,6 +196,54 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void TheSpeedLimitsOfTheTracksAndTheWayATeamGoesByReachTheModel()
+        {
+            using (var test = new TestScene("Model"))
+            {
+                var root = test.Root;
+                UnityTransportNode Node(string n, Vector3 at)
+                {
+                    var go = new GameObject(n);
+                    go.transform.SetParent(root.transform);
+                    go.transform.position = at;
+                    return go.AddComponent<UnityTransportNode>();
+                }
+                UnityTransportNode a = Node("a", Vector3.zero), b = Node("b", new Vector3(10, 0, 0)), c = Node("c", new Vector3(5, 0, 5));
+                var netObject = new GameObject("Network");
+                netObject.transform.SetParent(root.transform);
+                var net = netObject.AddComponent<UnityTransportNetwork>();
+                net.nodes = new List<UnityTransportNode> { a, b, c };
+                net.profiles.Add(new UnityTransportNetwork.ProfileDefinition { id = " street ", maxSpeed = 1f, speedFactor = 0.5f });
+                net.edges = new List<UnityTransportNetwork.EdgeDefinition>
+                {
+                    new UnityTransportNetwork.EdgeDefinition { nodeA = a, nodeB = b, profile = "street" },
+                    new UnityTransportNetwork.EdgeDefinition { nodeA = a, nodeB = c },
+                    new UnityTransportNetwork.EdgeDefinition { nodeA = c, nodeB = b, maxSpeed = 3f },
+                };
+                var teamObject = new GameObject("Fleet");
+                teamObject.transform.SetParent(root.transform);
+                var fleet = teamObject.AddComponent<UnityResourceTeam>();
+                fleet.AddMembers(1);
+                fleet.travel = TeamTravel.Network;
+                fleet.homeNode = a;
+                fleet.speed = 5;
+                fleet.routeBy = SimuLean.Resources.RouteCriterion.Time;
+
+                SimulationConfig cfg = SceneExtractor.Extract(root).Config;
+
+                Assert.AreEqual("street", cfg.Network.Tracks[0].Profile);
+                Assert.IsNull(cfg.Network.Tracks[1].Profile);
+                Assert.AreEqual(3, cfg.Network.Tracks[2].MaxSpeed, 1e-6);
+                Assert.AreEqual(1, cfg.Network.Profiles.Count);
+                Assert.AreEqual("street", cfg.Network.Profiles[0].Id);
+                Assert.AreEqual(0.5, cfg.Network.Profiles[0].SpeedFactor, 1e-6);
+                Assert.AreEqual(SimuLean.Resources.RouteCriterion.Time, cfg.ResourceTeams[0].RouteBy);
+                SimuLean.Transport.TransportNetwork built = TransportStorageConfigCodec.BuildNetwork(cfg.Network);
+                Assert.AreEqual(0.5, built.Tracks[0].MaxSpeed, 1e-6);   // its class's limit, times the class's factor
+            }
+        }
+
+        [Test]
         public void AStraightTeamGoesInStraightLinesToPointsInFrontOfTheElements()
         {
             using (var test = new TestScene("Model"))

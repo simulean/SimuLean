@@ -7,6 +7,614 @@ to do. Seeded results may change between minor versions when a random stream dra
 1.1.0 and 1.2.0 were development milestones, not released separately: 1.3.0 is the first release after 1.0.0 and
 contains all three sections below.
 
+## 1.6.0 — 2026-12-29
+
+**In short**
+
+- **A new interface for the editor**: a guided tour that makes a first model with you, a *SimuLean* menu, a map of the model with its logic, a check that lists its problems, inspectors that show the usual first, experiments and optimisation in one
+  window, and results by kind of model with a report to send.
+- **An airport**: a pack and the example `Airport_Baggage`, a day of 90 departures through check-in, screening, sorting and make-up.
+- **A whole ship**: a block shop, a panel line, a paint hall, a turning station and the slipway or dock where the hull is put together, each made from its sizes.
+- **Roads**: networks from real maps, vehicles with several loads per trip, and planners of your own that decide the rounds.
+- **Several layouts of one model**, made by hand or by an agent and compared in a study.
+- **Seven search algorithms**, which can be compared on your problem, and models evaluated from a Python program.
+- **Many fixes of results that were wrong without a word**: update if you use 1.5.1.
+
+**Before you update**: results with a seed change (another random generator), models with shifts and *Stop When Empty* that ended too early now go on, and three pieces are not compatible: the on-demand mode of the *Milk Run*, the scenes with the earlier cross-belt
+sorter, and the prefabs of the Shipbuilding pack that were replaced. A model with a negative time typed in it, or with a routing expression that gives a text, is refused now. Each says below what to do.
+
+**All the changes**
+
+- **A guided tour** (*SimuLean ▸ Guided Tour*): a first model made with you, from arranging the windows to an experiment that answers a question. Each step is ticked when it is done, can be done for you, and is there
+  to go on with another day.
+- **The front page starts from what you want to do**: in the Unity editor, with an AI agent, from Python or in C# without Unity, each with its first steps complete.
+- **SimuLean has its own menu in the menu bar**: what was under *Tools ▸ SimuLean* is there: the windows, what is done to the whole model, and the maintenance in a submenu. The bar of the Scene view
+  has what is done in it with the mouse. What comes from a file (roads, a table) is in *Build ▸ From a file*. A button beside Play opens the window.
+- **The SimuLean window has six sections instead of eight tabs**: the library and the model are in *Build*, the tables and the fitting in *Data*. There is more room around
+  what each one shows.
+- **Model Map** (*SimuLean ▸ Model Map*): the open model as a drawing, by its flow or as in the scene, with the decisions of what is chosen in sentences. Its
+  search also tells each place that sets and each that reads a label, with filters by place, object and decision. Read-only. In dark or light colours, and exported as a page to explore
+  (HTML), a diagram to edit (SVG) or a picture (PNG). *Follow an item* goes through the model step by step, and *Busy* shows how much each one works.
+  It takes the place of the *Model Logic* window: the decisions of one kind are read together, each has its counters in Play, and *Export ▸ Logic as text* gives it all
+  to read elsewhere or to hand to an assistant.
+- **Model Check** (*SimuLean ▸ Model Check*, and *Validate* when something is wrong): the errors, warnings and notes of the open model in one list. A click goes to
+  the element, and a button fixes it where a fix exists. A scene without elements offers a new model, an example or the last model.
+- **Inspectors show the usual first**: an element's main figures under its name, its usual settings, and the others in *More*, which names those you changed. A
+  distribution is drawn under its parameters, with its mean, or says which of them is wrong. A team's inspector is in sections, and there is more room between the rows.
+- **Several elements at once**: *Copy settings from…* gives them the settings of one, and *Element Table* (*SimuLean ▸ Element Table*) shows them with a row each and a first row that
+  sets all. With several types selected, the inspector offers which one to keep.
+- **Experiments in one window** (*SimuLean ▸ Experiments*): parameters, scenarios, metrics, runs and results in order, with *Run* and its progress always in sight. The
+  scenarios are copied to and from Excel as before, and now also read from a CSV file. The SimuLean window shows a run's progress in every tab.
+  *Run Only* runs the scenario selected in the table, alone. The search for the best values is set up in the same window: *Experimenter* or *Optimizer* at
+  the top, and either starts from the parameters and metrics of the other.
+- **A model evaluated from Python**: *Export for Python…* in the *Experiments* tab of the SimuLean window writes the open model, a module that needs nothing installed and a script to start from. A program
+  of yours gives values to any parameter, many candidates at once and in parallel, and reads any metric with its interval; the examples optimise with SciPy and with Optuna, one of them
+  with two objectives. What it saves opens in the Results tab. See `Tools/Python/README.md`.
+- **Results that suit the model**: a view for each kind of model (general, manufacturing, logistics, service), proposed by itself and changed in a menu. One scenario
+  and one to compare it with are chosen for the whole tab; a table by element sorts and draws the column you click; *Other measures* has every statistic left, those of
+  the modules too. Each figure says whether its difference is better, worse or not clear, each row shows how the element spent its time, and *Over time* compares the two
+  scenarios with the values under the pointer. You can choose blocks, columns and figures and save them as a view of your own.
+- **Charts are made from what you want to know**: *New chart* asks for the question (compare scenarios, follow it over time, see how time is spent…) and draws an answer
+  at once; what, of which elements and in which scenarios are chosen from menus, in the Results tab itself. *Keep* saves any chart of the tab. A saved chart is renamed there too.
+- **Sections that fold**: your models, each kind of example, the library's sections and packs, what the model has and the data tab have headings that fold, remembered on your computer, and a
+  button for them all. A group with more than twenty objects is listed by kind. Each pack has its colour, on its button, its section and its examples.
+- **The Data tab says what each part is for**, and keeps the tables where SimuLean saves results apart from yours. *From a file* in the library brings in roads or a table.
+- **The search can minimise**: the *Goal* of the Optimizer is to minimise the fitness, as a new search does, or to maximise it, without writing it negated.
+- **Several optimizers or experimenters**: the name at the top of the *Experiments* window changes to another, duplicates the one shown or makes a new one.
+- **How long the runs simulate** is said where it is set (also when it is left to the clock), at the top of the *Experiments* window and with the results.
+- **Which algorithm suits the problem**: *Compare with…* in the Optimizer adds other algorithms. All have the same number of candidates and the same runs of each, and search several times with
+  other seeds. The Results tab shows how far each one stays from the best found, what to expect of it and how soon it finds it. Commands: `algorithm='genetic|annealing'`.
+- **Report of the results** (*Export ▸ Report of this view* in the Results tab): what the tab shows, with its figures, tables and charts, in one HTML page to send, print or save as PDF. Its tables
+  are sorted by their headings and it needs nothing else to open.
+- **Five more algorithms in the Optimizer**, each with a line that says when to choose it: *Simulated Annealing* improves one solution by small steps; *Tabu Search* suits whole
+  numbers, options and orders; *Differential Evolution* suits real numbers; *Bayesian Optimisation* learns from each candidate which one to try next, for models that take long to run (with quick runs the others end sooner);
+  *Every Combination* tries them all when they are few.
+- **Export asks for the format**: Excel, CSV, JSON or the project database, in the Results tab and in the clock's quick run; the tab's tables can also be saved for a LaTeX document.
+- **The Optimizer answers as the Experimenter does**: *Validate* and *Run Optimization* say beside the button everything that is missing, how many runs the search takes, and its progress. When every
+  candidate gives the same fitness it says so. The Results tab has *The search*: how the best improved and the candidates, best first.
+- **The Results tab no longer slows down with a large model**: the rows in sight are the ones drawn, and long lists start with the first.
+- **One way of telling things**: a short confirmation is a small line at the edge of the window, no longer large letters over the scene; what has to be read stays under the button that was
+  pressed, and a dialog only asks. Several answers that were only in the Console are now where the button is.
+- **Undo of a slow drag with *Place***: it gives back the whole move, and the scene is marked as changed.
+- **Where an item goes after waiting too long** (a queue's or a process's *Timeout Target*) is a connection like the others: drawn in the Scene view and in the map, and an element
+  fed only that way is no longer said to get nothing.
+- **A distribution that cannot be** (a minimum above the maximum…) is now an error of its element, in the inspector and in *Model Check*.
+- **One SimuLean bar in the Scene view**, beside Unity's own, instead of three panels that covered each other: aligning, distributing, connecting in order and selecting
+  by type are in *Selection*, the connections drawn in *Links*, the layouts in *Layout*. A line at the top says what a tool is doing.
+- **One set of colours for the states**, each with a symbol: the Hierarchy marks an element's state in Play as the charts, the HUD and the inspectors do
+  (blocked was red there and orange elsewhere). States that had an arbitrary colour in the charts — starved, waiting for traffic, charging, held, a tank full or
+  empty — have one of their own. In a narrow Hierarchy an object's type no longer covers its name.
+- **Items that arrive together, on a lorry or a carrier**: with *Carrier Column* in a Source on a schedule, the items of several rows come on one; a Separator empties it and lets it go.
+- **Gantt charts that are zoomed** (Results tab ▸ *Timeline*): the wheel zooms in time at the pointer, a drag moves the window, a slider sets it, a double click goes back to the
+  whole run. What is told follows the room there is: a plan with more tasks than fit has a row per floor or per place, then one per task, and the bars say who works or what
+  was waited for once there is room to write it. A saved chart can follow the run on a dashboard (*Last*: the last time units).
+- **Charts of long runs cost what they show**: a dashboard refreshed in Play no longer copies the whole history of the run each second, and the Results tab makes
+  each table when it is first needed. In a run with 320,000 state changes, a refresh of a chart of tasks went from 183 MB and 230 ms to 1.2 MB and 1.5 ms.
+- **The names of the rows of a Gantt chart** no longer go missing when there are many: every row drawn has its name, in a smaller size when the rows are thin,
+  and the note of the rows that do not fit has a line of its own.
+- **A network of tasks as a building site needs it** (Assembly Station): a task may follow another from its start or its end, with a time between (concrete
+  that cures) or an overlap; it may have an earliest start and end, and a place where its crew works. The tasks can come from a data table with a row each
+  (*Tasks Table*), as a plan is exported. Two factors make their times uncertain: one drawn for each task, and *Works Time Factor*, drawn once for all the tasks of a job, for the delays they have in common. Models that use none of it give the same results, but for one correction: a task with settings of its own over the
+  station's team (a priority, a preemption) keeps the crew that the station names (`processBy.crew`), which it lost.
+- **Shared equipment load by load** (Assembly Station, *Loads* of a task, column `loads` of the *Tasks Table*: `crane:40:0.1`): a crane or a hoist brings the loads of
+  a task one by one and serves other tasks between two, while the task's crew stays; the work waits for a load that is not there. Held for the whole task, as
+  a resource is, a crane looks like the bottleneck of works that it only serves now and then.
+  The results tell the time that each task stood for a load (`wait_loads` in the tables *Tasks* and *Task summary*), and whether that is what fixes the end (`critical_cause` = `loads`). Models without loads give the same results.
+- **The order of the works, and the search for the best one** (Assembly Station, *Task Rule* and *Task Order*): where several tasks wait for the same crew or crane, who goes
+  first is given by a rule (the longest way to the end, the most work after it, the shortest…) or by naming them. The Optimizer looks for the best order (`Site.taskOrder=*`), alone
+  or with the number of crews and cranes, starting from the present plan and the simple rules. A fitness may ask for the end that a plan can promise and not its
+  mean: `-end_p80` is what 80 of each 100 replications do not pass. Models that use none of it give the same results.
+- **What delays the end of a plan of tasks** (Assembly Station, with *Record timeline*): the results keep each task of each job — when it could start, when it
+  did, what it waited for (another task, a delivery, a worker, a crew and who had it) — and which tasks fix the end of the job, through the crews
+  too. Tables *Tasks* and *Task summary* (over the replications: how often each task fixes the end, and between which dates it ends) in
+  every export, and a Gantt of the tasks in the Results tab and the dashboards. An export to the project database no longer writes into a table of
+  the user's that has the name of one of the results: it goes beside it, as `results_<name>`, with a warning.
+- **Another random generator: every result with a seed changes.** The draws come from xoshiro256**, SimuLean's own code, and the seed of each stream has 64
+  bits instead of 31. The former one, .NET's `Random` with a seed, makes each draw the exact difference of two earlier ones, and the waits of a loaded queue came
+  out low (about 1 % at a load of 0.95). The averages of the reference models stay the same within their confidence intervals;
+  the figures in the examples' cards and in the guides are measured again.
+  **To reproduce results published with 1.5.1 or earlier, use that version**: the same seed gives other numbers now.
+- **A station that secures its people before the part fills all its places** (*Before The Part*, `processBy.acquireBeforeEntry`): with several places and
+  several items waiting, it asked for one person, took one item and asked for the next only when an item left — four jobs with four operators ended one after
+  another. Now every waiting item asks for its own, up to the free places, and people who walk set off at the same time. An item that walks or is
+  carried in sets off with its own person secured (two could count on the same one, and the station then stalled); people no waiting item needs go free.
+  **Results change** in models with the option on a station of several places or that items walk or are carried to: in the surgical block the first cases on time go from 78 % to 98 % (its admission desk served one patient at a time), in the
+  emergency department the stays within 4 hours from 71 % to 73 %.
+- **A free place is offered to everyone who waits for it.** Three cases in which an element waited beside a free place, some for good:
+  - behind a queue, a Delay, a Multi-Server or a Combiner that feeds several stations, the next item reached an idle station only when another one freed
+    a place: now it is offered as soon as it is the first in line;
+  - two elements feeding one buffer: when the items of one went straight through it (or to another destination), the other was not told that the place was
+    still free, with or without *Reserve Exit*;
+  - a station with *Reserve Exit* before several stations with *Before The Part* never started; and before one of them, its item went in without waiting for the
+    operator.
+
+  Models with these cases end sooner or get through more items; the others give the same results. A queue whose people walk to the next element now shows
+  BLOCKED, not PROCESSING, while the next in line waits for room.
+- **Routing to the element each item names** (*Toward Destination*) can be set in the scene and saved with the model; until now only a study or a model file could.
+- **`observed()` in a model KPI**: the time its statistics cover, without the warm-up. The KPIs of `Automotive_Plant`, `Fulfilment_Centre` and
+  `AMR_Warehouse` use it: with a warm-up other than their own they gave wrong rates.
+- **Two mistakes that stopped a model in silence are now warned about**, by the check and by the run: work that asks for more people than its team has,
+  and a reaction that names a level threshold its tank does not have.
+- **Wheelchairs have their place**: at a couch without a place for a carrier (the triage and consultation rooms) a wheelchair stops beside it, no longer inside
+  it, and the *Small* and *Large Waiting Room* have room for four, so they no longer wait outside the walls. `simulean_capture at=` counts a wheelchair drawn
+  inside furniture. Waiting rooms already placed in a scene stay as they are: place the preset again.
+- Mistakes that passed in silence are now warned about by `simulean_validate`: a place label (`slotLabel`) that names no place, a routing or a place read from a
+  label nothing sets, and a `mobility` word the views do not know. A team that travels on a walk grid without one is told so by its name, with the fix.
+- **Values that look like a slip no longer pass in silence.** Refused: a time typed below 0, and a load size that no member of the team can carry. Warned about, in
+  the check and in the results of the run: a distribution or a formula that gives times below 0 (they count as 0), `rand()` compared with a percentage, a station
+  connected to nothing, an item that goes round a sorter or a carousel with no chute for it, an answer awaited for longer than the lane takes, and a flow station's
+  yield above 1. **A model with a negative time typed in it no longer runs:** write 0, which is how it was read.
+- **A routing expression that gives a text is refused.** `item.dest` holding the name of an element counted as output 0, and every item went to the first output without a
+  word. The check tells it where the label's values are known, and the run stops at the first such item, naming the element, the expression and the text. **A model that routes
+  that way no longer runs:** use *Toward Destination* for a label that names an element, or compare the text (`item.kind == 'big' ? 1 : 0`). A text that reads as a number (`'1'`)
+  goes on working. A reaction that releases a stack by its position refuses a text too (it released the first), and so do
+  the number of items that a reaction releases from a queue (it released none) and the rate that it sets (it stopped the flow).
+  A label that an element of the model writes by itself (the quantity of a flow batcher, the count of a stacker) is left to the run: a text that another
+  source gives it refuses no model.
+- **A text where a number goes is told, everywhere.** A process time, a priority, a due time, a load size, a routing or lane score, a max wait, a probability,
+  an item statistic, a list's formula or a KPI that gave a text (`'long'`, a label holding a word) counted as 0 without a word: a station worked in no time, the
+  urgent job went last. A formula that always gives a text is now refused; one read in the run still counts as 0, and the run warns with the text, what
+  replaced it and how many items it happened to. An item statistic of a text that reads as a number (`'7'`) now counts it (it was left out).
+  A list's or a team's order by a label (`item.p desc`) follows the same rule: `'high'` ranks as 0 and is told, and `'10'` ranks as 10 (it ranked as 0).
+- What a layout moved is told alike each time when several objects have one name: three benches moved together could be told as three different moves.
+- **A warm-up that the run does not reach** is refused when it was asked for (`horizon=3600 warmup=5000`), or when the model's own run ends before it; the
+  statistics were those of the whole run, without a word. A run made shorter than the model's own, and one that ends by itself before its warm-up, are told.
+- A list that only a reaction fills is told when a station takes items from it: the reaction puts values in it, and the station never got one. A team that goes in
+  straight lines over a map is told also with one station alone on the map and no home. A turn time, a re-route retry time or a speed when loaded below 0 is refused.
+- In a study, what the check says of a team or of the model names the scenarios it is said of, when it is not said of all.
+- **The size of a wall, column, strip or crane of the building kit, or of a robot cell's fence, set by an agent or a layout, builds it again at once.** The
+  old one stayed until it was rebuilt by hand, and a walk grid was baked round it.
+- **The longest wait of the traffic** (`traffic.wait_max`) is measured wherever there is traffic control. Where the network does not reserve its nodes it
+  read 0 although vehicles had waited.
+- **An optimisation whose runs end before the model's warm-up** says so, as a study does, or is refused when the model never gets past it. The warning stays with
+  the results of both, also when they are read later. A longer
+  `horizon` is now enough where the model's own end is before its warm-up.
+- **A size that a piece of the building kit cannot have** (a wall with `length = -5`) is refused by `simulean_set`, with its limits.
+- **Two conveyors far apart whose items a team carries**: the check looks at the `transportBy` of the first, the one that sends. It looked at the second's, so it kept
+  quiet about items that jumped and warned of items that were carried.
+- **A place on a road that the import left out says so**: why it was left out (a one-way road, or the metres missing between it and the rest), before a larger `reach` is
+  thought of; and with one, that the place was taken to another road.
+- A misspelt label is answered with the label it looks like; a search range given from high to low (`8..1`) says how it is searched.
+- `simulean_repeat` says what the copies lack or share with the original (`notes`); renaming an object no longer advises changing the texts of another whose name holds
+  its own (*Desk 2* for *Desk*); `simulean_hud_interact` opens the Experiment and Results tabs. The check of what a run shows looks at sorters and carousels too, and
+  choosing one in the HUD shows it.
+- **Rooms are easier to build with**: a second room of a kind gets names of its own for its element and its team (*Consultation (2)*, *Doctors (2)*), the answer of
+  `simulean_add_element` lists them (`contains`), `simulean_types type=<room>` says what it places, and `simulean_move` and `simulean_remove` take a room whole by its name.
+- **People on a walk grid reach the operating theatre**: its doors counted as wall. When the cells of a grid are too coarse for a room, `simulean_validate`
+  says which `cellSize` reaches it.
+- Fixed: a list setting that holds one number (the length of a conveyor with one lane) can be varied in a study.
+- Fixed: a *Transfer* before a single station with *Before The Part* never sent its items; a *Combiner* with several assemblies feeding a list lost the second of
+  two jobs ending together; a merge priority with a limit could repeat the same moment without end when the input whose turn it was could not enter, and
+  counted as waiting an input whose items go elsewhere, but not one that held several items after its first; an item waiting at the door of a place that it went straight through could enter twice.
+- **Overdue work that was never delivered has a figure of its own**, `late_open`, beside `late_done`, `due_done` and the tardiness of a team with due times: those count
+  only what ended, so a team that left sixty overdue orders waiting read 0 late. The present figures do not change.
+- **A run says at its end what its figures do not show**: that nearly all the work was due before it could be done (a time allowed written as a time of the run); that a place
+  opens after the end of the run; that vehicles have waited in traffic for a quarter of the run and still do; how far the trips under way had come, when it is a tenth or more of the team's
+  distance; and how many messages came after the wait for them had run out.
+- **Settings of a team that do nothing are told by the check**: a planner that is never asked (`assignment` is not `Batch`), a planner of rounds in a team without a
+  capacity, and `planLatency` or `announcementError` that no planner of the team reads. Not when the study varies what they need.
+- **A reaction, or a wait, on `ItemReady` of an element that never raises it is refused**, naming what it does raise: only a Delay says that an item is ready. It never acted.
+- The results say which generator made them: `generator` in the table of runs, the JSON, the results store and the Excel export (empty in older results).
+- **`simulean_validate` tells more of what stops or changes nothing**, each once and with the way out:
+  - a team that moves by places and an element without one, and a place that no road or track reaches: a warning that says what happens if work comes to it;
+  - a speed limit typed for a class of roads whose roads have their own; vehicles with traffic control on a real map whose roads hold one vehicle at a time;
+  - what a HUD pins and the model does not have, or has twice by that name; and, as information, a station that serves more people at once than its model has places.
+- **Fewer warnings that were not true, and one line for each cause**: the overlaps on the floor are told together (683 lines in `Fulfilment_Centre` are now 33), without the
+  joint of a belt with what it feeds or a person at the station they serve; *travel distances changed* only for the elements that a team goes to, or that items walk to or from; the stations whose people are
+  kept by one same way out, in one line, and not for a sink right after the station; the stations that one downtime does not interrupt, and the machines as much lower or higher than their belts, in one line; an item without a size only at the lanes it goes through itself, not packed in another; a name is not missing when the
+  same list of edits puts it back, or when it is of a part of a sorter.
+- **Renaming a place of an imported map says how to keep its roads** (`nodeId`), and importing a map says which elements and teams stand where no road arrives.
+- **Work that a planner's team gives by itself names the *Plan Latency*** when that is what comes too late. A step between a belt and a machine gives the
+  command that takes it off with the belt still standing on the floor.
+- **Layouts by hand.** The *Model* tab of the SimuLean window has a *Layouts* section, and the scene view a *Layout* bar: make a layout, open it, move, change, add or
+  delete anything in the scene, and save it; go back to the base, see the differences, rename, delete. What a layout cannot keep is refused by name and the work stays.
+  While the scene shows a layout its own file is not saved, so the base stays as it is. An agent saves its changes to an open layout with
+  `simulean_layout action=save` without operations.
+- **Layouts in the Experimenter and side by side.** Each scenario of an Experimenter may run its own layout, chosen in its inspector, its table or a paste from Excel;
+  *+ Layouts* adds a scenario for each. The *Layouts* section runs the ticked layouts on the same seeds and shows each mean and its difference from the base.
+  The *Results* tab says which layouts a set is of and, on request, which have changed since. `simulean_run_headless experimenter=` runs them too.
+- **Several layouts of one model, for agents** (`simulean_layout`): a layout is kept beside the scene as the edits that make it from the scene as saved.
+  Trying or saving one says what moved, what changes in the simulated model and which problems are new, and leaves the scene as it was; opening one shows it,
+  and two can be compared. The layouts go with the model when it is copied or renamed.
+- **Layouts are a factor of a study**: `layouts="base; U-line"` in `simulean_run_headless`, `simulean_run_start` and `simulean_validate` runs each one on the same
+  seeds, crossed with the other factors; one that a layout does not have is not varied there. The scene is left as it was.
+- **What a run did not say now goes with its results**: a walk grid or a travel matrix older than the scene, and a map of the roads that seems to lie somewhere else, are told by the
+  check, every run, every study and the saved results. A map imported far from the former one is told until it is corrected or answered `elsewhere: yes` (*Another Region*).
+- **`simulean_repeat`: the copies join the downtimes that stop their original**, and the answer says which copies, which downtimes and how to take one out. Before, the copies
+  never failed. **Results change** in models repeated from now on, and in layouts saved with a `repeat` of a station that a downtime stops.
+- **Several targets of a timetable downtime with the same key** all stop at its rows; only the last one did.
+- **An open layout is named**: the HUD's title, the answers of `simulean_model` and `simulean_capture`, a run's results and a study's base say which layout the scene shows.
+- Layouts: saving an open one answers as saving edits does; the new problems include what the layout check finds (a flow turned round, a gap too narrow); decoration and walls are among
+  what moved; the list says which layouts no longer fit the base, and why; every sentence about a layout carries its name; a study says which values a layout changes besides
+  moving things; `simulean_results changedSince=true` says which layouts have changed since the study.
+- Moving a location, a work node or a home node on its own says that travel distances change, and for whom.
+- Renaming something that draws random numbers says that its numbers change, as with another seed: one sentence for a whole list of edits.
+- **A walk grid and a travel matrix tell when they are old.** After something they were made from has moved, their inspector and `simulean_validate` say so;
+  they are not made again by themselves, since that changes the results. A grid saved by an earlier version is not judged until its next bake.
+- **`Automotive_Plant`: its teams walk round the plant as it stands.** Its walk grid was older than the repaint conveyors, so maintenance walked through them;
+  it is baked again with cells of 0.5 m. Its results change a little: the receiving forklifts, whose way is shorter, are busy 49 % of the time instead of 60 %.
+- Baking a walk grid twice gives the same cells, also after the scene is opened again.
+- `validateOnly` leaves a scene that was never organised as it was, and a conveyor's bed is drawn at its length again after an undo.
+- **A whole ship** (Shipbuilding): the item *Block* has the rest of a merchant ship as kinds — bow, stern, hatch, accommodation, bridge, funnel, propeller and
+  rudder — chosen by `block_kind` in the block table. The example `Block_Process` builds a ship of 24 blocks with them, and its table is a sample to start from.
+- **The tour of the block workshop follows the block** (Showcases): the recorded shots of `Shipyard_Block_Workshop` run the clock at a speed of their own,
+  so each one shows its stage at work, from the plate cutting to the finished block on the gantry crane.
+- **The airport baggage showcase**: the example `Airport_Baggage` is a day of 90 departures — 36 check-in desks, three levels of screening, a
+  tilt-tray sorter, a store of early bags, ten make-up carousels and the baggage trains to the aircraft.
+- **Three more pieces for the airport** (Airport pack): the *Make-Up Carousel* with its slide, the *Baggage Trains* (also `kind=baggage train` of
+  `simulean_add_team`), whose three carts each carry a load and follow the tractor in the bends, and the template *Two-Level Screening*,
+  where an operator decides on a marked bag while it travels. The guide's recipes tell how to join them.
+- **People and upright suitcases for the airport** (Airport pack): the looks `TravellerCasual`, `TravellerBusiness`, `TravellerSummer`,
+  `CheckInAgent` and `SecurityOfficer`, male and female, for any person of the library; the item prefab *Traveller*; and the three
+  suitcases standing on their wheels, for the bag beside its owner.
+- A person of the scene used as an item's or a team member's model no longer shows a man and a woman in one place.
+- **Loads waiting for a shuttle stand on their shelf**: a load that a lift sets down in a buffer is drawn there until the shuttle takes it, also when the storage has
+  accepted it already; before, it stayed in the lift's shaft. The examples `Airport_Baggage` and `Fulfilment_Centre` show it.
+- In the example `Shipyard_Block_Workshop` the cranes set the steel down on the supports of the welding stations and of the dimensional control, not
+  through them onto the floor. Its times are the same.
+- A crane sets the main item of a *Combiner* down where the station draws it (its item position, else the top of its model), not on the ground
+  below it, from where it jumped up.
+- A block set down askew by the crane is turned square between the towers of the *Turning Station*, not through them, and the claws hold narrow blocks too.
+- **A Dashboard chart in a video**: a Recorder shot's `charts` also takes the charts of the scene's Dashboard by name, so a Gantt of the run grows beside the
+  picture. The example `Block_Process` stands in its yard now — a hall, roads, stools under the waiting blocks, the sea — and has its shots ready to record.
+- **The results of a hull** (Shipbuilding): a slipway or building dock reports the blocks and the steel erected, the hulls they make and the time a begun hull
+  waited for its next block. The timeline of items calls each block by its number. The example `Block_Process` shows both live: where each
+  block is over time, and the steel erected.
+- **A block shop** (Shipbuilding): the template *Block Shop* joins a yard of sub-blocks and the bays where a crane lays each block's own
+  sub-blocks and welders join them. The *Sub-Assembly Cell*, the *Block Assembly Bay* and the *Outfitting Station* now draw one bay for each place of their capacity, as large as the block. The
+  example `Block_Process` joins the four templates of the pack and the stations between them into a yard that builds and launches a ship; the template of that name is gone.
+- A block breakdown can say what the assembled block is (`block_kind`, `block_length`, `block_breadth`, `block_depth`), so its sub-blocks have their own sizes.
+- An assembly station with several places shows each part arriving at the assembly it belongs to, and its people stand by the item they work on.
+- **Two transport nodes with the same name are reported.** A model has one point per name, so elements at the second one were taken to be at the first, silently.
+- A hall crane can be given the height of its rails (*Rail Height* of the team's crane view).
+- **A paint hall made from the size of the block** (Shipbuilding): the *Blasting & Painting Hall* now draws one cell for each place of its capacity, with its
+  filters and a door that shuts while a block is painted, and the block leaves in its colour. The template *Paint Shop* joins two yards, a transporter, the
+  hall and its painters.
+- The painters of the *Blasting & Painting Hall* are free while the coat cures, and the crane of the slipway once the block is set down: their own
+  times (6 h, 1 h) were written in the presets but switched off.
+- **A block is lifted to be turned** (Shipbuilding): the *Turning Station* comes with two towers made to the block's size, which lift it, roll it over and set it
+  down. Before, it rolled through the floor, and a turned block was drawn sunk in the next stations.
+- People who serve a Multi-Server of several places stand by the item they work on, not at the first free place.
+- **A slipway or a building dock made from the size of the hull** (Shipbuilding): the *Slipway* and *Building Dock* stations now come with their berth — floor,
+  keel blocks, staging, crane rails, sea or gate — drawn from the hull's length and breadth and drawn again when you change them; a dock is a real pit in the
+  floor. The template *Erection Berth* joins a block yard, a rail crane, welders, the slipway and the launch, and the example `Block_Erection` erects twelve blocks.
+- A level-luffing crane takes a load where it lies and sets it down where it will rest, over the obstacles between; before, its hook went to the station's centre.
+- A launched ship keeps its heading and the shape of each of its blocks; before, it turned a quarter and every block took the size of the largest.
+- **Large scenes with waiting operators no longer stop for a moment every second**: the free standing places are searched for once a
+  run, not again and again.
+- A vehicle on a fast clock stands along the last track it drove when it arrives; before, it could stay across its lane, with the
+  heading of the last track that was drawn. A vehicle that drives either end
+  first and waits for its first track no longer turns round meanwhile.
+- **A team's trains bend in the turns.** A member prefab made of a tractor and carts with hitches (`Hitch_Front`, `Hitch_Rear`)
+  follows the way the tractor drives, cart by cart, with the bags or boxes each cart carries; before, the whole train turned as
+  one long body.
+- **Vehicles that carry several loads per trip** (any team that travels: robots, forklifts, vans): the team's *Capacity* and *Rounds*
+  (`capacity`, `rounds` = `SamePickUp` or `AnyPickUp`, `fillWait`, `waitAtEachPickUp`, `dropOrder` = `Nearest`, `AsLoaded` or `LastLoadedFirst`, `oneDrop`) and each load's *Load Size* (`transportBy.loadSize`). *Not Before*
+  (`transportBy.notBefore`) makes a carrier wait until its destination takes the item. New team results: `rounds`, `round_loads_avg`,
+  `round_fill_avg`, `round_time_avg`. Guide: `Assets/Docs/Resource_Primitives.md`. Models without a capacity run as before.
+- **Breaking: the Milk Run keeps its fixed tours only.** Its on-demand mode (`tourMode = Dynamic`, with `policy`, `assignment`, `oneStopPerTrip`,
+  `fillTimeout`, `loadTimeout`, `requestOrder`, `deliveryOrder`, `requestFields`, `pickups`, and in scenes `vehicleView = ModelPart`) is now a team with rounds, so a planner can
+  decide them too. To convert one: a Resource Team with `capacity` and `rounds` (`oneDrop` = one destination per trip, `fillWait` = the fill
+  time-out, with `waitAtEachPickUp` the load time-out; `dropOrder` = the delivery order; `requestFields` are formulas in the team's request order), set as
+  *Transport By* of each origin, which is connected to its destinations with `offerOrder = AnyAccepted`. The lifts of the *Shuttle AS-RS Aisle* preset and the
+  **Fulfilment Centre** showcase are converted; place the preset again in your own scenes.
+- `SavingsRounds` no longer sends a vehicle to wait at a place that does not take its load yet (`notBefore`): it leaves in time to be there when it does
+  (parameter `GoEarly` for the former way). Any planner may say when it wants to be asked again (`AskAgainAt`, `askAgainAt`).
+- Planners in Python: `--replay` tells what SimuLean would refuse of a plan (`check_plan`), an example question with rounds, and the fields of the exchange listed in the guide.
+  `milp_rounds.py` counted a drive with something on board from a delivery to a pick-up as an empty one, and left everything out when one load fitted nowhere.
+- Loads for a lane with slots that were never collected when every free slot was kept for others on their way; a round that collected on the way for such a lane
+  and put loads down in another order than the team's; free vehicles that took turns at a charger for ever when the drive to their parking used up what they had charged
+  (what it uses to park after a charge does not count for another).
+- Importing roads says where they stop short of one another (up to 25 m) and what joins them, proposes a layer's own column of directions instead of none, and says at what speed the way to a place is driven.
+- `simulean_validate` warns before a run of the places that a team has no way to, or no way back from, of a team with no members and of a shift with no hours. A
+  run says when nobody can get to work that waits, or to a charger; `simulean_diagnose` names the vehicles that are stuck, says until when one waits at a
+  closed place, and counts the loads on their way.
+- A study refuses a team of 0 members, or a zone, a track or a node with a capacity that cannot be; before, it ran with another number and did not say so.
+- `simulean_validate` says which factor of a team changes nothing (`fillWait` without rounds, `planLatency` without a planner…) and which metric counts nothing (`late_done`
+  where no load has a due time reads 0). An option given by its place in the list has to be there: `rounds = 7` ran as the last one.
+- With a warm-up, the inspector's shares and rates count from its end, and of a vehicle it shows the loads it carries.
+- A number typed in a scene is the one the model gets: 0.7 was 0.699999988, so three loads of 0.3 did not fit in 0.9.
+- With traffic, a vehicle that sets off to park or to charge and gets work in the same instant goes to it from where it stands; before, it drove the whole first track and
+  back. One taken from an empty trip before it leaves counts no distance or energy for it. More urgent work that comes while a vehicle drives on to the node where its
+  last trip was cut goes first. In a batch with a period, urgent work takes a busy vehicle at once also when the only other ones are off duty or broken down.
+- Loads that a round collects at one place are loaded in the order of the requests, also when some of them open later.
+- `OptimalAssignment` and a batch give the first request the nearest member when every pairing costs the same, also when the distances have no exact sums.
+- A plan that takes time (`planLatency`) takes effect exactly then, also between two times of the *Batch Period*; a planner is told where a busy vehicle will park, and an answer
+  with a field misspelt, said twice or of another kind is refused with its name. `SavingsRounds` no longer leaves behind a load that would then be late.
+- Importing roads: places drawn as outlines (a supermarket's building) are found, places with the same name are numbered, a road joins itself, data across the 180°
+  meridian or far from the equator measure right, and a file in another encoding is refused instead of read with wrong letters.
+- Vehicles that stop: a charge that a stop interrupted ends at the level asked for; a member whose break began as its task ended goes home after it; the charger it leaves is
+  offered at once, and whoever a stop leaves with nothing to do is driven past at once; urgent work that came while everybody was stopped takes a busy member when it is back; a stopped vehicle no longer unloads when its destination opens.
+- Under traffic control: a vehicle whose break begins as its task ends is driven past, as one stopped later, and no longer closes its track for the whole break; a trip cut short on a level
+  crossing ends past it; a cycle of waits that closes at a level crossing is opened whoever comes last; waits that end because the trip does are counted in `waits`, `wait_total` and `wait_max`.
+- *Assignment* = Batch: all that is asked for at the very instant of a *Batch Period* is matched together.
+- `SavingsRounds` counts with a vehicle's planned stops when it orders its rounds, and a planner is told whether a vehicle ends its work before one (`finishesFirst`).
+- Importing roads: it says when a file lacks points of its roads, when two files number their points alike (they were mixed) and when a point is very far away, which made it take minutes; a road
+  that ends under a bridge is not joined to it. Buildings with two courtyards side by side keep them, and a long hall near a place is raised though its corners are far.
+- *Parameterized* routing follows a parameter of the model set from code, as it always did; its help said an item label.
+- A vehicle that stands with its body over a level crossing is a warning: the rail cannot close it until the vehicle leaves. One taken back from an empty trip no longer enters
+  a full zone or a closed crossing.
+- A model started again gives the same run also with *Round Robin* and *Shortest Queue* routing: the turns start from the first output.
+- A large study no longer says that a team's setting changes nothing when some of its scenarios use it; the count of loads in the model is right with a stopped origin or destination.
+- The means that a study exports leave out the runs in which a metric has no value, as those of its answer did. Both now say of how many runs a mean is when some are missing: a warning in
+  the answer, a column in the Excel sheet of the scenarios.
+- Failures by busy time (`basis = BusyTime`) of the members of a team count while they travel, load and hold too: a vehicle, never in process, did not fail.
+- A new model's card takes the name of the account, not its e-mail address, as the author.
+- In a formula, `stat('Ana', 'utilization')` of a member of a team was its time in process alone, 0 for one that carries: it is its time at work, as in the results; and
+  `team('T', 'state:X')` reads a state. A model started again gives the same run when an element has several inputs.
+- The settings of a planner (`longestWait`, `batchPeriod`, `planLatency`, its parameters) of a team in a scene are kept when it does not use one, so a study that
+  turns it on finds them.
+- **Collecting on the way** (`maxDetour`): a vehicle that delivers a round may take more loads at its stops, wherever they wait, as long as the round gets no
+  more than that longer in all; 0 = only what is on its way. Off by default.
+- **Formulas in a team's request order**: `|priority * 10 + age desc`, written in place or as a named order, over the request's fields, its load, the element
+  that asks and its destination.
+- **A place to take items from** (`pickupLocation`, any element but a storage): when carriers take its items from another place than where they bring them.
+- **A team member can move an object of the scene** (`members[i].view`), such as a lift's carriage; and a vehicle whose model has places for its loads
+  (`Place_1`, `Place_2`…) carries each load on its own.
+- **Planners that make rounds**: a planner may decide which loads go together, on which vehicle and in what order it stops. `SavingsRounds` is
+  included (*Assignment* = Batch, *Planner* = `SavingsRounds`); in Python, `reads=["rounds"]` and `Round`, with an exact example, `milp_rounds.py`. Every
+  planner is now told *Not Before* (`task.not_before`). Guide: `Assets/Docs/Planners.md`.
+- **An example of rounds** (pack *Roads*, `Shop_Rounds`): one warehouse, fifteen shops and four lorries on an invented region, with one order per trip, the
+  simple rule and the planner as scenarios to compare.
+- **A panel line from its list of stations** (Shipbuilding): the *Panel Line* template is now one object with the panel's size and its stations — plate
+  joining, marking and cutting, stiffener mounting and welding, web mounting, or an open bed — each with its length, portals and heads. Add, remove or move a
+  row and the line is made again: stations, rollers, portals, heads and connections; what you changed in a station that stays is
+  kept. Each station is an ordinary Multi-Server whose time follows from the metres of the panel, the speed and the number of heads. A placed line of the
+  earlier template is left as it is.
+- **One uniform for the shipyard's people** (Shipbuilding): fitters, welders and outfitters wear blue work clothes with long sleeves,
+  gloves, reflective bands and *SimuLean* on the back; the hard hat's colour and the gear tell the trade. A welder's visor comes
+  down while the welder works and goes up again to walk. Painters stay in white, with gloves.
+- **Many alike from a table** (`simulean_apply`, operation `each`): one row's operations and a CSV or a list of rows make all the
+  stations, reactions, tracks or list items that differ only in names, places and numbers, with holes `${column}` in any
+  text. The result is ordinary elements; `validateOnly` shows the first row written out, and `save` keeps the template with
+  the model (`simulean_card` lists it). Guide: `docs/agents/topics/series.md`.
+- `simulean_apply`: `add`, `add_team` and `set` take several fields at once (`set`), and a list such as a reaction's actions
+  whole; new operations `place_model` and `load_table`. Long lists on large scenes are checked and applied much faster.
+- `simulean_repeat`: the expressions of a copy read the copy's own elements; before, they went on reading the original's, without
+  a word. Texts that still name the original are warnings.
+- `simulean_apply` refuses a key its operation does not have; before, a mistyped one was ignored.
+- `simulean_connect oneWay=true`: a one-way track between two transport nodes.
+- **Agent commands that gave a wrong model without a word**: an empty item of a list keeps its place (a sorter's
+  `chuteConditions = ,,a,b`) or is refused in a list of numbers; a straight conveyor made an incline keeps its length, and a
+  piece without one is a warning; a lane's length follows its bed at once; `look=None` hides an element's stand-in at once;
+  a text set on a sign is drawn at once.
+- `simulean_rename`: the expressions that read the element by its name follow the new one.
+- `simulean_validate` also tells: a Transfer before outputs that can close after an item chose them, items without a look (and so
+  without a length) on conveyors, parts whose look a Combiner destroys before they are taken out, and conveyor legs that end
+  above the floor. The columns of a source's data table are no longer taken for labels that nothing sets.
+- **Conveyors that do not meet are told**: the joint check (`simulean_model section=conveyors`, `simulean_validate`) also warns when
+  two connected conveyors stand far apart, or away from the sorter's outlet or infeed point, with the metres: the items jump there in
+  no time. `simulean_connect` says whether the way through a joint keeps its length.
+- **A pull's condition calculates its right side** (`item.due <= now()`, `item.due >= item.limit + 5`); before, it compared with
+  that text and never matched, without a word. A text with a call in it goes in quotes (`'now()'`).
+- `simulean_remove` with several objects removes all or none, and the numbers in their names count the objects of before the call.
+- `simulean_models action=discard`: the open model back to its last save.
+- `simulean_apply` no longer warns of an element that a later operation makes, nor expressions of a sorter's own parts. The notice
+  "has no parking" is not given to a team whose members each return to a home node of their own.
+- **A part moves in metres** (*Animate Part*, Translate), whatever the scale of what it is under; before, a part under a
+  Queue moved a few centimetres instead of metres.
+- `simulean_validate` also tells: a Storage whose loads nothing sends to its next element, and a reaction that shows, hides or
+  moves a part its element does not have (or names another element, which it does not use).
+- **A cross-belt sorter rejects every item with `nodest` = 1**, whatever its `route`; before, one whose route named a chute took that chute
+  when it passed it first. Results change where items carry both labels.
+- A reaction on a cross-belt sorter is refused by the sorter's name, with what to listen to instead.
+- **Metric paths that say how they are written**: a KPI's bare name, `team:X.traffic.…` and a sorter's name are answered with the
+  path to write. The `last_entry` of an element nothing entered is empty, no longer an error.
+- `simulean_load_table` loads a Data Table too; a library model misspelt or without its folder is suggested; a Transfer whose
+  end is taken says from which angle a lane meets its side.
+- `simulean_move y=` sets an object's height. A new editor's empty scene no longer blocks `simulean_models`. The first
+  change of an example opened without `maintain=true` is warned, not only its save.
+- Signs of different colours each keep their own; before, every board took the colour of the first.
+- A *Probability* routing without a weight above 0 is a warning that names the element; before, its items never left and nothing said so.
+- Imported roads: the lesser classes are painted in blues, which show on an aerial photo and on a street map (they were greys).
+- **Breaking: the pieces of the earlier cross-belt sorter are removed** (its straight, filler, curve and chute models, and the
+  *Carrier Chain View* that moved their carriers): the sorter is now one object that draws itself. A scene with the 1.5
+  *Cross-Belt Sorter* preset keeps its elements but shows no deck, chutes or carriers: place the preset again to see them.
+- **A cross-belt sorter from its size** (Warehousing; scenes, model files and studies): the element type `CrossBeltSorter` takes the
+  length of the straights, the radius of the turns, the carriers' pitch and speed and where the chutes are, and the model
+  gets its ring and chutes. Every setting is a study factor of the one sorter, and a chute holds the items that fit in its
+  length. The *Cross-Belt Sorter* preset places it as one object with its infeed belt; its deck, carriers and chutes are
+  drawn from the settings, and a click on a chute opens that chute. An outlet may have no chute (length 0): its items go
+  from the carrier straight into the next element, or round again when that one is full. *Carrier* draws belts, trays that
+  tip at their outlet, or the plates of a baggage carousel. The **Fulfilment Centre** showcase uses it: the same
+  orders, lines and utilisations as before; its reject chute is now called `Sorter_Reject`.
+- **`CrossBeltSorter.AddTo` (models built in code):** chutes are always slides of a length (`ChuteLength`, `RejectLength`)
+  instead of fixed times with a capacity (`ChuteTime`, `ChuteCapacity`, removed); `Exits` and `Connect` replace `Chutes` and
+  `RejectChute`. **Breaking** for code that used them.
+- **A planner of your own can decide the work of a team.** A Resource Team in batches takes a *Planner*: a heuristic or
+  an optimisation model, written as a C# class or as a program of your computer — Python with any solver — that sees the
+  waiting tasks and when each member will be free, and answers who does what. `Tools/Planner` has the Python package,
+  examples (two of them a MILP) and one to start from; the SimuLean window (Settings ▸ *Planners*) creates it where you say,
+  registers a program and tests it (guide: `Assets/Docs/Planners.md`). A model only names it, so opening somebody else's model never starts
+  a program you did not register. `team:<Team>.planner` is a study factor, to compare it with the team's own rules. The
+  results count its plans and the tasks given outside them, and say which planner each run used and how long it took;
+  `simulean_diagnose` marks the work a planner leaves for later. A planner that asks for it is also told of work
+  before it is ready (a job under way, a load a crane is bringing), and can send a vehicle to wait where it will be;
+  it may ask for the planned stops and the battery of each member too, and for the network with its traffic: where every
+  vehicle is and which way it goes, how long they wait lately for each track, closed crossings and zones. It can then choose
+  the way of each vehicle, and change it on the move; an example in Python does, to keep
+  clear of jams. *Plan Latency* and *Announcement Error* put a price on the
+  time a plan takes and on wrong information.
+- **Speed limits on the tracks of a network, and the fastest way.** A track has a *Max Speed*, or takes that of its class
+  (*Profiles* of the Transport Network: a kind of road, a slow zone), and vehicles and people that travel by the network go no faster on
+  it. *Route By* = Time (a team) takes the way of least time instead of the shortest, empty and loaded each at its own
+  speed. `network:<class>.speedFactor` is a study factor: the same day with the roads a fifth slower. Without limits nothing changes.
+- **A network from a map.** `RoadImport` makes the network of a model from the roads and places of a GeoJSON or OpenStreetMap
+  file: real lengths, one-way streets, a speed per class of road, each place joined to its road, and a report of what was left
+  out. The model keeps the network and runs without the map. *Tools ▸ SimuLean ▸ Import Roads from a Map*, `simulean_import_roads` or code
+  (guide: `Assets/Docs/Road_Networks.md`). The *Network Floor Markings* can paint each class of road in its colour.
+- **Road Deliveries, a template.** A depot, three customers, four lorries and a network of a motorway, main roads and streets, wired and
+  ready to run. A team can be of the `lorry` kind, or `map lorry`: the same drawn small, for the roads of a map.
+- **Roads, a pack** of the Library: *Lorries* and *Map Lorries*, a *Road Network* with the classes of road and their limits, *Road Deliveries* and the example `Road_Map`, deliveries on the roads of an invented map file.
+- **Europe Stores, an example** of the *Roads* pack: twelve lorries between the stores of twelve cities on the main roads of Europe, over a map of its
+  countries (Natural Earth, public domain), each order promised in two days. The simple rules, the batch and a planner in Python compared on the same orders
+  (`Assets/Docs/Planners.md`).
+- **The import of roads looks first and asks.** A layer of your own calls its roads by other names and has holes: *Import Roads from a
+  Map* (and `simulean_import_roads`) shows what the data do not say — which property is the class or the limit, the speed of each class,
+  what a direction code means, roads that end or cross without a common point — and what it would assume. Nothing is
+  imported until you agree or answer, and the answers are kept with the roads. Two files may name things differently.
+- **Download the roads of an area.** From a server you choose and turn on once, after reading its owner's rule: OpenStreetMap
+  servers, or any service that answers GeoJSON for a rectangle. None is on by default. The file is kept beside the model with
+  its origin and licence (`simulean_download_roads`).
+- **Buildings of the map, and a finer map where it matters.** The buildings round the places of a road network are raised as simple volumes, from
+  OpenStreetMap or a file of yours; it asks the height of those whose data do not say it, and how many it draws is bounded so the editor stays light.
+  Over the map of the whole, sharper pictures can lie only round the places. *Import Roads from a Map ▸ The Buildings round the Places*,
+  `simulean_map_buildings`, `simulean_map_picture around=1`. The heights the map does not say are yours to give, by kind of building, with some variation.
+- **The map under the roads.** An aerial photo or a street map lies under the imported roads, in its place and at their scale: from a map
+  server you turn on (the official ones of Spain come ready, any other can be added) or a picture of your own. *Import Roads from a Map ▸
+  The Map under the Roads*, `simulean_map_picture`. The *Floor Plan Underlay* can show any picture with its own colours, and in the editor
+  without Play.
+- **Vehicle Ways** (*Visuals*): in a run, the way each vehicle under traffic control has ahead, in its own colour on the
+  floor. Off by default; key Y.
+- **Due times for transports and jobs** (*Due Time*, `transportBy.dueTime` / `processBy.dueTime`): the team reports how much of
+  its work ends late and by how much, a request order can serve first what is due first (`|dueTime`), and a planner is
+  told it.
+- **Fix: a vehicle that tried another way and kept its own could hide a deadlock.** Sent to another place, or looking for a way
+  round a closed crossing, while it waited for a full track or node, it was left as if it waited for the way it had only tried: with
+  crossings on the network a deadlock was not seen, and the vehicles in it stood for ever. What it waits for (room, a zone, a
+  crossing) is right again after the try too.
+- **Fix: a study can compare choice rules with different parameters.** When the model's own rule had a parameter, every scenario
+  with another routing, release, dispatch or assignment rule failed with *has no parameter*, and so did a team's rule against a
+  plain request order. Each rule now takes the parameters it has; a misspelt one is still an error. A rule with a parameter of the same name as
+  one of the model's rule ran in a study with that rule's initial value: it keeps its own now, in a comparison of named scenarios too, which can change such a study.
+- **Fix: a vehicle that goes round a closed crossing takes the time of the tracks it drives.** Where a track of its new
+  way was longer than the way it avoided between the same two places, the vehicle drove it in the time of the short one, and
+  that distance was counted. Only models whose teams re-route at crossings and have such a track give other results.
+- **The Shipbuilding pack's steel fits together.** Plates, panels, sub-blocks and the block are cut from one set of frames,
+  with new plain panels and an unoutfitted block; two new work bays fit panels and flat blocks; the cutting table's bed is
+  empty and long enough for its plates; far away, racks and plate stacks no longer lose their shape. *Shipyard Block
+  Workshop* uses them: panels get their stiffeners and the block its pipes at the station that fits them, and the cutting
+  portal moves while it cuts. *Plate Cutting*, *Profile Rack* and *Panel Line* show the pack's own models.
+- **A spreader beam for hall cranes** (Shipbuilding): the team's *Crane Finish* replaces the bare hook with a beam on four
+  slings, which reach the lugs of the panel, sub-block or block it lifts. The crane and its times are the same. The
+  shipyard example uses it, and has lost the old columns that stood in the cranes' way.
+- **Fix: the hall crane's hook, ropes, pendant, drum and wheels were drawn turned a quarter**, about 2 m from where they work;
+  a load now hangs under the ropes. It no longer says "10 t": it lifts whatever the model asks.
+- **Clearer icons for the Shipbuilding stations** in the Library, with their present models.
+- **Breaking: the Shipbuilding pack has one reference ship and fewer pieces.** Its blocks are the double bottom of the shipyard
+  example (14.4 × 12 × 1.8 m) and a new side block made to meet it (14.4 × 6 × 7.2 m), which replace the two earlier blocks of
+  other sizes. One item prefab per kind of piece: `Panel`, `SubBlock`, `Block`, `SteelPlate` and `PlateKit` replace the seven
+  `Stage…` prefabs and `MaterialKit`. A *Parametric Block Look* also reads the item's `stage` label (`plain`, `outfitted`…), so a
+  station that sets it changes the look, and an item with a `tag` label shows that text. The stations stand on one bay for
+  blocks (`BlockWorkspace_FlatBlock`) instead of the larger `BlockWorkspace`. In a scene that used a removed prefab or model, pick
+  the new one and set the label in the station's *Exit Labels*.
+- **A block can be turned on the hull**: the block table's optional `hull_turn` column (degrees), for a side block on the other side.
+  The docks read it, and so does a sink that keeps its items (*Position Labels* takes an optional fourth label).
+- **Fix: the blocks of the *Block Process* are drawn as what they are** (kind and size), not all as the default block: a block order now carries both.
+  A project that already has the `sample_hull` table keeps it; delete the table to get the new sample ship.
+- **Fix: an item kept a reaction's colour only until a label changed its model**; the new model now takes the colour too.
+- **Fix: a ship block was drawn lower than its depth.** Lugs and pipes on top counted as part of its height; a
+  *Parametric Block Look* variant now has a *Nominal Size* for the piece itself.
+- **The two hospital showcases have a camera tour.** *Emergency Department* and *Surgical Block* carry a Recorder and the
+  showcase look, ready to record; a patient's triage colour is now that of the pyjamas, not of the whole person. The
+  tours of *AMR Warehouse* and *Container Terminal* have clearer angles.
+- **Fix: vehicles could lock each other for good at a level crossing.** A crane stood on the crossing until its vehicle came, and that one was held up by another
+  that waited for the crossing to open. Once nothing on the floor moves by itself any more, a vehicle of a team that takes another way at a closed crossing
+  (*Reroute Retry* above 0) now takes it. In `Container_Terminal` one call in thirty changes: 29.2 moves per crane hour instead of 11.4.
+- **Fix: a floor zone could vanish under a wide floor from some camera angles.** Zones are painted by height, the lower
+  first.
+- **A new pack, *Airport*.** Its first pieces for a departures baggage hall: *Check-In Desk*, *Baggage Screening Machine*
+  (a conveyor that takes a bag every 1.60 m; its lamp turns red for the 20 % it marks for another look) and *Baggage Tractors*, with
+  models of a covered baggage cart, four bags in six colours and two parked aircraft.
+- **A run's warnings go with its figures, with how often each happened.** The exports (Excel, CSV, JSON, SQLite) have a table `warnings`: the run, the text and
+  the items or draws it concerns; the commands' answers say it too. An item's unknown place at an element is told once, as the message says.
+- **More checks say what they found, or what they did not look at.**
+  - *Layouts:* a study tells when a factor replaces the value that a layout sets, and `simulean_validate` looks at each layout in the scene (a machine walled in
+    is an error, one object on another a warning). A belt that turns is measured along its bed, no longer by the rectangle around it.
+  - *Studies:* the checks of a team (traffic control, homes, parking, turn time) read each scenario's values: a setting varied as a factor lost them.
+  - *Planners:* a *Longest Wait* that sends one task in five outside the plan is told, in both units, and so is a planner that takes one load per trip in a team that carries several.
+  - *Roads:* warned about: a team that drives a map's drawing in straight lines instead of its roads (also when only its home is on the map), a speed factor above 2 (80 for 0.8), and a map that lies elsewhere than the
+    one before it, naming exchanged latitude and longitude. **Refused:** a study of a road class's *Max Speed* when every road has a limit of its own; if only some have,
+    it says how many. Discarding a model's changes names the roads that do not come back.
+  - *Views:* vehicles drawn through each other are found, and a load that sticks out of its cart; people hidden by a label, or drawn at work away from their station, are no longer passed; a belt is checked where it meets a machine that moves its items
+    (the screening machine), and the connections not looked at are named.
+  - *Routing:* warned about: an exit that never gets an item because one before it takes them all (a sink connected first), an element whose items have no way out, and one that leads on
+    and that nothing feeds; a list that nobody pulls from, and one that nobody fills. A queue kept as a stock beside other exits is only noted, and warned about once it is full.
+  - *Moving:* a machine moved without its location node, in a list of edits or in a layout, is told: the teams still go to the node. A distance corrected in the same list is no longer said to be the old one. `simulean_apply` also passes on what a repeat says of its copies.
+- **Fix: a run that ends when nothing is left went on after its last delivery** until the longest wait of a planned team rang, and everything averaged over time came
+  out low. The same happened with the longest wait of a milk run's train, the timeout of a reaction that waits and the patience of a vehicle in traffic.
+  In `Shop_Rounds` the lorries at work with the planner go from 2.4 to 3.0; deliveries, kilometres and late orders are the same.
+- **Fix: a reaction to a time (*Every*, *At Time*, *At Times*) that is switched off** kept a run going that ends when nothing is left, and what is averaged over time came
+  out low.
+- **Fix: more times kept a run going that ends when nothing is left**, with the last item long gone: the jam time of a photo-eye that cleared, the rest of a team's fill wait
+  after it left full, and the rows of a source's table that bring nothing (a quantity of 0, or rounded to 0 by the demand factor).
+- **Fix: a run that ends when nothing is left did not end** at its last delivery, or only at the horizon, with a *Paced Line* (it goes on indexing when empty), a *Resequencing Bank* with
+  a longest wait, a *Milk Run* that departs on schedule when ready, a longest wait to pull from a list, or a load taken out of a storage before its minimum dwell; what is averaged over time
+  came out low. A run to its horizon gives the same figures as before. A longest wait to pull that a reaction listens to is still waited for, unless the reaction is off.
+- **Fix: a storage that publishes its stock to a list, with no team to carry its loads, stopped every run** with an error (*Index was out of range*).
+- **Fix: two waits that were over still counted.** **Results change** in models with these cases:
+  - a *Resequencing Bank* with a longest wait and a stop that lets the work in hand finish (a shift, for one): the stop waited for the end of the longest wait of an item
+    that had already left, and the bank refused items meanwhile; now it waits only for the items still at a front;
+  - a load that goes back into a storage that releases its loads after a minimum dwell: it was released by the dwell of its earlier stay, too soon; now by its own.
+- **Fix: a result kept in the project lost its time unit**: exported again, a model in minutes said seconds. One kept by an earlier version says `unknown`.
+- **Fix: what was asked for is in the answer.** `simulean_model object=<node>` gives that node, its tracks and who is there instead of the first forty of the
+  network; `section=layout objects=` takes paths, and the walls and columns of the building; a wall says that its place is its start, and where it ends.
+- **Fix: `simulean_diagnose` of a run that stops with an error** answered only the error: now also the state the run left.
+- **Fix: keys shown without how they are used.** `simulean_params` gives a team's catalog keys with their values; `plannerParameters.<name>` in `simulean_set`, and one
+  number of a list as a study's factor, say how each is written.
+- **Fix: comparing with a layout.** `compareTo` takes a layout's name when one scenario runs it, whatever the scenario is called, and refuses a number that is also another's position; a large study answered as a table keeps its paired differences; `compareTo`
+  without a named metric is told; and a kept result says what each of its layouts changes.
+- **Fix: a result of an Experimenter run by a command** was dated in the year 1, and said one replication when its scenarios had more.
+- **Fix: `x: 0, z: 0` in `simulean_apply`** places a team, list, downtime or reaction at the origin instead of beside the model; the single commands say how to get there.
+- **Fix: `simulean_run_status`** gives the total of runs from the start, not "0 of 0".
+- **Fix: `simulean_repeat names=` without `{i}`** says what to write instead, for a single copy too.
+- **Fix: pictures in Play.** `simulean_capture screen=true` keeps the Game view's proportions instead of stretching it, and a picture of a team frames its members where they are.
+- **Fix: the lanes of a split conveyor** kept lengths such as 5.600098: rounded to a tenth of a millimetre.
+- **`simulean_models action=delete`** moves to the system's trash a model that the commands themselves made in this editor session (`new`, `duplicate`, `copy_example`). It refuses
+  any other, and one that is open, that somebody else changed or put a file in, or that another model uses; in doubt whose the changes are, it refuses.
+  Changes made by hand count as somebody's also when not saved, in an asset of the model's folder and in Play; what commands alone made and edited can be deleted.
+- **`simulean_models action=list` is short**: the name and the first sentence of each example and model; `detail=full` gives the whole.
+- **Fix: a copied example read the example's own table files**, not its copies of them; so did a duplicated model, and a renamed one looked for them under its old name;
+  also in a folder with accents in its name.
+- **Layouts**: opening one with another open and unchanged puts it in its place; a save names the decoration that stood beside an element the layout moves and stays behind, and
+  the element it stands beside now;
+  the edits being added to a layout are numbered as given in the errors; deleting the last layout leaves no empty folders.
+- **`simulean_results action=delete`** also takes a run's file or a chart written to any folder of the project, when it was new and nobody changed it since, and the rows
+  that an export with `sqlite` leaves in the project database (the export now says where they stay). A set that was kept stays when its rows go, and
+  what is exported outside the commands is not theirs to delete.
+- **Fix: a file with spaces or signs in its column names**, such as SimuLean's own Excel export, could not be imported into the project database.
+- **Fix: the metadata of an export gave the engine's version as 0.0.0.0**: it is the release's, with a note when the engine or the choice rules differ from the release's.
+- **Fix: the statistics of a team closed by themselves** a moment after they were opened, and the members under its row were not listed.
+- **The selection drawer speaks the model's words**: the type as in the Library, a part of a sorter under the sorter's name, a load by its name, where an
+  item waits (where it went last: a bag packed in a tray and sent on is no longer said to be in the packing station). A Sink shows what it received, the time in the system and for how long it was stopped, no content nor utilisation. Times are in the clock's unit: the inspector's own label for it is gone.
+- **`simulean_hud_interact` gives the drawer's rows as text** (`drawerShows`) and opens its tabs (`action=tab`); `item@<sorter>` finds an item on any part of its loop.
+- **`simulean_rule_show` says what an included planner is for**, and that one that makes rounds needs the team's *Capacity*.
+- **A raised conveyor with bends or slopes stands on pairs of legs**, with the floor free between them, and the lines of the Help menu no longer overlap when they are long.
+- **Fix: the notes of `simulean_diagnose` wrote decimal commas** on a computer set to a language that uses them.
+- **Two examples**: `Airport_Baggage` calls the bags of its KPI *Bags in (with transfers)*, and the first view of `Shop_Rounds` leaves its shops clear of the KPI tiles.
+- **The guides say** where a Conveyor's position is (its exit), how to add a photo-eye, that a command drops an argument it does not have, and when the team's
+  batch and `OptimalAssignment` differ.
+- **Importing roads names the points it leaves out** for lacking the tag of the places, says when an `.osm` read without a tag, or with one that nothing in it has, has shops or amenities, and how to ask for them;
+  the import window takes a tag for each file, and in `simulean_import_roads` that of one file goes before the `tag` of all; a file that was given none keeps having none when another `tag` comes.
+- **Another map on the same network says what changed** (`changes`): the places that moved, the kilometres of each class of road before and after, and the class limits that change. A place keeps the height it was given. The elements on a
+  place are not moved with it, as the texts said: a warning names those left away from it.
+- **A place too far from the roads** is refused with what to do about it, and the reach that would take it.
+- **`simulean_map_buildings`** calls `buildingsOfEachKind` what was `kinds`, and `simulean_map_picture` gives the right argument to make the map paler.
+- **A preset of several parts is one thing by its name.** `simulean_add_element name=L9` gives the name to its parts (*L9 Machine*, *L9 Clear Bags*) wherever it is read: expressions, messages, lists, teams and their
+  members, places and the parts of a sorter; `simulean_move`, `simulean_rename`, `simulean_remove` and `simulean_repeat`, alone, in a list of edits or in a layout, take the group by it. A text that says only the group's
+  name is left and warned, since it may be a label's value; turning a group tells the rails and axis speeds that do not turn with it. **Names key the random numbers: a preset placed
+  with a name from now on draws others than before, and its parts are no longer found by the preset's own names** (a saved list of edits or layout that places one with a name and then sets its parts is to be corrected). Without a name, and in
+  the models already made, nothing changes; a group placed before is not marked as one, and its parts are moved or removed by their names.
+- **Fix: renaming a sorter left the expressions that read its ring and chutes** with the names they had.
+- **A traveller of the Airport pack has their cases beside them**, not over the head: what a Combiner joins to one (*Attach*) stands on the floor at their side. The recipes tell it, and how to draw a train's carts empty.
+- **A study may vary the type of a distribution and the keys of its types together** (`M2.delayStrategy.strategyType=Triangular|Uniform;M2.delayStrategy.uniformMin=2;M2.delayStrategy.uniformMax=5|6`), of every time of an
+  element, a team or a downtime, in studies, optimisations, the Experimenter, the Optimizer and the scenarios of the HUD. A key that a scenario's type does not use is `n/a` there and is not run once per level; a type that
+  lacks a number is told before the run with its name, and a key of none of the types tried is refused.
+  Scenarios given one by one may give every value: one that their type does not use is told and becomes `n/a`. A design over types runs, with a warning of the effects it mixes. A time given by a formula may be varied to a
+  distribution with its numbers. A lever on the type offers the types that the model has the numbers of, and says which it leaves out. The Optimizer takes the *Types to try*.
+- **A team's plan can be seen**: its drawer in the HUD names the planner and shows what each member does next by the last plan, when it was made and how many orders it keeps for later, and `simulean_diagnose` gives the same (`planner.lastPlan`). An answer of no plan
+  is told too. The drawer of a load that the planner keeps for later says so, and that of any waiting load of such a team when its destination opens.
+- **The run and the checks tell more of what misled**: loads that a milk run left undelivered when nothing more will happen, loads without the label that their team's order reads, texts compared with a number letter by
+  letter in a list's condition, texts left out of the statistics of a list's field, and speed limits above 250 km/h.
+- **Fix: the work in progress of the HUD left out the loads aboard vehicles and trains.** No result changes.
+- **Fix: the pathway arrows of a clinic placed in a scene with other elements** followed the connections of those too, and were drawn away from their place.
+- **Fix for agents:** a capture of a model that cannot be built says why at once, and `simulean_models action=copy_example` takes `newName`.
+- **Fix: reading the results of a run twice, or while it ran, changed the last digit of some deviations** (`tis_std` and those of the tallies). The values of a first
+  reading are the same as before.
+- **Fix: with *Stop When Empty*, a run ended as finished when the vehicles or operators that its loads waited for went off shift.** It goes on at their next shift, and says that it
+  stalled when they never come back. Models with shifts that stopped too early give other results, with all their loads. Kits left over that no assembly will take are still a
+  finished run.
+
 ## 1.5.1 — 2026-12-22
 
 - **An example says which packs it needs, and offers them before it opens.** Five of the seven showcases take their 3D

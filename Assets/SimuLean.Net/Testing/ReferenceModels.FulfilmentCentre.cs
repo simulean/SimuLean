@@ -35,7 +35,7 @@ namespace SimuLean.Testing
         /// <b>AS/RS</b>: four aisles of 2 × 12 levels × 80 lanes, two totes deep (13 800 totes of one SKU each at the start,
         /// ABC-zoned, the label records of the tables <c>ASRS a Stock</c>), a level-bound shuttle per level (team
         /// <c>Shuttles a</c>, <c>level</c> property), an in- and an out-buffer of two places per level, double-load in- and
-        /// out-lifts (dynamic milk runs, one level per trip) between the spurs and the buffers; the stock published to
+        /// out-lifts (teams of one that carry two totes, one level per trip) between the spurs and the buffers; the stock published to
         /// <c>ToteStock</c>, calls and pulls delivered through the storage's output with the caller stamped (<c>dest</c>).
         /// <b>Tote loop</b>: a racetrack of pop-up transfer modules (Transfers: one tote at a time, 0.8 s through, 1.5 s
         /// sideways with the lift, the run first at a merge; corners of 1.2 s), in-diverts into the spurs, the decant U, the
@@ -72,7 +72,7 @@ namespace SimuLean.Testing
                                  UWX = 25.0, UEX = 26.4, UEnd = 42.0, UXZ = 35.3, UYZ = 36.7,
                                  TmEnd = 49.549, VTop = 41.62, MergeZ = 38.326, TsStart = 53.036, Incline = 3.06, IndArch = 0.36,
                                  SorterW = 53.125 - 0.0107, SorterE = 61.125 + 0.0107, Carrier = 0.85, ChuteRun = 2.0, CageDepth = 0.8,
-                                 InductionZ = 32.43, SorterZ1 = 17.5, EastStraightStart = 27.53, RingLength = 57.40, PushZ = 10.85;
+                                 InductionZ = 32.43, SorterZ0 = 33.6, SorterZ1 = 17.5, RingLength = 57.40, PushZ = 10.85;
             private static readonly string[] WallName = { "A", "B" };
 
             private readonly double horizon, warmup;
@@ -227,13 +227,6 @@ namespace SimuLean.Testing
 
             private static double LevelY(int n) => 0.80 + 0.45 * (n - 1);
 
-            // a lift's trip between the spur (0.85) and a level: 4 m/s, 5 m/s² (trapezoid, or triangle when short)
-            private static double LiftTime(int n)
-            {
-                double d = Math.Abs(LevelY(n) - 0.85), v = 4, a = 5;
-                return d < v * v / a ? 2 * Math.Sqrt(d / a) : d / v + v / a;
-            }
-
             private void AsRs()
             {
                 c.Lists.Add(new ListConfig { Id = "ToteStock", Name = "ToteStock" });
@@ -277,32 +270,26 @@ namespace SimuLean.Testing
                         Id = "Shuttles " + A, Name = "Shuttles " + A, Travel = TravelKind.Axes, Units = ResourceUnits.Physical,
                         AxisSpeed = new[] { 20.0, 20.0, 4.0 }, AxisAccel = new[] { 0.0, 0.0, 2.0 },
                     };
-                    var inPickups = new List<MilkRunPickupSettings> { MilkRunPickupSettings.Of("IO", "InSpur " + A) };
-                    var inFlows = new List<MilkRunFlowSettings>();
-                    var outPickups = new List<MilkRunPickupSettings>();
-                    var outFlows = new List<MilkRunFlowSettings>();
-                    var stops = new List<MilkRunStopSettings>();
-                    var inLegs = new List<MilkRunLegSettings>();
-                    var outLegs = new List<MilkRunLegSettings>();
                     for (int n = 1; n <= Levels; n++)
                     {
                         string L = I(n), ib = $"IB {A}.{L}", ob = $"OB {A}.{L}";
                         Node(ib, ax - 1.10, LevelY(n), BufferZ);
                         Node(ob, ax + 1.10, LevelY(n), BufferZ);
                         ss.IoNodes.Add(StorageIoNodeSettings.Of(ib, L));
-                        var ibq = Queue(ib, 2); ibq.Set("location", ib); Add(c, ibq);
-                        var obq = Queue(ob, 2); obq.Set("location", ob); Add(c, obq);
+                        // a buffer is a short conveyor: the lift at one end of it, the shuttle at the other
+                        string level = $"Lift {A}.{L}";
+                        Node(level, ax, LevelY(n), LiftZ);
+                        Add(c, Placed(Queue(ib, 2), level));
+                        var obq = Placed(Queue(ob, 2), ob);
+                        obq.Set("pickupLocation", level); obq.Set("offerOrder", "AnyAccepted");
+                        obq.Set("transportBy.team", "Lift Out " + A);
+                        Add(c, obq);
+                        Connect(c, "InSpur " + A, ib); Connect(c, ob, "OutSpur " + A);
                         Connect(c, ib, "ASRS " + A);
                         team.Members.Add(new ResourceMemberConfig
                         {
                             Name = $"Shuttle {A}.{L}", HomeNode = ib, LoadTime = 3.5, UnloadTime = 3.5, Properties = new List<string> { "level = " + L },
                         });
-                        stops.Add(MilkRunStopSettings.Of("L" + L, "", null));
-                        inFlows.Add(MilkRunFlowSettings.Of("up " + L, "InSpur " + A, "L" + L, ib, 0, null, null, "item.level == " + L));
-                        outPickups.Add(MilkRunPickupSettings.Of("L" + L, ob));
-                        outFlows.Add(MilkRunFlowSettings.Of("down " + L, ob, "OUT", "OutSpur " + A));
-                        inLegs.Add(MilkRunLegSettings.Of("IO", "L" + L, SamplerSettings.Constant(Math.Round(LiftTime(n), 3))));
-                        outLegs.Add(MilkRunLegSettings.Of("OUT", "L" + L, SamplerSettings.Constant(Math.Round(LiftTime(n), 3))));
                     }
                     Add(c, st);
                     c.ResourceTeams.Add(team);
@@ -310,39 +297,26 @@ namespace SimuLean.Testing
 
                     // the spurs between the loop and the lifts; a tote off the out-spur is a source tote of this aisle
                     double spur = LOutZ - LiftZ - 0.45 - 0.28;
-                    Lane("InSpur " + A, spur, 0.6, 5);
+                    var inSpur = Lane("InSpur " + A, spur, 0.6, 5);
                     var outSpur = Lane("OutSpur " + A, spur, 0.6, 5);
                     outSpur.Set("exitLabels", new List<string> { "tl = now()", "kind = 'src'", "aisle = " + A });
-                    Add(c, Lift("InLift " + A, "Lift In " + A, "IO", stops, inPickups, inFlows, inLegs));
-                    Add(c, Lift("OutLift " + A, "Lift Out " + A, "OUT", stops, outPickups, outFlows, outLegs));
+                    Placed(outSpur, "IO " + A);
+                    Placed(inSpur, "IO " + A);
+                    Route(inSpur, "item.level - 1");
+                    inSpur.Set("transportBy.team", "Lift In " + A);
+                    // two double-load lifts: what waits at one place for one other goes together (4 m/s, 5 m/s², only up and down)
                     foreach (string t in new[] { "Lift In " + A, "Lift Out " + A })
                     {
-                        var lift = new ResourceTeamConfig { Id = t, Name = t };
+                        var lift = new ResourceTeamConfig
+                        {
+                            Id = t, Name = t, Travel = TravelKind.Axes, Units = ResourceUnits.Physical, HomeNode = "IO " + A,
+                            AxisSpeed = new[] { 0.0, 4.0, 0.0 }, AxisAccel = new[] { 0.0, 5.0, 0.0 },
+                            Capacity = 2, Rounds = RoundRule.SamePickUp, OneDrop = true,
+                        };
                         lift.Members.Add(new ResourceMemberConfig { Name = t + " car", LoadTime = 1.5, UnloadTime = 1.5 });
                         c.ResourceTeams.Add(lift);
                     }
                 }
-            }
-
-            // a double-load lift: a dynamic milk run between its depot (the spur) and the level stops, one level per trip
-            private static ElementConfig Lift(string id, string team, string depot, List<MilkRunStopSettings> stops, List<MilkRunPickupSettings> pickups,
-                                              List<MilkRunFlowSettings> flows, List<MilkRunLegSettings> legs)
-            {
-                var mr = El(id, "MilkRun");
-                mr.Set("transportBy.team", team);
-                mr.Set("tourMode", "Dynamic");
-                mr.Set("capacity", 2);
-                mr.Set("policy", "FillThenDeliver");
-                mr.Set("fillTimeout", 0.0);
-                mr.Set("originAccess", "Any");
-                mr.Set("oneStopPerTrip", true);
-                mr.Set("depotName", depot);
-                mr.Set("stops", stops.Select(s => MilkRunStopSettings.Of(s.Name, "", null)).ToList());
-                mr.Set("pickups", pickups);
-                mr.Set("flows", flows);
-                mr.Set("symmetricLegs", true);
-                mr.Set("legs", legs);
-                return mr;
             }
 
             // ── G2P stations, put walls, benches ─────────────────────────────
@@ -898,31 +872,31 @@ namespace SimuLean.Testing
                 Lane("Scan > Induction", IndArch + 1.0 * Math.PI / 6 + 1.82, cs, 0, cl, cg);
                 Connect(c, "Incline", "Scan > Induction");
 
-                // the cross-belt sorter: chutes W1..W12 on the west straight, reject chute E1 and E3..E12 on the east one
-                // (E2 is the overflow, not modelled)
-                var spec = new CrossBeltSorterSpec
-                {
-                    Name = "Sorter", RingLength = RingLength, CarrierPitch = 0.70, Speed = 1.5, Phase = 0.12, MaxRounds = 3,
-                    ChuteCapacity = 3, ChuteTime = 2.5, RejectName = "Reject", RejectPosition = EastStraightStart + (19.8 - SorterZ1),
-                };
-                for (int i = 0; i < 12; i++) spec.Chutes.Add(new SorterOutlet(InductionZ - (31.2 - 1.2 * i), "Chute " + I(i + 1), I(i + 1)));
-                for (int i = 2; i < 12; i++) spec.Chutes.Add(new SorterOutlet(EastStraightStart + (19.8 + 1.2 * i - SorterZ1), "Chute " + I(11 + i), I(11 + i)));
-                var sorter = CrossBeltSorter.AddTo(c, spec);
-                Connect(c, "Scan > Induction", sorter.Induction);
-                for (int k = 1; k <= Chutes; k++)
-                {
-                    var ch = c.Elements.First(e => e.Id == "Chute " + I(k));
-                    // a no-read is read on its second pass; a chute takes nothing while its full cage waits for the pusher
-                    ch.Set("inputStrategy.condition", ch.SettingsAs<DelaySettings>().InputStrategy.Condition +
-                        $" && item.nodest == 0 && (item.noread == 0 || item.rounds >= 2) && content('CageWait {I(k)}') == 0");
-                    Connect(c, "Chute " + I(k), "Chuted");
-                }
+                // the cross-belt sorter: chutes W1..W12 on the west straight, then on the east one the reject chute E1 and
+                // E3..E12 (E2 is the overflow, not modelled); positions from the north end of the west straight, run southwards
+                var sorter = El("Sorter", "CrossBeltSorter");
+                var ss = sorter.SettingsAs<CrossBeltSorterSettings>();
+                ss.StraightLength = SorterZ0 - SorterZ1; ss.CurveRadius = (RingLength / 2 - ss.StraightLength) / Math.PI;
+                ss.CarrierPitch = 0.70; ss.Speed = 1.5; ss.Phase = 0.12; ss.InductionPosition = Math.Round(SorterZ0 - InductionZ, 6);
+                double east = RingLength / 2;   // where the east straight starts
+                ss.ChutePositions = Enumerable.Range(0, 12).Select(i => Math.Round(SorterZ0 - (31.2 - 1.2 * i), 6))
+                    .Concat(Enumerable.Range(2, 10).Select(i => Math.Round(east + (19.8 + 1.2 * i - SorterZ1), 6))).ToArray();
+                ss.RejectPosition = Math.Round(east + (19.8 - SorterZ1), 6);
+                ss.ChuteNames = Enumerable.Range(1, Chutes).Select(k => "Chute " + I(k)).ToList();
+                // a no-read is read on its second pass; a chute takes nothing while its full cage waits for the pusher
+                ss.ChuteConditions = Enumerable.Range(1, Chutes).Select(k =>
+                    $"item.nodest == 0 && (item.noread == 0 || item.rounds >= 2) && content('CageWait {I(k)}') == 0").ToList();
+                // slides of 2.65 m (from the deck at 1.50 m to the lip at 0.95 m over the cage), 2.5 s down them
+                ss.ChuteLength = ss.RejectLength = 2.65; ss.ChuteSpeed = 1.06; ss.DefaultItemLength = cl;
+                Add(c, sorter);
+                Connect(c, "Scan > Induction", "Sorter");
+                void Out(string port, string to) => c.Connections.Add(new ConnectionConfig("Sorter", to, "PortOutput") { Port = port });
+                for (int k = 1; k <= Chutes; k++) Out(I(k), "Chuted");
                 var rework = Server("Rework", 1, "Uniform", ("uniformMin", 60.0), ("uniformMax", 120.0));
                 rework.Set("exitLabels", new List<string> { "nodest = 0", "noread = 0", "rounds = 0" });
                 Add(c, rework);
-                Connect(c, "Reject", "Rework");
-                Connect(c, "Rework", sorter.Induction);
-                lastRing = sorter.Ring[sorter.Ring.Count - 1];
+                Out("reject", "Rework");
+                Connect(c, "Rework", "Sorter");
 
                 // chuted parcels: lateness against the same-day cut-offs and the order cycle time
                 var chuted = Delay("Chuted", "Constant~0", 0);
@@ -938,8 +912,6 @@ namespace SimuLean.Testing
                 });
                 Route(chuted, "item.route - 1");
             }
-
-            private string lastRing;
 
             // ── dispatch: cages (48) held at the chute until the side's pusher takes the full cage; slot lanes; trailers ──
 
@@ -1064,7 +1036,7 @@ namespace SimuLean.Testing
                 var benches = Enumerable.Range(1, Benches).Select(b => "Single " + I(b)).ToList();
                 var aisles = Enumerable.Range(1, Aisles).Select(a => "ASRS " + I(a)).ToList();
                 string Teams(string prefix) => "(" + string.Join(" + ", Enumerable.Range(1, Aisles).Select(a => $"team('{prefix} {I(a)}', 'utilization')")) + ") / " + I(Aisles);
-                c.Kpis.Add($"_obs_h = max(1, now() - {N(warmup)}) / 3600");
+                c.Kpis.Add("_obs_h = max(1, observed()) / 3600");
                 c.Kpis.Add($"orders_h = ({Sum("output", new[] { "Pack A", "Pack B" })} + {Sum("output", benches)}) / _obs_h");
                 c.Kpis.Add($"lines_h = {Sum("pick_lines", g2p)} / _obs_h");
                 c.Kpis.Add($"lines_station_h = lines_h / {I(Stations)}");
@@ -1079,8 +1051,8 @@ namespace SimuLean.Testing
                 c.Kpis.Add($"pack_single_util = {Sum("utilization", benches)} / {I(Benches)}");
                 c.Kpis.Add("pack_multi_util = (stat('Pack A', 'utilization') + stat('Pack B', 'utilization')) / 2");
                 c.Kpis.Add("sorter_h = stat('Chuted', 'input') / _obs_h");
-                c.Kpis.Add($"recirculation = stat('{lastRing}', 'input') / max(1, stat('Scan > Induction', 'output'))");
-                c.Kpis.Add("reject = stat('Reject', 'input') / max(1, stat('Scan > Induction', 'output'))");
+                c.Kpis.Add($"recirculation = stat('Sorter_Ring{I(Chutes + 1)}', 'input') / max(1, stat('Scan > Induction', 'output'))");
+                c.Kpis.Add("reject = stat('Sorter_Reject', 'input') / max(1, stat('Scan > Induction', 'output'))");
                 // a source tote sent round past its station (its full source leg): counted after the divert's through exit
                 string recirc = "(" + string.Join(" + ", recircCounts.Select(r => $"(stat('{r.element}', 'tally:recirc[{r.dest}]:count') ?? 0)")) + ")";
                 var srcIns = Enumerable.Range(1, Stations).Select(k => "SrcIn " + I(k)).ToList();

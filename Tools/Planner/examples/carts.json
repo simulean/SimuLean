@@ -1,0 +1,12 @@
+{"type": "plan", "seq": 1, "now": 100, "period": 2, "last": null, "closed": [],
+ "members": [
+  {"id": "V1", "class": "cart", "state": "busy", "freeAt": 110, "freePlace": "C", "inHand": ["T0"]},
+  {"id": "V2", "class": "cart", "state": "free", "freeAt": 100, "freePlace": "A", "inHand": []}],
+ "tasks": [
+  {"id": "T1", "kind": "Transport", "pickup": "C", "drop": "D", "askedAt": 96, "priority": 0, "eligible": ["V1", "V2"]},
+  {"id": "T2", "kind": "Transport", "pickup": "A", "drop": "B", "askedAt": 99, "priority": 0, "eligible": ["V1", "V2"]},
+  {"id": "T3", "kind": "Transport", "pickup": "B", "drop": "A", "askedAt": 100, "priority": 0, "eligible": ["V1", "V2"]}],
+ "times": {"cart": {"places": ["A", "B", "C", "D"], "load": 5, "unload": 5,
+  "distance": [[0, 40, 60, 100], [40, 0, 20, 60], [60, 20, 0, 40], [100, 60, 40, 0]],
+  "empty":  [[0, 20, 30, 50], [20, 0, 10, 30], [30, 10, 0, 20], [50, 30, 20, 0]],
+  "loaded": [[0, 40, 60, 100], [40, 0, 20, 60], [60, 20, 0, 40], [100, 60, 40, 0]]}}}

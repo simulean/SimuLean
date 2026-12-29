@@ -7,8 +7,8 @@ namespace SimuLean.Unity.Editor.Tests
 {
     /// <summary>
     /// The logic viewer on example scenes: <c>simulean_model section=logic</c> answers every decision site
-    /// of the extracted model (the engine's <see cref="SimuLean.Logic.ModelLogic"/>), the <i>Model Logic</i> window builds the
-    /// same report, and neither changes the scene.
+    /// of the extracted model (the engine's <see cref="SimuLean.Logic.ModelLogic"/>), the text that the Model Map
+    /// exports tells the same decisions, and neither changes the scene.
     /// </summary>
     public class ModelLogicTests
     {
@@ -71,48 +71,27 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
-        public void TheWindowBuildsTheSameReport()
-        {
-            using (var iso = new IsolatedScene(Workshop))
-            {
-                var window = ScriptableObject.CreateInstance<ModelLogicWindow>();
-                try
-                {
-                    window.Refresh(iso.Root);
-                    Assert.IsNull(window.Error, window.Error);
-                    Assert.IsNotNull(window.Report);
-                    var expected = Logic(iso);
-                    var elements = window.Report.OfKind("element").Where(o => o.Decisions.Count > 0 || o.WokenBy.Count > 0 || o.Notes.Count > 0).Select(o => o.Name);
-                    CollectionAssert.IsSubsetOf(((JArray)expected["elements"]).Select(e => (string)e["name"]).ToList(), elements.ToList(),
-                                                "the window shows what the command answers");
-                }
-                finally { Object.DestroyImmediate(window); }
-            }
-        }
-
-        [Test]
-        public void TheWindowsDefaultViewOfTheChoiceDemoShowsOnlyRealDecisions()
+        public void TheLogicAsTextTellsTheRealDecisionsAndOnlyNamesTheRest()
         {
             using (var iso = new IsolatedScene("Assets/Scenes/Tutorials/02_ChoiceLogic.unity"))
             {
-                var window = ScriptableObject.CreateInstance<ModelLogicWindow>();
-                try
-                {
-                    window.Refresh(iso.Root);
-                    Assert.IsNull(window.Error, window.Error);
-                    var lines = window.VisibleLines();
-                    string all = string.Join("\n", lines);
-                    foreach (string noise in new[] { "parameterKey", "routing_mode", "maxWait", "onTimeout", "KeepWaiting", "(default)" })
-                        Assert.IsFalse(all.Contains(noise), $"no '{noise}' in the default view:\n{all}");
-                    Assert.IsTrue(lines.Any(l => l.Contains("[routing] Route best score: (out.family == item.family ? 10 : 0) - out.content")), all);
-                    Assert.IsTrue(lines.Any(l => l.Contains("[admission] Admit when element.open == 1 · woken by")), all);
-                    Assert.IsTrue(lines.Any(l => l.Contains("[order] Release order prio desc, age")), all);
-                    Assert.IsTrue(lines.Any(l => l.Contains("[routing] Rule ShortestQueueRule")), all);
-                    Assert.IsTrue(lines.Any(l => l.StartsWith("No decisions of their own") && l.Contains("Cell A")), all);
-                    window.ShowAll = true;
-                    Assert.IsTrue(window.VisibleLines().Any(l => l.Contains("(default)")), "All shows the defaults too");
-                }
-                finally { Object.DestroyImmediate(window); }
+                var model = SceneStudy.ModelOf(iso.Root);
+                var report = SimuLean.Logic.ModelLogic.Of(model);
+                var search = new LogicSearch(report, model);
+                string text = ModelLogicText.Of(report, search, "Choice");
+                foreach (string noise in new[] { "parameterKey", "routing_mode", "maxWait", "onTimeout", "KeepWaiting", "(default)" })
+                    StringAssert.DoesNotContain(noise, text);
+                StringAssert.Contains("- [routing] Route best score: (out.family == item.family ? 10 : 0) - out.content", text);
+                StringAssert.Contains("- [admission] Admit when element.open == 1", text);
+                StringAssert.Contains("- [order] Release order prio desc, age", text);
+                StringAssert.Contains("- [routing] Rule ShortestQueueRule", text);
+                StringAssert.Contains("\n- Cell A (", text, "named without a decision of its own");
+                StringAssert.Contains("- item.family: set by ", text);
+
+                var router = report.Find("Router");
+                string part = ModelLogicText.Of(report, search, "Choice", new[] { router });
+                StringAssert.Contains("### Router (", part);
+                StringAssert.DoesNotContain("### Pack Queue", part);
             }
         }
     }

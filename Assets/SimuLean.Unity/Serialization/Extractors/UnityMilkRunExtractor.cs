@@ -6,7 +6,7 @@ namespace SimuLean.Serialization
 {
     /// <summary>Extraction of <c>UnityMilkRun</c> into its typed settings (<see cref="MilkRunSettings"/>; the build side is the
     /// engine's <c>MilkRunHandler</c>). Its settings go in pass 1; the records that name other elements (stops, flows,
-    /// pick-ups, the empties destination) go in the reference pass, once every element has its config id. The team is the
+    /// the empties destination) go in the reference pass, once every element has its config id. The team is the
     /// element's Transport block, exported by the scene extractor like any element's.</summary>
     internal sealed class UnityMilkRunExtractor : ElementExtractorBase, IElementReferenceExtractor
     {
@@ -16,7 +16,6 @@ namespace SimuLean.Serialization
         {
             if (!(element is UnityMilkRun mr)) return;
             var s = config.SettingsAs<MilkRunSettings>();
-            s.TourMode = mr.tourMode;
             s.DepotName = string.IsNullOrWhiteSpace(mr.depotName) ? "Depot" : mr.depotName.Trim();
             s.DepotNode = mr.depotNode != null && !string.IsNullOrEmpty(mr.depotNode.NodeId) ? mr.depotNode.NodeId : null;
             s.TourTypes = new List<MilkRunTourTypeSettings>();
@@ -26,27 +25,14 @@ namespace SimuLean.Serialization
             s.PatternMode = mr.patternMode;
             s.Departure = mr.departure;
             s.ReadyRule = mr.readyRule;
-            s.ReadyMaxWait = mr.readyMaxWait;
-            s.DepartureInterval = mr.departureInterval;
-            s.FirstDeparture = mr.firstDeparture;
+            s.ReadyMaxWait = mr.readyMaxWait.AsTyped();
+            s.DepartureInterval = mr.departureInterval.AsTyped();
+            s.FirstDeparture = mr.firstDeparture.AsTyped();
             var tt = new List<double>();
-            foreach (float t in mr.timetable) tt.Add(t);
+            foreach (float t in mr.timetable) tt.Add(t.AsTyped());
             s.Timetable = tt.Count > 0 ? tt.ToArray() : null;
-            s.TimetableCycle = mr.timetableCycle;
-            s.Policy = mr.policy;
-            s.LoadTimeout = mr.loadTimeout;
-            s.RequestOrder = !string.IsNullOrWhiteSpace(mr.requestOrderName) ? mr.requestOrderName.Trim()
-                           : mr.requestOrder != null ? mr.requestOrder.Encode() : null;
-            s.DeliveryOrder = !string.IsNullOrWhiteSpace(mr.deliveryOrderName) ? mr.deliveryOrderName.Trim()
-                            : mr.deliveryOrder != null && !IsEmpty(mr.deliveryOrder) ? mr.deliveryOrder.Encode() : null;
-            s.NamedOrders = new List<NamedOrderSettings>();
-            if (mr.namedOrders != null)
-                foreach (var o in mr.namedOrders)
-                    if (o != null && !string.IsNullOrWhiteSpace(o.name)) s.NamedOrders.Add(NamedOrderSettings.Of(o.name.Trim(), (o.query ?? "").Trim()));
-            s.Assignment = mr.assignment;
+            s.TimetableCycle = mr.timetableCycle.AsTyped();
             s.OriginAccess = mr.originAccess;
-            s.FillTimeout = mr.fillTimeout;
-            s.OneStopPerTrip = mr.oneStopPerTrip;
             s.Capacity = mr.capacity;
             s.CapacityByType = new List<MilkRunTypeCapacitySettings>();
             foreach (var c in mr.capacityByType)
@@ -63,7 +49,6 @@ namespace SimuLean.Serialization
             // the records naming elements come in the reference pass (ids); empty until then
             s.Stops = new List<MilkRunStopSettings>();
             s.Flows = new List<MilkRunFlowSettings>();
-            s.Pickups = new List<MilkRunPickupSettings>();
             s.EmptiesDestination = null;
         }
 
@@ -74,17 +59,12 @@ namespace SimuLean.Serialization
             var s = config.SettingsAs<MilkRunSettings>();
 
             s.Stops = new List<MilkRunStopSettings>();
-            s.Pickups = new List<MilkRunPickupSettings>();
-            var depotPick = Ids(mr.depotPickups, Id);
-            if (depotPick.Count > 0) s.Pickups.Add(MilkRunPickupSettings.Of(s.DepotName, depotPick.ToArray()));
             foreach (var st in mr.stops)
             {
                 if (st == null || string.IsNullOrWhiteSpace(st.name)) continue;
                 string name = st.name.Trim();
                 s.Stops.Add(MilkRunStopSettings.Of(name, st.node != null ? st.node.NodeId : "", Ids(st.emptiesOrigins, Id),
                                                    Id(st.emptiesDestination) ?? "", st.emptiesFilter ?? ""));
-                var pick = Ids(st.pickups, Id);
-                if (pick.Count > 0) s.Pickups.Add(MilkRunPickupSettings.Of(name, pick.ToArray()));
             }
 
             s.Flows = new List<MilkRunFlowSettings>();
@@ -105,9 +85,6 @@ namespace SimuLean.Serialization
             }
             s.EmptiesDestination = Id(mr.emptiesDestination);
         }
-
-        private static bool IsEmpty(SimuLean.Collections.ListQuerySpec q)
-            => string.IsNullOrWhiteSpace(q.orderBy) && (q.conditions == null || q.conditions.Count == 0);
 
         private static List<string> Ids(List<SElement> elements, System.Func<SElement, string> id)
         {

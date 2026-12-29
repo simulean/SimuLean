@@ -108,7 +108,9 @@ namespace SimuLean.Unity
                 f.y = 0f;
                 if (f.sqrMagnitude < 1e-8f) return rotation;
             }
-            return rotation * Quaternion.Inverse(Quaternion.LookRotation(f.normalized, Vector3.up));
+            // upside down (a block turned over) is level too: it lies on what was its top
+            Vector3 up = (rotation * Vector3.up).y < -0.7f ? Vector3.down : Vector3.up;
+            return rotation * Quaternion.Inverse(Quaternion.LookRotation(f.normalized, up));
         }
 
         /// <summary>Height of the top of an item's visual above its pivot (where things rest on it).</summary>
@@ -158,7 +160,8 @@ namespace SimuLean.Unity
             return look;
         }
 
-        private static bool Bounds(GameObject item, out Bounds b)
+        /// <summary>The box of an item's visual, without the texts over it; false when it has none.</summary>
+        public static bool Bounds(GameObject item, out Bounds b)
         {
             b = default;
             if (item == null) return false;

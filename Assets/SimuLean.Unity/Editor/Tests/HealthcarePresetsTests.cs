@@ -160,6 +160,9 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsNotNull(arrows);
             Assert.AreEqual(4, arrows.Connections().Count, "arrivals → agenda → waiting room → consultation → discharge");
             Assert.Greater(arrows.ChevronCount, 0);
+            int alone = arrows.ChevronCount;
+            var second = Place("Outpatient Clinic").GetComponentInChildren<UnityPathwayArrows>();
+            Assert.AreEqual(alone, second.ChevronCount, "a clinic placed beside another draws its own connections only");
             Assert.IsNull(clinic.GetComponent<SElement>(), "the composite stays a plain group");
             // the model frame: the elements stand unturned along +X; the door is crossed along the flow, its
             // inside — where patients appear — towards +X, where they walk on

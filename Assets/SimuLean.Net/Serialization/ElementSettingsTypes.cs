@@ -31,6 +31,9 @@ namespace SimuLean.Serialization
     {
         /// <summary>Its network node or travel-matrix location (<c>location</c>).</summary>
         [Setting(Role = R.Structural)] public string Location;
+        /// <summary>Where carriers take its items from, when it is not where they are brought (a conveyor's far end); absent =
+        /// its location.</summary>
+        [Setting(Role = R.Structural)] public string PickupLocation;
         /// <summary>The nodes where its walking operators work.</summary>
         [Setting(Role = R.Structural)] public List<string> WorkNodes;
         /// <summary>User properties (<c>properties[i]</c>, <see cref="PropertySettings"/>); each number (array) is a catalog
@@ -41,6 +44,10 @@ namespace SimuLean.Serialization
         /// <c>rule.&lt;Field&gt;</c>. A missing one keeps the field's initial value; a routing and a release rule of one element
         /// share a name's value.</summary>
         [Setting(Role = R.Properties, Logic = L.None)] public List<PropertySettings> Rule;
+        /// <summary>The rules this element used before a study set another, or none: their parameters in <see cref="Rule"/> are
+        /// passed over by the one it uses now. A study says it here by itself; absent = every parameter is of its own rules, and
+        /// one they do not have is an error.</summary>
+        [Setting(Role = R.Structural, Logic = L.None)] public List<string> RuleParametersOf;
         /// <summary>Labels set on the items that enter / leave it (<c>name = expression</c> records).</summary>
         [Setting(Role = R.Structural, Logic = L.Labels, Form = F.Assignments, Context = "label")] public List<string> EntryLabels, ExitLabels;
         /// <summary>Values recorded per entering item (<c>name = expression</c> records) and the label that splits them.</summary>
@@ -328,8 +335,10 @@ namespace SimuLean.Serialization
     {
         /// <summary>The rule, by name.</summary>
         [Setting(Role = R.Choice, Options = typeof(HeadlessOutputStrategyType), Logic = L.Routing, LogicDefault = "FirstAvailable")] public string StrategyType;
-        /// <summary>Parameterized: the item label naming the output.</summary>
-        [Setting(Role = R.Structural, Logic = L.Routing, Form = F.Label, LogicWhen = "strategyType=Parameterized")] public string ParameterKey;
+        /// <summary>Parameterized: the model parameter, given from code (<see cref="SimContext.ModelParameters"/>), whose text is the way to
+        /// choose: <c>shortest_queue</c>, <c>round_robin</c>, <c>most_capacity</c>. For an output whose number a label holds, an Expression; for a label that names
+        /// the element to go to, TowardDestination.</summary>
+        [Setting(Role = R.Structural, Logic = L.Routing, LogicWhen = "strategyType=Parameterized")] public string ParameterKey;
         /// <summary>Expression: the formula giving the output.</summary>
         [Setting(Role = R.Structural, Logic = L.Routing, Form = F.Expression, Context = "routing", LogicWhen = "strategyType=Expression")] public string RoutingExpression;
         /// <summary>Probability: the weights of the outputs, in connection order (each ≥ 0; a text <c>w1|w2|…</c> written
@@ -398,6 +407,10 @@ namespace SimuLean.Serialization
         [Setting(Role = R.Structural, Logic = L.Resources, LogicWhen = "release=AtElement")] public string ReleaseAt;
         /// <summary>The request's priority (an expression).</summary>
         [Setting(Role = R.Expression, Logic = L.Resources, Context = "priority", LogicDefaultValue = "1")] public string Priority;
+        /// <summary>When the work of an item should have ended: an expression over the item and the element, in absolute model
+        /// time (<c>due</c>, <c>now() + 600</c>; a missing label = no due time), read when the work is asked for. The team counts how
+        /// late it ends, a planner is told it, and a request order can sort by it (<c>|dueTime</c>).</summary>
+        [Setting("Due time", Role = R.Expression, Units = "time", Logic = L.Resources, Context = "dueTime")] public string DueTime;
         /// <summary>The members who do each job, by name, separated by ';' — an expression over the item and the station (a
         /// label, a table column: a job's crew taken from data). With names, the job takes exactly those members of the use's
         /// team, however many, instead of the requirements' count and filter; empty = the requirements.</summary>
@@ -430,6 +443,16 @@ namespace SimuLean.Serialization
         [Setting(Logic = L.Resources)] public List<RequirementSettings> Requirements;
         /// <summary>The priority of its requests: an expression (a number, or over the item and the element).</summary>
         [Setting(Role = R.Expression, Logic = L.Resources, Context = "priority", LogicDefaultValue = "1")] public string Priority;
+        /// <summary>When the work of an item should have ended: an expression over the item and the element, in absolute model
+        /// time (<c>due</c>, <c>now() + 600</c>; a missing label = no due time), read when the work is asked for. The team counts how
+        /// late it ends, a planner is told it, and a request order can sort by it (<c>|dueTime</c>).</summary>
+        [Setting("Due time", Role = R.Expression, Units = "time", Logic = L.Resources, Context = "dueTime")] public string DueTime;
+        /// <summary>How much of its carrier an item takes, in the unit of the team's <c>capacity</c> (boxes, kilos): an expression
+        /// over the item and the element, above 0; empty, or a missing label, = 1.</summary>
+        [Setting("Load size", Role = R.Expression, Logic = L.Resources, Context = "loadSize", LogicDefaultValue = "1")] public string LoadSize;
+        /// <summary>When the destination takes an item from: an expression over the item and the element, in absolute model time (a
+        /// missing label = at any time). A carrier that comes earlier waits there; one that comes after the due time delivers, late.</summary>
+        [Setting("Not before", Role = R.Expression, Units = "time", Logic = L.Resources, Context = "notBefore")] public string NotBefore;
         /// <summary>How a request of higher priority takes its members (<see cref="PreemptMode"/>).</summary>
         [Setting(Logic = L.Resources)] public PreemptMode Preemption = PreemptMode.None;
         /// <summary>Carriers can be preempted; default true.</summary>
@@ -584,6 +607,17 @@ namespace SimuLean.Serialization
         [Setting("Item length (m)", Units = "m", Min = 0)] public double? ModelLength;
         /// <summary>The height of the load floor of its items' model (m).</summary>
         [Setting(Units = "m", Min = 0)] public double? ModelLoadFloor;
+        /// <summary>Schedule: the column of the table that says on which carrier (a lorry, a pallet) the items of a row come: those of
+        /// consecutive rows of one time and one value come inside one item (<see cref="ScheduleSource.CarrierColumn"/>). Empty = loose.</summary>
+        [Setting(Role = R.Structural, Logic = L.None)] public string CarrierColumn;
+        /// <summary>The size of the carriers' 3D model (m).</summary>
+        [Setting("Carrier width (m)", Units = "m", Min = 0)] public double? CarrierModelWidth;
+        /// <summary>Carrier height (m).</summary>
+        [Setting("Carrier height (m)", Units = "m", Min = 0)] public double? CarrierModelHeight;
+        /// <summary>Carrier length (m).</summary>
+        [Setting("Carrier length (m)", Units = "m", Min = 0)] public double? CarrierModelLength;
+        /// <summary>The height of the load floor of the carriers' model (m).</summary>
+        [Setting(Units = "m", Min = 0)] public double? CarrierModelLoadFloor;
     }
 
     /// <summary>One period of a rate-table source (<c>ratePeriods[i]</c>): from <c>start</c> (model time) the
@@ -1007,34 +1041,24 @@ namespace SimuLean.Serialization
 
     /// <summary>The settings of a milk run (<see cref="SimuLean.Resources.MilkRun"/>): a train of its Transport team
     /// (<c>transportBy</c>) carrying items along flows from origins to stops, on fixed tours (tour types, a pattern, a
-    /// departure rule) or dynamic ones (requests served by a policy and an order). Element references are config ids or
-    /// element names.</summary>
+    /// departure rule). Element references are config ids or element names.</summary>
     [Serializable, SettingGroupsOf(SettingGroups.Transport)]
     public sealed class MilkRunSettings : ElementSettings
     {
         /// <summary>The depot's name and network node.</summary>
         [Setting(Role = R.Structural)] public string DepotName = "Depot", DepotNode;
-        /// <summary>Fixed tours: the tour types in order (<c>A, B, B</c>; empty = every type once) and how it is followed.</summary>
-        [Setting(Role = R.Structural, Logic = L.Dispatch, LogicWhen = "tourMode=Fixed")] public List<string> Pattern;
+        /// <summary>The tour types in order (<c>A, B, B</c>; empty = every type once) and how it is followed.</summary>
+        [Setting(Role = R.Structural, Logic = L.Dispatch)] public List<string> Pattern;
         /// <summary>The item label naming a carrier's type; where empties go.</summary>
         [Setting(Role = R.Structural)] public string TypeLabel, EmptiesDestination;
         /// <summary>Pattern mode (<see cref="SimuLean.Resources.MilkRunPatternMode"/>).</summary>
-        [Setting(Logic = L.Dispatch, LogicWhen = "tourMode=Fixed")] public SimuLean.Resources.MilkRunPatternMode PatternMode = SimuLean.Resources.MilkRunPatternMode.Cyclic;
+        [Setting(Logic = L.Dispatch)] public SimuLean.Resources.MilkRunPatternMode PatternMode = SimuLean.Resources.MilkRunPatternMode.Cyclic;
         /// <summary>When a tour leaves (Ready / Schedule / Timetable) and what makes it ready.</summary>
         [Setting(Logic = L.Dispatch)] public SimuLean.Resources.MilkRunDeparture Departure = SimuLean.Resources.MilkRunDeparture.Ready;
         /// <summary>Ready rule (<see cref="SimuLean.Resources.MilkRunReadyRule"/>); default Any.</summary>
-        [Setting(Logic = L.Dispatch, LogicWhen = "tourMode=Fixed;departure!=Schedule")] public SimuLean.Resources.MilkRunReadyRule ReadyRule = SimuLean.Resources.MilkRunReadyRule.Any;
-        /// <summary>Fixed or dynamic tours; a dynamic one's policy, assignment of requests and access to an origin's items.</summary>
-        [Setting(Logic = L.Dispatch)] public SimuLean.Resources.MilkRunTourMode TourMode = SimuLean.Resources.MilkRunTourMode.Fixed;
-        /// <summary>Policy (<see cref="SimuLean.Resources.MilkRunDynamicPolicy"/>).</summary>
-        [Setting(Logic = L.Dispatch, LogicWhen = "tourMode=Dynamic")] public SimuLean.Resources.MilkRunDynamicPolicy Policy = SimuLean.Resources.MilkRunDynamicPolicy.Opportunistic;
-        /// <summary>Assignment (<see cref="SimuLean.Resources.MilkRunAssignment"/>).</summary>
-        [Setting(Logic = L.Dispatch, LogicWhen = "tourMode=Dynamic")] public SimuLean.Resources.MilkRunAssignment Assignment = SimuLean.Resources.MilkRunAssignment.AtStop;
+        [Setting(Logic = L.Dispatch, LogicWhen = "departure!=Schedule")] public SimuLean.Resources.MilkRunReadyRule ReadyRule = SimuLean.Resources.MilkRunReadyRule.Any;
         /// <summary>Origin access (<see cref="SimuLean.Resources.MilkRunOriginAccess"/>).</summary>
-        [Setting(Logic = L.Dispatch, LogicWhen = "tourMode=Dynamic")] public SimuLean.Resources.MilkRunOriginAccess OriginAccess = SimuLean.Resources.MilkRunOriginAccess.Head;
-        /// <summary>The order requests are taken in and the order they are delivered in (absent = the request order): the
-        /// name of one of <see cref="NamedOrders"/>, or a list query text (<c>|distance</c>).</summary>
-        [Setting(Role = R.ChoiceFrom, OptionsFrom = "namedOrders", Logic = L.Dispatch, Form = F.Query, LogicWhen = "tourMode=Dynamic")] public string RequestOrder, DeliveryOrder;
+        [Setting(Logic = L.Dispatch)] public SimuLean.Resources.MilkRunOriginAccess OriginAccess = SimuLean.Resources.MilkRunOriginAccess.Head;
         /// <summary>Departure times of a timetable (in its cycle).</summary>
         [Setting(Units = "time", Min = 0)] public double[] Timetable;
         /// <summary>The time to load / unload an empty carrier (absent = the team's).</summary>
@@ -1042,20 +1066,13 @@ namespace SimuLean.Serialization
         /// <summary>Empties unload time.</summary>
         [Setting("Empties unload time")] public SamplerSettings EmptiesUnloadTime;
         /// <summary>The longest wait for a ready tour (ReadyRule All).</summary>
-        [Setting("Max wait for a ready tour", Units = "time", Min = 0, Logic = L.Dispatch, LogicWhen = "tourMode=Fixed")] public double ReadyMaxWait;
+        [Setting("Max wait for a ready tour", Units = "time", Min = 0, Logic = L.Dispatch)] public double ReadyMaxWait;
         /// <summary>Departure interval (time).</summary>
         [Setting("Departure interval", Units = "time", Min = 0)] public double DepartureInterval;
         /// <summary>First departure (time).</summary>
         [Setting("First departure", Units = "time", Min = 0)] public double FirstDeparture;
         /// <summary>Timetable cycle (time).</summary>
         [Setting("Timetable cycle", Units = "time", Min = 0)] public double TimetableCycle;
-        /// <summary>Load time-out (dynamic).</summary>
-        [Setting("Load time-out (dynamic)", Units = "time", Min = 0, Logic = L.Dispatch, LogicWhen = "tourMode=Dynamic")] public double LoadTimeout;
-        /// <summary>Fill time-out (fill then deliver; 0 = deliver at once, < 0 = until full).</summary>
-        [Setting("Fill time-out (fill then deliver; 0 = deliver at once, < 0 = until full)", Units = "time", Logic = L.Dispatch, LogicWhen = "tourMode=Dynamic;policy=FillThenDeliver")] public double FillTimeout;
-        /// <summary>Dynamic tours: once loaded, a train takes more only from the same origin for the same destination (a lift
-        /// carrying the totes of one level per trip).</summary>
-        [Setting("One origin and destination per trip", Logic = L.Dispatch, LogicWhen = "tourMode=Dynamic")] public bool OneStopPerTrip;
         /// <summary>The carriers a train takes (0 = no limit).</summary>
         [Setting("Train capacity (carriers, 0 = no limit)", Min = 0)] public int Capacity;
         /// <summary>Trains; default 1.</summary>
@@ -1063,7 +1080,7 @@ namespace SimuLean.Serialization
         /// <summary>A leg's time also holds the other way.</summary>
         [Setting("Legs both ways")] public bool SymmetricLegs;
         /// <summary>Its stops (<c>stops[i]</c>), flows, the departure rule of some flows, tour types, capacities per carrier
-        /// type, leg times, the origins served at each stop (dynamic), the named orders and the requests' calculated fields.</summary>
+        /// type and leg times.</summary>
         public List<MilkRunStopSettings> Stops;
         /// <summary>Its flows (<c>flows[i]</c>): what goes from where to which stop.</summary>
         public List<MilkRunFlowSettings> Flows;
@@ -1075,12 +1092,6 @@ namespace SimuLean.Serialization
         public List<MilkRunTypeCapacitySettings> CapacityByType;
         /// <summary>The time of each leg between two stops.</summary>
         public List<MilkRunLegSettings> Legs;
-        /// <summary>Where the train picks up at each stop.</summary>
-        public List<MilkRunPickupSettings> Pickups;
-        /// <summary>Named request orders a dynamic milk run can choose from.</summary>
-        [Setting(Logic = L.Dispatch, LogicWhen = "tourMode=Dynamic")] public List<NamedOrderSettings> NamedOrders;
-        /// <summary>Fields computed per request (for orders and filters).</summary>
-        [Setting(Logic = L.Dispatch, LogicWhen = "tourMode=Dynamic")] public List<MilkRunRequestFieldSettings> RequestFields;
     }
 
     /// <summary>A stop of a milk run (<c>stops[i]</c>).</summary>
@@ -1131,7 +1142,7 @@ namespace SimuLean.Serialization
             };
     }
 
-    /// <summary>The departure rule of a flow on fixed tours (<c>flowReadiness[i]</c>): a full load of <c>minPerTour</c>
+    /// <summary>The departure rule of a flow (<c>flowReadiness[i]</c>): a full load of <c>minPerTour</c>
     /// carriers; an optional flow neither makes a tour ready nor holds it back.</summary>
     [Serializable]
     public sealed class MilkRunReadinessSettings : SettingsGroup
@@ -1175,8 +1186,7 @@ namespace SimuLean.Serialization
         [Setting("Carriers of the type per train", Min = 0)] public int Capacity;
     }
 
-    /// <summary>A leg's time (<c>legs[i]</c>): from, to and its time (required; a constant one is also the leg's distance for
-    /// the nearest-stop rules of an abstract train).</summary>
+    /// <summary>A leg's time (<c>legs[i]</c>): from, to and its time (required).</summary>
     [Serializable]
     public sealed class MilkRunLegSettings : SettingsGroup
     {
@@ -1189,22 +1199,8 @@ namespace SimuLean.Serialization
         public static MilkRunLegSettings Of(string from, string to, SamplerSettings time) => new MilkRunLegSettings { From = from, To = to, Time = time };
     }
 
-    /// <summary>The origins served at a stop on dynamic tours (<c>pickups[i]</c>; the depot may be a stop).</summary>
-    [Serializable]
-    public sealed class MilkRunPickupSettings : SettingsGroup
-    {
-        /// <summary>The stop where it picks up.</summary>
-        [Setting(Role = R.Structural)] public string Stop;
-        /// <summary>The elements it picks up from.</summary>
-        [Setting(Role = R.Structural)] public List<string> Origins;
-
-        /// <summary>A record of the given values.</summary>
-        public static MilkRunPickupSettings Of(string stop, params string[] origins)
-            => new MilkRunPickupSettings { Stop = stop, Origins = new List<string>(origins ?? new string[0]) };
-    }
-
-    /// <summary>A named order (<c>namedOrders[i]</c>) of a milk run or a resource team: its <c>requestOrder</c> (a milk run's
-    /// <c>deliveryOrder</c> too) may name it, which makes the order a choice for the optimiser / Experimenter.</summary>
+    /// <summary>A named order (<c>namedOrders[i]</c>) of a resource team: its <c>requestOrder</c> or
+    /// <c>resourceOrder</c> may name it, which makes the order a choice for the optimiser / Experimenter.</summary>
     [Serializable]
     public sealed class NamedOrderSettings : SettingsGroup
     {
@@ -1213,18 +1209,6 @@ namespace SimuLean.Serialization
 
         /// <summary>A record of the given values.</summary>
         public static NamedOrderSettings Of(string name, string query) => new NamedOrderSettings { Name = name, Query = query ?? "" };
-    }
-
-    /// <summary>A calculated field of the requests (<c>requestFields[i]</c>): a formula over their fields, usable in the orders
-    /// (e.g. <c>urgent</c> = <c>originFill &gt;= 0.8</c>, then <c>|urgent desc, distance</c>).</summary>
-    [Serializable]
-    public sealed class MilkRunRequestFieldSettings : SettingsGroup
-    {
-        /// <summary>The field's name and the expression that computes it per request.</summary>
-        [Setting(Role = R.Structural, Logic = L.Dispatch)] public string Name, Formula;
-
-        /// <summary>A record of the given values.</summary>
-        public static MilkRunRequestFieldSettings Of(string name, string formula) => new MilkRunRequestFieldSettings { Name = name, Formula = formula };
     }
 
     /// <summary>The settings of a call-off point (<see cref="CallOffPoint"/>): each passing vehicle gets its sequence number
@@ -1724,6 +1708,16 @@ namespace SimuLean.Serialization
         [Setting("Material buffer capacity", Min = -1)] public int StockCapacity = -1;
         /// <summary>The precedence network: one record per task.</summary>
         public List<AssemblyTaskSettings> Tasks;
+        /// <summary>The data table with one task per row, instead of <see cref="Tasks"/> (<see cref="AssemblyTaskTable"/>: its columns).</summary>
+        [Setting(Role = R.Structural)] public string TasksTable;
+        /// <summary>Which task goes first where several wait for the same people or equipment, at equal priority.</summary>
+        [Setting("Rule for the turns of the tasks", Logic = L.Order, LogicDefaultValue = "Declared")] public TaskRule TaskRule;
+        /// <summary>The tasks in the order of their turns, by id: <c>first &gt; second &gt; third</c>. Those it leaves out go after, by the rule.</summary>
+        [Setting("Order of the tasks", Role = R.Order, Logic = L.Order)] public string TaskOrder;
+        /// <summary>Multiplies every task's time, drawn for each task (absent = 1): how far from the plan the works go.</summary>
+        [Setting("Task time factor")] public SamplerSettings TaskTimeFactor;
+        /// <summary>Multiplies the time of all the tasks of a job by one value, drawn once for each job (absent = 1): the delays that the works have in common.</summary>
+        [Setting("Works time factor")] public SamplerSettings WorksTimeFactor;
     }
 
     /// <summary>One task of an assembly station (<c>tasks[i]</c>).</summary>
@@ -1732,8 +1726,16 @@ namespace SimuLean.Serialization
     {
         /// <summary>Its id (unique in the station).</summary>
         [Setting(Role = R.Structural)] public string Id;
-        /// <summary>The ids of the tasks it follows.</summary>
+        /// <summary>The ids of the tasks it follows: it starts once they have ended.</summary>
         [Setting(Role = R.Structural)] public List<string> Predecessors;
+        /// <summary>Its other relations: with a time between, an overlap, or on the other's start or its own end.</summary>
+        public List<TaskRelationSettings> Relations;
+        /// <summary>The model time before which it does not start (0 = none).</summary>
+        [Setting("Earliest start of a task", Units = "time", Min = 0)] public double NotBefore;
+        /// <summary>The model time before which it does not end (0 = none).</summary>
+        [Setting("Earliest end of a task", Units = "time", Min = 0)] public double EndNotBefore;
+        /// <summary>Where its resources work: a network node or a travel matrix's location (absent = at the station).</summary>
+        [Setting(Role = R.Structural)] public string At;
         /// <summary>The materials it consumes.</summary>
         public List<MaterialSettings> Materials;
         /// <summary>Task priority.</summary>
@@ -1743,6 +1745,11 @@ namespace SimuLean.Serialization
         /// <summary>Its own resource use and per-task settings): its requirements, priority, preemption, acquisition
         /// order and max wait; what it does not set is the station's process use.</summary>
         public TaskUseSettings ProcessBy;
+        /// <summary>What shared equipment brings it load by load (a crane, a hoist): a record for each kind.</summary>
+        public List<TaskLoadSettings> Loads;
+        /// <summary>The share of its work done before the run, 0 to 1: its duration is the time of the rest, and the loads of that
+        /// share are there (a run that starts from the present sets it).</summary>
+        [Setting("Share of a task done before the run", Min = 0, Max = 1)] public double DoneBefore;
 
         /// <summary>A task (in code): its id, duration, priority, the tasks it follows and its materials (<c>sku:qty</c>).</summary>
         public static AssemblyTaskSettings Of(string id, SamplerSettings duration, int priority = 0, IEnumerable<string> predecessors = null,
@@ -1761,6 +1768,35 @@ namespace SimuLean.Serialization
             }
             return t;
         }
+    }
+
+    /// <summary>Loads of an assembly task (<c>tasks[i].loads[j]</c>, <see cref="AssemblyLoadSpec"/>): equipment asked for load by load
+    /// and free between two.</summary>
+    [Serializable]
+    public sealed class TaskLoadSettings : SettingsGroup
+    {
+        /// <summary>The team that brings them (required).</summary>
+        [Setting(Role = R.Structural, Logic = L.Resources)] public string Team;
+        /// <summary>Its members that one load takes.</summary>
+        [Setting("Members for a load", Min = 1, Logic = L.Resources)] public int Members = 1;
+        /// <summary>How many loads, spread evenly over the work: it waits at the share k / count until load k (from 0) is there.</summary>
+        [Setting("Loads of a task", Min = 1)] public int Count = 1;
+        /// <summary>The time of each load, drawn for each one.</summary>
+        [Setting("Time of a load")] public SamplerSettings Time;
+        /// <summary>The priority of its requests, an expression (absent = that of the task's requests).</summary>
+        [Setting(Role = R.Expression, Logic = L.Resources, Context = "priority", LogicDefaultValue = "1")] public string Priority;
+    }
+
+    /// <summary>A relation of a task with one it follows (<c>tasks[i].relations[j]</c>, <see cref="TaskRelation"/>).</summary>
+    [Serializable]
+    public sealed class TaskRelationSettings : SettingsGroup
+    {
+        /// <summary>The id of the task it follows.</summary>
+        [Setting(Role = R.Structural)] public string Task;
+        /// <summary>Which end of the other lets which end of this one be.</summary>
+        [Setting(Logic = L.None)] public TaskRelationType Type;
+        /// <summary>The time after it; below zero, an overlap with the end of the other's work.</summary>
+        [Setting("Time after the related task", Units = "time")] public double Lag;
     }
 
     /// <summary>A material a task consumes (<c>tasks[i].materials[j]</c>).</summary>

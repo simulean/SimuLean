@@ -305,15 +305,15 @@ namespace SimuLean.Unity.Editor
         private static SimCameraController AddCameraController(List<string> notes)
         {
             if (Application.isPlaying)
-                throw new InvalidOperationException("No Camera Controller in the scene: add it outside Play (Tools ▸ SimuLean ▸ Set Up Scene).");
+                throw new InvalidOperationException("No Camera Controller in the scene: add it outside Play (SimuLean ▸ Set Up Scene).");
             var scene = SceneManager.GetActiveScene();
             if (UnityCompat.FindInScene<Camera>(scene) == null)
                 throw new InvalidOperationException($"The scene '{scene.name}' has no camera for the Camera Controller: add a camera (tag MainCamera), " +
-                                                    "then Tools ▸ SimuLean ▸ Set Up Scene.");
+                                                    "then SimuLean ▸ Set Up Scene.");
             var clock = UnityCompat.FindInScene<UnitySimClock>(scene);
             if (clock != null) SimuLeanSceneSetup.AddDefaultViews(clock);
             var ctl = clock != null ? UnityCompat.FindInScene<SimCameraController>(scene) : SimuLeanSceneSetup.EnsureCameraController(scene);
-            if (ctl == null) throw new InvalidOperationException("No Camera Controller could be added: Tools ▸ SimuLean ▸ Set Up Scene.");
+            if (ctl == null) throw new InvalidOperationException("No Camera Controller could be added: SimuLean ▸ Set Up Scene.");
             notes.Add($"Camera Controller added to {ctl.name}" + (clock != null ? " (the clock's views wired to it)" : ""));
             return ctl;
         }

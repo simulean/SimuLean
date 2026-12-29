@@ -37,6 +37,10 @@ static class Program
         Run("Combiner: component input pulled from a list", TestCombinerComponentFromList);
         Run("Combiner: main and component inputs both from lists", TestCombinerAllFromLists);
         Run("SimList: entries without the order label rank as 0", TestMissingOrderLabel);
+        Run("Orders: a text as an order key ranks as 0 and is told once, with how many items; a number or a text that reads as one is quiet", TestTextOrderKeys);
+        Run("Conditions: a text that reads as a number, left out or let in for being compared as a text, is told once; the rest is quiet", TestNumberComparedAsText);
+        Run("Conditions: what is advised of a text compared with a number is what the list takes; quotes are kept; told once, it costs nothing", TestComparedAsTextAdviceAndCost);
+        Run("Fields: texts beside numbers in a monitored field, which its statistic leaves out, are told once; numbers, texts alone and what is not set are quiet", TestMonitoredText);
         Run("Fields: labels, built-ins and formulas usable in queries and orders", TestListFields);
         Run("Fields: monitored values on push and pull; invalid definitions fail", TestFieldMonitoring);
         Run("SimList: Ordered / Take / Then; values giving their own live fields", TestOrderedAndFieldSources);
@@ -52,6 +56,200 @@ static class Program
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
+
+    static List<ModelWarning> ToldTexts(SimClock clock) => clock.Context.CountedWarnings.Where(w => w.Text.Contains("is not a number")).ToList();
+
+    static void TestTextOrderKeys()
+    {
+        // a list: the order of a pull and the list's own
+        List<ModelWarning> Pulled(string text, bool byDefault, bool formula)
+        {
+            var clock = new SimClock(1); var list = new SimList("L", clock);
+            var urgent = new List<Item>();
+            for (int i = 0; i < 10; i++)
+            {
+                var item = new Item(0); item.SetId("P", i, 1);
+                if (i % 2 == 0) item.SetLabelValue("p", 1); else { item.SetLabelText("p", text); urgent.Add(item); }
+                list.PushItem(item, null);
+            }
+            var spec = ListQuerySpec.Decode(formula ? "|(p == 1 ? 1 : p) desc" : "|p desc");
+            list.DefineExpressionKeys(spec, "order");
+            var query = spec.ToQuery();
+            if (byDefault) list.SetDefaultOrder("p", true);
+            bool first = true;
+            for (int i = 0; i < 10; i++)
+            {
+                Check(list.TryPull(byDefault ? null : query, out var e), "an entry");
+                if (i < 5) first &= urgent.Contains(e.Item);
+            }
+            Check(first == (text == "10"), $"'{text}' ranks as {(text == "10" ? "its number" : "0")}, default {byDefault}, formula {formula}");
+            return ToldTexts(clock);
+        }
+        foreach (bool formula in new[] { false, true })
+        {
+            var told = Pulled("high", false, formula);
+            Check(told.Count == 1 && told[0].Times == 5 && told[0].Text.Contains("'L'") && told[0].Text.Contains("'high'"), $"a pull's order, formula {formula}: {Show(told)}");
+            Check(Pulled("10", false, formula).Count == 0, "a text that reads as a number is quiet");
+        }
+        var own = Pulled("high", true, false);
+        Check(own.Count == 1 && own[0].Times == 5 && own[0].Text.Contains("'p'") && own[0].Text.Contains("counts as 0"), "the list's own order: " + Show(own));
+
+        // a team: the order of its requests, and of its members
+        List<ModelWarning> Team(string requests, string members, string text, string about = "is not a number")
+        {
+            var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 200 };
+            SimuLean.Serialization.ElementConfig Add(string id, string type)
+            {
+                var e = new SimuLean.Serialization.ElementConfig { Id = id, Name = id, Type = type }; c.Elements.Add(e); return e;
+            }
+            var src = Add("S", "Source"); src.Set("mode", "Schedule");
+            src.Set("arrivalsTable", new Dictionary<string, List<string>>
+            {
+                ["Time"] = new List<string> { "0", "0" }, ["Name"] = new List<string> { "n", "u" }, ["Q"] = new List<string> { "5", "5" }, ["p"] = new List<string> { "1", text ?? "" },
+            });
+            var m = Add("M", "MultiServer");
+            m.Set("capacity", 10); m.Set("delayStrategy.strategyType", "Constant"); m.Set("delayStrategy.constantValue", 2.0); m.Set("processBy.team", "W");
+            Add("K", "Sink");
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("S", "M", "General")); c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("M", "K", "General"));
+            var team = new SimuLean.Serialization.ResourceTeamConfig { Id = "W", Name = "W", RequestOrder = requests, ResourceOrder = members };
+            foreach (string id in members == null ? new[] { "A" } : new[] { "A", "B" })
+                team.Members.Add(new SimuLean.Serialization.ResourceMemberConfig { Name = id, Properties = new List<string> { "grade = '" + text + "'" } });
+            c.ResourceTeams.Add(team);
+            var f = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1), enableLogging: false);
+            f.BuildModel(c); f.StartModel(); f.Clock.AdvanceClock(200);
+            return f.Clock.Context.CountedWarnings.Where(w => w.Text.Contains(about)).ToList();
+        }
+        foreach (string order in new[] { "|item.p desc", "|(item.p == 1 ? 1 : item.p) desc" })
+        {
+            var told = Team(order, null, "high");
+            Check(told.Count == 1 && told[0].Times == 5 && told[0].Text.Contains("W.requests") && told[0].Text.Contains("'high'"), $"a team's request order {order}: {Show(told)}");
+            Check(Team(order, null, "10").Count == 0, "a request order by a number is quiet");
+        }
+        var grade = Team(null, "|grade desc", "high");
+        Check(grade.Count == 1 && grade[0].Times == 0 && grade[0].Text.Contains("W.resources"), "a member is no item: told, not counted: " + Show(grade));
+        Check(Team(null, "|grade desc", "3").Count == 0, "members by a number are quiet");
+        Check(!grade.Single().Text.Contains("?") && grade.Single().Text.Contains("no formula") && Team("|item.p desc", null, "high").Single().Text.Contains("? 2 : 1"),
+              "the way out is one that the order takes: no formula for the members, " + Show(grade));
+
+        // a label that some loads lack, in the order of a team's requests
+        var lacks = Team("|item.p desc", null, null, "has no field");
+        Check(lacks.Count == 1 && lacks[0].Times == 5 && lacks[0].Text.Contains("W.requests") && lacks[0].Text.Contains("'item.p'"), "loads without the label are told: " + Show(lacks));
+        Check(Team("|item.p desc", null, "3", "").Count == 0, "every load has it: nothing told");
+        Check(Team("|(has(item.p) ? item.p : 0) desc", null, null, "").Count == 0, "0 meant, and written: nothing told");
+        Check(Team("|destination.nothing, location, priority desc", null, "3", "has no field").Count == 0, "what is no label of a load is not told as one");
+    }
+
+    // a list with one item per text: numbers are given as numbers, the quoted ones as texts
+    static (SimClock clock, SimList list) Labelled(params string[] values)
+    {
+        var clock = new SimClock(1); var list = new SimList("L", clock);
+        for (int i = 0; i < values.Length; i++)
+        {
+            var item = new Item(0); item.SetId("P", i, 1);
+            string v = values[i];
+            if (v[0] == '\'') item.SetLabelText("p", v.Trim('\'')); else item.SetLabelValue("p", v);
+            list.PushItem(item, null);
+        }
+        return (clock, list);
+    }
+
+    static void TestNumberComparedAsText()
+    {
+        (int taken, List<ModelWarning> told) Pull(string query, params string[] values)
+        {
+            var (clock, list) = Labelled(values);
+            var spec = ListQuerySpec.Decode(query);
+            list.DefineExpressionKeys(spec, "pull");
+            var q = spec.ToQuery();
+            int n = 0;
+            while (list.TryPull(q, out _)) n++;
+            return (n, clock.Context.CountedWarnings.ToList());
+        }
+        var (taken, told) = Pull("p > 5", "'10'", "'20'", "7");
+        Check(taken == 1 && told.Count == 1 && told[0].Times == 2 && told[0].Text.Contains("'L'") && told[0].Text.Contains("'10'") && told[0].Text.Contains("p > 5"),
+              $"two texts left out as texts, told once: {taken} taken, {Show(told)}");
+        foreach (var (query, values, n) in new[]
+        {
+            ("p > 5", new[] { "10", "20", "7" }, 3),                 // numbers
+            ("p > 5", new[] { "'9'", "'7'" }, 2),                     // as texts or as numbers, the same
+            ("p > '5'", new[] { "'10'", "'20'", "'7'" }, 1),          // quoted: as texts, on purpose
+            ("p >= 'B'", new[] { "'A'", "'B'", "'C'" }, 2),           // texts in their order
+            ("p > 5", new[] { "'high'" }, 1),                         // a word against a number: no number to read
+            ("p == 10", new[] { "'10'", "10" }, 2),
+            ("(p > 5)", new[] { "'10'", "'20'", "7" }, 3),            // the way out
+        })
+        {
+            var (got, quiet) = Pull(query, values);
+            Check(got == n && quiet.Count == 0, $"{query} on {string.Join(", ", values)}: {got} taken, {Show(quiet)}");
+        }
+    }
+
+    static void TestComparedAsTextAdviceAndCost()
+    {
+        // a request order takes no formula as a condition: it is not advised there
+        var clock = new SimClock(1);
+        var requests = new SimuLean.Resources.ResourceDispatcher("W", clock).Requests;
+        var load = new Item(0); load.SetId("P", 1, 1); load.SetLabelText("p", "10");
+        requests.PushValue(new SimuLean.Resources.ResourceRequest(null, SimuLean.Resources.TaskType.Transport, (r, got) => { }) { Item = load });
+        Check(requests.Ordered(ListQuerySpec.Decode("item.p > 5|priority desc").ToQuery()).Count == 0, "compared as a text");
+        var told = clock.Context.CountedWarnings.ToList();
+        Check(told.Count == 1 && told[0].Times == 1 && told[0].Text.Contains("item.p > 5") && !told[0].Text.Contains("brackets"), "a number, and no formula, is advised: " + Show(told));
+
+        // the quotes stay with the condition when it is written again
+        Check(ListQuerySpec.Decode("p > '5'|").Encode() == "p > '5'|" && ListQuerySpec.Decode("p > 5;c == 'red'|").Encode() == "p > 5;c == red|", "written again: " + ListQuerySpec.Decode("p > '5'|").Encode());
+
+        // told once, it costs nothing more
+        var (_, list) = Labelled("'10'", "'20'");
+        var query = ListQuerySpec.Decode("p > 5").ToQuery();
+        for (int i = 0; i < 100; i++) list.TryPeek(query, out ListEntry _);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++) list.TryPeek(query, out ListEntry _);
+        long spent = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(spent < 1000, $"2000 comparisons already told allocate {spent} bytes");
+    }
+
+    static void TestMonitoredText()
+    {
+        (ListFieldStats stats, List<string> told) Monitor(ListFieldSpec field, params string[] values)
+        {
+            var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 100 };
+            SimuLean.Serialization.ElementConfig Add(string id, string type)
+            {
+                var e = new SimuLean.Serialization.ElementConfig { Id = id, Name = id, Type = type }; c.Elements.Add(e); return e;
+            }
+            var src = Add("S", "Source"); src.Set("mode", "Schedule");
+            src.Set("arrivalsTable", new Dictionary<string, List<string>>
+            {
+                ["Time"] = values.Select(_ => "0").ToList(), ["Name"] = values.Select(_ => "n").ToList(), ["Q"] = values.Select(_ => "1").ToList(), ["p"] = values.ToList(),
+            });
+            Add("B", "Queue").Set("capacity", 10);
+            var m = Add("M", "MultiServer");
+            m.Set("capacity", 1); m.Set("delayStrategy.strategyType", "Constant"); m.Set("delayStrategy.constantValue", 2.0);
+            Add("K", "Sink");
+            c.Lists.Add(new SimuLean.Serialization.ListConfig { Id = "L", Name = "L", Fields = new List<ListFieldSpec> { field } });
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("S", "B", "General")); c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("B", "L", "PushToList"));
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("L", "M", "PullFromList")); c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("M", "K", "General"));
+            var f = new SimuLean.Headless.HeadlessModelFactory(new SimClock(1), enableLogging: false);
+            f.BuildModel(c); f.StartModel(); f.Clock.AdvanceClock(100);
+            SimuLean.Results.RunResults.Capture(f);   // looked at twice, told once
+            return (f.Lists["L"].FieldStatistics.TryGetValue(field.name, out var s) ? s : null, SimuLean.Results.RunResults.Capture(f).Info.Warnings.Select(w => w.ToString()).ToList());
+        }
+        string All(List<string> told) => string.Join(" | ", told);
+        var (stats, told) = Monitor(new ListFieldSpec("prio", ListFieldKind.Label, "p"), "4", "high", "2", "low");
+        Check(stats.AtPush.Count == 2 && stats.AtPull.Count == 2, "the statistic is of the numbers");
+        Check(told.Count == 1 && told[0].Contains("'L'") && told[0].Contains("'prio'") && told[0].Contains("2 of the 4") && told[0].Contains("'high'"), "the texts left out are told once, with how many: " + All(told));
+        foreach (var (field, values) in new[]
+        {
+            (new ListFieldSpec("p", ListFieldKind.Label), new[] { "4", "2" }),
+            (new ListFieldSpec("p", ListFieldKind.Label), new[] { "4", "" }),                                     // not set (yet)
+            (new ListFieldSpec("p", ListFieldKind.Label), new[] { "red", "blue" }),                               // a field to choose by
+            (new ListFieldSpec("p", ListFieldKind.Label, "p", monitor: false), new[] { "4", "high" }),
+            (new ListFieldSpec("f", ListFieldKind.Expression, "p == 'high' ? 2 : 1"), new[] { "4", "high" }),
+        })
+            Check(Monitor(field, values).told.Count == 0, $"{field.Encode()} on {string.Join(", ", values)} is quiet: " + All(Monitor(field, values).told));
+    }
+
+    static string Show(List<ModelWarning> told) => told.Count + " told: " + string.Join(" | ", told.Select(w => w.Times + " x " + w.Text));
 
     static void Run(string name, Action test)
     {
@@ -734,6 +932,20 @@ static class Program
         Check(Best("|prio DESC")?.Item == b && Best("|prio Desc, kind ASC")?.Item == b && Best("|prio asc")?.Item == a, "desc / asc in any case");
         Check(Best("item.type == 'B'|")?.Item == b && Best("|item.priority desc, item.id desc")?.Item == b, "item.x reads the entry's item");
         Check(ListQuerySpec.Decode("item.code == 'it''s'|").conditions[0].value == "it's", "'' is a quote inside a value");
+        // a value that calls a function or reads a label is calculated: as a text, a time never matched it (or always did)
+        var late = new Item(0); late.SetLabelValue("due", 50); late.SetLabelValue("limit", 40); late.SetId("C", 3, 0);
+        var timed = new SimList("timed", clock);
+        timed.PushItem(late, null);
+        ListEntry Timed(string q)
+        {
+            var spec = ListQuerySpec.Decode(q);
+            timed.DefineExpressionKeys(spec, "a pull");   // as the model's build does
+            return timed.TryPeek(spec.ToQuery(), out var e) ? e : null;
+        }
+        Check(Timed("item.due <= now()|") == null && Timed("item.due > now()|")?.Item == late, "now() on the right is the time");
+        Check(Timed("item.due >= item.limit + 5|")?.Item == late && Timed("item.due <= item.limit|") == null, "a label on the right is its value");
+        Check(ListQuerySpec.Decode("size == Box (large)|").conditions[0].value == "Box (large)", "a text with parentheses stays a text");
+        Check(ListQuerySpec.Decode("size == 'now()'|").conditions[0].value == "now()", "a quoted text stays a text");
         bool threw = false;
         try { ListQuerySpec.Decode("prio ~ 2|"); } catch (FormatException) { threw = true; }
         Check(threw, "an unknown operator fails");

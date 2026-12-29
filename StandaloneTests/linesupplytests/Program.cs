@@ -535,6 +535,8 @@ static class Program
         Link(cars, line); Link(line, outp);
         line.Start(); outp.Start(); cars.Start(); cars.Begin();
         clock.AdvanceClock(20.5);
+        line.Location = "L";
+        Check(line.Stations.All(s => s.Port == null || s.Port.Location == "L"), "its stations' places are where it is");
         // v1 enters at 0; indexes at 2, 4, … 20 (10); v1 leaves at the 3rd index (6), then one per takt: 6..20 = 8
         Check(line.IndexCount == 10, "10 indexes by 20.5");
         Check(outp.Got.Select(g => g.t).SequenceEqual(new[] { 6.0, 8, 10, 12, 14, 16, 18, 20 }), "exits every takt from 6");

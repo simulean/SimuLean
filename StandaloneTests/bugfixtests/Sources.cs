@@ -99,6 +99,78 @@ static partial class Program
         Check(failed, "a factor of 0 fails the build");
     }
 
+    // two queues into one server: whose turn it was at the end of a run is no part of the next one
+    static void TestRestartRoutesInTurnFromTheFirst()
+    {
+        foreach (string routing in new[] { "RoundRobin", "ShortestQueue" })
+        {
+            var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 100 };
+            SimuLean.Serialization.ElementConfig El(string id, string type) { var e = new SimuLean.Serialization.ElementConfig(id, type, id); c.Elements.Add(e); return e; }
+            var s = El("in", "Source");
+            s.Set("mode", "Schedule");
+            s.Set("arrivalsTable", new Dictionary<string, List<string>> { ["Time"] = new List<string> { "0", "10", "20" }, ["Name"] = new List<string> { "x", "x", "x" }, ["Q"] = new List<string> { "1", "1", "1" } });
+            var q = El("q", "Queue");
+            q.Set("capacity", 9);
+            q.Set("outputStrategy.strategyType", routing);
+            c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("in", "q", "General"));
+            foreach (string id in new[] { "a", "b" })
+            {
+                var m = El(id, "MultiServer");
+                m.Set("capacity", 1);
+                m.Set("delayStrategy", "Constant~5");
+                c.Connections.Add(new SimuLean.Serialization.ConnectionConfig("q", id, "General"));
+            }
+            El("out", "Sink");
+            foreach (string id in new[] { "a", "b" }) c.Connections.Add(new SimuLean.Serialization.ConnectionConfig(id, "out", "General"));
+            var clock = new SimClock(1);
+            var model = new SimuLean.Headless.HeadlessModelFactory(clock);
+            model.BuildModel(c);
+            string went = "";
+            foreach (string id in new[] { "a", "b" }) model.GetAllElements()[id].ItemEntered += (e, i) => went += e.Name;
+            for (int run = 0; run < 3; run++)
+            {
+                went = "";
+                model.StartModel();
+                clock.AdvanceClock(100 * (run + 1));
+                Check(went == "aba", $"{routing}, start {run + 1}: {went}");
+            }
+        }
+    }
+
+    static void TestRestartTakesTurnsFromTheFirst()
+    {
+        var c = new SimuLean.Serialization.SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 100 };
+        SimuLean.Serialization.ElementConfig El(string id, string type) { var e = new SimuLean.Serialization.ElementConfig(id, type, id); c.Elements.Add(e); return e; }
+        foreach (var (id, n) in new[] { ("a", "3"), ("b", "1") })
+        {
+            var s = El("in" + id, "Source");
+            s.Set("mode", "Schedule");
+            s.Set("arrivalsTable", new Dictionary<string, List<string>> { ["Time"] = new List<string> { "0" }, ["Name"] = new List<string> { id }, ["Q"] = new List<string> { n } });
+            El(id, "Queue").Set("capacity", 99);
+        }
+        var m = El("m", "MultiServer");
+        m.Set("capacity", 1);
+        m.Set("delayStrategy", "Constant~5");
+        El("out", "Sink");
+        foreach (var (x, y) in new[] { ("ina", "a"), ("inb", "b"), ("a", "m"), ("b", "m"), ("m", "out") }) c.Connections.Add(new SimuLean.Serialization.ConnectionConfig(x, y, "General"));
+        var clock = new SimClock(1);
+        var model = new SimuLean.Headless.HeadlessModelFactory(clock);
+        model.BuildModel(c);
+        var all = model.GetAllElements();
+        double from = 0;
+        string order = "", first = null;
+        all["m"].ItemEntered += (e, i) => order += $" {clock.GetSimulationTime() - from}:{all["a"].GetQueueLength()}{all["b"].GetQueueLength()}";
+        for (int run = 0; run < 3; run++)
+        {
+            from = clock.GetSimulationTime();
+            order = "";
+            model.StartModel();
+            clock.AdvanceClock(from + 100);
+            first = first ?? order;
+            Check(order == first && order.Split(':').Length == 5, $"run {run}:{order}, the first one:{first}");
+        }
+    }
+
     static void TestSourceRestartForgetsHeldItem()
     {
         var clock = new SimClock(1);

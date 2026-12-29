@@ -321,7 +321,7 @@ namespace SimuLean.Logic
     /// and schedules nothing. What a setting decides is declared on the setting itself (<see cref="SettingAttribute.Logic"/>,
     /// <see cref="SettingAttribute.Form"/>, <see cref="SettingAttribute.Context"/>), so a new setting is described where it
     /// is declared; <see cref="Undeclared"/> lists the settings that look like decisions and declare nothing (a test fails on
-    /// them). Read by <c>simulean_model section=logic</c>, the editor window <i>Tools ▸ SimuLean ▸ Model Logic</i> and the
+    /// them). Read by <c>simulean_model section=logic</c>, the editor window <i>SimuLean ▸ Model Map</i> and the
     /// marks of <c>simulean_diagnose</c>.
     /// </summary>
     public static partial class ModelLogic
@@ -345,8 +345,10 @@ namespace SimuLean.Logic
             string NameOf(string id) => id != null && names.TryGetValue(id, out var n) ? n : id;
 
             var next = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            // a composite element (a sorter) sends its items on by its ports only
+            var composites = CompositeExpansion.IdsIn(model);
             foreach (var c in model.Connections)
-                if (ConnectionConfig.EffectiveType(c) == "General")
+                if (ConnectionConfig.EffectiveType(c) == "General" || ConnectionConfig.EffectiveType(c) == "PortOutput" && composites.Contains(c.SourceId ?? ""))
                 {
                     if (!next.TryGetValue(c.SourceId ?? "", out var list)) next[c.SourceId ?? ""] = list = new List<string>();
                     list.Add(NameOf(c.TargetId));
@@ -539,6 +541,19 @@ namespace SimuLean.Logic
             return uses;
         }
 
+        /// <summary>A setting of the requests of a use (its priority, its preemption) as the build takes it: its own, else, for the
+        /// loads of a task, that of the task's requests, and for both that of the station's; null = none given.</summary>
+        private static object Terms(Dictionary<string, object> values, string group, string setting)
+        {
+            for (string g = group; g != null;)
+            {
+                if (values.TryGetValue(g + "." + setting, out var v) && v != null && !(v is string s && s.Trim().Length == 0)) return v;
+                int loads = g.IndexOf("].loads[", StringComparison.Ordinal);
+                g = !g.StartsWith("tasks[", StringComparison.Ordinal) ? null : loads > 0 ? g.Substring(0, loads + 1) + ".processBy" : "processBy";
+            }
+            return null;
+        }
+
         /// <summary>
         /// A requester's priority (<c>processBy.priority</c>, <c>transportBy.priority</c>, a task's or a repair crew's) is a
         /// decision when its team's queue can tell requests apart by it: the team orders its requests by priority (its request
@@ -564,7 +579,7 @@ namespace SimuLean.Logic
                     // has no priority of its own
                     int req = group.LastIndexOf(".requirements[", StringComparison.Ordinal);
                     if (req > 0 && group.EndsWith("]", StringComparison.Ordinal)) group = group.Substring(0, req);
-                    string prio = values.TryGetValue(group + ".priority", out var p) && p is string ps && ps.Trim().Length > 0 ? ps.Trim() : "1";
+                    string prio = Terms(values, group, "priority") is string ps ? ps.Trim() : "1";
                     team = nameOf(team.Trim());
                     if (!byTeam.TryGetValue(team, out var list)) byTeam[team] = list = new List<(LogicOwner, string, string)>();
                     list.Add((o, group, prio));
@@ -621,6 +636,7 @@ namespace SimuLean.Logic
         private static void WakeUps(SimulationConfig model, LogicReport report, Dictionary<string, List<string>> writers,
                                     Dictionary<string, List<string>> retries, Dictionary<string, List<string>> reactionsOf)
         {
+            HashSet<string> elementNames = null;   // those of the model that runs, read once and only where a condition needs them
             foreach (var e in model.Elements)
             {
                 var input = e.Settings?.InputStrategy;
@@ -654,7 +670,7 @@ namespace SimuLean.Logic
                 // what an element holds changes with its item flow, which wakes the condition (SimContext.WatchAdmissionFlow)
                 var flow = condition.ElementFlowRead(out bool own, out bool anyFlow);
                 string NameOf(string n, string id) => string.IsNullOrEmpty(n) ? id : n;   // as the build names them
-                var elementNames = new HashSet<string>(model.Elements.Select(x => NameOf(x.Name, x.Id)), StringComparer.Ordinal);
+                elementNames = elementNames ?? new HashSet<string>(model.Elements.Select(x => NameOf(x.Name, x.Id)).Concat(NamesOfParts(model)), StringComparer.Ordinal);
                 var listNames = new HashSet<string>(model.Lists.Select(l => NameOf(l.Name, l.Id)), StringComparer.Ordinal);
                 flow.IntersectWith(elementNames);
                 if (own) flow.Add(owner.Name);
@@ -686,6 +702,18 @@ namespace SimuLean.Logic
                                     $"wakes{retried}.");
                 }
             }
+        }
+
+        // the parts of the composite elements (a loop's stretches): elements of the model that runs, read by their names
+        private static List<string> NamesOfParts(SimulationConfig model)
+        {
+            var names = new List<string>();
+            var composites = CompositeExpansion.IdsIn(model);
+            foreach (var e in model.Elements)
+                if (composites.Contains(e.Id ?? ""))
+                    try { names.AddRange(CompositeExpansion.PartNames(e)); }
+                    catch (FormatException) { }   // it cannot be built yet: the build says why
+            return names;
         }
 
         // ── reactions ────────────────────────────────────────────────────
@@ -948,7 +976,7 @@ namespace SimuLean.Logic
             var context = form == LogicForm.Value || form == LogicForm.Query || form == LogicForm.Label ? null
                         : ExpressionContext.Of(a.Context ?? ExpressionContext.Any.Key) ?? ExpressionContext.Any;
             if (context != null) s.Context = context.Key;
-            // a choice among named records (a team's / milk run's named orders): the name and what it stands for
+            // a choice among named records (a team's named orders): the name and what it stands for
             if (a.Role == SettingRole.ChoiceFrom && a.OptionsFrom != null && group != null)
             {
                 var options = SettingsPaths.Find(type, a.OptionsFrom)?.Get(group) as IList;
@@ -959,11 +987,14 @@ namespace SimuLean.Logic
                     s.Value = named.Name + ": " + s.Value;
                     return s;
                 }
-                if (named != null) { s.Value = $"{named.Name}: {named.Query}"; s.Rung = RungQuery; QueryReads(named.Query, s); return s; }
+                if (named != null) { s.Value = $"{named.Name}: {named.Query}"; s.Rung = RungQuery; QueryReads(named.Query, s, a.Context); return s; }
             }
             switch (form)
             {
-                case LogicForm.Expression: ExpressionReads(s.Value, context, s); break;
+                case LogicForm.Expression:
+                    if (v is string || !(v is IList texts)) ExpressionReads(s.Value, context, s);
+                    else foreach (object t in texts) if (!string.IsNullOrWhiteSpace(t as string)) ExpressionReads((string)t, context, s);   // one per entry
+                    break;
                 case LogicForm.OrderKeys:
                     try
                     {
@@ -971,7 +1002,7 @@ namespace SimuLean.Logic
                     }
                     catch (FormatException e) { s.Problem = e.Message; }
                     break;
-                case LogicForm.Query: QueryReads(s.Value, s); break;
+                case LogicForm.Query: QueryReads(s.Value, s, a.Context); break;
                 case LogicForm.Label: s.Reads.Add("item." + s.Value.Trim()); break;
                 case LogicForm.Assignments:
                     foreach (object r in (IEnumerable)v)
@@ -1028,7 +1059,7 @@ namespace SimuLean.Logic
 
         private static readonly System.Text.RegularExpressions.Regex QuotedName = new System.Text.RegularExpressions.Regex(@"^\w+\('([^']+)'");
 
-        private static void QueryReads(string text, DecisionSite s)
+        private static void QueryReads(string text, DecisionSite s, string context = null)
         {
             try
             {
@@ -1037,7 +1068,7 @@ namespace SimuLean.Logic
                 foreach (string key in keys)
                 {
                     if (string.IsNullOrWhiteSpace(key)) continue;
-                    if (ListQuerySpec.IsExpression(key)) ExpressionReads(key, ExpressionContext.ListField, s);
+                    if (ListQuerySpec.IsExpression(key)) ExpressionReads(key, (context == null ? null : ExpressionContext.Of(context)) ?? ExpressionContext.ListField, s);
                     else if (!s.Reads.Contains(key.Trim())) s.Reads.Add(key.Trim());
                 }
             }

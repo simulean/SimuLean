@@ -15,10 +15,32 @@ namespace SimuLean.Unity.Editor
             "inItemPosition", "outItemPosition", "separation", "serverAnimator", "outputItemPrefab",
         };
 
+        protected override string[] MoreFields => new[] { "offerOrder", "offerScan", "reserveExit", "slotLabel" };
+        protected override string[] VisualFields => new[] { "separation", "outputItemPrefab" };
+        protected override string LabelOf(string field)
+        {
+            switch (field)
+            {
+                case "capacity": return "Servers";
+                case "delayStrategy": return "Process time";
+                case "offerOrder": return "Release order";
+                case "offerScan": return "Items looked at";
+                default: return null;
+            }
+        }
+
+
         protected override void DrawParameters()
         {
             EditorGUILayout.PropertyField(Prop("capacity"), new GUIContent("Servers", "Items processed at the same time (parallel slots)."));
             EditorGUILayout.PropertyField(Prop("delayStrategy"), new GUIContent("Process time", "Time each item is processed (per slot)."));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Process time");
+        }
+
+        protected override bool IsUsed(string field) => field != "offerScan" || Prop("offerOrder").enumValueIndex == (int)OfferOrder.AnyAccepted;
+
+        protected override void DrawMore()
+        {
             var release = Prop("offerOrder");
             EditorGUILayout.PropertyField(release, new GUIContent("Release order", release.tooltip));
             if (release.enumValueIndex == (int)OfferOrder.AnyAccepted)

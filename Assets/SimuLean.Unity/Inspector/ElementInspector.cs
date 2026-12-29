@@ -85,7 +85,7 @@ namespace SimuLean.Unity
             if (el == null) return false;
             if (el is SimuLean.Resources.TaskExecutor) return true;   // a team's member (an operator, a vehicle): always
             foreach (var se in elements)
-                if (se != null && se.GetElement() == el) return true;
+                if (se != null && (se.GetElement() == el || se is ICompositeElement composite && composite.HasPart(el))) return true;
             return false;
         }
 
@@ -122,8 +122,6 @@ namespace SimuLean.Unity
         public double historyBucket = 0;
         [Tooltip("State-split chart column length in simulation units. 0 = automatic (1 day with a calendar, else MaxTime / 40).")]
         public double statePeriod = 0;
-        [Tooltip("Unit label for times when the clock has no calendar.")]
-        public string timeUnitLabel = "tu";
 
         private static readonly List<IElementInspectorContributor> registered = new List<IElementInspectorContributor>();
 
@@ -173,7 +171,7 @@ namespace SimuLean.Unity
             if (autoCollectElements) GatherSceneElements();   // also those created at run time
             // the HUD's drawer draws the view: without it a click would show nothing
             if (Application.isPlaying && UnityCompat.FindAny<SimHud>() == null)
-                Debug.LogWarning("[SimuLean] The Element Inspector is drawn by the Runtime HUD's drawer: add the Runtime HUD (Tools ▸ SimuLean ▸ Set Up Scene).");
+                Debug.LogWarning("[SimuLean] The Element Inspector is drawn by the Runtime HUD's drawer: add the Runtime HUD (SimuLean ▸ Set Up Scene).");
         }
 
         private void OnEnable() { if (cameraController != null) cameraController.SelectionChanged += OnSelection; }
@@ -296,6 +294,23 @@ namespace SimuLean.Unity
             var clock = simClock.clock;
             if (clock != boundClock || clock.Context.Calendar != boundCalendar) Bind(clock);
             if (recordHistory && simClock.SimStarted) history.Sample();
+            UpdateView(clock);
+        }
+
+        /// <summary>Builds the view of what is shown now, without waiting for the next refresh (a selection just made, or a
+        /// frozen editor), and returns it; null when closed.</summary>
+        public InspectorView Refresh()
+        {
+            if (simClock == null || simClock.clock == null) return View;
+            var clock = simClock.clock;
+            if (clock != boundClock || clock.Context.Calendar != boundCalendar) Bind(clock);
+            nextRefresh = 0; nextCharts = 0;
+            UpdateView(clock);
+            return View;
+        }
+
+        private void UpdateView(SimClock clock)
+        {
             if (!open || (element == null && item == null && team == null)) return;
             // an item that left the model (its visual destroyed, e.g. at a sink) closes the panel
             if (item != null && owner == null && !ReferenceEquals(owner, null)) { Close(); return; }
@@ -312,8 +327,8 @@ namespace SimuLean.Unity
                 if (team != null)
                 {
                     // the run's team of that name (a new run has a new one): gone, the panel closes
-                    SimuLean.Resources.ResourceDispatcher d = null;
-                    if (simClock.Model == null || !simClock.Model.Teams.TryGetValue(team, out d) || d == null) { Close(); return; }
+                    var d = clock.Context.FindTeam(team);
+                    if (d == null) { Close(); return; }
                     v = TeamInspectorReport.Build(d, ctx);
                 }
                 else
@@ -356,7 +371,7 @@ namespace SimuLean.Unity
             return new ElementInspectorContext
             {
                 Clock = clock, History = history, Owner = owner, Now = clock.GetSimulationTime(),
-                TimeUnitLabel = timeUnitLabel, Period = period, PeriodLabel = !cal.IsDefault && statePeriod <= 0 ? "day" : "period",
+                Period = period, PeriodLabel = !cal.IsDefault && statePeriod <= 0 ? "day" : "period",
             };
         }
 

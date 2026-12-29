@@ -212,6 +212,65 @@ static class Program
         Console.WriteLine("- The model now: opt-in, beside the statistics, exports unchanged");
     }
 
+    static void TestWipAboard()
+    {
+        double Wip(RunResults r) => LiveSummary.From(r).Tiles.First(x => x.Label == "WIP").Value;
+        var models = ReferenceModels.All().ToDictionary(x => x.Key, x => x.Value);
+        // models that neither join nor split items: what the sources gave less what the sinks took is in the model
+        foreach (var (name, travels) in new[]
+        {
+            ("operator_pool", false), ("storage_stock_list_pull", false),                        // nobody carries, a crane carries what its storage holds
+            ("transport", true), ("resource_transport", true), ("resource_walk_matrix", true),   // one load each
+            ("resource_agv_traffic", true), ("riding_follow", true), ("reaction_handover", true),
+            ("road_deliveries", true), ("store_rounds", true), ("shuttle_line", true),           // several loads per trip
+            ("milk_run_two_tours", true),
+            ("walking_patients", true),                                                          // on foot, or at a door
+        })
+        {
+            var cfg = models[name];
+            cfg.Kpis.Clear(); cfg.KpiDisplay.Clear(); cfg.WarmupTime = 0;
+            var (model, clock) = Build(cfg);
+            int aboard = 0; string wrong = null;
+            for (double t = 7.3; t <= Math.Min(2000, cfg.MaxSimulationTime); t += 7.3)
+            {
+                clock.AdvanceClock(t);
+                var r = RunResults.Capture(model, name);
+                double Sum(string metric, Func<ResultObject, bool> of) => r.Of(ResultScope.Element).Where(o => o.Group.Length == 0 && of(o)).Sum(o => o.TryGet(metric, out double v) ? v : 0);
+                double there = Sum(ResultMetrics.Output, o => o.Type.EndsWith("Source", StringComparison.Ordinal)) - Sum(ResultMetrics.Input, o => o.Type == "Sink");
+                if (Wip(r) != there) aboard++;   // without the model at hand: the elements' content alone
+                NowState.Capture(model, r);
+                if (Wip(r) != there) wrong ??= $"t = {t}: {Wip(r)}, and {there} in the model";
+            }
+            Check(wrong == null && aboard > 0 == travels, $"{name}: the WIP has the loads on their way, each once ({aboard} looks with some; {wrong})");
+        }
+        // one at a door that does not open yet is counted once, by diagnose too
+        var door = ReferenceModels.All().First(x => x.Key == "walking_patients").Value;
+        door.Elements.Find(e => e.Id == "src").Set("walkBy.waitAtDoor", true);
+        door.Elements.Find(e => e.Id == "wait").Set("capacity", 1);
+        door.Elements.Find(e => e.Id == "room").Set("delayStrategy.uniformMin", 200.0); door.Elements.Find(e => e.Id == "room").Set("delayStrategy.uniformMax", 300.0);
+        var (ward, wardClock) = Build(door);
+        wardClock.AdvanceClock(1500);
+        var seen = RunResults.Capture(ward, "ward");
+        NowState.Capture(ward, seen);
+        double inside = seen.Find(ResultScope.Element, "src")[ResultMetrics.Output] - seen.Find(ResultScope.Element, "exit")[ResultMetrics.Input];
+        object told = ((Dictionary<string, object>)ModelDiagnosis.Of(ward, wardClock)["progress"])["itemsInModel"];
+        Check(ward.WalkLinks.Any(l => l.Walks.Any(w => w.Waiting)) && Wip(seen) == inside && told.Equals((int)inside), $"at the door: WIP {Wip(seen)}, diagnose {told}, inside {inside}");
+        // a gantry's load is in its stacker's content
+        var (gantry, gantryClock) = Build(models["resource_gantry_stacker"]);
+        bool same = true, carried = false;
+        for (double t = 7.3; t <= 600; t += 7.3)
+        {
+            gantryClock.AdvanceClock(t);
+            var r = RunResults.Capture(gantry, "gantry");
+            double before = Wip(r);
+            carried |= gantry.Executors.Any(e => e.Carried.Count > 0);
+            NowState.Capture(gantry, r);
+            same &= Wip(r) == before;
+        }
+        Check(same && carried, "what a stacker's gantry carries is counted once");
+        Console.WriteLine("- The WIP of the default tiles counts what is aboard vehicles and trains, once");
+    }
+
     static RunResults Synthetic()
     {
         var r = new RunResults();
@@ -270,7 +329,7 @@ static class Program
               && qs.Queues[1].Type == "List" && qs.Queues[1].WaitAvg == 12, "fill, capacity, wait of a buffer and a list");
         Check(LiveSummary.From(r, null, new HudQuery { TopQueues = 1 }).Queues.Count == 1, "top N queues");
 
-        Check(s.LegendStates.SequenceEqual(new[] { "PROCESSING", "SETUP", "BLOCKED", "WAITING_FOR_REPAIR", "BREAKDOWN", "IDLE", "STARVED" }),
+        Check(s.LegendStates.SequenceEqual(new[] { "PROCESSING", "SETUP", "STARVED", "BLOCKED", "WAITING_FOR_REPAIR", "BREAKDOWN", "IDLE" }),
               "the legend lists the states present, in display order: " + string.Join(", ", s.LegendStates));
         Check(s.ActiveStops.Count == 0 && s.Stations.All(x => x.StateNow == "") && s.Teams.Count == 0, "without the model now: no current states");
 
@@ -290,7 +349,7 @@ static class Program
 
     static void TestTilesShowWarmingUpBeforeTheWarmupEnds()
     {
-        var cfg = ReferenceModels.AutomotivePlant();   // warm-up 3600 s; its KPIs divide by now() - 3600
+        var cfg = ReferenceModels.AutomotivePlant();   // warm-up 3600 s; its KPIs divide by observed()
         cfg.KpiDisplay.AddRange(AutomotiveDisplays);
         var (model, clock) = Build(cfg);
         clock.AdvanceClock(1800);
@@ -300,7 +359,7 @@ static class Program
         Check(s.Clock.WarmingUp && s.Tiles.Count > 0 && s.Tiles.All(t => t.WarmingUp && double.IsNaN(t.Value) && t.Text == LiveSummary.WarmingUpText
                                                                && t.Status == KpiStatus.None && t.Unit == "" && t.Trend.Count == 0),
               "before the warm-up's end every tile shows 'warming up', no value, status or trend: " + string.Join(", ", s.Tiles.Select(t => t.Name + "=" + t.Text)));
-        Check(early.Find(ResultScope.Model, "model")[ResultMetrics.Kpi("oee")] < 0, "(a KPI over the observed time is negative then: why it is not shown)");
+        Check(early.Find(ResultScope.Model, "model")[ResultMetrics.Kpi("jobs_per_hour")] >= 0, "a KPI over the observed time counts from the start until then, never over a negative time");
         var noRecords = LiveSummary.From(early);
         Check(noRecords.Tiles.All(t => t.WarmingUp), "tiles of the model's KPIs (no records) warm up too");
         Check(new[] { "Output", "WIP" }.All(l => LiveSummary.From(Bare(600, 900)).Tiles.Any(t => t.Label == l && t.WarmingUp)),
@@ -382,7 +441,7 @@ static class Program
         Check(noDisplays.Tiles[0].Label == "Jobs per hour" && noDisplays.Tiles[4].Label == "Oee", "a KPI without a record is labelled from its name");
 
         Check(s.Bottleneck != null && s.Stations.Count > 10 && s.Stations.All(x => !ResultMetrics.IsFlowOnly(x.Type)), "stations of the plant, a likely bottleneck");
-        Check(s.Queues.Count == 5 && s.Queues.All(x => !double.IsNaN(x.Capacity) || x.Type == "Delay" || x.Type == "List" || x.Type == "StorageSystem" || x.Type == "LengthLimitedQueue"), "queues with the capacities of the config (a list, a storage or a lane has no capacity key): " + string.Join(", ", s.Queues.Select(x => x.Name + "/" + x.Type + "/" + x.Capacity)));
+        Check(s.Queues.Count == 5 && s.Queues.All(x => !double.IsNaN(x.Capacity) || x.Type == "Delay" || x.Type == "List" || x.Type == "StorageSystem" || x.Type == "LengthLimitedQueue" || x.Type == "ResequencingBuffer"), "queues with the capacities of the config (a list, a storage, a lane or a bank has no capacity key): " + string.Join(", ", s.Queues.Select(x => x.Name + "/" + x.Type + "/" + x.Capacity)));
         var team = s.Teams.First(t => t.Name == "maintenance");
         Check(team.MemberStates.Count == team.Members && team.Waiting >= 0, "a team's members by their state now, requests waiting");
         Check(s.Downtimes.Any(x => x.Name.StartsWith("weld_failures")) && s.Downtimes.Sum(x => x.Stops) > 0, "downtimes with their stops");
@@ -426,6 +485,15 @@ static class Program
         Check(names.All(n => dark.Contains("--sl-" + n + ":") && light.Contains("--sl-" + n + ":")), "every colour is a style-sheet variable");
         Check(ChartPalette.StateOrder.All(st => dark.Contains($"--sl-state-{st.ToLowerInvariant().Replace('_', '-')}: {UiTokens.State(st).Css};")),
               "the state colours are the charts' (ChartPalette)");
+        var unknown = typeof(ElementState).Assembly.GetTypes()
+            .SelectMany(t => t.GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic
+                                         | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly))
+            .Where(f => f.IsInitOnly && f.FieldType == typeof(ElementState)).Select(f => ((ElementState)f.GetValue(null)).Name)
+            .Where(n => n != null && ChartPalette.StateSymbol(n) == "").Distinct().ToList();
+        Check(unknown.Count == 0, "every state of the engine has a colour and a symbol of its own table: " + string.Join(", ", unknown));
+        var memberStates = typeof(SimuLean.Resources.ResourceStates).GetFields().Where(f => f.IsStatic && f.FieldType == typeof(ElementState)).Select(f => ((ElementState)f.GetValue(null)).Name).ToList();
+        var alike = memberStates.GroupBy(ChartPalette.StateColor).Where(g => g.Count() > 1).Select(g => string.Join(" = ", g)).ToList();
+        Check(memberStates.Count > 10 && alike.Count == 0, "the states of a team's member can be told apart in one chart: " + string.Join("; ", alike));
         Check(dark.Contains("--sl-s1: 4px;") && dark.Contains("--sl-s6: 24px;") && dark.Contains("--sl-r-lg: 12px;") && dark.Contains("--sl-font-body: 13px;"),
               "spacing, radii and type scale");
         Check(UiTokens.Dark.Accent.Hex == "#5DCAA5" && UiTokens.Light.Accent.Hex == "#1D9E75" && UiTokens.Light.Text.Hex == "#04342C",
@@ -605,6 +673,7 @@ static class Program
         TestBuildCheck();
         TestKpiSeries();
         TestNowState();
+        TestWipAboard();
         TestSummaryRanking();
         TestSummaryTiles();
         TestTilesShowWarmingUpBeforeTheWarmupEnds();

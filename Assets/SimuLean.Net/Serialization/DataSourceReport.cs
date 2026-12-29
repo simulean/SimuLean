@@ -169,6 +169,10 @@ namespace SimuLean.Serialization
             {
                 Need(Get("keyColumn", null)); Need(Get("skuColumn", "sku")); Need(Get("qtyColumn", "qty"));
             }
+            else if (path.EndsWith("tasksTable", StringComparison.OrdinalIgnoreCase))
+            {
+                Need(AssemblyTaskTable.TaskColumn); Need(AssemblyTaskTable.DurationColumn);
+            }
             else if (path.EndsWith("contentsFrom", StringComparison.OrdinalIgnoreCase))
             {
                 // a storage's stock at time 0: its lane column; the position, type and labels columns only when named on purpose
@@ -186,7 +190,7 @@ namespace SimuLean.Serialization
         {
             string leaf = path.Substring(path.LastIndexOf('.') + 1);
             return leaf.Equals("dataTable", StringComparison.OrdinalIgnoreCase) || leaf.Equals("pickTable", StringComparison.OrdinalIgnoreCase)
-                || leaf.Equals("templateTable", StringComparison.OrdinalIgnoreCase) || leaf.Equals("contentsFrom", StringComparison.OrdinalIgnoreCase)
+                || leaf.Equals("tasksTable", StringComparison.OrdinalIgnoreCase) || leaf.Equals("templateTable", StringComparison.OrdinalIgnoreCase) || leaf.Equals("contentsFrom", StringComparison.OrdinalIgnoreCase)
                 || (kind != "Team" && path.EndsWith("setup.matrix", StringComparison.OrdinalIgnoreCase));
         }
 

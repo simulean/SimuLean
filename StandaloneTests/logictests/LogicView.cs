@@ -61,7 +61,7 @@ static partial class Program
             var keys = KeysOf(c, "x", "outputStrategy.");
             Check(keys.SequenceEqual(kv.Value), $"routing {kv.Key}: {string.Join(", ", keys)}");
             var reads = ModelLogic.Of(c).Find("x").Decisions.Where(d => d.Site == "routing").SelectMany(d => d.Reads).ToList();
-            Check(kv.Key == "Parameterized" ? reads.SequenceEqual(new[] { "item.routing_mode" }) : !reads.Contains("item.routing_mode"),
+            Check(!reads.Contains("item.routing_mode"),   // a parameter of the model, not a label
                   $"routing {kv.Key}: reads {string.Join(", ", reads)}");
         }
         // admission
@@ -125,16 +125,15 @@ static partial class Program
         cb.Set("pullModeType", "SingleLabel");
         Check(ModelLogic.Of(Around(cb)).Find("x").Decisions.Any(d => d.Sentence == "Admit components with item.kind = 2"), "combiner SingleLabel: " +
               string.Join(" | ", ModelLogic.Of(Around(cb)).Find("x").Decisions.Select(d => d.Sentence)));
-        // a milk run: the dynamic settings only on dynamic tours, the fixed ones only on fixed tours
+        // a milk run: the waits of its departure rule only when it leaves as soon as it is ready
         var mr = Cfg("x", "MilkRun");
-        mr.Set("policy", "FillThenDeliver");
-        mr.Set("fillTimeout", 5.0);
         mr.Set("pattern", new List<string> { "A" });
-        var fixedKeys = KeysOf(new SimulationConfig { Elements = { mr } }, "x", "");
-        Check(fixedKeys.Contains("pattern") && !fixedKeys.Contains("policy") && !fixedKeys.Contains("fillTimeout"), "fixed tours: " + string.Join(", ", fixedKeys));
-        mr.Set("tourMode", "Dynamic");
-        var dynamicKeys = KeysOf(new SimulationConfig { Elements = { mr } }, "x", "");
-        Check(!dynamicKeys.Contains("pattern") && dynamicKeys.Contains("policy") && dynamicKeys.Contains("fillTimeout"), "dynamic tours: " + string.Join(", ", dynamicKeys));
+        mr.Set("readyRule", "All");
+        var ready = KeysOf(new SimulationConfig { Elements = { mr } }, "x", "");
+        Check(ready.Contains("pattern") && ready.Contains("readyRule"), "leaves when ready: " + string.Join(", ", ready));
+        mr.Set("departure", "Schedule");
+        var schedule = KeysOf(new SimulationConfig { Elements = { mr } }, "x", "");
+        Check(schedule.Contains("pattern") && !schedule.Contains("readyRule"), "leaves by the timetable: " + string.Join(", ", schedule));
 
         // every LogicWhen names settings of its own type
         foreach (var t in ModelLogic.SettingsTypes())

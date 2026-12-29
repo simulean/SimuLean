@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using SimuLean.Results.Charts;
 using Unity.Hierarchy;
 using Unity.Hierarchy.Editor;
 using UnityEditor;
@@ -11,9 +12,9 @@ namespace SimuLean.Unity.Editor
 {
     /// <summary>
     /// The Hierarchy shows what each SimuLean object is: its library name in grey at the right of its row
-    /// (e.g. <i>Multi-Server</i> for a "CNC" GameObject) and, in Play, a dot with the element's state — green working,
-    /// red blocked, orange stopped / down, blue waiting for a resource, grey idle — refreshed twice a second. Read-only
-    /// (nothing is changed); <i>Tools ▸ SimuLean ▸ Hierarchy Badges</i> (per user, on) hides them.
+    /// (e.g. <i>Multi-Server</i> for a "CNC" GameObject) and, in Play, a mark with the element's state, in the colour and
+    /// symbol every other view gives it (<see cref="ChartPalette"/>), refreshed twice a second. Read-only
+    /// (nothing is changed); <i>SimuLean ▸ Hierarchy Badges</i> (per user, on) hides them.
     /// </summary>
     /// <remarks>
     /// The Hierarchy window is UI Toolkit: a row is a <see cref="HierarchyViewItem"/> the window binds to a node and
@@ -25,7 +26,7 @@ namespace SimuLean.Unity.Editor
     public static class HierarchyBadges
     {
         private const string PrefKey = "SimuLean.HierarchyBadges";
-        private const string MenuPath = "Tools/SimuLean/Hierarchy Badges";
+        private const string MenuPath = SimuLeanMenu.Root + "Hierarchy Badges";
         internal const string BadgeName = "simulean-badge";
         private static readonly Color Grey = new Color(0.55f, 0.55f, 0.55f);
 
@@ -45,7 +46,9 @@ namespace SimuLean.Unity.Editor
         private sealed class Badge
         {
             public VisualElement Root;
-            public VisualElement Dot;
+            public Label Dot;
+            public Label Type;
+            public EventCallback<GeometryChangedEvent> Resized;
             public SElement Element;
         }
 
@@ -62,7 +65,7 @@ namespace SimuLean.Unity.Editor
             EditorApplication.delayCall += () => Menu.SetChecked(MenuPath, Enabled);
         }
 
-        [MenuItem(MenuPath, priority = 111)]
+        [MenuItem(MenuPath, priority = SimuLeanMenu.Views)]
         private static void Toggle() => Enabled = !Enabled;
 
         private static void OnBind(HierarchyWindow window, HierarchyView view, HierarchyViewItem item)
@@ -75,14 +78,33 @@ namespace SimuLean.Unity.Editor
             badge.Root.style.display = Enabled ? DisplayStyle.Flex : DisplayStyle.None;
             item.RightCustomContainer.Add(badge.Root);
             bound[item] = badge;
+            badge.Resized = _ => Fit(item, badge);
+            item.RowContainer.RegisterCallback(badge.Resized);
+            badge.Root.RegisterCallback(badge.Resized);   // its first layout, and the state's mark shown or hidden
             Refresh(badge);
         }
+
+        // In a narrow window the row's own name comes first: the library name shows only when both fit, never one over the other.
+        private static void Fit(HierarchyViewItem item, Badge badge)
+        {
+            VisualElement cell = item.Name;
+            TextElement name = cell as TextElement ?? cell?.Q<TextElement>();
+            if (name == null || float.IsNaN(badge.Root.worldBound.width)) return;
+            float end = name.worldBound.xMin + WidthOf(name);
+            float mark = badge.Dot.style.display == DisplayStyle.None ? 0f : badge.Dot.worldBound.width + 4f;
+            bool fits = badge.Root.worldBound.xMax - mark - WidthOf(badge.Type) >= end + 6f;
+            badge.Type.style.visibility = fits ? Visibility.Visible : Visibility.Hidden;
+        }
+
+        private static float WidthOf(TextElement e)
+            => e.MeasureTextSize(e.text, 0f, VisualElement.MeasureMode.Undefined, 0f, VisualElement.MeasureMode.Undefined).x;
 
         private static void OnUnbind(HierarchyWindow window, HierarchyView view, HierarchyViewItem item) => Remove(item);
 
         private static void Remove(HierarchyViewItem item)
         {
             if (!bound.TryGetValue(item, out Badge badge)) return;
+            item.RowContainer.UnregisterCallback(badge.Resized);
             badge.Root.RemoveFromHierarchy();
             bound.Remove(item);
         }
@@ -107,15 +129,18 @@ namespace SimuLean.Unity.Editor
             text.style.unityTextAlign = TextAnchor.MiddleRight;
             root.Add(text);
 
-            var dot = new VisualElement { pickingMode = PickingMode.Ignore };
-            dot.style.width = 8f;
-            dot.style.height = 8f;
+            var dot = new Label { pickingMode = PickingMode.Ignore };
+            dot.style.width = 13f;
+            dot.style.height = 13f;
+            dot.style.paddingLeft = dot.style.paddingRight = dot.style.paddingTop = dot.style.paddingBottom = 0f;
+            dot.style.fontSize = 9f;
+            dot.style.unityTextAlign = TextAnchor.MiddleCenter;
             dot.style.marginLeft = 4f;
             dot.style.flexShrink = 0f;
             dot.style.display = DisplayStyle.None;
             root.Add(dot);
 
-            return new Badge { Root = root, Dot = dot, Element = element };
+            return new Badge { Root = root, Dot = dot, Type = text, Element = element };
         }
 
         /// <summary>
@@ -153,7 +178,11 @@ namespace SimuLean.Unity.Editor
         {
             Element running = EditorApplication.isPlaying && badge.Element != null ? badge.Element.GetElement() : null;
             if (running == null) { badge.Dot.style.display = DisplayStyle.None; return; }
-            badge.Dot.style.backgroundColor = StateColor(running.CurrentState.Name);
+            string state = running.CurrentState.Name;
+            Color color = InspectorPalette.StateColor(state);
+            badge.Dot.style.backgroundColor = color;
+            badge.Dot.style.color = InspectorPalette.TextOn(color);
+            badge.Dot.text = ChartPalette.StateSymbol(state);
             badge.Dot.style.display = DisplayStyle.Flex;
         }
 
@@ -165,18 +194,6 @@ namespace SimuLean.Unity.Editor
                        ?? type.GetCustomAttribute<SimuLeanToolAttribute>()?.DisplayName;
             names[type] = name;
             return name;
-        }
-
-        internal static Color StateColor(string state)
-        {
-            switch (state)
-            {
-                case "PROCESSING": case "RECEIVING": case "SETUP": case "TRAVELING": return new Color(0.30f, 0.80f, 0.35f);
-                case "BLOCKED": return new Color(0.90f, 0.25f, 0.20f);
-                case "STOPPED": case "BREAKDOWN": case "WAITING_FOR_REPAIR": case "SCHEDULED_DOWN": case "OFF_SHIFT": return new Color(1.00f, 0.60f, 0.10f);
-                case "WAITING_FOR_RESOURCE": case "STARVED": return new Color(0.30f, 0.55f, 0.95f);
-                default: return Grey;
-            }
         }
     }
 }

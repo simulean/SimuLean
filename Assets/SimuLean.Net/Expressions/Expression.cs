@@ -5,6 +5,14 @@ using R = SimuLean.Results.ResultMetrics;
 
 namespace SimuLean.Expressions
 {
+    /// <summary>What a model's parameters (<see cref="IElementParameters"/>) say of the names they have, for one that is not
+    /// an element of the built model: a composite element, built as its parts.</summary>
+    internal interface IParameterOwners
+    {
+        /// <summary>True when <paramref name="element"/> is the name of an element with parameters.</summary>
+        bool HasOwner(string element);
+    }
+
     /// <summary>A value of an expression: a number, or a text (<see cref="Text"/> not null).</summary>
     public readonly struct ExprValue
     {
@@ -26,6 +34,10 @@ namespace SimuLean.Expressions
             if (Text == null) return Number;
             return double.TryParse(Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) && IsFinite(d) ? d : 0;
         }
+
+        /// <summary>True for a text that does not read as a finite number, which <see cref="AsNumber"/> takes as 0: refused where a
+        /// number chooses one of several (an output, a position) or says how much (a release, a rate), since 0 means something there.</summary>
+        internal bool IsNoNumber => Text != null && !(double.TryParse(Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) && IsFinite(d));
 
         /// <summary>As a condition: a non-zero number is true, 0 and missing are false. A text is not a condition
         /// (<c>'0'</c> and <c>'false'</c> would be true while <c>'0' == 0</c> is true too): it throws — compare it or test it with
@@ -104,10 +116,19 @@ namespace SimuLean.Expressions
         double WorkTime(double from, double to);
     }
 
+    /// <summary>A scope that knows how long the statistics it reads have been counted: <c>observed()</c>.</summary>
+    public interface IObservedScope
+    {
+        /// <summary>The time since the start of the run, or since the warm-up once it is over.</summary>
+        double Observed { get; }
+    }
+
     public interface IModelScope
     {
         /// <summary>The model the expression is evaluated in (null = none).</summary>
         SimuLean.SimContext Model { get; }
+        /// <summary>The item it is evaluated for (null = none): a warning about its labels counts the items.</summary>
+        SimuLean.Item ReadItem { get; }
     }
 
     /// <summary>
@@ -135,6 +156,7 @@ namespace SimuLean.Expressions
         private readonly Node root;
         private readonly List<Ref> refNodes;
         private readonly List<Call> callNodes;
+        private readonly List<Binary> comparisons;
 
         public string Text { get; }
 
@@ -160,6 +182,61 @@ namespace SimuLean.Expressions
         {
             var values = new List<ExprValue>();
             return root.Values(model, values) ? values : null;
+        }
+
+        /// <summary>Its value when it is a number known as it is written (constants, operators and math functions over them), else
+        /// null.</summary>
+        internal double? ConstantNumber
+        {
+            get
+            {
+                if (!root.IsConstant) return null;
+                try { var v = root.Eval(null); return v.IsText || v.Missing ? (double?)null : v.Number; }
+                catch (InvalidOperationException) { return null; }   // it says so when it is evaluated
+            }
+        }
+
+        /// <summary>The text it always gives when that is no number (<c>'all'</c>), else null.</summary>
+        internal string ConstantWord
+        {
+            get
+            {
+                if (!root.IsConstant) return null;
+                try { var v = root.Eval(null); return v.IsNoNumber ? v.Text : null; }
+                catch (InvalidOperationException) { return null; }   // it says so when it is evaluated
+            }
+        }
+
+        /// <summary>A message for each comparison of <c>rand()</c> with a constant outside 0 to 1, which every draw decides alike (a
+        /// share typed as a percentage); it is then not told again in the run.</summary>
+        internal IEnumerable<string> DecidedDraws()
+        {
+            foreach (var c in comparisons)
+                if (c.DecidedShare() is double share) { c.Told = true; yield return DecidedDraw(c, share); }
+        }
+
+        private string DecidedDraw(Binary c, double share)
+        {
+            string fix = share > 1 && share <= 100 ? $" For {Fmt(share)} % write {Fmt(share / 100)}." : "";
+            return $"{Where}: '{Text}' compares rand() with {Fmt(share)}, but rand() goes from 0 to 1: the comparison is always " +
+                   $"{(c.WithShare(share) ? "true" : "false")}.{fix}";
+        }
+
+        private void WarnDecidedDraw(Binary c, double share, IExpressionScope s)
+        {
+            c.Told = true;
+            string message = $"[SimuLean] t={s.Now.ToString("0.###", CultureInfo.InvariantCulture)} {DecidedDraw(c, share)} Warned once.";
+            var model = (s as IModelScope)?.Model;
+            if (model != null) model.Warn(message); else SimLog.Warning(message);
+        }
+
+        /// <summary>The constant texts compared with <paramref name="root"/>.<paramref name="name"/> (<c>signal.threshold ==
+        /// 'high'</c> gives <c>high</c>), so a build can check them against the names there are.</summary>
+        internal IEnumerable<string> TextsComparedWith(string root, string name)
+        {
+            foreach (var c in comparisons)
+                foreach (var (one, other) in new[] { (c.A, c.B), (c.B, c.A) })
+                    if (one is Ref r && r.Root == root && r.Name == name && other is Const k && k.Value.IsText) yield return k.Value.Text;
         }
 
         /// <summary>
@@ -192,9 +269,10 @@ namespace SimuLean.Expressions
 
         private Expression(string text, Node root, Parser p, ExpressionContext context, string owner, string field)
         {
-            Text = text; this.root = root; References = p.Refs; refNodes = p.RefNodes; callNodes = p.CallNodes;
+            Text = text; this.root = root; References = p.Refs; refNodes = p.RefNodes; callNodes = p.CallNodes; comparisons = p.Comparisons;
             Context = context; Owner = owner; Field = field;
             foreach (var r in refNodes) r.Expression = this;
+            foreach (var c in comparisons) c.Expression = this;
         }
 
         /// <summary>Parses <paramref name="text"/> for code that evaluates it over its own scope (every root and function);
@@ -215,6 +293,8 @@ namespace SimuLean.Expressions
             Node n = p.ParseExpression();
             p.ExpectEnd();
             var e = new Expression(text, n, p, context, owner, field);
+            if (context.IsNumber && e.ConstantWord is string word)
+                throw new FormatException($"the text '{word}' is not a number, and {context.Name} is one: give the number, or compare a text (item.x == '{word}' ? 2 : 1).");
             if (owner != null) ExpressionCheck.Collect(e);
             return e;
         }
@@ -252,8 +332,85 @@ namespace SimuLean.Expressions
         /// <summary>True for <c>true</c> / <c>false</c>: constants (1 / 0) of the syntax, never a label or property name.</summary>
         public static bool IsConstantName(string name) => name == "true" || name == "false";
 
-        /// <summary>The value as a number (always finite: <see cref="Evaluate"/>; missing / a text that is not a number = 0).</summary>
-        public double Number(IExpressionScope scope) => Evaluate(scope).AsNumber();
+        /// <summary>The value as a number (always finite: <see cref="Evaluate"/>; missing = 0). A text that is not a number counts as 0
+        /// too, and the model is warned of it once per formula, with how many items it happened to.</summary>
+        public double Number(IExpressionScope scope) => NumberOf(Evaluate(scope), scope);
+
+        /// <summary><paramref name="v"/>, which it gave over <paramref name="scope"/>, as <see cref="Number"/> reads it.</summary>
+        internal double NumberOf(in ExprValue v, IExpressionScope scope)
+        {
+            if (v.Text == null) return v.Number;
+            if (v.IsNoNumber) TellText(v.Text, scope, Context == ExpressionContext.MaxWait ? "it counts as 0, no limit" : "it counts as 0");
+            return v.AsNumber();
+        }
+
+        /// <summary>Warns that it gave <paramref name="text"/> where a number goes and what is done instead: once per formula of the
+        /// model (the slots of a station each parse theirs), counting the items.</summary>
+        internal void TellText(string text, IExpressionScope scope, string instead)
+        {
+            var reads = scope as IModelScope;
+            var model = reads?.Model;
+            if (model?.Looking == true) return;
+            var cause = (Owner, Field, Text);
+            var told = model?.Told(cause);
+            if (told == null && (model != null || !textTold))
+            {
+                textTold = true;
+                string message = $"[SimuLean] t={scope.Now.ToString("0.###", CultureInfo.InvariantCulture)} {Where}: '{Text}' gives the text '{text}', " +
+                                 $"which is not a number: {instead} (warned once). Give the number, or compare the text (item.x == '{text}' ? 2 : 1).";
+                if (model != null) told = model.Tell(cause, message); else SimLog.Warning(message);
+            }
+            if (reads?.ReadItem != null) told?.CountItem(reads.ReadItem);
+            else if (Context != ExpressionContext.Kpi && Context != ExpressionContext.ListField && Context != ExpressionContext.RequestOrder)
+                told?.Count();   // a KPI is worked out each time it is looked at, an entry without an item each time it is compared
+        }
+
+        private bool textTold;   // outside a model
+
+        /// <summary>The value of a routing expression, the number of an output: as <see cref="Number"/>, but a text that is not a
+        /// number throws an <see cref="ExpressionException"/> (it would count as 0, the first output).</summary>
+        public double Output(IExpressionScope scope)
+        {
+            var v = Evaluate(scope);
+            if (v.IsNoNumber) throw Failure(scope, new InvalidOperationException(TextOutput(v.Text, (scope as IModelScope)?.Model)));
+            return v.AsNumber();
+        }
+
+        // what is wrong with a text as an output, and what to use: the routing by name when it names an element
+        private static string TextOutput(string text, SimContext model)
+            => $"the text '{text}' is not an output (a routing expression gives the number of an output, from 0 in connection order): " +
+               (text.Length > 0 && model?.FindElement(text) != null ? NameRouting("it is an element's name")
+                                                                    : $"compare it (item.x == '{text}' ? 1 : 0), or give the number");
+
+        private static string NameRouting(string why)
+            => why + ": to send an item to the element its label names, use the routing TowardDestination (destinationLabel = the label)";
+
+        /// <summary>Adds to <paramref name="errors"/> each text this routing expression gives that is not a number, as far as the build
+        /// knows: a constant result, or an item label whose every write is known and is such a text (a constant, a table's column, the
+        /// caller's name a storage writes). Any other is refused when an item is routed (<see cref="Output"/>).</summary>
+        internal void CheckOutputs(SimContext model, LabelWrites labels, List<string> errors)
+        {
+            var results = new List<Node>();
+            root.Results(results);
+            foreach (var node in results)
+            {
+                if (node is Ref r)
+                {
+                    if (!IsItemLabel(r) || labels == null) continue;
+                    var texts = labels.OnlyTexts(r.Name, model);
+                    if (texts == null) continue;
+                    var (value, by) = texts.Value;
+                    errors.Add(value == null
+                        ? $"{Where}: '{Text}': the item label '{r.Name}' is not an output's number: " +
+                          NameRouting($"{by} writes the name of the element that called the load in it")
+                        : $"{Where}: '{Text}': {by} sets the item label '{r.Name}' to '{value}': {TextOutput(value, model)}");
+                    continue;
+                }
+                var values = new List<ExprValue>();
+                if (node.Values(model, values) && values.Count > 0 && values.TrueForAll(v => v.IsNoNumber))
+                    errors.Add($"{Where}: '{Text}': {TextOutput(values[0].Text, model)}");
+            }
+        }
 
         /// <summary>The value as a condition: a non-zero number is true, 0 and missing false; a text throws an
         /// <see cref="ExpressionException"/> (a condition is a number or true / false).</summary>
@@ -487,9 +644,41 @@ namespace SimuLean.Expressions
             {
                 if (c.NameKind != null) Add(ReadText(c));
                 else if (c.Fn == "now" || c.Fn == "worktime") Add("now()");
+                else if (c.Fn == "observed") Add("observed()");
                 else if (((IList<string>)RandomFunctions).Contains(c.Fn)) Add("random");
             }
             return reads;
+        }
+
+        /// <summary>Two names that must be equal for it to be true (<c>signal.value == item.id</c>, alone or joined to more by
+        /// <c>&amp;&amp;</c>): the first such pair with one name of each kind of root. False when there is none.</summary>
+        internal bool Match(Func<string, bool> first, Func<string, bool> second, out (string root, string name) a, out (string root, string name) b)
+        {
+            a = b = default;
+            var parts = new Stack<Node>();
+            parts.Push(root);
+            while (parts.Count > 0)
+            {
+                if (!(parts.Pop() is Binary both)) continue;
+                if (both.Op == "&&") { parts.Push(both.B); parts.Push(both.A); continue; }
+                if (both.Op != "==" || !(both.A is Ref x) || !(both.B is Ref y)) continue;
+                string rx = x.Root ?? Context.Bare, ry = y.Root ?? Context.Bare;
+                if (first(ry) && second(rx)) (x, y, rx, ry) = (y, x, ry, rx);
+                if (!first(rx) || !second(ry)) continue;
+                a = (rx, x.Name); b = (ry, y.Name);
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>True when it holds a random function: evaluating it draws from a stream.</summary>
+        public bool IsRandom
+        {
+            get
+            {
+                foreach (var c in callNodes) if (((IList<string>)RandomFunctions).Contains(c.Fn)) return true;
+                return false;
+            }
         }
 
         /// <summary>The element names it gives as constants to the functions that read elements (<c>content('Queue A')</c>…):
@@ -541,7 +730,7 @@ namespace SimuLean.Expressions
             string message = $"[SimuLean] t={s.Now.ToString("0.###", CultureInfo.InvariantCulture)} {Where}: {what} '{r.Name}' is not set " +
                              $"(read as missing, 0 / '') in '{Text}'. Write has({name}) or {name} ?? value where it may be missing; warned once.";
             var model = (s as IModelScope)?.Model;
-            if (model != null) model.Warn(message); else SimLog.Warning(message);
+            if (model != null) r.Told = model.Warn(message); else SimLog.Warning(message);
         }
 
         // ── syntax tree ──────────────────────────────────────────────────────
@@ -552,6 +741,9 @@ namespace SimuLean.Expressions
             /// <summary>Adds every value it can give, when they are known when the model is built (constants, the branches of
             /// <c>?:</c> / <c>if</c> / <c>pick</c>, a constant table's column); false when they are not.</summary>
             public virtual bool Values(SimContext model, List<ExprValue> into) => false;
+            /// <summary>Adds the parts whose value it may give as it is: the branches of <c>?:</c> / <c>if</c> / <c>pick</c> /
+            /// <c>??</c>, else itself.</summary>
+            public virtual void Results(List<Node> into) => into.Add(this);
             /// <summary>True when it reads nothing and draws nothing (constants, operators and math functions over them): its
             /// value is known when it is parsed.</summary>
             public virtual bool IsConstant => false;
@@ -573,12 +765,20 @@ namespace SimuLean.Expressions
             /// <summary>Inside <c>has()</c> or left of <c>??</c>: a missing value is expected there.</summary>
             public bool Quiet;
             public bool Warned;
+            public ModelWarning Told;
             public Expression Expression;
             public Ref(string root, string name) { Root = root; Name = name; }
             public override ExprValue Eval(IExpressionScope s)
             {
                 var v = s.Get(Root, Name);
-                if (v.Missing) { if (Dynamic && !Quiet && !Warned) Expression.WarnMissing(this, s); return v; }
+                if (v.Missing)
+                {
+                    if (!Dynamic || Quiet) return v;
+                    if ((s as IModelScope)?.Model is SimContext model && model.Looking) { model.NotThere(); return v; }
+                    if (!Warned) Expression.WarnMissing(this, s);
+                    Told?.CountItem((s as IModelScope)?.ReadItem);
+                    return v;
+                }
                 return v.Text != null || ExprValue.IsFinite(v.Number) ? v : throw NotFinite(v.Number, "reading " + (Root == null ? Name : Root + "." + Name));
             }
         }
@@ -603,14 +803,46 @@ namespace SimuLean.Expressions
             public Coalesce(Node a, Node b) { this.a = a; this.b = b; }
             public override bool IsConstant => a.IsConstant && b.IsConstant;
             public override ExprValue Eval(IExpressionScope s) { var v = a.Eval(s); return v.Missing ? b.Eval(s) : v; }
+            public override void Results(List<Node> into) { a.Results(into); b.Results(into); }
             public override bool Values(SimContext model, List<ExprValue> into) => a.Values(model, into) && b.Values(model, into);
         }
 
         private sealed class Binary : Node
         {
-            private readonly string op; private readonly Node a, b;
-            public Binary(string op, Node a, Node b) { this.op = op; this.a = a; this.b = b; }
+            private readonly string op; private readonly Node a, b; private readonly bool wordIsNoNumber;
+            public string Op => op;
+            public Node A => a;
+            public Node B => b;
+            /// <param name="wordIsNoNumber">A number never equals a text that is not one (else such a text counts as 0).</param>
+            public Binary(string op, Node a, Node b, bool wordIsNoNumber = false) 
+            {
+                this.op = op; this.a = a; this.b = b; this.wordIsNoNumber = wordIsNoNumber;
+                bool orders = op.StartsWith("<", StringComparison.Ordinal) || op.StartsWith(">", StringComparison.Ordinal);
+                drawnSide = !orders ? 0 : a is Call x && x.Fn == "rand" ? 1 : b is Call y && y.Fn == "rand" ? 2 : 0;
+            }
             public override bool IsConstant => a.IsConstant && b.IsConstant;
+
+            // the side of an order comparison that is a bare rand() (1 = left, 2 = right, 0 = none)
+            private readonly int drawnSide;
+            public Expression Expression;
+            public bool Told;
+
+            /// <summary>The constant outside 0 to 1 that rand() is compared with, else null. 0 and 1 are said on purpose.</summary>
+            public double? DecidedShare()
+            {
+                if (drawnSide == 0) return null;
+                var other = drawnSide == 1 ? b : a;
+                if (!other.IsConstant) return null;
+                try
+                {
+                    var v = other.Eval(null);
+                    return v.IsText || v.Missing || (v.Number >= -1e-9 && v.Number <= 1 + 1e-9) ? (double?)null : v.Number;
+                }
+                catch (InvalidOperationException) { return null; }
+            }
+
+            /// <summary>What any draw gives against a share outside 0 to 1.</summary>
+            public bool WithShare(double share) => (op[0] == '<') == ((drawnSide == 1) == (share > 0));
             public override ExprValue Eval(IExpressionScope s)
             {
                 if (op == "&&") return ExprValue.Of(a.Eval(s).AsBool() && b.Eval(s).AsBool() ? 1 : 0);
@@ -624,6 +856,8 @@ namespace SimuLean.Expressions
                             : (x.Text ?? "").Length == 0 && (y.Text ?? "").Length == 0;
                     return ExprValue.Of((op == "==") == eq ? 1 : 0);
                 }
+                if (wordIsNoNumber && (op == "==" || op == "!=") && (x.IsText ^ y.IsText) && !IsNumber(x.Text ?? y.Text))
+                    return ExprValue.Of(op == "!=" ? 1 : 0);
                 // two texts that are not both numbers order as texts (ordinal, not both as 0)
                 if (x.IsText && y.IsText && op.Length > 0 && (op[0] == '<' || op[0] == '>') && !(IsNumber(x.Text) && IsNumber(y.Text)))
                 {
@@ -636,6 +870,8 @@ namespace SimuLean.Expressions
                 if ((op == "+" || op == "-" || op == "*" || op == "/" || op == "%") && (x.IsText || y.IsText))
                     throw new InvalidOperationException(TextArithmetic($"'{op}'", x.IsText ? x.Text : y.Text));
                 double p = x.AsNumber(), q = y.AsNumber(), r;
+                // a share worked out in the run may pass 1 by a little (0.1 for each item waiting): only a percentage is told
+                if (drawnSide != 0 && !Told && (drawnSide == 1 ? q : p) >= 2) Expression.WarnDecidedDraw(this, drawnSide == 1 ? q : p, s);
                 switch (op)
                 {
                     case "+": r = p + q; break;
@@ -665,6 +901,7 @@ namespace SimuLean.Expressions
             public Cond(Node c, Node a, Node b) { this.c = c; this.a = a; this.b = b; }
             public override bool IsConstant => c.IsConstant && a.IsConstant && b.IsConstant;
             public override ExprValue Eval(IExpressionScope s) => c.Eval(s).AsBool() ? a.Eval(s) : b.Eval(s);
+            public override void Results(List<Node> into) { a.Results(into); b.Results(into); }
             public override bool Values(SimContext model, List<ExprValue> into) => a.Values(model, into) && b.Values(model, into);
         }
 
@@ -738,6 +975,8 @@ namespace SimuLean.Expressions
                 {
                     case "content": case "free": case "get": case "stat": case "param":
                         if (model.FindElement(name) != null) return null;
+                        // an element built as its parts has settings to read, though it is not itself in the model
+                        if (Fn == "param" && model.Parameters is IParameterOwners owners && owners.HasOwner(name)) return null;
                         return $"no element '{name}' in the model" + (model.GetList(name) != null ? $" ('{name}' is a list)" : "") + Suggest(name, ElementNames(model));
                     case "eye":
                     {
@@ -765,6 +1004,13 @@ namespace SimuLean.Expressions
                     }
                 }
                 return null;
+            }
+
+            public override void Results(List<Node> into)
+            {
+                if (Fn == "if") { args[1].Results(into); args[2].Results(into); }
+                else if (Fn == "pick") for (int i = 1; i < args.Length; i += 2) args[i].Results(into);
+                else into.Add(this);
             }
 
             public override bool Values(SimContext model, List<ExprValue> into)
@@ -838,8 +1084,8 @@ namespace SimuLean.Expressions
                         var d = model.FindTeam(first);
                         target = new Target { Model = model, Team = d };
                         string w = ConstText(1);
-                        if (w != null && !((IList<string>)SimuLean.Results.TeamMetrics.Names).Contains(w))
-                            error($"'team': '{w}' is not a team value" + Suggest(w, SimuLean.Results.TeamMetrics.Names) + $" ({string.Join(", ", SimuLean.Results.TeamMetrics.Names)})");
+                        if (w != null && !SimuLean.Results.TeamMetrics.IsKnown(w))
+                            error($"'team': '{w}' is not a team value" + Suggest(w, SimuLean.Results.TeamMetrics.Names) + $" ({string.Join(", ", SimuLean.Results.TeamMetrics.Names)}, state:X)");
                         return;
                     }
                     case "list":
@@ -887,6 +1133,9 @@ namespace SimuLean.Expressions
                     case "if": return args[0].Eval(s).AsBool() ? args[1].Eval(s) : args[2].Eval(s);
                     case "has": return ExprValue.Of(args[0].Eval(s).Missing ? 0 : 1);
                     case "now": return ExprValue.Of(s.Now);
+                    case "observed":
+                        return s is IObservedScope o ? ExprValue.Of(o.Observed)
+                             : throw new InvalidOperationException("'observed': there is no run here whose statistics it could time (it is for a model KPI).");
                     case "worktime":
                     {
                         double a = Arg(s, 0), b = Arg(s, 1);
@@ -1259,7 +1508,7 @@ namespace SimuLean.Expressions
         private static readonly Dictionary<string, (int min, int max)> Functions = new Dictionary<string, (int, int)>
         {
             ["min"] = (1, 64), ["max"] = (1, 64), ["abs"] = (1, 1), ["floor"] = (1, 1), ["ceil"] = (1, 1),
-            ["round"] = (1, 1), ["sqrt"] = (1, 1), ["pow"] = (2, 2), ["if"] = (3, 3), ["has"] = (1, 1), ["now"] = (0, 0), ["worktime"] = (2, 2),
+            ["round"] = (1, 1), ["sqrt"] = (1, 1), ["pow"] = (2, 2), ["if"] = (3, 3), ["has"] = (1, 1), ["now"] = (0, 0), ["observed"] = (0, 0), ["worktime"] = (2, 2),
             ["ln"] = (1, 1), ["exp"] = (1, 1), ["clamp"] = (3, 3),
             ["rand"] = (0, 0), ["uniform"] = (2, 2), ["exponential"] = (1, 1), ["normal"] = (2, 2), ["pick"] = (2, 64),
             ["triangular"] = (3, 3), ["lognormal"] = (2, 2),
@@ -1275,6 +1524,7 @@ namespace SimuLean.Expressions
             public readonly HashSet<string> Refs = new HashSet<string>();
             public readonly List<Ref> RefNodes = new List<Ref>();
             public readonly List<Call> CallNodes = new List<Call>();
+            public readonly List<Binary> Comparisons = new List<Binary>();
 
             public Parser(string s, ExpressionContext context) { this.s = s; this.context = context; }
 
@@ -1336,7 +1586,7 @@ namespace SimuLean.Expressions
                 if (t != null) throw ErrorAt(at, TextArithmetic($"'{op}'", t));
                 t = StaticText(b);
                 if (t != null) throw ErrorAt(bAt, TextArithmetic($"'{op}'", t));
-                return new Binary(op, a, b);
+                return new Binary(op, a, b, context == ExpressionContext.Template);
             }
 
             // a function's numeric arguments hold no constant text; a random function's constant parameters are valid
@@ -1416,7 +1666,9 @@ namespace SimuLean.Expressions
                 {
                     string op = Eat("==") ? "==" : Eat("!=") ? "!=" : Eat("<=") ? "<=" : Eat(">=") ? ">=" : Eat("<") ? "<" : Eat(">") ? ">" : null;
                     if (op == null) return n;
-                    n = new Binary(op, n, ParseAdd());
+                    var comparison = new Binary(op, n, ParseAdd(), context == ExpressionContext.Template);
+                    Comparisons.Add(comparison);
+                    n = comparison;
                 }
             }
 
@@ -1570,6 +1822,9 @@ namespace SimuLean.Expressions
             {
                 if (!context.Random && ((IList<string>)RandomFunctions).Contains(fn)) return "random functions draw from an element's stream";
                 if (!context.Model && (((IList<string>)ModelFunctions).Contains(fn) || fn == "worktime")) return "it reads the model's elements";
+                if (fn == "worktime" && context.Bare == "entry") return "there is no element here whose shifts it could read";
+                if (fn == "observed" && context != ExpressionContext.Kpi && context != ExpressionContext.Any)
+                    return "it is the time a model KPI's statistics cover";
                 if (!context.Data && ((IList<string>)DataFunctions).Contains(fn)) return "it reads the model's data tables";
                 return null;
             }

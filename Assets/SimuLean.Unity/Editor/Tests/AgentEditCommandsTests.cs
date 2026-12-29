@@ -290,6 +290,133 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void ARunsFileInAnyFolderIsDeletedWhileItIsAsTheCommandLeftIt()
+        {
+            string folder = $"Assets/__RunFiles_{Guid.NewGuid():N}__";
+            var trash = SimuLeanCommands.MoveToTrash;
+            try
+            {
+                SimuLeanCommands.MoveToTrash = f => { File.Delete(f); return "the test bin"; };
+                SimuLeanCommands.Apply(AgentBulkCommandsTests.LineOps("Rf", Root));
+                string Run(string name) { SimuLeanCommands.RunHeadless(20, 1, 1, "", "out=RfSink.input", Root, "metrics", file: $"{folder}/{name}"); return $"{folder}/{name}"; }
+                string Refused(string file)
+                {
+                    string said = Assert.Throws<ArgumentException>(() => SimuLeanCommands.Results(action: "delete", path: file)).Message;
+                    Assert.IsTrue(File.Exists(file), "kept: " + said);
+                    return said;
+                }
+                string made = Run("made.csv");
+                Assert.IsTrue(File.Exists(made));
+                File.WriteAllText(made + ".meta", "guid: 0");
+                SimuLeanCommands.Results(action: "delete", path: made);
+                Assert.IsFalse(File.Exists(made));
+                Assert.IsFalse(File.Exists(made + ".meta"), "Unity's file of it goes too");
+
+                string mine = $"{folder}/mine.csv";
+                File.WriteAllText(mine, "t\n1\n");
+                StringAssert.Contains("not inside the results folder", Refused(mine));
+                Run("mine.csv");
+                StringAssert.Contains("was there before a command wrote over it", Refused(mine));
+
+                string changed = Run("changed.csv");
+                File.AppendAllText(changed, "a note\n");
+                StringAssert.Contains("was changed after the command wrote it", Refused(changed));
+                Run("again.csv");
+                Run("again.csv");   // over its own
+                SimuLeanCommands.Results(action: "delete", path: $"{folder}/again.csv");
+                Assert.IsFalse(File.Exists($"{folder}/again.csv"));
+            }
+            finally
+            {
+                SimuLeanCommands.MoveToTrash = trash;
+                if (Directory.Exists(folder)) Directory.Delete(folder, true);
+                if (File.Exists(folder + ".meta")) File.Delete(folder + ".meta");
+            }
+        }
+
+        [Test]
+        public void ASqliteExportSaysWhereItsRowsStayAndDeleteTakesThemOut()
+        {
+            SimuLeanCommands.Apply(AgentBulkCommandsTests.LineOps("Sq", Root));
+            SimuLeanCommands.RunHeadless(20, 1, 1, "", "out=SqSink.input", Root, "metrics");
+            string set = SimuLeanCommands.ResultSetOf("last").Name = $"Sq_{Guid.NewGuid():N}";   // no rows of the user's
+            var ex = J(SimuLeanCommands.Results(action: "export", formats: "sqlite"));
+            StringAssert.Contains($"simulean_results action=delete resultSet='{set}'", (string)ex["note"], ex.ToString());
+            var tables = SimuLean.Results.ResultExport.SqliteTables(SimuLeanCommands.ResultSetOf("last"));
+            var gone = J(SimuLeanCommands.Results(action: "delete", resultSet: set));
+            StringAssert.Contains("of the project database", (string)gone["from"], gone.ToString());
+            var there = J(SimuLeanCommands.Query())["tables"].Select(t => (string)t["table"]).ToList();
+            foreach (string t in tables.Where(there.Contains))
+                Assert.AreEqual(0, (int)J(SimuLeanCommands.Query($"SELECT 1 FROM \"{t}\" WHERE result_set = '{set.Replace("'", "''")}'"))["count"], t);
+            Assert.Throws<ArgumentException>(() => SimuLeanCommands.Results(action: "delete", resultSet: set), "once");
+        }
+
+        private const string RowsOf = "SELECT 1 FROM runs WHERE result_set = '{0}'";
+        private static int Rows(string set) => (int)J(SimuLeanCommands.Query(string.Format(RowsOf, set)))["count"];
+
+        [Test]
+        public void DeletingTheRowsOfAnExportLeavesTheSetThatWasKeptAndTheOtherWayRound()
+        {
+            SimuLeanCommands.Apply(AgentBulkCommandsTests.LineOps("Sk", Root));
+            SimuLeanCommands.RunHeadless(20, 1, 1, "", "out=SkSink.input", Root, "metrics");
+            string set = $"Sk_{Guid.NewGuid():N}";
+            bool Stored(int id) => ResultsOutput.Store(ResultsOutput.ProjectRoot).List().Any(s => s.Id == id);
+            int saved = (int)J(SimuLeanCommands.Results(action: "save", name: set))["saved"];
+            SimuLeanCommands.Results(action: "export", formats: "sqlite");
+            // as the export's note says
+            var gone = J(SimuLeanCommands.Results(action: "delete", resultSet: set));
+            Assert.AreEqual(0, Rows(set), gone.ToString());
+            Assert.IsTrue(Stored(saved), "kept: " + gone);
+            StringAssert.Contains($"The stored set #{saved} stays: action=delete resultSet={saved} removes it, for good.", (string)gone["note"]);
+            SimuLeanCommands.Results(action: "export", formats: "sqlite");
+            gone = J(SimuLeanCommands.Results(action: "delete", resultSet: saved.ToString()));
+            Assert.IsFalse(Stored(saved), gone.ToString());
+            Assert.Greater(Rows(set), 0, "the rows stay: " + gone);
+            StringAssert.Contains($"action=delete resultSet='{set}' takes them out", (string)gone["note"]);
+            SimuLeanCommands.Results(action: "delete", resultSet: set);
+            Assert.AreEqual(0, Rows(set));
+        }
+
+        [Test]
+        public void AnExportMadeOutsideTheCommandsIsNotTheirsToDelete()
+        {
+            SimuLeanCommands.Apply(AgentBulkCommandsTests.LineOps("Sw", Root));
+            SimuLeanCommands.RunHeadless(20, 1, 1, "", "out=SwSink.input", Root, "metrics");
+            var rs = SimuLeanCommands.ResultSetOf("last");
+            string set = rs.Name = $"Sw_{Guid.NewGuid():N}", file = null;
+            var trash = SimuLeanCommands.MoveToTrash;
+            try
+            {
+                SimuLeanCommands.MoveToTrash = f => { File.Delete(f); return "the test bin"; };
+                file = (string)J(SimuLeanCommands.Results(action: "export", formats: "sqlite,json"))["exported"].First(p => ((string)p).EndsWith(".json"));
+                // the window's button, over the same set
+                ResultsOutput.Export(rs, SimuLean.Results.ResultFormats.Sqlite | SimuLean.Results.ResultFormats.Json, ResultsOutput.ProjectRoot);
+                Assert.Throws<ArgumentException>(() => SimuLeanCommands.Results(action: "delete", resultSet: set));
+                Assert.Greater(Rows(set), 0, "kept");
+                StringAssert.Contains("not written by these commands", Assert.Throws<ArgumentException>(() => SimuLeanCommands.Results(action: "delete", path: file)).Message);
+                Assert.IsTrue(File.Exists(file), "kept");
+                // nor when a command exports it again over theirs
+                StringAssert.Contains("delete does not take them out", (string)J(SimuLeanCommands.Results(action: "export", formats: "sqlite"))["note"]);
+            }
+            finally
+            {
+                SimuLeanCommands.MoveToTrash = trash;
+                if (file != null) File.Delete(file);
+                var db = SimuLean.Data.ProjectDatabaseRegistry.GetOrOpen(ResultsOutput.DatabasePath(ResultsOutput.ProjectRoot));
+                SimuLean.Results.ResultExport.RemoveFromSqlite(set, SimuLean.Results.ResultExport.SqliteTables(rs), new string[0], db);
+            }
+        }
+
+        [Test]
+        public void AnExportNamesTheEngineThatMadeIt()
+        {
+            string said = ResultsOutput.EngineVersion(ResultsOutput.ProjectRoot);
+            StringAssert.StartsWith(RunnerRelease.Version, said);
+            // a choice rule of the project changes the fingerprint as the engine does
+            if (said != RunnerRelease.Version) StringAssert.Contains("engine or choice rules differ from the release's", said);
+        }
+
+        [Test]
         public void TypesGivesTheInspectorTooltipsOnlyWhenAsked()
         {
             var compact = J(SimuLeanCommands.Types("Pick Face"));

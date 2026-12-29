@@ -1,0 +1,35 @@
+{
+  "name": "BaggageScreener",
+  "description": "In-line hold-baggage screening machine (computed-tomography type): a round scanner ring between two side cabinets, a lead-shielded entry and exit tunnel with curtains, one belt straight through. Station frame: flow local +X, service and operator side local -Z, origin on the floor at the footprint centre; exported turned 180 like every station script. The belt (1.0 wide, top 0.80) ends exactly at x -2.75 and +2.75: the scene's conveyors butt against it. Curtain_In / Curtain_Out turn about local Z at their top edge.",
+  "turn": 180,
+  "size": [5.5, 2.2, 2.4],
+  "size_tolerance": 0.005,
+  "base": 0.0,
+  "sockets": {
+    "Path_1": [-2.75, 0.8, 0.0],
+    "Path_2": [2.75, 0.8, 0.0],
+    "Way_In": [-2.75, 0.8, 0.0],
+    "Way_Out": [2.75, 0.8, 0.0],
+    "Curtain_In": [-2.48, 1.65, 0.0],
+    "Curtain_Out": [2.48, 1.65, 0.0],
+    "Lamp_Clear": [2.2, 1.918, 0.0],
+    "Lamp_Alarm": [2.2, 2.028, 0.0],
+    "Place_Staff_Work_0": [0.33, 0.0, -1.65]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [16000, 4500, 1000],
+    "renderers": [5, 5, 3]
+  },
+  "values": {
+    "length": [5.5, 0.001],
+    "belt_top": [0.8, 0.001],
+    "belt_width": [1.0, 0.001],
+    "belt_end_in": [-2.75, 0.001],
+    "belt_end_out": [2.75, 0.001],
+    "opening_width": [1.05, 0.005],
+    "opening_height": [0.85, 0.005],
+    "ring_diameter": [1.96, 0.01],
+    "bore_diameter": [1.44, 0.01]
+  }
+}

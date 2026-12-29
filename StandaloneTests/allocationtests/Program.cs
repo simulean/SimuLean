@@ -36,6 +36,7 @@ static class Program
         Run("Batch: the nearest member per task in request order sends both robots the long way; the batch the short way", TestBatchCutsEmptyDistanceHandChecked);
         Run("Batch: on a grid with a stream of tasks the batch cuts the empty distance per task", TestBatchCutsEmptyDistanceGrid);
         Run("Batch: the same seed gives the same run", TestBatchDeterministic);
+        Run("Batch: what is asked for at the very instant of a tick is matched together", TestBatchAtItsTick);
         Run("Batch: with a period the requests wait for the next tick and are matched then; no tick while nothing waits", TestBatchPeriod);
         Run("Batch: requests for several members are served task first; a skill filter forbids a pair", TestBatchMultiAndFilters);
         Run("Batch: an assignment rule scores the pairs (higher = better); minus infinity forbids a pair", TestAssignmentRule);
@@ -192,6 +193,30 @@ static class Program
     static void TestTies()
     {
         var zero = new double[4, 6];
+        // eight requests at one place: every pairing has the same total, and the first request gets the nearest member, also when
+        // the distances have no exact sums
+        var far = new Random(5);
+        for (int k = 0; k < 300; k++)
+        {
+            var d = Enumerable.Range(0, 8).Select(_ => 100 * far.NextDouble()).ToArray();
+            var same = new double[8, 8];
+            for (int i = 0; i < 8; i++) for (int j = 0; j < 8; j++) same[i, j] = d[j];
+            if (d[HungarianAssignment.Solve(same)[0]] == d.Min()) continue;
+            Check(false, $"equal totals, case {k}: the first request did not get the nearest member");
+            break;
+        }
+        // a request that costs a lot everywhere ("send nobody if you can") hides no difference between the others
+        foreach (double large in new[] { 1e6, 1e9, 1e12 })
+        {
+            int worse = 0;
+            for (int k = 0; k < 300; k++)
+            {
+                var plain = new double[6, 6]; var heavy = new double[6, 6];
+                for (int i = 0; i < 6; i++) for (int j = 0; j < 6; j++) { plain[i, j] = Math.Round(10 * far.NextDouble(), 1); heavy[i, j] = plain[i, j] + (i == 5 ? large : 0); }
+                if (AssignmentCost.Of(plain, HungarianAssignment.Solve(heavy)).Total > AssignmentCost.Of(plain, HungarianAssignment.Solve(plain)).Total + 0.05) worse++;
+            }
+            Check(worse == 0, $"one row at {large}: {worse} of 300 not the best");
+        }
         Check(string.Join(",", HungarianAssignment.Solve(zero)) == "0,1,2,3", "all equal: request i gets member i");
         var tall = new double[5, 3];
         var t = HungarianAssignment.Solve(tall);
@@ -306,6 +331,23 @@ static class Program
         var c = RunGrid(AssignmentMode.ResourceFirst, 0, 9, 150);
         var e = RunGrid(AssignmentMode.ResourceFirst, 0, 9, 150);
         Check(c.PerMember == e.PerMember, "resource first: the same run too");
+    }
+
+    static void TestBatchAtItsTick()
+    {
+        // asked for one after the other at the instant of a tick: matched together
+        {
+            var clock = new SimClock(1);
+            var d = new ResourceDispatcher("Fleet", clock) { Assignment = AssignmentMode.Batch, BatchPeriod = 2 };
+            int batches = 0;
+            for (int i = 0; i < 2; i++) { var m = new TaskExecutor("M" + i, clock, ResourceMode.Abstract); d.Add(m); m.Start(); }
+            d.Start();
+            var asked = new List<ResourceRequest>();
+            void Ask() => asked.Add(d.Request(new ResourceRequest(null, TaskType.Transport, (q, g) => g[0].Execute(new TaskSequence(TaskType.Transport).Delay(1)))));
+            clock.ScheduleEvent(new At(() => { Ask(); clock.ScheduleEvent(new At(() => { batches = d.Batches; Ask(); }), 0); }), 4);
+            clock.AdvanceClock(10);
+            Check(batches == 0 && d.Batches == 1 && asked.TrueForAll(q => q.AssignTime == 4), $"one batch at 4 with both: {d.Batches}");
+        }
     }
 
     static void TestBatchPeriod()

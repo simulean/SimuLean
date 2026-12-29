@@ -20,6 +20,8 @@ namespace SimuLean.Unity
 
         //Experimenter
         public Action OnExperimentStart;
+        /// <summary>The run ended with an error (its text) and has no results; <see cref="OnSimFinish"/> is not raised.</summary>
+        public Action<string> OnSimFailed;
         public Action OnExperimentFinish;
 
         //XML Serializer 

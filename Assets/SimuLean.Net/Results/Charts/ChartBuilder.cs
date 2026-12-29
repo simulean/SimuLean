@@ -16,9 +16,49 @@ namespace SimuLean.Results.Charts
     {
         public static ChartData Build(ChartQuery spec, ResultSet set)
         {
-            var tables = new Dictionary<string, ResultTable>();
-            foreach (var t in set.Tables()) tables[t.Name] = t;
-            return Build(spec, tables);
+            return Build(spec, set.TablesOnDemand());
+        }
+
+        /// <summary>What these charts read of a run's timeline when it is at <paramref name="now"/>; null = none of them reads it.
+        /// The items' charts ask for the whole run: its elements have their colours by the way of all the items.</summary>
+        public static TimelinePart Needs(IEnumerable<ChartQuery> charts, double now)
+        {
+            TimelinePart part = null;
+            foreach (var q in charts)
+            {
+                if (q == null || q.Kind != ChartKind.Gantt && q.Kind != ChartKind.JobGantt && q.Kind != ChartKind.TaskGantt) continue;
+                var (from, to) = q.Kind == ChartKind.JobGantt ? (double.NegativeInfinity, double.PositiveInfinity) : Window(q, now) ?? (double.NegativeInfinity, double.PositiveInfinity);
+                if (part == null) part = new TimelinePart { From = from, To = to };
+                part.From = Math.Min(part.From, from); part.To = Math.Max(part.To, to);
+                part.States |= q.Kind == ChartKind.Gantt; part.Jobs |= q.Kind == ChartKind.JobGantt; part.Tasks |= q.Kind == ChartKind.TaskGantt;
+            }
+            return part;
+        }
+
+        // the times a Gantt shows; null = the whole run
+        private static (double from, double to)? Window(ChartQuery q, double end)
+        {
+            if (q.Last > 0) return end > 0 ? (Math.Max(0, end - q.Last), end) : ((double, double)?)null;
+            return q.To > q.From ? (q.From, q.To) : ((double, double)?)null;
+        }
+
+        // a run followed live keeps only what its charts draw, so nothing kept can mean that nothing happened in their times
+        private static string Missing(ChartQuery q, string missing)
+            => q.Last > 0 || q.To > q.From ? "Nothing in the times of this chart, or the timeline is not kept (Record timeline)." : missing;
+
+        private static string Nothing((double from, double to)? window, string missing)
+            => window is (double from, double to) ? $"Nothing to draw between {from.ToString("0.##", CultureInfo.InvariantCulture)} and {to.ToString("0.##", CultureInfo.InvariantCulture)}." : missing;
+
+        // when the run ended or, followed live, where it is (its last entry when the set does not tell)
+        private static double EndOf(IReadOnlyDictionary<string, ResultTable> tables, string scenario, int replication, ResultTable t, string end)
+        {
+            if (tables.TryGetValue("runs", out var runs) && runs.Columns.Contains("end_time"))
+                foreach (var r in runs.Rows)
+                    if (Str(r[Col(runs, "scenario")]) == scenario && Int(r[Col(runs, "replication")]) == replication && r[Col(runs, "end_time")] != null) return Num(r[Col(runs, "end_time")]);
+            int cEnd = Col(t, end);
+            double last = 0;
+            foreach (var r in t.Rows) if (r[cEnd] != null) last = Math.Max(last, Num(r[cEnd]));
+            return last;
         }
 
         public static ChartData Build(ChartQuery spec, IReadOnlyDictionary<string, ResultTable> tables)
@@ -36,6 +76,7 @@ namespace SimuLean.Results.Charts
                     case ChartKind.States: States(spec, tables, data); break;
                     case ChartKind.Gantt: Gantt(spec, tables, data); break;
                     case ChartKind.JobGantt: JobGantt(spec, tables, data); break;
+                    case ChartKind.TaskGantt: TaskGantt(spec, tables, data); break;
                     default: throw new ChartProblem($"A {spec.Kind} chart is drawn from live data (the element inspector, dashboards), not from results.");
                 }
             }
@@ -56,7 +97,7 @@ namespace SimuLean.Results.Charts
                 case ChartKind.Scatter: return $"one point per run ({data.Series.Sum(x => x.Points.Count)})";
                 case ChartKind.Line: return $"one line per run ({data.Series.Count})";
                 case ChartKind.States: return "mean share of time over the replications";
-                case ChartKind.Gantt: case ChartKind.JobGantt: return data.Subtitle;
+                case ChartKind.Gantt: case ChartKind.JobGantt: case ChartKind.TaskGantt: return data.Subtitle;
                 default: return null;
             }
         }
@@ -69,6 +110,7 @@ namespace SimuLean.Results.Charts
                 case ChartKind.States: return $"Time per state ({s.Y.Scope})";
                 case ChartKind.Gantt: return $"State timeline ({s.Y.Scope})";
                 case ChartKind.JobGantt: return "Jobs over time";
+                case ChartKind.TaskGantt: return "Tasks over time";
                 case ChartKind.Line: return $"{s.Y.Label} over time";
                 case ChartKind.Histogram: return $"Distribution of {s.Y.Label}";
                 default: return $"{s.Y.Label} by {s.GroupBy.ToString().ToLowerInvariant()}";
@@ -282,26 +324,13 @@ namespace SimuLean.Results.Charts
 
         private static void Gantt(ChartQuery spec, IReadOnlyDictionary<string, ResultTable> tables, ChartData data)
         {
-            var t = Table(tables, "timeline", "No timeline in these results: switch on Record timeline (the clock, the Experimenter, " +
-                                              "the Optimizer or the Study) and run again.");
+            var t = Table(tables, "timeline", Missing(spec, "No timeline in these results: switch on Record timeline (the clock, the Experimenter, " +
+                                              "the Optimizer or the Study) and run again."));
             int cScen = Col(t, "scenario"), cRep = Col(t, "replication"), cScope = Col(t, "scope"), cName = Col(t, "name"),
                 cState = Col(t, "state"), cStart = Col(t, "start"), cEnd = Col(t, "end");
-            var scenarios = Patterns(spec.Scenarios);
             var objects = Patterns(spec.Y.Objects);
-            // the run: the first scenario kept, its replication (or the first one)
-            string scenario = null;
-            int replication = 0;
-            foreach (var r in t.Rows)
-            {
-                if (!Matches(scenarios, Str(r[cScen]))) continue;
-                if (scenario == null) scenario = Str(r[cScen]);
-                if (Str(r[cScen]) != scenario) continue;
-                int rep = Int(r[cRep]);
-                if (spec.Replication > 0 ? rep == spec.Replication : replication == 0 || rep < replication) replication = rep;
-            }
-            if (scenario == null) throw new ChartProblem($"No timeline of the scenarios '{spec.Scenarios}'.");
-            if (replication == 0) throw new ChartProblem($"No replication {spec.Replication} of '{scenario}' in the timeline.");
-            bool window = spec.To > spec.From;
+            var (scenario, replication) = PickRun(spec, t, cScen, cRep);
+            var window = Window(spec, EndOf(tables, scenario, replication, t, "end"));
             var rows = new Dictionary<string, int>();
             var states = new List<string>();
             var raw = new List<(int row, string state, double start, double end)>();
@@ -314,7 +343,7 @@ namespace SimuLean.Results.Charts
                 string name = Str(r[cName]);
                 if (!Matches(objects, name)) continue;
                 double start = Num(r[cStart]), end = Num(r[cEnd]);
-                if (window) { start = Math.Max(start, spec.From); end = Math.Min(end, spec.To); }
+                if (window is (double from, double to)) { start = Math.Max(start, from); end = Math.Min(end, to); }
                 if (!(end > start)) continue;
                 if (!rows.TryGetValue(name, out int row)) { rows[name] = row = data.Categories.Count; data.Categories.Add(name); }
                 string state = Str(r[cState]);
@@ -322,12 +351,12 @@ namespace SimuLean.Results.Charts
                 raw.Add((row, state, start, end));
                 t0 = Math.Min(t0, start); t1 = Math.Max(t1, end);
             }
-            if (raw.Count == 0) throw new ChartProblem(anyScope ? $"No {spec.Y.Scope} objects{Which(spec.Y.Objects)} in the timeline." : $"No {spec.Y.Scope} objects in the timeline.");
+            if (raw.Count == 0) throw new ChartProblem(anyScope ? Nothing(window, $"No {spec.Y.Scope} objects{Which(spec.Y.Objects)} in the timeline.") : $"No {spec.Y.Scope} objects in the timeline.");
             var ordered = states.OrderBy(ChartPalette.StateRank).ThenBy(x => states.IndexOf(x)).ToList();
             foreach (string st in ordered) data.Series.Add(new ChartSeries { Name = st, Color = ChartPalette.StateColor(st) });
             foreach (var (row, state, start, end) in raw) data.Segments.Add(new GanttSegment(row, ordered.IndexOf(state), start, end));
-            data.TimeFrom = window ? spec.From : t0;
-            data.TimeTo = window ? spec.To : t1;
+            data.TimeFrom = window?.from ?? t0;
+            data.TimeTo = window?.to ?? t1;
             data.XLabel = "time";
             data.Subtitle = $"{scenario} · replication {replication} · {data.Categories.Count} {spec.Y.Scope} objects";
         }
@@ -355,50 +384,174 @@ namespace SimuLean.Results.Charts
 
         private static void JobGantt(ChartQuery spec, IReadOnlyDictionary<string, ResultTable> tables, ChartData data)
         {
-            var t = Table(tables, "jobs", "No job timeline in these results: switch on Record timeline (the clock, the Experimenter, " +
-                                          "the Optimizer or the Study) and run again.");
+            var t = Table(tables, "jobs", Missing(spec, "No job timeline in these results: switch on Record timeline (the clock, the Experimenter, " +
+                                          "the Optimizer or the Study) and run again."));
             int cScen = Col(t, "scenario"), cRep = Col(t, "replication"), cItem = Col(t, "item"), cEl = Col(t, "element"), cStart = Col(t, "start"), cEnd = Col(t, "end");
             var (scenario, replication) = PickRun(spec, t, cScen, cRep);
             var items = Patterns(spec.Y.Objects);
-            bool window = spec.To > spec.From;
+            var window = Window(spec, EndOf(tables, scenario, replication, t, "end"));
+            double from = window?.from ?? double.NegativeInfinity, to = window?.to ?? double.PositiveInfinity;
             var raw = new List<(string item, string element, double start, double end)>();
             foreach (var r in t.Rows)
             {
-                if (Str(r[cScen]) != scenario || Int(r[cRep]) != replication || !Matches(items, Str(r[cItem]))) continue;
                 double start = Num(r[cStart]), end = Num(r[cEnd]);
-                if (window) { start = Math.Max(start, spec.From); end = Math.Min(end, spec.To); }
+                if (!(end > from && start < to) || Str(r[cScen]) != scenario || Int(r[cRep]) != replication || !Matches(items, Str(r[cItem]))) continue;
+                start = Math.Max(start, from); end = Math.Min(end, to);
                 if (end > start) raw.Add((Str(r[cItem]), Str(r[cEl]), start, end));
             }
-            if (raw.Count == 0) throw new ChartProblem($"No item{Which(spec.Y.Objects)} in the job timeline of '{scenario}'.");
-            // rows by first arrival; a colour per element, in the order the items meet them
+            if (raw.Count == 0) throw new ChartProblem(Nothing(window, $"No item{Which(spec.Y.Objects)} in the job timeline of '{scenario}'."));
+            // rows by first arrival; a colour per element, in the order the items meet them in the whole run
             var rows = new Dictionary<string, int>();
             foreach (var g in raw.GroupBy(x => x.item).OrderBy(g => g.Min(x => x.start)))
             {
                 rows[g.Key] = data.Categories.Count;
                 data.Categories.Add(g.Key);
             }
-            // colours in flow order: an element's mean position along the items' routes (then its first arrival)
-            var rank = new Dictionary<string, (double sum, int n, double first)>();
-            foreach (var g in raw.GroupBy(x => x.item))
-            {
-                int k = 0;
-                foreach (var x in g.OrderBy(x => x.start))
-                {
-                    rank.TryGetValue(x.element, out var v);
-                    rank[x.element] = (v.sum + k++, v.n + 1, v.n == 0 ? x.start : Math.Min(v.first, x.start));
-                }
-            }
+            var order = FlowOrder(t, scenario, replication, spec.Y.Objects ?? "");
             var elements = new Dictionary<string, int>();
-            foreach (var kv in rank.OrderBy(kv => kv.Value.sum / kv.Value.n).ThenBy(kv => kv.Value.first))
+            foreach (string element in raw.Select(x => x.element).Distinct().OrderBy(x => order[x]))
             {
-                elements[kv.Key] = data.Series.Count;
-                data.Series.Add(new ChartSeries { Name = kv.Key });
+                elements[element] = data.Series.Count;
+                data.Series.Add(new ChartSeries { Name = element, Color = ChartPalette.SeriesColor(order[element]) });
             }
             foreach (var x in raw) data.Segments.Add(new GanttSegment(rows[x.item], elements[x.element], x.start, x.end));
-            data.TimeFrom = window ? spec.From : raw.Min(x => x.start);
-            data.TimeTo = window ? spec.To : raw.Max(x => x.end);
+            data.TimeFrom = window?.from ?? raw.Min(x => x.start);
+            data.TimeTo = window?.to ?? raw.Max(x => x.end);
             data.XLabel = "time";
             data.Subtitle = $"{scenario} · replication {replication} · {data.Categories.Count} items";
+        }
+
+        // the elements in flow order: by their mean position along the items' routes, then by their first arrival. Kept with the table, as a view that
+        // zooms or moves asks for it at every step and it reads every stay of the run.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ResultTable, Dictionary<(string, int, string, int), Dictionary<string, int>>> flowOrders
+            = new System.Runtime.CompilerServices.ConditionalWeakTable<ResultTable, Dictionary<(string, int, string, int), Dictionary<string, int>>>();
+
+        private static Dictionary<string, int> FlowOrder(ResultTable t, string scenario, int replication, string objects)
+        {
+            var known = flowOrders.GetOrCreateValue(t);
+            lock (known)
+            {
+                var key = (scenario, replication, objects, t.RowCount);
+                if (known.TryGetValue(key, out var order)) return order;
+                int cScen = Col(t, "scenario"), cRep = Col(t, "replication"), cItem = Col(t, "item"), cEl = Col(t, "element"), cStart = Col(t, "start"), cEnd = Col(t, "end");
+                var items = Patterns(objects);
+                var routes = new Dictionary<string, List<(string element, double start)>>();
+                foreach (var r in t.Rows)
+                {
+                    if (Str(r[cScen]) != scenario || Int(r[cRep]) != replication || !(Num(r[cEnd]) > Num(r[cStart])) || !Matches(items, Str(r[cItem]))) continue;
+                    if (!routes.TryGetValue(Str(r[cItem]), out var route)) routes[Str(r[cItem])] = route = new List<(string, double)>();
+                    route.Add((Str(r[cEl]), Num(r[cStart])));
+                }
+                var rank = new Dictionary<string, (double sum, int n, double first)>();
+                foreach (var route in routes.Values)
+                {
+                    int at = 0;
+                    foreach (var x in route.OrderBy(x => x.start))
+                    {
+                        rank.TryGetValue(x.element, out var v);
+                        rank[x.element] = (v.sum + at++, v.n + 1, v.n == 0 ? x.start : Math.Min(v.first, x.start));
+                    }
+                }
+                order = new Dictionary<string, int>();
+                foreach (var kv in rank.OrderBy(kv => kv.Value.sum / kv.Value.n).ThenBy(kv => kv.Value.first)) order[kv.Key] = order.Count;
+                return known[key] = order;
+            }
+        }
+
+        // ── task Gantt: the plan as it was carried out ──────────────────
+
+        private static double When(object v) => v == null ? double.NaN : Num(v);
+
+        private static void TaskGantt(ChartQuery spec, IReadOnlyDictionary<string, ResultTable> tables, ChartData data)
+        {
+            var t = Table(tables, "tasks", Missing(spec, "No tasks in these results: they are those of an Assembly Station, kept with Record timeline (the clock, the " +
+                                           "Experimenter, the Optimizer or the Study)."));
+            int cScen = Col(t, "scenario"), cRep = Col(t, "replication"), cEl = Col(t, "element"), cItem = Col(t, "item"), cVisit = Col(t, "visit"), cTask = Col(t, "task"), cReady = Col(t, "ready"),
+                cStart = Col(t, "started"), cEnd = Col(t, "worked"), cCritical = Col(t, "critical"), cAt = Col(t, "at"), cCrew = Col(t, "crew"), cCause = Col(t, "cause"), cAfter = Col(t, "after"), cHeld = Col(t, "held");
+            var (scenario, replication) = PickRun(spec, t, cScen, cRep);
+            var tasks = Patterns(spec.Y.Objects);
+            var raw = new List<(string station, string item, string task, double ready, double start, double end, bool critical, string at, string crew, string wait)>();   // NaN = not yet
+            foreach (var r in t.Rows)
+                if (Str(r[cScen]) == scenario && Int(r[cRep]) == replication && Matches(tasks, Str(r[cTask])) && r[cReady] != null)
+                    raw.Add((Str(r[cEl]), Int(r[cVisit]) > 1 ? $"{Str(r[cItem])} (visit {Int(r[cVisit])})" : Str(r[cItem]), Str(r[cTask]), Num(r[cReady]), When(r[cStart]), When(r[cEnd]), Num(r[cCritical]) > 0,
+                             Str(r[cAt]).Length > 0 ? Str(r[cAt]) : Str(r[cEl]), Str(r[cCrew]).Replace(";", ", "), WaitedFor(Str(r[cCause]), Str(r[cAfter]), Str(r[cHeld]))));
+            if (raw.Count == 0) throw new ChartProblem($"No task{Which(spec.Y.Objects)} that might start yet in '{scenario}'.");
+            // what is under way goes on to the end of the run
+            double last = Math.Max(raw.Max(x => double.IsNaN(x.end) ? double.IsNaN(x.start) ? x.ready : x.start : x.end), EndOf(tables, scenario, replication, t, "worked"));
+            var window = Window(spec, last);
+            foreach (var (name, series) in new[] { ("waiting", 9), ("work", 0), ("work that fixes the end", 3) })   // grey, blue, red
+                data.Series.Add(new ChartSeries { Name = name, Color = ChartPalette.SeriesColor(series) });
+            // the names tell the items apart when there are several in these times: a part of the run is named as the same times of the whole
+            var drawn = raw.OrderBy(x => double.IsNaN(x.start) ? last : x.start).Select(x => (x, bars: new[] { (0, x.ready, double.IsNaN(x.start) ? last : x.start, x.wait), (x.critical ? 2 : 1, double.IsNaN(x.start) ? last : x.start, double.IsNaN(x.end) ? last : x.end, x.crew) }
+                           .Select(b => (series: b.Item1, from: Math.Max(b.Item2, window?.from ?? b.Item2), to: Math.Min(b.Item3, window?.to ?? b.Item3), label: b.Item4)).Where(b => b.to > b.from).ToList())).Where(d => d.bars.Count > 0).ToList();
+            bool several = drawn.Select(d => (d.x.station, d.x.item)).Distinct().Count() > 1;
+            string Named(string item, string what) => item.Length > 0 ? $"{item} · {what}" : what;
+            var places = new Dictionary<(string item, string at), List<GanttSegment>>();
+            var placeOrder = new List<(string item, string at)>();
+            foreach (var (x, bars) in drawn)
+            {
+                var place = (several ? x.item : "", x.at);
+                if (!places.TryGetValue(place, out var there)) { places[place] = there = new List<GanttSegment>(); placeOrder.Add(place); }
+                foreach (var b in bars)
+                {
+                    data.Segments.Add(new GanttSegment(data.Categories.Count, b.series, b.from, b.to, b.label.Length > 0 ? b.label : null));
+                    there.Add(new GanttSegment(placeOrder.Count - 1, b.series, b.from, b.to));
+                }
+                data.Categories.Add(Named(several ? x.item : "", x.task));
+            }
+            if (data.Categories.Count == 0) throw new ChartProblem(Nothing(window, $"No task{Which(spec.Y.Objects)} of '{scenario}' lasts any time."));
+            data.TimeFrom = window?.from ?? data.Segments.Min(x => x.Start);
+            data.TimeTo = window?.to ?? data.Segments.Max(x => x.End);
+            data.XLabel = "time";
+            data.Subtitle = $"{scenario} · replication {replication} · {Named(window != null && !several ? drawn[0].x.item : "", data.Categories.Count + " tasks")}";
+            if (spec.Rows == TaskRows.Tasks) return;
+            GanttLevel Level(Func<string, string> ofPlace)
+            {
+                var level = new GanttLevel();
+                foreach (var g in placeOrder.GroupBy(p => Named(p.item, ofPlace(p.at))))
+                {
+                    level.Segments.AddRange(Joined(g.SelectMany(p => places[p]).ToList(), level.Rows.Count, data.Series.Count));
+                    level.Rows.Add(g.Key);
+                }
+                return level;
+            }
+            var byPlace = Level(p => p);
+            if (spec.Rows == TaskRows.Places) { data.Categories = byPlace.Rows; data.Segments = byPlace.Segments; return; }
+            int rows = data.Categories.Count;
+            foreach (var level in new[] { byPlace, Level(p => p.Split(',')[0].TrimEnd()) })
+                if (level.Rows.Count > 1 && level.Rows.Count < rows) { data.Levels.Add(level); rows = level.Rows.Count; }
+        }
+
+        // the bars of several tasks as those of one row: at each time the series that says most (the last one), so work covers a wait
+        private static IEnumerable<GanttSegment> Joined(List<GanttSegment> bars, int row, int series)
+        {
+            var steps = bars.SelectMany(b => new[] { (at: b.Start, b.Series, by: 1), (at: b.End, b.Series, by: -1) }).OrderBy(x => x.at).ToList();
+            var going = new int[series];
+            int now = -1;
+            double since = 0;
+            for (int i = 0; i < steps.Count; i++)
+            {
+                going[steps[i].Series] += steps[i].by;
+                if (i + 1 < steps.Count && steps[i + 1].at == steps[i].at) continue;
+                int top = -1;
+                for (int k = 0; k < series; k++) if (going[k] > 0) top = k;
+                if (top == now) continue;
+                if (now >= 0) yield return new GanttSegment(row, now, since, steps[i].at);
+                now = top; since = steps[i].at;
+            }
+        }
+
+        // what a task waited for last, in the words of the chart
+        private static string WaitedFor(string cause, string after, string held)
+        {
+            string with = after.Length > 0 ? $" (with {after})" : "";
+            switch (cause)
+            {
+                case "materials": return "for materials";
+                case "worker": return "for a worker" + with;
+                case "resources": return "for " + (held.Length > 0 ? held.Replace(";", ", ") : "its team") + with;
+                default: return "";
+            }
         }
 
         // ── reading values ────────────────────────────────────────────────────

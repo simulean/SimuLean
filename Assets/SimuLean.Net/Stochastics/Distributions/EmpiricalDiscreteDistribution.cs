@@ -10,7 +10,7 @@ namespace SimuLean.Stochastics.Distributions
     /// weights (so a value with weight 0 is never drawn). The values are numbers in any order; the weights need not add
     /// up to 1.
     /// </summary>
-    public sealed class EmpiricalDiscreteDistribution : IRandomSampler, IRandomStreamUser
+    public sealed class EmpiricalDiscreteDistribution : IRandomSampler, IRandomStreamUser, IExpectedValue
     {
         private readonly double[] values;
         private readonly double[] cumulative;   // normalised, last = 1

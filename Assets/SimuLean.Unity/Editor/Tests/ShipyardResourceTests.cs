@@ -140,6 +140,134 @@ namespace SimuLean.Unity.Editor.Tests
             });
         }
 
+        private const string Spreader = "CraneLoadGear/SpreaderBeam.fbx";
+
+        private static UnityOverheadCrane FittedHallCrane(GameObject go, bool withGear)
+        {
+            var crane = go.GetComponent<UnityOverheadCrane>();
+            if (withGear) new CraneViewOptions { loadGear = LibraryModels.Load(Spreader) }.ApplyTo(crane);
+            crane.FitAround(new[] { new Vector3(-8, 0, -20), new Vector3(8, 0, 20) }, 1f);
+            return crane;
+        }
+
+        [Test]
+        public void AHallCraneKeepsItsBareHookUnlessItsTeamPicksALoadGear()
+        {
+            InPreview("HallCrane.prefab", go =>
+            {
+                var crane = FittedHallCrane(go, withGear: false);
+                Assert.IsNull(crane.LoadGear);
+                Assert.AreEqual(10f, crane.railHeight, 1e-3f, "the prefab's rail height");
+                ICraneRig rig = crane;
+                Assert.AreEqual(crane.HookSocket.position, rig.CupWorld, "a load hangs from the hook itself");
+            });
+        }
+
+        [Test]
+        public void AHallCranesLoadHangsFromTheHookItDraws()
+        {
+            InPreview("HallCrane.prefab", go =>
+            {
+                var crane = FittedHallCrane(go, withGear: false);
+                var hook = crane.HookSocket.parent.GetComponentsInChildren<Renderer>().Select(r => r.bounds).Aggregate((a, b) => { a.Encapsulate(b); return a; });
+                Vector3 at = crane.HookSocket.position;
+                Assert.IsTrue(hook.Contains(at), $"the socket {at} in the hook block {hook}");
+                var ropes = crane.Trolley.GetComponentsInChildren<Renderer>().First(r => r.name.StartsWith("Ropes")).bounds;
+                Assert.AreEqual(ropes.center.x, hook.center.x, 0.05f, "the hook block under its ropes");
+                Assert.AreEqual(ropes.center.z, hook.center.z, 0.05f, "the hook block under its ropes");
+                Assert.AreEqual(crane.hookDrop, ropes.size.y, 0.01f, "the ropes as long as the drop");
+                foreach (var wheel in crane.Bridge.GetComponentsInChildren<Renderer>().Where(r => r.name.StartsWith("Wheel_")))
+                    Assert.AreEqual(crane.railHeight + UnityOverheadCrane.WheelRadius, wheel.bounds.center.y, 0.02f, "the wheels on the rail");
+            });
+        }
+
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
+        [Test]
+        public void ThePendantOfAHallCraneIsOnlyDrawnWithoutALoadGear()
+        {
+            foreach (bool withGear in new[] { false, true })
+                InPreview("HallCrane.prefab", go =>
+                {
+                    var crane = FittedHallCrane(go, withGear);
+                    bool drawn = crane.Trolley.GetComponentsInChildren<Renderer>().Any(r => r.name.StartsWith("Pendant"));
+                    Assert.AreEqual(!withGear, drawn, "the pendant drawn, load gear " + withGear);
+                });
+        }
+
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
+        [Test]
+        public void TheLibrarysLoadGearsWearTheirOwnMaterial()
+        {
+            foreach (var (name, id) in CraneLoadGear.Library)
+                foreach (var r in LibraryModels.Load(id).GetComponentsInChildren<Renderer>(true))
+                    Assert.IsNotNull(r.sharedMaterial != null ? r.sharedMaterial.mainTexture : null, $"{name}: {r.name} without texture");
+        }
+
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
+        [Test]
+        public void ALoadHangsUnderTheSpreaderBeamWithRoomToPassOverAnother()
+        {
+            InPreview("HallCrane.prefab", go =>
+            {
+                var crane = FittedHallCrane(go, withGear: true);
+                Assert.IsNotNull(crane.LoadGear);
+                ICraneRig rig = crane;
+                rig.SetHead(rig.PlanOf(new Vector3(3, 0, 12)), 2f);
+                Assert.AreEqual(new Vector3(3f, 2f, 12f).ToString("F1"), rig.CupWorld.ToString("F1"), "the load's top where asked");
+                Assert.AreEqual(2f + crane.LoadGear.Drop, crane.HookSocket.position.y, 0.05f, "the hook above it by the gear's height");
+                Assert.GreaterOrEqual(rig.RestCup, 6f, "a load 3 m high passes over another one");
+            });
+        }
+
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
+        [Test]
+        public void TheSpreadersSlingsReachTheLoadsLugsWhateverItsHeading([Values(0f, 90f, 200f)] float yaw)
+        {
+            InPreview("HallCrane.prefab", go =>
+            {
+                var crane = FittedHallCrane(go, withGear: true);
+                ICraneRig rig = crane;
+                var block = (GameObject)PrefabUtility.InstantiatePrefab(LibraryModels.Load("ShipStages/Block_DoubleBottom.fbx"), go.scene);
+                block.transform.SetPositionAndRotation(new Vector3(2f, 0.5f, 4f), Quaternion.Euler(0f, yaw, 0f));
+                rig.SetHead(rig.PlanOf(block.transform.position), 3.2f);
+                crane.LoadGear.Hold(block, 1f);
+                var lugs = block.GetComponentsInChildren<Transform>().Where(t => t.name.StartsWith("Lug_")).Select(t => t.position).ToList();
+                Assert.AreEqual(4, lugs.Count);
+                var ends = Enumerable.Range(0, 4).Select(crane.LoadGear.SlingEnd).ToList();
+                foreach (var lug in lugs)
+                    Assert.AreEqual(1, ends.Count(e => Vector3.Distance(e, lug) < 0.01f), $"one sling at the lug {lug}");
+                foreach (var lug in lugs) Assert.AreEqual(2.48f, lug.y, 0.01f, "the lug's hole over the block's top");
+
+                crane.LoadGear.Release();
+                float under = rig.CupWorld.y;
+                for (int i = 0; i < 4; i++) Assert.AreEqual(under, crane.LoadGear.SlingEnd(i).y, 0.01f, "hanging straight without a load");
+            });
+        }
+
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
+        [Test]
+        public void ALoadWithoutLugsIsHeldOnItsTop()
+        {
+            InPreview("HallCrane.prefab", go =>
+            {
+                var crane = FittedHallCrane(go, withGear: true);
+                ICraneRig rig = crane;
+                var box = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                UnityEditor.SceneManagement.EditorSceneManager.MoveGameObjectToScene(box, go.scene);
+                box.transform.localScale = new Vector3(6f, 1f, 3f);
+                box.transform.position = new Vector3(0f, 1f, 0f);
+                rig.SetHead(Vector2.zero, 1.5f);
+                crane.LoadGear.Hold(box, 1f);
+                for (int i = 0; i < 4; i++)
+                {
+                    Vector3 end = crane.LoadGear.SlingEnd(i);
+                    Assert.AreEqual(1.5f, end.y, 0.01f);
+                    Assert.AreEqual(1.8f, Mathf.Abs(end.x), 0.01f);
+                    Assert.AreEqual(0.9f, Mathf.Abs(end.z), 0.01f);
+                }
+            });
+        }
+
         [Test]
         public void ACraneTeamsPreviewStandsAsInTheRun([Values(true, false)] bool lengthwise)
         {
@@ -207,6 +335,28 @@ namespace SimuLean.Unity.Editor.Tests
                         CollectionAssert.Contains(active, j, $"{role} {g}: {j}");
                     Assert.That(active.Any(n => n.Contains("Hat_LOD0")), $"{role} {g}: the head gear");
                 }
+            });
+        }
+
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
+        [Test]
+        public void AWeldersVisorIsUpAsModelledAndComesDownOverTheFace([Values] bool female)
+        {
+            InPreview("Welder.prefab", go =>
+            {
+                var look = go.GetComponent<OperatorAppearance>();
+                look.gender = female ? OperatorAppearance.Gender.Female : OperatorAppearance.Gender.Male;
+                look.Apply();
+                var parts = go.GetComponentsInChildren<Transform>();
+                var visor = parts.Single(t => t.name == "Visor");
+                var shell = parts.Single(t => t.name.EndsWith("Visor_LOD0")).GetComponent<MeshRenderer>();
+                float hat = parts.Single(t => t.name.EndsWith("Hat_LOD0")).GetComponent<MeshRenderer>().bounds.center.y;
+                Assert.Greater(shell.bounds.center.y, hat, "up: above the hat's rim");
+                Assert.Greater(shell.bounds.min.y, hat - 0.10f, "up: the face is free");
+                visor.localRotation = PersonAnimator.VisorTurn(visor.localRotation, 1f);
+                Assert.Less(shell.bounds.max.y, hat + 0.05f, "down: below the hat");
+                Assert.Less(shell.bounds.center.y, hat - 0.08f, "down: over the face");
+                Assert.Greater(Vector3.Dot(shell.bounds.center - visor.position, go.transform.forward), 0.04f, "down: in front of it");
             });
         }
 

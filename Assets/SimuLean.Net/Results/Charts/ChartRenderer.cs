@@ -16,6 +16,12 @@ namespace SimuLean.Results.Charts
         public static ChartTheme Panel => new ChartTheme { Background = 0x16191F, Text = 0xD4DAE3, Muted = 0x9AA3B0, Grid = 0x2C313A, Axis = 0x4A515C, Whisker = 0xEEF0F4 };
     }
 
+    /// <summary>Where a chart's plot is in its image, in pixels from the top left (zero sizes: it has none, an empty chart).</summary>
+    public struct ChartPlot
+    {
+        public double X, Y, Width, Height;
+    }
+
     /// <summary>
     /// Lays out and draws <see cref="ChartData"/> on an <see cref="IChartCanvas"/>: a semibold
     /// title and a subtitle, the legend as round swatches under them, a light grid without a frame, round ticks, Inter
@@ -29,10 +35,7 @@ namespace SimuLean.Results.Charts
         /// <param name="buffers">Images kept from the view's last render, drawn into again (<see cref="ChartBuffers"/>).</param>
         public static ChartImage Render(ChartData data, int width, int height, ChartTheme theme = null, double scale = 0, ChartBuffers buffers = null)
         {
-            theme = theme ?? ChartTheme.Light;
-            var canvas = new RasterCanvas(Math.Max(80, width), Math.Max(60, height), theme.Background, 2, buffers);
-            Draw(canvas, data, theme, scale > 0 ? scale : AutoScale(width, height));
-            return canvas.ToImage();
+            return Render(data, width, height, theme, scale, buffers, out _);
         }
 
         /// <summary>The chart as an SVG document: the same layout, vector shapes and real text; sizes in points.</summary>
@@ -57,11 +60,21 @@ namespace SimuLean.Results.Charts
         /// <summary>Pixels per point for an image of this size with no screen to follow (an export): 1 at 640 × 400.</summary>
         public static double AutoScale(int width, int height) => Math.Max(0.75, Math.Min(4, Math.Min(width / 640.0, height / 400.0)));
 
-        /// <summary>Draws the whole chart on <paramref name="c"/>.</summary>
-        public static void Draw(IChartCanvas c, ChartData data, ChartTheme theme, double u)
+        /// <summary>The same, telling where the plot is in the image (<see cref="ChartPlot"/>), for a view that is pointed at.</summary>
+        public static ChartImage Render(ChartData data, int width, int height, ChartTheme theme, double scale, ChartBuffers buffers, out ChartPlot plot)
+        {
+            theme = theme ?? ChartTheme.Light;
+            var canvas = new RasterCanvas(Math.Max(80, width), Math.Max(60, height), theme.Background, 2, buffers);
+            plot = Draw(canvas, data, theme, scale > 0 ? scale : AutoScale(width, height));
+            return canvas.ToImage();
+        }
+
+        /// <summary>Draws the whole chart on <paramref name="c"/> and tells where its plot is.</summary>
+        public static ChartPlot Draw(IChartCanvas c, ChartData data, ChartTheme theme, double u)
         {
             var f = new Frame { C = c, T = theme, U = u, Data = data };
             f.Layout();
+            return f.Plot;
         }
 
         // ── the frame: title, legend, axes, plot ──────────────────────────────
@@ -73,6 +86,7 @@ namespace SimuLean.Results.Charts
             public ChartData Data;
             public double U;
             private double plotX, plotY, plotW, plotH;
+            public ChartPlot Plot => new ChartPlot { X = plotX, Y = plotY, Width = plotW, Height = plotH };
 
             private double TitleSize => 14 * U;
             private double LabelSize => 11 * U;
@@ -99,7 +113,7 @@ namespace SimuLean.Results.Charts
                     Wrap(Data.Message, Pad, y + 10 * U, width, LabelSize, T.Muted);
                     return;
                 }
-                bool legend = Data.Series.Count > 1 || Data.Kind == ChartKind.States || Data.Kind == ChartKind.Stacked || Data.Kind == ChartKind.Gantt || Data.Kind == ChartKind.JobGantt;
+                bool legend = Data.Series.Count > 1 || Data.Kind == ChartKind.States || Data.Kind == ChartKind.Stacked || Data.Kind == ChartKind.Gantt || Data.Kind == ChartKind.JobGantt || Data.Kind == ChartKind.TaskGantt;
                 if (legend) y += 6 * U + Legend(Pad, y + 6 * U, width);
                 double top = y + 10 * U;
                 double bottom = C.Height - Pad;
@@ -107,13 +121,13 @@ namespace SimuLean.Results.Charts
                 {
                     case ChartKind.Bar: case ChartKind.Box: case ChartKind.States: case ChartKind.Stacked: case ChartKind.Area:
                         Categorical(top, bottom); break;
-                    case ChartKind.Gantt: case ChartKind.JobGantt: Gantt(top, bottom); break;
+                    case ChartKind.Gantt: case ChartKind.JobGantt: case ChartKind.TaskGantt: Gantt(top, bottom); break;
                     default: Numeric(top, bottom); break;
                 }
                 if (!string.IsNullOrEmpty(Data.XLabel))
                 {
                     // under the ticks (a Gantt with few rows does not fill the height)
-                    double titleY = Data.Kind == ChartKind.Gantt || Data.Kind == ChartKind.JobGantt ? Math.Min(bottom, plotY + plotH + 6 * U + TickSize * 1.4 + LabelSize * 1.2) : bottom;
+                    double titleY = Data.Kind == ChartKind.Gantt || Data.Kind == ChartKind.JobGantt || Data.Kind == ChartKind.TaskGantt ? Math.Min(bottom, plotY + plotH + 6 * U + TickSize * 1.4 + LabelSize * 1.2) : bottom;
                     C.Text(Fit(Data.XLabel, plotW, LabelSize), plotX + plotW / 2, titleY, LabelSize, T.Muted, TextAlign.Middle);
                 }
             }
@@ -330,14 +344,18 @@ namespace SimuLean.Results.Charts
             // ── Gantt: a row per object, its state intervals over time ──
             private void Gantt(double top, double bottom)
             {
-                int rows = Data.Categories.Count;
-                double minRow = 7 * U;
+                double minRow = 8 * U;   // the smallest that still carries its name: a row without one says nothing
                 double room = bottom - XTitleRoom - TickSize * 1.6 - top;
+                var (names, bars) = (Data.Categories, Data.Segments);
+                foreach (var level in Data.Levels) if (names.Count * minRow > room) (names, bars) = (level.Rows, level.Segments);
+                int rows = names.Count;
+                if (rows * minRow > room) room -= TickSize * 1.4;   // a line of its own for the note of the rows left out
                 int shown = Math.Max(1, Math.Min(rows, (int)(room / minRow)));
-                double labelW = Math.Min(C.Width * 0.3, Data.Categories.Take(shown).Max(cat => C.Measure(cat, TickSize))) + 10 * U;
+                double rowH = Math.Min(26 * U, room / shown);
+                double nameSize = Math.Min(TickSize, Math.Max(minRow, rowH));
+                double labelW = Math.Min(C.Width * 0.3, names.Take(shown).Max(cat => C.Measure(cat, nameSize))) + 10 * U;
                 plotX = Pad + labelW;
                 plotW = C.Width - plotX - Pad - C.Measure("0000", TickSize) / 2;
-                double rowH = Math.Min(26 * U, room / shown);
                 plotY = top;
                 plotH = rowH * shown;
                 double t0 = Data.TimeFrom, t1 = Data.TimeTo > Data.TimeFrom ? Data.TimeTo : Data.TimeFrom + 1;
@@ -354,8 +372,7 @@ namespace SimuLean.Results.Charts
                 {
                     double y = plotY + r * rowH;
                     if (r % 2 == 1) C.Rect(plotX, y, plotW, rowH, T.Grid, 0.35);
-                    if (rowH >= TickSize * 0.9)
-                        C.Text(Fit(Data.Categories[r], labelW - 10 * U, TickSize), plotX - 8 * U, y + rowH / 2 + C.Ascent(TickSize) * 0.36, TickSize, T.Text, TextAlign.End);
+                    C.Text(Fit(names[r], labelW - 10 * U, nameSize), plotX - 8 * U, y + rowH / 2 + C.Ascent(nameSize) * 0.36, nameSize, T.Text, TextAlign.End);
                 }
                 C.Rect(plotX, plotY + plotH - 0.5 * U, plotW, U, T.Axis);
 
@@ -363,14 +380,21 @@ namespace SimuLean.Results.Charts
                 int columns = Math.Max(1, (int)Math.Round(plotW * 2));
                 double colW = (t1 - t0) / columns;
                 double barH = rowH * 0.72, pad = (rowH - barH) / 2;
-                foreach (var group in Data.Segments.Where(g => g.Row < shown).GroupBy(g => g.Row))
+                foreach (var group in bars.Where(g => g.Row < shown).GroupBy(g => g.Row))
                 {
                     double y = plotY + group.Key * rowH + pad;
                     var segs = group.OrderBy(g => g.Start).ToList();
                     if (segs.Count <= columns)
                     {
                         foreach (var g in segs)
-                            C.Rect(X(Math.Max(t0, g.Start)), y, Math.Max(0.5, X(Math.Min(t1, g.End)) - X(Math.Max(t0, g.Start))), barH, Color(g.Series));
+                        {
+                            double x = X(Math.Max(t0, g.Start)), w = Math.Max(0.5, X(Math.Min(t1, g.End)) - x);
+                            C.Rect(x, y, w, barH, Color(g.Series));
+                            // what the bar is about, once there are few enough rows and time to write it
+                            double size = Math.Min(TickSize, barH * 0.85);
+                            if (g.Label == null || size < 8 * U || w < 48 * U) continue;
+                            C.Text(Fit(g.Label, w - 8 * U, size), x + 4 * U, y + barH / 2 + C.Ascent(size) * 0.36, size, ChartPalette.TextOn(Color(g.Series)));
+                        }
                         continue;
                     }
                     var cover = new double[columns, Data.Series.Count];
@@ -398,7 +422,7 @@ namespace SimuLean.Results.Charts
                     }
                 }
                 if (shown < rows)
-                    C.Text($"+{rows - shown} more rows (filter the objects)", plotX + plotW, plotY + plotH + 6 * U + C.Ascent(TickSize) + TickSize * 1.4, TickSize, T.Muted, TextAlign.End);
+                    C.Text($"+{rows - shown} more rows (filter the objects)", plotX + plotW, bottom, TickSize, T.Muted, TextAlign.End);
             }
 
             /// <summary>How many Y ticks fit a plot this tall: one per ~3 lines of tick text, 2 to 6.</summary>
@@ -588,7 +612,9 @@ namespace SimuLean.Results.Charts
         {
             double step = ticks.Count > 1 ? Math.Abs(ticks[1] - ticks[0]) : Math.Abs(v);
             double big = ticks.Count == 0 ? Math.Abs(v) : ticks.Max(t => Math.Abs(t));
-            if (big >= 1e6 || (big > 0 && big < 1e-3)) return v.ToString("0.##E+0", CultureInfo.InvariantCulture);
+            // a power of ten says three figures: in a short stretch of a long run every tick would read the same
+            bool alike = big >= 1e6 && step < Math.Pow(10, Math.Floor(Math.Log10(big)) - 2) * (1 - 1e-9);
+            if (big >= 1e6 && !alike || (big > 0 && big < 1e-3)) return v.ToString("0.##E+0", CultureInfo.InvariantCulture);
             int decimals = 0;   // as many as the step needs (0.25 → 2)
             while (decimals < 6 && step > 0 && Math.Abs(step * Math.Pow(10, decimals) - Math.Round(step * Math.Pow(10, decimals))) > 1e-6 * step * Math.Pow(10, decimals)) decimals++;
             return v.ToString("F" + decimals, CultureInfo.InvariantCulture);

@@ -41,21 +41,25 @@ travelling, loading, held and waiting time as busy.
 | Team (`team:T.…`) | `members`, `utilization` (mean of the members), `served`, `tasks`, `request_wait_avg`, `request_wait_std`, `requests_waiting_avg` |
 | Member (`resource:R.…`) of a team that travels | `distance_loaded`, `distance_empty` (distance driven with / without a load; walks home and to parking are empty), `empty_trips` (moves without a load); with batteries also `charge_avg` / `charge_min` (the time-weighted mean / lowest charge, a fraction of the capacity), `charges` (charges begun), `energy_used`, `state:CHARGING` |
 | Team that travels / with batteries | the members' sums `distance_loaded`, `distance_empty`, `empty_trips`; with batteries `charge_avg` (the members' mean), `charging_avg` (members charging at once on average — compare it with the number of chargers) and `charges`. A team without batteries reads `charges` and `charging_avg` as 0 and `charge_avg` as NaN |
+| Team with a planner | `plans` (plans asked for), `served_outside_plan` (tasks the team gave by itself: waiting longer than the *Longest Wait*, also for want of a free member, or no plan at that moment), `plan_changes` (tasks a plan gave to another member than the plan before), `plan_dropped` (tasks that were over, or given, when a plan that takes time took effect), `prediction_error_avg` (mean difference between when a task was expected to end and when it did). The *Planners* sheet of the export says which planner each run used and the real time spent waiting for it |
+| Team whose work has due times (`transportBy.dueTime`, `processBy.dueTime`) | `due_done` (such work that ended), `late_done` (after its due time), `tardiness_avg` (by how much, over all of it: 0 for work on time), `tardiness_max`; and, not in these four, `late_open` (such work past its due time that has not ended: waiting, on the way or at work when the run ends) |
+| Team with a *Capacity* | `rounds` (trips that ended; a trip with one load is one too), `round_loads_avg` (loads in each), `round_fill_avg` (the most carried in the trip, as a fraction of the capacity), `round_time_avg` (from when the trip was given to its last delivery) |
 | List (`list:L.…`) | `pushed`, `pulled`, `content`, `content_avg`, `content_max`, `wait_avg`, `wait_std`, `pending_pulls_avg`, `field:F:push_avg|pull_avg|pull_max` |
 | Downtime | `stops`, `downtime_total` (time actually stopped in the observed period, a stop still running counted up to the end; an `AfterCurrent` stop from the end of the job in hand — the target's time in the stop's state), `downtime_scheduled` (the stop time as scheduled: each stop's planned duration; equal for `Immediate` stops) |
 | Reaction (`reaction:R.…`) | `fired`, `not_met` |
+| Erection Dock (element) | besides the element statistics: `blocks_erected`, `steel_erected`, `hulls_erected`, `starved_time` (a begun hull waiting for its next block) |
 | Storage System / Rack (element) | besides the element statistics: `putaways` (loads placed in a lane), `retrievals` (loads retrieved), `relocations` (loads moved aside to reach another, or moved to another lane by `Relocate`), `occupancy` (`content_avg` over the total lane capacity, 0–1); with a work sequence also `moves` (retrieve and store steps done), `dual_cycles` (stores whose crane came straight from a retrieve), `hatch_moves` (relocate steps) and `ship_turn` (the time to the end of the last step; NaN until then) |
 | Picking Station with source containers (element) | `picks` (pieces picked), `pick_lines` (order lines completed), `source_containers` (containers presented), `face_turns` (turns to a line's face), `lines_per_presentation` (order lines per container presented) |
 | Model (`model.…`) | `end_time`, `makespan` (the last entry into an element without outputs, or the last item kept), `deadlocked`, `deadlock_time`, `stalled`, `stall_time`, `empty_time`, `finish_time`, `stopped`; the model's own KPIs `kpi:name` |
 
 **Model KPIs.** The clock's *Model KPIs* (`kpis`, `name = expression` records) compute the model's own indicators from
 the statistics above — `stat('Paint', 'state:BREAKDOWN')`, `stat('Line', 'output')`, `team('Ops', 'utilization')`,
-`now()` — and the KPIs before them by name. An OEE, for instance:
-`availability = 1 - stat('Line', 'state:BREAKDOWN')`, `performance = stat('Line', 'output') * 1.0 / (now() * availability)`
+`now()`, `observed()` (the time the statistics cover: without the warm-up) — and the KPIs before them by name. An OEE, for instance:
+`availability = 1 - stat('Line', 'state:BREAKDOWN')`, `performance = stat('Line', 'output') * 1.0 / (observed() * availability)`
 (an ideal cycle of 1), `quality = 1 - stat('Repaint', 'input') / max(1, stat('Line', 'output'))`,
 `oee = availability * performance * quality`. `param('Line', 'takt.constantValue')` reads an element's parameter as the run was built (a configuration key, as
 `simulean_params` lists it), so a KPI never hard-codes a value a study may vary: `performance = stat('Line',
-'index_count') * param('Line', 'takt.constantValue') / (now() * availability)` stays right when a study changes the
+'index_count') * param('Line', 'takt.constantValue') / (observed() * availability)` stays right when a study changes the
 takt. They are reported as `model.kpi:name` whenever results are captured — the live dashboard, the end of a run,
 every replication of a study — and read like any statistic.
 
@@ -70,6 +74,21 @@ as the results name it, the same in a KPI display record and in `stat('Line.Seat
 is `{mean, halfWidth, n}` over the replications, the half-width of the confidence interval (95 % by default). `derived`
 metrics compute values from them per replication.
 
+## Reading them in the Results tab
+
+Choose the scenario and, with several, the one to compare it *against*: the figures at the top, the table and the charts follow. *View* decides what is shown first;
+*Auto* proposes one for the kind of model. In the table, click a heading to sort by it and draw it, click a name to see it over time, and right-click a figure to
+keep it at the top. The bar at the end of each row is how it spent its time. A figure at the top says whether the difference is better or worse, and says so only when it is
+larger than the intervals. In a wide window the scenarios are a list at the side. *Over time* tells the values under the pointer. *Other measures* finds any other statistic by a word. *View ▸ Change it…* shows, hides and orders the blocks and chooses the columns; what you change is
+remembered for the model, and *Save as* keeps it with the project for any other.
+
+### Making a chart
+
+Press *Keep* under any chart of the tab to have it among the saved ones, or *New chart…* and choose what you want to know: compare scenarios, compare elements, follow
+something over time, see how time is spent… The chart appears with these results; say under it what to draw, of which elements and in which scenarios, always from
+menus with what the results have. *More* holds the title, names by pattern (`Mill*`), the interval and the size of the exported picture. A question in grey says what the run did not record. A
+saved chart is drawn again for each new result, and a `Dashboard` can show it in Play.
+
 ## Where things are kept
 
 | What | Where | Notes |
@@ -78,8 +97,9 @@ metrics compute values from them per replication.
 | Project settings | `ProjectSettings/SimuLeanSettings.json` | Shared through version control: database path, results folder, confidence, export formats, library packs |
 | Input data (tables) | the project database `SimuLeanData/simulean.db` (SQLite) and the scene's data tables | Import a CSV / Excel file with `simulean_query import=…` or the Data tab; a data table reads the database, a file or inline rows, and keeps a snapshot so every run reads the same data |
 | The last result set | memory (the Results tab, `simulean_results`) | Every run, study and optimisation publishes its set; it is **not stored** unless you save it |
-| Stored result sets | the project database (`rs_*` tables) | *Save* in the Results tab or `simulean_results action=save`; compare and chart them later |
+| Stored result sets | the project database (`rs_*` tables) | *Save* in the Results tab or `simulean_results action=save`; compare and chart them later. The unit of the times is kept with them; a set stored by version 1.5.1 or earlier says `unknown` |
 | Exported results | the results folder (`SimuLeanResults/`, git-ignored) | Excel (readable sheets), CSV (one file per table), JSON, or SQLite tables, by `simulean_results action=export` or the export formats of the Experimenter / Optimizer |
+| A report to send or print | the `.html` file you choose | *Export ▸ Report of this view* in the Results tab: the view shown, with its charts and tables, in one page |
 | What happened when | the CSV files you name, inside the project (e.g. `Temp/runs/`) | `simulean_run_headless` / `simulean_run_start` / `simulean_optimize_start` (the best candidate's re-run) with `timeline=<csv>` (state intervals: `run, scenario, replication, scope, name, state, start, end`) and `file=<csv>` (item stays: `run, scenario, replication, item, element, start, end`); paths relative to the project; the answer gives the files and their row counts, never the rows |
 | A run against a recorded history | `Temp/simulean_trace/<history>_comparison.csv` (per job) and the answer's `comparison` (per scenario) | `simulean_run_headless` / `simulean_run_start` with `compare=<csv>` (columns `item`, `station`, `start`, `end`, optional `crew`, `weight`): start / end errors, same station, crew overlap, order, progress |
 | Pictures and videos | `Recordings/` (git-ignored) | `simulean_capture` → `Recordings/Captures`, charts → `Recordings/Charts`, recorder takes → MP4 |
@@ -91,10 +111,10 @@ replications, seeds, algorithm…).
 A model with traffic control also gets a **`segments`** table (the *Segments* sheet of the Excel export): one row per
 track of the network a vehicle entered or waited for, with its two nodes (`from`, `to`), `capacity`, `traversals`,
 `waits`, `wait_total` and `occupancy_avg` (the time-weighted mean of the vehicles on it) — where the congestion is.
-The model's `traffic` statistics are their sums: `traffic.waits`, `traffic.wait_total`, `traffic.deadlocks_resolved`
+The model's `traffic` statistics are their sums: `traffic.waits`, `traffic.wait_total`, `traffic.wait_max` (the longest a vehicle
+waited for a track or a node, a wait under way included: a floor that has stopped shows here), `traffic.deadlocks_resolved`
 and, when the network reserves its nodes, `traffic.idle_passes` and `traffic.uncertified_entries` (entries a team that
-avoids deadlocks could not certify: while it is 0 no deadlock can form among such teams) and `traffic.wait_max` (the
-longest a vehicle waited for a track or a node, a wait under way included: a floor that has stopped shows here). They are metrics and KPI tiles like any statistic:
+avoids deadlocks could not certify: while it is 0 no deadlock can form among such teams). They are metrics and KPI tiles like any statistic:
 `traffic.deadlocks_resolved` in a study, or a KPI display record
 `traffic.deadlocks_resolved: label="Forced deadlock resolutions" target=0 better=lower`.
 

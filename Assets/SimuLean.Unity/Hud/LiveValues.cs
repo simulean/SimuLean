@@ -60,7 +60,7 @@ namespace SimuLean.Unity
                         ? SimHud.StateName(st.State) : "–";
                 case "wip":
                     if (Results == null) return "–";
-                    double wip = 0;
+                    double wip = Results.Now?.LoadsUnderWay ?? 0;   // as the HUD's tile
                     foreach (var o in Results.Of(ResultScope.Element))
                         if (o.Group.Length == 0 && o.Type != "Sink" && !o.Type.EndsWith("Source", System.StringComparison.Ordinal)
                             && o.TryGet(ResultMetrics.Content, out double c)) wip += c;

@@ -18,6 +18,10 @@ namespace SimuLean
         /// <summary>True once <see cref="Cancel"/> has been called.</summary>
         public bool Canceled { get; private set; }
 
+        /// <summary>True when the clock does not count it among what can still move items (<see cref="IBackgroundEvent"/>): a run
+        /// that ends when nothing is left does not wait for it. See <see cref="SetBackground"/>.</summary>
+        public bool IsBackground { get; private set; }
+
         /// <summary>True while the entry is still pending inside the event heap.</summary>
         internal bool InHeap;
 
@@ -27,6 +31,19 @@ namespace SimuLean
             Event      = theEvent;
             Time       = time;
             InHeap     = true;
+            IsBackground = theEvent is IBackgroundEvent;
+        }
+
+        /// <summary>
+        /// Says whether a finished run waits for this event: <paramref name="on"/> = it does not, while nothing is left that it
+        /// would serve. The event stays where it is — its time, its turn among those of the same time and what it does are the
+        /// same — and it may be changed back when there is something for it again.
+        /// </summary>
+        public void SetBackground(bool on)
+        {
+            if (IsBackground == on) return;
+            IsBackground = on;
+            if (InHeap && !Canceled) owner.NotifyBackground(on);
         }
 
         /// <summary>

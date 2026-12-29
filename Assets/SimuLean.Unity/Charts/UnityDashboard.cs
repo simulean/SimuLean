@@ -9,10 +9,10 @@ namespace SimuLean.Unity
     /// <summary>
     /// A live dashboard in Play: <see cref="ChartDefinition"/>s shown in the runtime HUD's charts strip
     /// (<see cref="SimHud"/>) while the model runs, from the
-    /// run going on (<see cref="UnitySimClock.CaptureLive"/>: the statistics so far and, with the clock's Series Interval, the
+    /// run going on (the statistics so far and, with the clock's Series Interval, the
     /// series) — or from their stored sets. Refreshed every <see cref="refreshSeconds"/> of real time, drawn by the engine
     /// (<see cref="ChartRenderer"/>, the Results tab's charts) <b>on a worker thread</b>: the frame only captures the
-    /// run (a copy, ≈ 2 ms) and uploads the finished images, so a long run's Gantt (≈ 360 ms to build and draw at a few
+    /// run (a copy of what the charts draw, <see cref="UnitySimClock.CaptureFor"/>) and uploads the finished images, so a long run's Gantt (≈ 360 ms to build and draw at a few
     /// thousand intervals in Debug) no longer stalls the scene every second. <b>Read-only</b>: it reads the statistics and never schedules an
     /// event or moves an item, so the run is unchanged. Optional (create it from the SimuLean window ▸ Experiments ▸ Analysis).
     /// </summary>
@@ -59,7 +59,7 @@ namespace SimuLean.Unity
             if (simClock == null) simClock = UnityCompat.FindAny<UnitySimClock>();
             // the runtime HUD's strip shows the charts: without it nothing would
             if (Application.isPlaying && UnityCompat.FindAny<SimHud>() == null)
-                Debug.LogWarning("[SimuLean] The Dashboard's charts are shown by the Runtime HUD's charts strip: add the Runtime HUD (Tools ▸ SimuLean ▸ Set Up Scene).");
+                Debug.LogWarning("[SimuLean] The Dashboard's charts are shown by the Runtime HUD's charts strip: add the Runtime HUD (SimuLean ▸ Set Up Scene).");
         }
 
         private void Update()
@@ -104,7 +104,7 @@ namespace SimuLean.Unity
 
             public void Run()
             {
-                Dictionary<string, ResultTable> tables = Live != null
+                IReadOnlyDictionary<string, ResultTable> tables = Live != null
                     ? ChartDefinition.Tables(ResultsOutput.SingleRun(Live, Model, System.DateTime.Now)) : null;
                 Images = new ChartImage[Charts.Count];
                 for (int i = 0; i < Charts.Count; i++)
@@ -124,13 +124,12 @@ namespace SimuLean.Unity
 
         private Work Begin()
         {
-            bool gantt = charts.Exists(c => c != null && (c.spec.Kind == ChartKind.Gantt || c.spec.Kind == ChartKind.JobGantt));
             float ui = Mathf.Max(1f, Screen.height / 1080f);
             var size = TargetSize.x > 0 && TargetSize.y > 0 ? TargetSize
                      : new Vector2Int(Mathf.Max(80, Mathf.RoundToInt(chartSize.x * ui)), Mathf.Max(60, Mathf.RoundToInt(chartSize.y * ui)));
             var work = new Work
             {
-                Live = simClock != null ? simClock.CaptureLive(gantt) : null, Model = gameObject.scene.name, Ui = ui, Theme = Theme,
+                Live = simClock != null ? simClock.CaptureFor(LiveCharts(charts)) : null, Model = gameObject.scene.name, Ui = ui, Theme = Theme,
                 Size = new Vector2Int(Mathf.Max(80, size.x), Mathf.Max(60, size.y)),
             };
             if (work.Live != null) status = "t = " + work.Live.Info.EndTime.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
@@ -147,6 +146,14 @@ namespace SimuLean.Unity
             while (buffers.Count < work.Charts.Count) buffers.Add(new ChartBuffers());
             work.Buffers = buffers.GetRange(0, work.Charts.Count).ToArray();
             return work;
+        }
+
+        /// <summary>The definitions among <paramref name="charts"/> that are drawn from the run going on.</summary>
+        public static List<ChartQuery> LiveCharts(IEnumerable<ChartDefinition> charts)
+        {
+            var live = new List<ChartQuery>();
+            foreach (var c in charts) if (c != null && c.source == ChartDataSource.ShownResults) live.Add(c.spec);
+            return live;
         }
 
         private void Finish(System.Threading.Tasks.Task<Work> done)
@@ -170,6 +177,11 @@ namespace SimuLean.Unity
             }
             renderedSize = work.Size;
         }
+
+        /// <summary>The chart named <paramref name="name"/> (its asset's name or its title); null when it has none.</summary>
+        public ChartDefinition ChartNamed(string name)
+            => string.IsNullOrWhiteSpace(name) ? null
+             : charts.Find(c => c != null && c.name == name) ?? charts.Find(c => c != null && c.spec.Title == name);
 
         private void OnDestroy()
         {

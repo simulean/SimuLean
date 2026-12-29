@@ -20,5 +20,6 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="RunnerCli.cs" />
+    <Compile Include="ModelSession.cs" />
   </ItemGroup>
 </Project>

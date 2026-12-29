@@ -43,6 +43,9 @@ divided by `demandFactor`.
 - ⚠ **When refused, items go into an unlimited backlog** and the schedule keeps running; the backlog is sent oldest
   first when the next element frees up, and at each arrival before the new items, which queue behind it (no item
   overtakes a held one). Pushing to a list, every item is advertised and the pullers choose.
+- **Items that come on lorries** (*Carrier Column*, `carrierColumn`: a label column, e.g. `lorry`): those of consecutive rows with the same time and
+  value come inside one item, called as the column; a Separator takes them out and lets the empty lorry go. *Carrier Prefab* is its look, *Carrier
+  Floor* the deck where the load is packed.
 
 **Both modes** — `createLabels` sets labels on every item as it is created, `name = expression` records like every
 label (`prio = 5`, `sku = 'A-07'` — text in quotes, `mix = pick(0.7, 'std', 0.3, 'rush')`, `due = now() + 480`,
@@ -245,7 +248,15 @@ by up to `workerCount` at once. A task starts when its predecessors are done **a
 materials come by SKU (the item's type) from a shared stock (`stockCapacity`, −1 = unlimited) fed by `StockInput`
 connections. The job leaves with all materials as sub-items.
 - Stock is kept between jobs and admitted even with no job present. ⚠ A stock smaller than one task's needs deadlocks.
-- With resources, one request per task.
+- With resources, one request per task: they stay for the whole task. Shared equipment that only comes now and then (a crane, a hoist) goes in the
+  task's *Loads*: the team, how many loads and the time of each. It is free for other tasks between two, and the work waits for the load it needs.
+- The tasks can come from a data table (*Tasks Table*): `task`, `duration`, `after`, `resources` (`masons:2`), `loads` (`crane:40:0.1`), `materials`,
+  `at`, `priority`, `not_before`, `end_not_before`.
+- Where several tasks wait for the same people, the first that asked goes first. *Task Rule* changes that (the longest way to the end first, the
+  shortest task…), and *Task Order* names them one by one: `slab > walls > stairs`. The *Optimizer* looks for the best order: a parameter `taskOrder` with
+  no texts to try, beside the members of the teams. The rule and the order do not go over a task's *Priority*.
+- Times that are not sure: *Task Time Factor* is drawn for each task, *Works Time Factor* once for all the tasks of a job. With the first alone, long and short
+  tasks cancel each other out and the range of the end comes out too narrow.
 
 ## Picking Station
 
@@ -460,7 +471,7 @@ presets (conventional, drive-in, push-back, floor) set them. The location policy
   members whose property `level` is their level, binds each shuttle to its level's lanes; `placementFilter` keeps
   put-aways on their level. *Inbound Per I/O Node* (`inboundPerIoNode`) counts the inbound room at each I/O point (a
   level's in-buffer), and `reserveExit` makes a retrieval start only with a place reserved where its routing sends it (a
-  level's out-buffer): shuttle → level buffer → lift, the lift a dynamic Milk Run.
+  level's out-buffer): shuttle → level buffer → lift, the lift a team with room for two (*Rounds*, *One Drop*).
 - **Calls delivered through the output** (*Publish To*, `publishTo`: a model list): the storage publishes its stock
   while keeping its output connection, so a load a station calls (or a lane pulls) leaves the modelled way — out-buffer,
   lift, conveyors — with the caller's name written on it (`callerLabel`, default `dest`) for the routing on the way. The
@@ -506,7 +517,7 @@ A source of unit loads that replaces what has been consumed, by the truckload.
 
 ## Milk Run
 
-A vehicle that carries **several carriers per trip** — a tugger train with wagons, a rail shuttle — driven by the
+A vehicle that carries **several carriers per trip on fixed tours** — a tugger train with wagons — driven by the
 members of its transport team (each member is one train: *Trains* runs that many at once, the team needs as many
 members; the Tugger Train preset places no team — add one and set *Transport By ▸ Team*). It is not in the item flow:
 it is the output of the origins it serves and the input of the destinations, so their statistics are as usual.
@@ -519,14 +530,11 @@ it is the output of the origins it serves and the input of the destinations, so 
   leaves when the departure rule says: ready (any / all flows have a carrier and room at the destination; a minimum per
   tour, optional flows, a maximum wait), every N minutes or a timetable, or a combination. At each stop it unloads, then
   collects empties; back at the depot it unloads the empties.
-- **Dynamic tours** (a shuttle): pick-ups at any stop; the next stop is the first request in the request order (FIFO,
-  nearest `|distance`, longest queue…); policies opportunistic or fill-then-deliver, assignment at the stop or before the
-  trip, free access to the carriers behind a queue's head, a fill time-out. Named orders become choices for the
-  optimiser. *One Stop Per Trip* (`oneStopPerTrip`): a loaded train takes more only from the same origin for the same
-  destination — a double-load lift serving one level a trip.
+- **On demand** — a shuttle or a lift that goes where something waits, with no fixed tour — is not a Milk Run: give a resource team a
+  *Capacity* and *Rounds* (`Assets/Docs/Resource_Primitives.md`).
 - Leg times per leg, or the team's travel model (network, matrix, axes); load / unload times per flow or the team's.
 - Results: `tours` (and per type), `tour_time_avg` / `max`, the four stages, `departure_wait_*`, `delivered` (and per
-  flow), `empties_returned`, `load_avg`, `distance`.
+  flow), `empties_returned`; distances are its team's.
 - ⚠ A queue that feeds it holds its carriers (PROCESSING) while they wait for the train: waiting for a puller is not
   blocked.
 
@@ -547,3 +555,9 @@ precedence (`erect_after`); when `expectedBlocks` are erected a new `Ship` item 
 - ⚠ A block needs a numeric `block` label; one that is not erectable yet is refused and stays upstream — feed the dock
   through a queue with `AnyAccepted` or a list, never a FIFO queue.
 - Erected blocks are at rest (not waiting) and count in the makespan.
+- Results: `blocks_erected`, `steel_erected` (t, from the blocks' `weight` label), `hulls_erected` (1 = a whole hull; needs
+  `expectedBlocks`) and `starved_time` (time a begun hull stood still waiting for its next block).
+- For the erection curve, add a model KPI such as `steel_erected = stat('Slipway', 'steel_erected')`, set the clock's *Series Interval*
+  and draw it as a line chart. With *Record Timeline* the *jobs* timeline has a row per block, named by its number (`Block 7`): filter
+  its items with `Block *`. The example `Block_Process` has both charts on its Dashboard.
+- In the Results tab the wheel zooms the *Timeline* in time, a drag or the *Times* slider moves it and a double click goes back to the whole run.

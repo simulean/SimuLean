@@ -17,7 +17,7 @@ namespace SimuLean.Unity
         private SimulationConfig headlessConfig;
         private bool showingHeadless, pausedForHeadless;
         private Label headlessStatus;
-        private string exportedTo = "", headlessFailure = "";
+        private string exportedTo = "", exportFailure = "", headlessFailure = "";
 
         private static readonly (string name, double seconds)[] Units = { ("s", 1), ("min", 60), ("h", 3600), ("d", 86400) };
 
@@ -57,7 +57,7 @@ namespace SimuLean.Unity
             m.Add(Text("Run length", "sl-menu__title"));
             if (Dated)
             {
-                SimCalendar.TryParseDate(simClock.StartDateTime, out DateTime start);
+                simClock.TryGetModelStart(out DateTime start);
                 DateTime end = start.AddSeconds(simClock.MaxTime * UnitSeconds);
                 var endField = new TextField { value = end.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) };
                 endField.AddToClassList("sl-field");
@@ -173,9 +173,9 @@ namespace SimuLean.Unity
                 if (simClock.SimOn && !simClock.SimPaused) { simClock.PauseSim(); pausedForHeadless = true; }
                 headless = HeadlessSceneRun.Start(headlessConfig, simClock.SeriesInterval, false);
                 showingHeadless = false;
-                exportedTo = ""; headlessFailure = "";
+                exportedTo = exportFailure = ""; headlessFailure = "";
             }
-            catch (Exception e) { Debug.LogWarning("[SimuLean HUD] Headless run not started: " + e.Message); }
+            catch (Exception e) { headless = null; headlessFailure = "Not started: " + e.Message; Debug.LogWarning("[SimuLean HUD] Headless run not started: " + e.Message); }
             RefreshMenus();
         }
 
@@ -215,7 +215,7 @@ namespace SimuLean.Unity
                     return $"Running in the {headless.RanIn} · " + (headless.Progress * 100).ToString("0", CultureInfo.InvariantCulture) + $" % · ×{FormatScale(headless.EffectiveSpeed)} real time";
                 case HeadlessSceneRun.RunState.Finished:
                     return "Done in " + headless.WallSeconds.ToString("0.0", CultureInfo.InvariantCulture) + $" s ({headless.RanIn}) · seed {headless.Results?.Info.Seed}" +
-                           (exportedTo.Length > 0 ? " · exported to " + exportedTo : "");
+                           (exportedTo.Length > 0 ? " · exported to " + exportedTo : exportFailure.Length > 0 ? " · not exported: " + exportFailure : "");
                 case HeadlessSceneRun.RunState.Failed: return "Failed: " + headless.Error?.Message;
                 default: return "Cancelled";
             }
@@ -228,8 +228,9 @@ namespace SimuLean.Unity
             {
                 var files = ResultsOutput.Export(headless.ResultSet, ResultFormats.Excel, ResultsOutput.ProjectRoot);
                 exportedTo = files.Count > 0 ? files[0] : "";
+                exportFailure = "";
             }
-            catch (Exception e) { exportedTo = ""; Debug.LogWarning("[SimuLean HUD] Export failed: " + e.Message); }
+            catch (Exception e) { exportedTo = ""; exportFailure = e.Message; Debug.LogWarning("[SimuLean HUD] Export failed: " + e.Message); }
             RefreshMenus();
         }
 

@@ -87,9 +87,11 @@ namespace SimuLean.Unity.Editor
         }
 
         /// <summary>True when setting <paramref name="path"/> can change what a rule parameter list means: the list itself,
-        /// a rule (<c>offerRule</c>, <c>outputStrategy.rule</c>, <c>requestOrderName</c>) or the routing type.</summary>
+        /// a rule (<c>offerRule</c>, <c>outputStrategy.rule</c>, <c>requestOrderName</c>), the routing type, or a team's
+        /// planner, its parameters and what goes with one.</summary>
         internal static bool IsRuleSitePath(string path)
-            => path != null && (path.Contains("ruleParameters") || path == "offerRule" || path == "requestOrderName"
+            => path != null && (path.Contains("ruleParameters") || path == "offerRule" || path == "requestOrderName" || path == "planner" || path.StartsWith("plannerParameters", StringComparison.Ordinal)
+                                || path == "assignment" || path == "assignmentRule" || path == "batchPeriod" || path == "longestWait"
                                 || path == "outputStrategy.rule" || path == "outputStrategy.strategyType");
 
         private static string ParameterText(object v)

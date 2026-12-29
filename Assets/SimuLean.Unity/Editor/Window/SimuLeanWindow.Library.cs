@@ -33,8 +33,12 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.EndHorizontal();
             var shown = ShownPacks();
             DrawPacks(shown);
+            EditorGUILayout.BeginHorizontal();
             EditorGUILayout.LabelField(tools ? "Model tools: lists, downtimes, logic, data and analysis."
-                                             : "Click a tile to place it at the view's centre, or drag it into the Scene view.", EditorStyles.miniLabel);
+                                             : "Click a tile to place it at the view's centre, or drag it into the Scene view.", EditorStyles.wordWrappedMiniLabel, GUILayout.MinWidth(40));
+            DrawFoldAll();
+            DrawBringIn();
+            EditorGUILayout.EndHorizontal();
 
             bool visuals = PackSettings().showVisuals;
             var visible = entries.Where(e => e.IsTool == tools && !e.Hidden && shown.Contains(e.Pack) && (visuals || !e.Visual)
@@ -44,7 +48,8 @@ namespace SimuLean.Unity.Editor
             // each tab keeps its own scroll position (switching packs or tabs does not jump to the top)
             var scrollPos = tools ? toolsScroll : elementsScroll;
             scrollPos = EditorGUILayout.BeginScrollView(scrollPos);
-            float width = position.width - 24;
+            DrawPackContent();
+            float width = BodyWidth - 16;
             int cols = Mathf.Max(1, Mathf.FloorToInt(width / (TileW + 4)));
             if (tools)
                 foreach (string role in SimuLeanRoles.Tools)
@@ -57,7 +62,7 @@ namespace SimuLean.Unity.Editor
                     var own = InSection(visible, SimuLeanPacks.Core, role);
                     if (own.Count == 0) continue;
                     // the header counts the captioned entries too (a section's examples): a search may show only them
-                    GroupHeader(SimuLeanRoles.Heading(role), RoleColour(role), $"{own.Count}");
+                    if (!Fold("Library." + role, SimuLeanRoles.Heading(role), GroupColor(RoleColour(role)), $"{own.Count}", found: !string.IsNullOrEmpty(search))) continue;
                     Captioned(own, null, width, cols);
                 }
                 foreach (string pack in SimuLeanPacks.Optional)
@@ -65,7 +70,7 @@ namespace SimuLean.Unity.Editor
                     int count = visible.Count(e => e.Pack == pack);
                     if (count == 0) continue;
                     bool installed = LibraryModels.IsInstalled(pack);
-                    GroupHeader(pack, "Flow", installed ? $"{count}" : $"{count} · not installed");
+                    if (!Fold("Library.Pack." + pack, pack, PackColor(pack), installed ? $"{count}" : $"{count} · not installed", found: !string.IsNullOrEmpty(search))) continue;
                     if (!installed) NotInstalledNote(pack);
                     foreach (string role in SimuLeanRoles.Elements)
                         Captioned(InSection(visible, pack, role), SimuLeanRoles.Heading(role), width, cols);
@@ -76,6 +81,10 @@ namespace SimuLean.Unity.Editor
             {
                 foreach (var g in entries.Where(e => e.IsTool == tools && !shown.Contains(e.Pack) && Matches(e.Name, e.Description)).GroupBy(e => e.Pack))
                     HiddenNote($"{g.Count()} more in the {g.Key} pack (hidden)", g.ToList(), () => SetPackShown(g.Key, true));
+                bool Found(Entry e) => !e.Hidden && e.Available && Matches(e.Name, e.Description);
+                var others = entries.Where(e => e.IsTool != tools && Found(e)).ToList();
+                if (others.Count > 0) HiddenNote($"{others.Count} more in {(tools ? "Elements" : "Tools")}", others, () => EditorPrefs.SetBool(PrefLibraryTools, !tools));
+                else if (!entries.Any(e => e.IsTool == tools && Found(e))) EditorGUILayout.LabelField($"Nothing matches '{search}'.", EditorStyles.miniLabel);
                 if (!visuals)
                 {
                     var hiddenVisuals = entries.Where(e => e.IsTool == tools && e.Visual && shown.Contains(e.Pack) && Matches(e.Name, e.Description)).ToList();
@@ -86,10 +95,23 @@ namespace SimuLean.Unity.Editor
             if (tools) toolsScroll = scrollPos; else elementsScroll = scrollPos;
         }
 
+        // what comes from a file, beside what is placed by hand
+        private void DrawBringIn()
+        {
+            var label = new GUIContent("From a file", "Brings into the model what another program made: the roads of a map, a table of data.");
+            var r = GUILayoutUtility.GetRect(label, EditorStyles.miniPullDown, GUILayout.Width(84));
+            if (!EditorGUI.DropdownButton(r, label, FocusType.Keyboard, EditorStyles.miniPullDown)) return;
+            var menu = new GenericMenu();
+            void Add(string text, GenericMenu.MenuFunction act) { if (SimuLeanMenu.CanEdit) menu.AddItem(new GUIContent(text), false, act); else menu.AddDisabledItem(new GUIContent(text)); }
+            Add("Roads from a Map…", SimuLean.Gis.Editor.RoadImportWindow.Open);
+            Add("Table of Data (CSV, Excel)…", () => { EditorPrefs.SetBool(PrefFold + "Data.Import", true); Take(TabIndex("Data")); scroll = Vector2.zero; Repaint(); });
+            menu.DropDown(r);
+        }
+
         private void Section(string title, string colourGroup, List<Entry> list, float width, int cols)
         {
             if (list.Count == 0) return;
-            GroupHeader(title, colourGroup, $"{list.Count}");
+            if (!Fold("Library.Tools." + title, title, GroupColor(colourGroup), $"{list.Count}", found: !string.IsNullOrEmpty(search))) return;
             Tiles(list, width, cols);
         }
 
@@ -196,6 +218,14 @@ namespace SimuLean.Unity.Editor
                                                       "storage, building kit, tools) and the modules (Continuous) are always shown. A pack the open scene uses is shown " +
                                                       "while it does. The choice is the project's (ProjectSettings/SimuLeanSettings.json)."),
                                        EditorStyles.miniBoldLabel, GUILayout.Width(40));
+            float x = 48;
+            // the packs go on in another row where they do not fit
+            void Room(GUIContent label)
+            {
+                float w = EditorStyles.miniButton.CalcSize(label).x + 6;
+                if (x + w > BodyWidth) { EditorGUILayout.EndHorizontal(); EditorGUILayout.BeginHorizontal(); GUILayout.Space(46); x = 48; }
+                x += w;
+            }
             foreach (string p in packs)
             {
                 bool on = settings.shownPacks.Contains(p);
@@ -204,10 +234,13 @@ namespace SimuLean.Unity.Editor
                 var label = new GUIContent((inScene ? p + " (in scene)" : p) + (missing ? " ⤓" : ""),
                                            (inScene ? "Hidden, but the open scene uses it: shown while it does. " : "") +
                                            (missing ? "Its content is not installed (Pack content, below)." : ""));
+                Room(label);
                 bool now = GUILayout.Toggle(on || inScene, label, EditorStyles.miniButton, GUILayout.ExpandWidth(false));
+                var button = GUILayoutUtility.GetLastRect();
+                if (now) EditorGUI.DrawRect(new Rect(button.x + 2, button.yMax - 2, button.width - 4, 2), PackColor(p));   // as its section and its examples
                 if (now != (on || inScene)) SetPackShown(p, now);
             }
-            GUILayout.Space(12);
+            Room(new GUIContent("Visuals"));
             bool vis = PackSettings().showVisuals;
             bool nowVis = GUILayout.Toggle(vis, new GUIContent("Visuals", "Decoration only — buildings, furniture, fences, decor of every shown " +
                                                                "pack: it adds models, no element, and a run is the same without it."),
@@ -215,7 +248,6 @@ namespace SimuLean.Unity.Editor
             if (nowVis != vis) SetVisualsShown(nowVis);
             GUILayout.FlexibleSpace();
             EditorGUILayout.EndHorizontal();
-            DrawPackContent();
         }
 
         // ── pack content: installed, not installed, update available ─────────
@@ -257,6 +289,7 @@ namespace SimuLean.Unity.Editor
                 "(Assets/SimuLean.Packs/<Pack>). Nothing is downloaded until you click Install."), true);
             if (now != open) EditorPrefs.SetBool(PrefPackContent, now);
             if (!now) return;
+            EditorGUILayout.LabelField("Each pack's elements come with SimuLean; its 3D models, prefabs and example scenes are installed here.", EditorStyles.wordWrappedMiniLabel);
             foreach (var s in all)
             {
                 EditorGUILayout.BeginHorizontal();
@@ -284,8 +317,9 @@ namespace SimuLean.Unity.Editor
                            "models show them as missing until it is installed again.", "Remove", "Cancel"))
                 {
                     string error = PackInstaller.Remove(s.Pack);
-                    if (error != null) EditorUtility.DisplayDialog("SimuLean — " + s.Pack + " pack", $"The {s.Pack} pack was not removed: {error}.", "OK");
+                    if (error != null) told.Say($"The {s.Pack} pack was not removed: {error}.", MessageType.Error);
                     PackContentChanged();
+                    GUIUtility.ExitGUI();   // the dialog has ended this event's layout
                 }
                 EditorGUILayout.EndHorizontal();
             }
@@ -298,9 +332,10 @@ namespace SimuLean.Unity.Editor
                 string file = EditorUtility.OpenFilePanel("A pack's archive of SimuLean " + PackRelease.Version, "", "unitypackage");
                 string pack = PackOfArchive(file);
                 if (!string.IsNullOrEmpty(file) && pack == null)
-                    EditorUtility.DisplayDialog("SimuLean — packs", $"'{System.IO.Path.GetFileName(file)}' is not a pack's archive " +
-                                                $"(SimuLean-<Pack>-{PackRelease.Version}.unitypackage).", "OK");
+                    told.Say($"'{System.IO.Path.GetFileName(file)}' is not a pack's archive " +
+                                                $"(SimuLean-<Pack>-{PackRelease.Version}.unitypackage).", MessageType.Warning);
                 else if (pack != null && PackInstaller.InstallWithProgress(pack, file)) PackContentChanged();
+                GUIUtility.ExitGUI();
             }
             EditorGUILayout.LabelField($"{RunnerRelease.Repository}/releases", EditorStyles.miniLabel);
             EditorGUILayout.EndHorizontal();
@@ -332,7 +367,7 @@ namespace SimuLean.Unity.Editor
 
         private void SetVisualsShown(bool shown)
         {
-            var settings = PackSettings();
+            var settings = packSettings = SimuLeanProjectSettings.Load();   // as it is now: another tab may have changed it since
             settings.showVisuals = shown;
             settings.Save();
         }
@@ -342,7 +377,7 @@ namespace SimuLean.Unity.Editor
         /// <summary>Shows or hides a pack in the Library (the project's settings file).</summary>
         private void SetPackShown(string pack, bool shown)
         {
-            var settings = PackSettings();
+            var settings = packSettings = SimuLeanProjectSettings.Load();
             if (shown && !settings.shownPacks.Contains(pack)) settings.shownPacks.Add(pack);
             if (!shown) settings.shownPacks.Remove(pack);
             settings.Save();
@@ -417,6 +452,8 @@ namespace SimuLean.Unity.Editor
             if (notInstalled) EditorGUI.DrawRect(r, EditorGUIUtility.isProSkin ? new Color(0.16f, 0.16f, 0.17f, 0.62f) : new Color(0.80f, 0.80f, 0.82f, 0.62f));
             GUI.Label(r, new GUIContent("", notInstalled ? $"{e.Name}\nThe {e.Pack} pack is not installed: click to install it.\n{e.Description}"
                                                          : $"{e.Name}\n{e.Description}"));   // tooltip over the whole tile
+
+            if (e.Pack == SimuLeanPacks.Core) GuidedTour.Frame(r, e.Name);
 
             // click = place at the view's centre; drag = place where dropped
             var ev = Event.current;

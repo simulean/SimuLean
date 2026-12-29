@@ -74,6 +74,80 @@ internal static class Program
 
     private static bool Near(double a, double b, double tol = 1e-9) => Math.Abs(a - b) <= tol;
 
+    // the dock's own statistics (blocks, steel, hulls, waiting for blocks) and the item trace naming the blocks
+    private static void ErectionResultTests()
+    {
+        Section("the hull's results: blocks, steel, hulls and the wait for a late block; the trace names each block");
+        // block 4 comes at 20, when the dock has been free since 16.25
+        SimulationConfig Late(double warmup = 0)
+        {
+            var c = SimuLean.Testing.ReferenceModels.ErectionSequence();
+            var t = c.Elements.Find(e => e.Id == "blocks").Get<Dictionary<string, List<string>>>("arrivalsTable");
+            string time = t.Keys.First(k => k.Equals("Time", StringComparison.OrdinalIgnoreCase));
+            t[time][t["block"].IndexOf("4")] = "20";
+            var rows = Enumerable.Range(0, t[time].Count).OrderBy(i => double.Parse(t[time][i], System.Globalization.CultureInfo.InvariantCulture)).ToList();
+            foreach (var col in t.Keys.ToList()) t[col] = rows.Select(i => t[col][i]).ToList();
+            c.WarmupTime = warmup;
+            return c;
+        }
+        SimuLean.Results.ResultObject Dock(HeadlessModelFactory m) => SimuLean.Results.RunResults.Capture(m).Find(SimuLean.Results.ResultScope.Element, "slipway");
+        const string blocks = SimuLean.Results.ResultMetrics.BlocksErected, steel = SimuLean.Results.ResultMetrics.SteelErected,
+                     hulls = SimuLean.Results.ResultMetrics.HullsErected, starved = SimuLean.Results.ResultMetrics.StarvedTime;
+
+        var onTime = Dock(Run(SimuLean.Testing.ReferenceModels.ErectionSequence(), 500));
+        Check(onTime[blocks] == 6 && Near(onTime[steel], 285) && Near(onTime[hulls], 1) && Near(onTime[starved], 0),
+              $"every block in time: {onTime[blocks]} blocks, {onTime[steel]} t, {onTime[hulls]} hulls, waited {onTime[starved]}");
+        var half = Dock(Run(Late(), 18));
+        Check(half[blocks] == 3 && Near(half[steel], 145) && Near(half[hulls], 0.5) && Near(half[starved], 1.75), $"at 18, half a hull and waiting: {half[starved]}");
+        var late = Dock(Run(Late(), 500));
+        Check(late[blocks] == 6 && Near(late[starved], 3.75), $"it waited from 16.25 to 20, and not before its first block nor after the launch: {late[starved]}");
+
+        var warm = new SimClock(1);
+        var wm = new HeadlessModelFactory(warm);
+        wm.BuildModel(Late(18)); wm.StartModel(); warm.AdvanceClock(500);
+        var after = Dock(wm);
+        Check(after[blocks] == 3 && Near(after[steel], 140) && Near(after[starved], 2), $"from the warm-up at 18: {after[blocks]} blocks, waited {after[starved]}");
+
+        var open = SimuLean.Results.RunResults.Capture(Run(SimuLean.Testing.ReferenceModels.ErectionPrecedence(), 500)).Find(SimuLean.Results.ResultScope.Element, "dock");
+        Check(open[blocks] == 6 && !open.TryGet(hulls, out _), "a dock with no number of blocks reports no hulls");
+
+        var clock = new SimClock(1);
+        var tm = new HeadlessModelFactory(clock);
+        var twice = SimuLean.Testing.ReferenceModels.ErectionSequence();
+        var table = twice.Elements.Find(e => e.Id == "blocks").Get<Dictionary<string, List<string>>>("arrivalsTable");
+        string at = table.Keys.First(k => k.Equals("Time", StringComparison.OrdinalIgnoreCase));
+        int n = table[at].Count;
+        foreach (var col in table.Keys.ToList())
+            for (int i = 0; i < n; i++)
+                table[col].Add(col == at ? (100 + 3 * i).ToString() : table[col][i]);
+        tm.BuildModel(twice);
+        SimuLean.Results.JobRecorder.Attach(tm);
+        tm.StartModel(); clock.AdvanceClock(500);
+        var jobs = SimuLean.Results.RunResults.Capture(tm, "two hulls", timeline: true).Jobs;
+        var dockRows = jobs.Where(j => j.Element == "slipway").OrderBy(j => j.Start).Select(j => j.Item).ToList();
+        Check(dockRows.Take(6).SequenceEqual(Enumerable.Range(1, 6).Select(i => $"Block {i}")), "the trace names the blocks by their number: " + string.Join(", ", dockRows.Take(6)));
+        Check(dockRows.Skip(6).SequenceEqual(Enumerable.Range(1, 6).Select(i => $"Block {i} (2)")), "the second hull's blocks are other rows: " + string.Join(", ", dockRows.Skip(6)));
+    }
+
+    // what the table says of the assembled block goes before what its sub-blocks give
+    private static void OwnBlockTests()
+    {
+        Section("a block's own kind and size; without them, its sub-blocks'");
+        Dictionary<string, List<string>> Table(string secondKind) => new Dictionary<string, List<string>>
+        {
+            ["block"] = new List<string> { "1", "1", "2" }, ["sub"] = new List<string> { "1", "2", "1" },
+            ["kind"] = new List<string> { "shell", "curved", "flat" }, ["depth"] = new List<string> { "0.6", "6.6", "1.8" },
+            ["block_kind"] = new List<string> { "curved", secondKind, "" }, ["block_depth"] = new List<string> { "7.2", "", "" },
+        };
+        var bd = BlockBreakdown.FromTable(Table(""));
+        Check(!bd.Validate().Any(i => i.IsError), "no errors");
+        var one = bd.Blocks.First(b => b.Number == 1);
+        var two = bd.Blocks.First(b => b.Number == 2);
+        Check(one.Kind == "curved" && Near(one.Depth, 7.2), $"its own: {one.Kind} {one.Depth}");
+        Check(two.Kind == "flat" && Near(two.Depth, 1.8), $"from its sub-blocks: {two.Kind} {two.Depth}");
+        Check(HasError(BlockBreakdown.FromTable(Table("flat")), "block_kind"), "two kinds for one block are reported");
+    }
+
     // the erection dock, sinks that keep their items, resources held for their own time
     private static void ErectionTests()
     {
@@ -235,6 +309,12 @@ internal static class Program
         Check(kits["weight"][0] == "40" && orders["weight"][0] == "78", "kit weight = the sub-block's, order weight = the block's");
         Check(kits["turn"].Count(x => x == "1") == 2 && kits.ContainsKey("t_ba") && kits.ContainsKey("hull_x"), "kits carry turn, stage times, hull");
         Check(plan["erect_seq"].SequenceEqual(new[] { "1", "2", "3", "4" }) && plan["block"].SequenceEqual(new[] { "1", "2", "3", "4" }), "erection plan in order");
+        var blocks = SimuLean.Testing.ReferenceModels.SampleHull().Generate(BlockBreakdown.Part.Blocks, opt);
+        Check(blocks["kind"].SequenceEqual(new[] { "flat", "curved", "curved", "flat" }) && blocks["depth"].SequenceEqual(new[] { "1.8", "7.2", "7.2", "1.8" })
+              && blocks["hull_turn"][2] == "180", "a block order says what the block is, its size and its turn");
+        var plain = Hull().Where(c => c.Key != "kind" && c.Key != "length" && c.Key != "breadth" && c.Key != "depth").ToDictionary(c => c.Key, c => c.Value);
+        var bare = BlockBreakdown.FromTable(plain).Generate(BlockBreakdown.Part.Blocks, opt);
+        Check(!bare.ContainsKey("kind") && !bare.ContainsKey("length") && !bare.ContainsKey("depth"), "a table without kind and size gives orders without them");
         Check(orders["erect_after"][3] == "2 3" && orders["level"][3] == "2", "orders carry the precedence and level");
         bool threw = false;
         try { BlockBreakdown.FromTable(cyc).Generate(BlockBreakdown.Part.Blocks); } catch (FormatException) { threw = true; }
@@ -337,6 +417,8 @@ internal static class Program
 
         ErectionTests();
         BlockProcessTests();
+        OwnBlockTests();
+        ErectionResultTests();
         VisualHookTests();
 
         Console.WriteLine($"{passed} passed, {failed} failed" + (sqlite ? "" : " (SQL part skipped)"));

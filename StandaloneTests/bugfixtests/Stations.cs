@@ -107,7 +107,7 @@ static partial class Program
             var q = new SimuLean.Serialization.ElementConfig("q", "Queue", "q");   // a short buffer: the output blocks
             q.Set("capacity", 5);
             var slow = new SimuLean.Serialization.ElementConfig("slow", "MultiServer", "slow");
-            slow.Set("capacity", 1); slow.Set("delayStrategy.strategyType", "Constant"); slow.Set("delayStrategy.constantValue", 0.45);
+            slow.Set("capacity", 1); slow.Set("delayStrategy.strategyType", "Constant"); slow.Set("delayStrategy.constantValue", 0.6);   // slower than the arrivals, on any seed
             c.Elements.Add(src); c.Elements.Add(ms); c.Elements.Add(q); c.Elements.Add(slow);
             c.Elements.Add(new SimuLean.Serialization.ElementConfig("sink", "Sink", "sink"));
             foreach (var (f, t) in new[] { ("src", "ms"), ("ms", "q"), ("q", "slow"), ("slow", "sink") })

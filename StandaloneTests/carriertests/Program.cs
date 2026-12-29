@@ -685,6 +685,22 @@ static class Program
         string err = Error(noNodes);
         Check(err != null && err.Contains("slotLabel") && err.Contains("workNodes"), $"slotLabel without work nodes refused ({err})");
 
+        Build(BayModel(true), out var warned);
+        var said = warned.Context.ModelWarnings.Where(w => w.Contains("bay = 'zz'")).ToList();
+        Check(said.Count == 1 && said[0].Contains("'care'") && said[0].Contains("b1, b2"), $"a place no element has is told when the model is built ({string.Join(" | ", warned.Context.ModelWarnings)})");
+        warned.AdvanceClock(1000);
+        Check(warned.Context.ModelWarnings.Count(w => w.Contains("'zz'")) == 1, "and once only, the run included");
+        var twoWards = BayModel(true);
+        var ward = Server("ward", 30, "yard");
+        ward.Set("workNodes", new List<string> { "yard" });
+        ward.Set("slotLabel", "bay");
+        twoWards.Elements.Add(ward);
+
+        var table = twoWards.Elements.Find(e => e.Id == "src").SettingsAs<SourceSettings>().ArrivalsTable;
+        table["bay"][2] = "yard";
+        Build(twoWards, out var known);
+        Check(!known.Context.ModelWarnings.Any(w => w.Contains("bay =")), "a place of another element that reads the label is no mistake");
+
         var match = BayModel(false);
         var m = El("match", "Combiner");
         m.Set("requirements", new[] { 1 });

@@ -115,6 +115,23 @@ namespace SimuLean.Resources
         public override string ToString() => $"{MemberField} {ListQuerySpec.OpText(Op)} {RequestField}";
     }
 
+    /// <summary>
+    /// What the work of a request is expected to be, told by the requester to whoever plans the team's work ahead
+    /// (<see cref="ResourceRequest.Estimate"/>). Asked while the request waits: it must change nothing and draw nothing.
+    /// NaN = unknown.
+    /// </summary>
+    public interface IWorkEstimate
+    {
+        /// <summary>Where the work leaves the member (null = not known).</summary>
+        string EndPlace { get; }
+        /// <summary>The expected time to load, of the loaded move and to unload; null = the member's own.</summary>
+        double? Load { get; }
+        double? Travel { get; }
+        double? Unload { get; }
+        /// <summary>The expected time of work that is not a transport.</summary>
+        double Work { get; }
+    }
+
     public enum RequestState { Pending, Assigned, Cancelled }
 
     /// <summary>
@@ -127,7 +144,7 @@ namespace SimuLean.Resources
     /// <para>List fields (for request-order rules): <c>priority</c>, <c>requestTime</c>, <c>count</c> (resources
     /// needed), text <c>station</c> (requester name), <c>taskType</c>, <c>skill</c> (the first requirement's
     /// label), <c>oldestItemTime</c> (the time of the oldest item the request works for, <see cref="OldestItemTime"/>),
-    /// <c>distance</c> (from the member being matched to <see cref="Location"/> — a team whose <c>assignment</c> is
+    /// <c>dueTime</c> (<see cref="DueTime"/>), <c>distance</c> (from the member being matched to <see cref="Location"/> — a team whose <c>assignment</c> is
     /// ResourceFirst orders its requests for each free member; 0 when no member is being matched);
     /// plus <c>age</c> from the list, and user fields of the list. Roots: <c>origin.x</c> (the requesting element),
     /// <c>item.x</c> (the load the request is for, <see cref="Item"/>: its labels and built-ins), <c>destination.x</c>
@@ -136,7 +153,7 @@ namespace SimuLean.Resources
     /// <see cref="Lane"/>); a root the request does not have reads as missing. A requirement may compare a member's field with
     /// one of these (<see cref="RequestTerm"/>: <c>level == lane.level</c>).</para>
     /// </summary>
-    public sealed class ResourceRequest : IListFieldSource
+    public sealed class ResourceRequest : IItemFields
     {
         private readonly List<ResourceRequirement> requirements = new List<ResourceRequirement>();
 
@@ -170,6 +187,10 @@ namespace SimuLean.Resources
         /// decides which tasks it may take a member from: those of strictly lower priority.</summary>
         public double Priority { get; set; } = 1;
 
+        /// <summary>Its turn among those of equal priority, for a request order that reads it (<c>turn</c>): the lowest first. 0 = it
+        /// takes none (it goes before those that do). It never takes a member from a task.</summary>
+        public int Turn { get; set; }
+
         /// <summary>What it does when no member that meets its requirements is free (default
         /// <see cref="PreemptMode.None"/>: wait).</summary>
         public PreemptMode Preempt { get; set; }
@@ -183,6 +204,16 @@ namespace SimuLean.Resources
         /// List field <c>oldestItemTime</c>: a request order <c>|oldestItemTime</c> serves the work whose oldest item has
         /// waited longest first.</summary>
         public double OldestItemTime { get; set; } = double.NaN;
+
+        /// <summary>When its work should have ended (absolute model time; NaN = it has no due time). List field <c>dueTime</c>
+        /// (+∞ without one): the request order <c>|dueTime</c> serves what is due first.</summary>
+        public double DueTime { get; set; } = double.NaN;
+
+        /// <summary>The place its load goes to takes it from then on (absolute model time; NaN = at any time).</summary>
+        public double NotBefore { get; set; } = double.NaN;
+
+        /// <summary>How much of its member's capacity its load takes (<see cref="ResourceDispatcher.Capacity"/>).</summary>
+        public double Size { get; set; } = 1;
 
         /// <summary>The load this request is for (a carrier's item, a station's job item); null = none. Field root
         /// <c>item.x</c>.</summary>
@@ -200,9 +231,22 @@ namespace SimuLean.Resources
         /// (<see cref="RailZone.Serves"/>).</summary>
         public string DropLocation { get; set; }
 
+        /// <summary>The work it asks for: the same object when the same work asks again with another request (its member was
+        /// taken away, its wait was given up); the request itself when the requester says nothing. A planner knows the
+        /// work by it.</summary>
+        public object Work { get => work ?? this; set => work = value; }
+        private object work;
+
+        /// <summary>What its work is expected to take (null = the requester does not say).</summary>
+        public IWorkEstimate Estimate { get; set; }
+
         /// <summary>Served while its requester is stopped (a repair crew comes because the element is down). Other
         /// process requests of a stopped element wait for its resume.</summary>
         public bool ServeWhileDown { get; set; }
+
+        /// <summary>Whether it is for work that its requester has in hand and that goes on under a stop, asked each time (null =
+        /// it is not): that work must be served, or neither it nor a stop that waits for it would ever end.</summary>
+        internal Func<bool> ForWorkInHand { get; set; }
 
         public RequestState State { get; internal set; } = RequestState.Pending;
         public double RequestTime { get; internal set; } = double.NaN;
@@ -234,9 +278,11 @@ namespace SimuLean.Resources
             switch (field)
             {
                 case "priority": return Priority;
+                case "turn": return Turn;
                 case "requestTime": return RequestTime;
                 case "count": return TotalCount;
                 case "oldestItemTime": return double.IsNaN(OldestItemTime) ? RequestTime : OldestItemTime;
+                case "dueTime": return double.IsNaN(DueTime) ? double.PositiveInfinity : DueTime;
                 case "distance": return MatchMember == null || Location == null ? 0 : MatchMember.DistanceTo(Location);
             }
             return double.NaN;

@@ -59,5 +59,5 @@ waits for ever. *Items looked at* (`offerScan`, 0 = all) bounds the search. Grou
 connection; a station pulling from a list orders by its pull query instead (e.g. the label first).
 
 `Assets/Scenes/Tutorials/05_Workshop.unity` puts a grouping
-buffer and a lathe with a setup matrix and its setter into a workshop (40 h, seeds 1..5: 969 out with 295
-changeovers against 636 out with 457 without grouping).
+buffer and a lathe with a setup matrix and its setter into a workshop (40 h, seeds 1..5: 974 out with 295
+changeovers against 633 out with 463 without grouping).

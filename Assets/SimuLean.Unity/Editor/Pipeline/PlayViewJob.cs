@@ -88,6 +88,9 @@ namespace SimuLean.Unity.Editor
         private static double settleUntil, playSince, nextSample, spanStalledSince = double.NaN, spanLast = double.NaN,
                               pausedSince = double.NaN;
         private static Span span;
+        // the clock listened to, and what it said of a run that failed
+        private static UnitySimClock heard;
+        private static string runFailure;
         // the status in memory (written to SessionState on a change of state, else every PersistEvery)
         private static JobStatus cached;
         private static double persistedAt = double.NegativeInfinity;
@@ -130,7 +133,7 @@ namespace SimuLean.Unity.Editor
             // the active scene's clock first: Instance is cached and, with several scenes open, can be another scene's clock —
             // its horizon then checked 'at' and Play was entered for the wrong model
             var clock = ActiveSceneClock() ?? UnitySimClock.Instance;
-            if (clock == null) throw new InvalidOperationException("at: the scene has no Simulation Clock (Tools ▸ SimuLean ▸ Set Up Scene adds one).");
+            if (clock == null) throw new InvalidOperationException("at: the scene has no Simulation Clock (SimuLean ▸ Set Up Scene adds one).");
             var r = new Request
             {
                 at = TimeOf(at, clock, "at"), exitPlay = exitPlay, objects = objects ?? "", shot = shot ?? "", view = view ?? "", path = path ?? "",
@@ -297,6 +300,8 @@ namespace SimuLean.Unity.Editor
             o["at"] = Math.Round(s.at, 6);
             if (s.until >= 0) o["until"] = Math.Round(s.until, 6);
             if (!string.IsNullOrEmpty(s.unit)) o["unit"] = s.unit + " (the model's time unit: at, until and now count in it)";
+            if (s.status == "starting")
+                o["note"] = "Play is starting: the editor answers no call until it has loaded, so one may fail with a connection error (HTTP 400, socket hang up). Repeat it: the job goes on.";
             if (Going(s.status))
             {
                 if (!double.IsNaN(s.now)) o["now"] = Math.Round(s.now, 3);
@@ -346,7 +351,12 @@ namespace SimuLean.Unity.Editor
             settleFrames = playFrames = 0;
             sampledFrame = -2;
             spanStalledSince = spanLast = pausedSince = double.NaN;
+            if (heard != null) heard.SimEvents.OnSimFailed -= RunFailed;
+            heard = null;
+            runFailure = null;
         }
+
+        private static void RunFailed(string problem) => runFailure = problem;
 
         private static void Tick()
         {
@@ -393,6 +403,14 @@ namespace SimuLean.Unity.Editor
                 if (EditorApplication.timeSinceStartup - playSince > ClockTimeout) Finish("failed", null, "no Simulation Clock started in Play.");
                 return;
             }
+            if (heard != sim)
+            {
+                if (heard != null) heard.SimEvents.OnSimFailed -= RunFailed;
+                heard = sim;
+                sim.SimEvents.OnSimFailed += RunFailed;
+            }
+            // told at once, with the clock's reason: starting it again would fail the same way until the time is up
+            if (runFailure != null && phase == Phase.Approach) { Finish("failed", null, runFailure); return; }
             if (!sim.SimStarted)
             {
                 // the job starts the run itself (the clock's auto start is off for its Play, or the scene's clock does not
@@ -406,7 +424,7 @@ namespace SimuLean.Unity.Editor
                     sim.RunSimulation();
                 }
                 if (EditorApplication.timeSinceStartup - playSince > ClockTimeout + ClockApproach.Timeout)
-                    Finish("failed", null, "the run did not start in Play (the model could not be built? see errors).");
+                    Finish("failed", null, "the run did not start in Play, and the clock gave no reason: simulean_validate checks the model.");
                 return;
             }
             double now = sim.clock.GetSimulationTime();
@@ -542,7 +560,7 @@ namespace SimuLean.Unity.Editor
             var people = new PeopleViewCheck.Tally();
             var sim = UnitySimClock.Instance;
             people.Take(snap, Only(req.objects), sim != null ? sim.gameObject.scene : (UnityEngine.SceneManagement.Scene?)null);
-            if (people.MostPeople > 0) answer["people"] = people.Answer(full);
+            if (people.MostPeople > 0 || people.MostHidden > 0) answer["people"] = people.Answer(full);
             return answer;
         }
 
@@ -714,7 +732,7 @@ namespace SimuLean.Unity.Editor
                     d["problems"] = list;
                 }
                 if (Frames.Frames > 0) d["frames"] = Frames.Line();
-                if (People.MostPeople > 0) d["people"] = People.Answer(full);
+                if (People.MostPeople > 0 || People.MostHidden > 0) d["people"] = People.Answer(full);
                 if (Notes.Count > 0) d["notes"] = Notes.ToList();
                 return d;
             }

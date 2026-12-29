@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using SimuLean.Data;
 
 namespace SimuLean.Results
@@ -56,6 +57,16 @@ namespace SimuLean.Results
             "CREATE TABLE IF NOT EXISTS rs_run_metrics (set_id INTEGER NOT NULL, run_id INTEGER, position INTEGER, name TEXT, value REAL)",
             // the model's own warnings of a run (RunInfo.Warnings): a table of their own, so a store made before them reads as it was
             "CREATE TABLE IF NOT EXISTS rs_run_warnings (set_id INTEGER NOT NULL, run_id INTEGER, position INTEGER, text TEXT)",
+            // how often each happened (RunWarning.Times), for the counted ones
+            "CREATE TABLE IF NOT EXISTS rs_run_warning_times (set_id INTEGER NOT NULL, run_id INTEGER, position INTEGER, times INTEGER)",
+            // the random generator of a run (ResultRun.Generator): a table of its own too
+            "CREATE TABLE IF NOT EXISTS rs_run_generators (set_id INTEGER NOT NULL, run_id INTEGER, generator TEXT)",
+            // the seconds of the model's time unit in a run (RunInfo.TimeUnitSeconds): a table of its own too. A run stored before
+            // it has no row: its unit is not known, and is never taken for seconds
+            "CREATE TABLE IF NOT EXISTS rs_run_units (set_id INTEGER NOT NULL, run_id INTEGER, seconds REAL)",
+            // the planners of a run's teams (ResultRun.Planners): a table of their own too
+            "CREATE TABLE IF NOT EXISTS rs_run_planners (set_id INTEGER NOT NULL, run_id INTEGER, position INTEGER, team_id TEXT, team TEXT, planner TEXT, " +
+                "version TEXT, source TEXT, solving REAL)",
             "CREATE TABLE IF NOT EXISTS rs_objects (set_id INTEGER NOT NULL, run_id INTEGER, id INTEGER, scope TEXT, object_id TEXT, name TEXT, type TEXT, grp TEXT)",
             "CREATE TABLE IF NOT EXISTS rs_stats (set_id INTEGER NOT NULL, run_id INTEGER, object INTEGER, position INTEGER, metric TEXT, value REAL)",
             "CREATE TABLE IF NOT EXISTS rs_series (set_id INTEGER NOT NULL, run_id INTEGER, series INTEGER, scope TEXT, name TEXT, metric TEXT, t REAL, value REAL)",
@@ -67,6 +78,9 @@ namespace SimuLean.Results
             "CREATE TABLE IF NOT EXISTS rs_segments (set_id INTEGER NOT NULL, run_id INTEGER, node_from TEXT, node_to TEXT, capacity INTEGER, " +
                 "traversals INTEGER, waits INTEGER, wait_total REAL, occupancy_avg REAL)",
             "CREATE INDEX IF NOT EXISTS rs_segments_by_run ON rs_segments (set_id, run_id)",
+            // the tasks of the assembly stations' jobs (RunResults.Tasks): a table of its own too
+            "CREATE TABLE IF NOT EXISTS rs_tasks (set_id INTEGER NOT NULL, run_id INTEGER, " + string.Join(", ", TaskColumns.Texts.Select(c => c.Name + " TEXT").Concat(TaskColumns.Numbers.Select(c => c.Name + " REAL"))) + ")",
+            "CREATE INDEX IF NOT EXISTS rs_tasks_by_run ON rs_tasks (set_id, run_id)",
             // the walk grids' footfall (RunResults.Footfall): a table of its own too
             "CREATE TABLE IF NOT EXISTS rs_footfall (set_id INTEGER NOT NULL, run_id INTEGER, grid TEXT, kind TEXT, walker TEXT, x INTEGER, " +
                 "z INTEGER, center_x REAL, center_z REAL, cell_size REAL, passes INTEGER, occupancy_avg REAL)",
@@ -85,8 +99,8 @@ namespace SimuLean.Results
 
         private static readonly string[] SetTables =
         {
-            "rs_set_meta", "rs_metric_names", "rs_scenarios", "rs_parameters", "rs_runs", "rs_run_metrics", "rs_run_warnings", "rs_objects", "rs_stats",
-            "rs_series", "rs_extra", "rs_candidates", "rs_candidate_values", "rs_timeline", "rs_jobs", "rs_segments", "rs_footfall",
+            "rs_set_meta", "rs_metric_names", "rs_scenarios", "rs_parameters", "rs_runs", "rs_run_metrics", "rs_run_warnings", "rs_run_warning_times", "rs_run_generators", "rs_run_units", "rs_run_planners", "rs_objects", "rs_stats",
+            "rs_series", "rs_extra", "rs_candidates", "rs_candidate_values", "rs_timeline", "rs_jobs", "rs_tasks", "rs_segments", "rs_footfall",
         };
 
         private void EnsureSchema()
@@ -99,6 +113,10 @@ namespace SimuLean.Results
                     throw new InvalidOperationException($"Results store: the database has schema {version}, this SimuLean knows {SchemaVersion} — update SimuLean.");
             }
             foreach (string sql in Schema) db.Execute(sql);
+            // a database written before a task had some of its columns gets them, empty
+            var had = new HashSet<string>(db.Query("PRAGMA table_info(rs_tasks)").Select(r => Str(r["name"])));
+            foreach (var (name, type) in TaskColumns.Texts.Select(c => (c.Name, "TEXT")).Concat(TaskColumns.Numbers.Select(c => (c.Name, "REAL"))))
+                if (!had.Contains(name)) db.Execute($"ALTER TABLE rs_tasks ADD COLUMN {name} {type}");
             db.Execute("INSERT OR REPLACE INTO rs_meta (key, value) VALUES ('schema_version', ?)", SchemaVersion.ToString(CultureInfo.InvariantCulture));
         }
 
@@ -135,11 +153,16 @@ namespace SimuLean.Results
                 var runs = new List<object[]>();
                 var runMetrics = new List<object[]>();
                 var runWarnings = new List<object[]>();
+                var warningTimes = new List<object[]>();
+                var runGenerators = new List<object[]>();
+                var runUnits = new List<object[]>();
+                var runPlanners = new List<object[]>();
                 var objects = new List<object[]>();
                 var stats = new List<object[]>();
                 var series = new List<object[]>();
                 var timeline = new List<object[]>();
                 var jobs = new List<object[]>();
+                var tasks = new List<object[]>();
                 var segments = new List<object[]>();
                 var footfall = new List<object[]>();
                 int objectId = 0, seriesId = 0;
@@ -155,8 +178,16 @@ namespace SimuLean.Results
                     });
                     int m = 0;
                     foreach (var kv in run.Metrics) runMetrics.Add(new object[] { id, r, m++, kv.Key, Real(kv.Value) });
+                    if (run.Generator.Length > 0) runGenerators.Add(new object[] { id, r, run.Generator });
+                    if (info != null && info.TimeUnitSeconds > 0) runUnits.Add(new object[] { id, r, info.TimeUnitSeconds });
+                    foreach (var p in run.Planners)
+                        runPlanners.Add(new object[] { id, r, runPlanners.Count, p.TeamId, p.Team, p.Planner, p.Version, p.SourceHash, p.SolvingSeconds });
+                    for (int w = 0; w < run.Warnings.Count; w++)
+                    {
+                        runWarnings.Add(new object[] { id, r, w, run.Warnings[w].Text });
+                        if (run.Warnings[w].Times > 0) warningTimes.Add(new object[] { id, r, w, run.Warnings[w].Times });
+                    }
                     if (run.Results == null) continue;
-                    for (int w = 0; w < run.Results.Info.Warnings.Count; w++) runWarnings.Add(new object[] { id, r, w, run.Results.Info.Warnings[w] });
                     foreach (var o in run.Results.Objects)
                     {
                         objects.Add(new object[] { id, r, objectId, ResultSet.Scope(o.Scope), o.Id, o.Name, o.Type, o.Group });
@@ -173,6 +204,8 @@ namespace SimuLean.Results
                     foreach (var e in run.Results.Timeline)
                         timeline.Add(new object[] { id, r, ResultSet.Scope(e.Scope), e.Name, e.State, e.Start, e.End });
                     foreach (var j in run.Results.Jobs) jobs.Add(new object[] { id, r, j.Item, j.Element, j.Start, j.End });
+                    foreach (var t in run.Results.Tasks)
+                        tasks.Add(new object[] { id, r }.Concat(TaskColumns.Texts.Select(c => (object)c.Get(t))).Concat(TaskColumns.Numbers.Select(c => Real(c.Get(t)))).ToArray());
                     foreach (var s in run.Results.Segments)
                         segments.Add(new object[] { id, r, s.From, s.To, s.Capacity, s.Traversals, s.Waits, Real(s.WaitTotal), Real(s.OccupancyAvg) });
                     foreach (var c in run.Results.Footfall)
@@ -181,11 +214,16 @@ namespace SimuLean.Results
                 Batch("INSERT INTO rs_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", runs);
                 Batch("INSERT INTO rs_run_metrics VALUES (?, ?, ?, ?, ?)", runMetrics);
                 Batch("INSERT INTO rs_run_warnings VALUES (?, ?, ?, ?)", runWarnings);
+                Batch("INSERT INTO rs_run_warning_times VALUES (?, ?, ?, ?)", warningTimes);
+                Batch("INSERT INTO rs_run_generators VALUES (?, ?, ?)", runGenerators);
+                Batch("INSERT INTO rs_run_units VALUES (?, ?, ?)", runUnits);
+                Batch("INSERT INTO rs_run_planners VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", runPlanners);
                 Batch("INSERT INTO rs_objects VALUES (?, ?, ?, ?, ?, ?, ?, ?)", objects);
                 Batch("INSERT INTO rs_stats VALUES (?, ?, ?, ?, ?, ?)", stats);
                 Batch("INSERT INTO rs_series VALUES (?, ?, ?, ?, ?, ?, ?, ?)", series);
                 Batch("INSERT INTO rs_timeline VALUES (?, ?, ?, ?, ?, ?, ?)", timeline);
                 Batch("INSERT INTO rs_jobs VALUES (?, ?, ?, ?, ?, ?)", jobs);
+                Batch("INSERT INTO rs_tasks (set_id, run_id, " + string.Join(", ", TaskColumns.Texts.Select(c => c.Name).Concat(TaskColumns.Numbers.Select(c => c.Name))) + ") VALUES (" + string.Join(", ", Enumerable.Repeat("?", 2 + TaskColumns.Texts.Length + TaskColumns.Numbers.Length)) + ")", tasks);
                 Batch("INSERT INTO rs_segments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", segments);
                 Batch("INSERT INTO rs_footfall VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", footfall);
 
@@ -312,6 +350,7 @@ namespace SimuLean.Results
                     run.Results = new RunResults();
                     var info = run.Results.Info;
                     info.Model = Str(r["model"]); info.Seed = run.Seed; info.EndTime = Dbl(r["end_time"]); info.WarmupTime = Dbl(r["warmup"]);
+                    info.TimeUnitSeconds = double.NaN;   // not known unless the store says it (below)
                     info.EndReason = Str(r["end_reason"]); info.Deadlocked = Int(r["deadlocked"]) == 1;
                     string waiting = Str(r["waiting"]);
                     if (waiting.Length > 0) info.Waiting.AddRange(waiting.Split('\n'));
@@ -321,8 +360,32 @@ namespace SimuLean.Results
             }
             foreach (var r in db.Query("SELECT run_id, name, value FROM rs_run_metrics WHERE set_id = ? ORDER BY run_id, position", id))
                 if (runs.TryGetValue(Int(r["run_id"]), out var run)) run.Metrics[Str(r["name"])] = Dbl(r["value"]);
-            foreach (var r in db.Query("SELECT run_id, text FROM rs_run_warnings WHERE set_id = ? ORDER BY run_id, position", id))
-                if (runs.TryGetValue(Int(r["run_id"]), out var run) && run.Results != null) run.Results.Info.Warnings.Add(Str(r["text"]));
+            foreach (var r in db.Query("SELECT run_id, generator FROM rs_run_generators WHERE set_id = ?", id))
+                if (runs.TryGetValue(Int(r["run_id"]), out var run))
+                {
+                    run.Generator = Str(r["generator"]);
+                    if (run.Results != null) run.Results.Info.Generator = run.Generator;
+                }
+            foreach (var r in db.Query("SELECT run_id, seconds FROM rs_run_units WHERE set_id = ?", id))
+                if (runs.TryGetValue(Int(r["run_id"]), out var run) && run.Results != null) run.Results.Info.TimeUnitSeconds = Dbl(r["seconds"]);
+            var times = new Dictionary<(int run, int position), int>();
+            foreach (var r in db.Query("SELECT run_id, position, times FROM rs_run_warning_times WHERE set_id = ?", id))
+                times[(Int(r["run_id"]), Int(r["position"]))] = Int(r["times"]);
+            foreach (var r in db.Query("SELECT run_id, position, text FROM rs_run_warnings WHERE set_id = ? ORDER BY run_id, position", id))
+                if (runs.TryGetValue(Int(r["run_id"]), out var run))
+                {
+                    var its = run.Warnings;   // the run's own list, or its statistics' one
+                    its.Add(new RunWarning(Str(r["text"]), times.TryGetValue((Int(r["run_id"]), Int(r["position"])), out int n) ? n : 0));
+                    run.Warnings = its;
+                }
+            foreach (var r in db.Query("SELECT * FROM rs_run_planners WHERE set_id = ? ORDER BY position", id))
+                if (runs.TryGetValue(Int(r["run_id"]), out var run))
+                {
+                    var p = new PlannerUse(Str(r["team_id"]), Str(r["team"]), Str(r["planner"]), Str(r["version"]), Str(r["source"]), Dbl(r["solving"]));
+                    var its = run.Planners;
+                    its.Add(p);
+                    run.Planners = its;
+                }
 
             var objects = new Dictionary<int, ResultObject>();
             foreach (var r in db.Query("SELECT run_id, id, scope, object_id, name, type, grp FROM rs_objects WHERE set_id = ? ORDER BY id", id))
@@ -353,6 +416,15 @@ namespace SimuLean.Results
             foreach (var r in db.Query("SELECT run_id, item, element, t_start, t_end FROM rs_jobs WHERE set_id = ? ORDER BY rowid", id))
                 if (runs.TryGetValue(Int(r["run_id"]), out var run) && run.Results != null)
                     run.Results.Jobs.Add(new JobEntry(Str(r["item"]), Str(r["element"]), Dbl(r["t_start"]), Dbl(r["t_end"])));
+
+            foreach (var r in db.Query("SELECT * FROM rs_tasks WHERE set_id = ? ORDER BY rowid", id))
+                if (runs.TryGetValue(Int(r["run_id"]), out var run) && run.Results != null)
+                {
+                    var t = new TaskEntry();
+                    foreach (var c in TaskColumns.Texts) c.Set(t, Str(r[c.Name]));
+                    foreach (var c in TaskColumns.Numbers) c.Set(t, Dbl(r[c.Name]));
+                    run.Results.Tasks.Add(t);
+                }
 
             foreach (var r in db.Query("SELECT run_id, node_from, node_to, capacity, traversals, waits, wait_total, occupancy_avg FROM rs_segments WHERE set_id = ? ORDER BY rowid", id))
                 if (runs.TryGetValue(Int(r["run_id"]), out var run) && run.Results != null)

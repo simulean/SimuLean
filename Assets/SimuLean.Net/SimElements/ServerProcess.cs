@@ -74,6 +74,15 @@ namespace SimuLean
             return SimuLean.Expressions.Samplers.Sample(delay, theItem, myServer as Element);
         }
 
+        /// <summary>The time its job is expected to take, or what is left of it once it has started (counted from when it
+        /// started, not from the time drawn); NaN = unknown, or paused. Draws nothing.</summary>
+        internal double ExpectedLeft()
+        {
+            double mean = SimuLean.Expressions.Samplers.Expected(delay, theItem, myServer as Element);
+            if (Work == null || Work.IsDone || Work.IsCancelled) return mean;
+            return Work.IsPaused ? double.NaN : System.Math.Max(0, loadTime + mean - clock.GetSimulationTime());
+        }
+
         void IEvent.Execute() => myServer.CompleteServerProcess(this);
 
         // ── state (per slot) ─────────────────────────────────────────────────

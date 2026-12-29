@@ -186,13 +186,28 @@ namespace SimuLean.Unity
             foreach (var a in actions)
                 if (a != null && a.kind == ReactionActionKind.SetItemModel) ItemLooks.RegisterModel(a.model);
             if (built != null)
-                foreach (string problem in UnresolvedNames())
+                foreach (string problem in UnresolvedNames().Concat(IgnoredTargets()))
                     Debug.LogWarning($"Reaction '{ConfigId}': {problem}", this);
         }
 
         /// <summary>Places a visual action may name that are not nodes of the model: resolved by the view from the item's
         /// own receiver or slot.</summary>
         public static readonly string[] RelativePlaces = { "Exit", "MySlot", "Next.Take" };
+
+        /// <summary>The visual actions that name a target element, one line each: they draw the model of the element listened
+        /// to, so another element's part stays as it is.</summary>
+        public List<string> IgnoredTargets()
+        {
+            var ignored = new List<string>();
+            for (int i = 0; i < actions.Count; i++)
+            {
+                var a = actions[i];
+                if (a == null || a.target == null || !ReactionActionKinds.IsVisual(a.kind) || (sources.Count == 1 && sources[0] == a.target)) continue;
+                ignored.Add($"actions[{i}] ({a.kind}) has target = '{a.target.name}', which it does not use: it acts on the model of the element the " +
+                            $"reaction listens to. Listen to '{a.target.name}', or place the part under the element listened to.");
+            }
+            return ignored;
+        }
 
         /// <summary>
         /// The parts and places its visual actions name that no source element's model has (one line per name, with the

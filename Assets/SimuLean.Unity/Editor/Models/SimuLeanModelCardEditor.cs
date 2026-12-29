@@ -12,7 +12,7 @@ namespace SimuLean.Unity.Editor
     /// <c>scripts</c> as <c>simulean_card</c> answers them (<see cref="SimuLeanCommands.CardScripts"/> →
     /// <see cref="SimuLean.Logic.LogicReport.Scripts"/>): the summary (N of M decisions declarative, K by a choice rule), the
     /// decisions per rung of the escalation ladder, each choice rule used (owner, setting, label, Why, reads, parameters) and
-    /// <i>Open Model Logic</i>. Computed only when the card's scene is the open scene (else a note), once per open scene and on
+    /// <i>Open Model Map</i>. Computed only when the card's scene is the open scene (else a note), once per open scene and on
     /// <i>Refresh</i> — never per repaint. Drawing it writes nothing: neither the card nor the scene is dirtied.
     /// </summary>
     [CustomEditor(typeof(SimuLeanModelCard))]
@@ -23,6 +23,7 @@ namespace SimuLean.Unity.Editor
         private bool stale;
         private bool showScripts = true;
         private GUIStyle wrap;
+        private List<Dictionary<string, object>> templates;
 
         /// <summary>The card's scripts (the <c>simulean_card</c> answer's <c>scripts</c>): a dictionary with <c>note</c> when the
         /// card's scene is not the open one or its model cannot be read. <paramref name="root"/> = the model's root (null = the
@@ -45,8 +46,21 @@ namespace SimuLean.Unity.Editor
         public override void OnInspectorGUI()
         {
             DrawDefaultInspector();
+            DrawTemplates();
             EditorGUILayout.Space(8);
             DrawScripts();
+        }
+
+        // how parts of the model were made (simulean_apply templates kept with it); read once per selection
+        private void DrawTemplates()
+        {
+            if (templates == null) templates = TemplateRecords.Of((SimuLeanModelCard)target);
+            if (templates.Count == 0) return;
+            EditorGUILayout.Space(8);
+            EditorGUILayout.LabelField(new GUIContent("Templates", "How parts of the model were made: a record, never applied again by itself. Click to find its file."), EditorStyles.boldLabel);
+            foreach (var t in templates)
+                if (GUILayout.Button(TemplateRecords.Told(t), EditorStyles.linkLabel))
+                    EditorGUIUtility.PingObject(AssetDatabase.LoadMainAssetAtPath((string)t["file"]));
         }
 
         private void DrawScripts()
@@ -82,8 +96,8 @@ namespace SimuLean.Unity.Editor
                 GUILayout.FlexibleSpace();
                 if (GUILayout.Button(new GUIContent(stale ? "Refresh *" : "Refresh", "Read the open scene's model again (it may have changed)."), GUILayout.Width(80)))
                 { scripts = ScriptsOf(card); scriptsScene = active; stale = false; }
-                if (GUILayout.Button(new GUIContent("Open Model Logic", "Tools ▸ SimuLean ▸ Model Logic: every decision site of the open scene's model."), GUILayout.Width(130)))
-                    ModelLogicWindow.Open();
+                if (GUILayout.Button(new GUIContent("Open Model Map", "SimuLean ▸ Model Map: the open scene's model and its decisions."), GUILayout.Width(130)))
+                    ModelMapWindow.Open();
                 EditorGUILayout.EndHorizontal();
             }
         }

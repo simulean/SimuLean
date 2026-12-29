@@ -277,7 +277,7 @@ namespace SimuLean.Testing
             var picks = new[] { "Pick 1", "Pick 2", "Pick 3", "Pick 4", "Pick 5", "Pick 6" };
             var cells = new List<string>();
             foreach (string p in picks) { cells.Add(p + " Approach"); cells.Add(p + " Approach 2"); }
-            c.Kpis.Add("_observed = max(1, now() - 900)");
+            c.Kpis.Add("_observed = max(1, observed())");
             c.Kpis.Add($"lines_per_hour = {Sum("pick_lines", picks)} / _observed * 3600");
             c.Kpis.Add($"orders_per_hour = {Sum("input", "Outbound Dock 1", "Outbound Dock 2", "Outbound Dock 3", "Outbound Dock 4")} / _observed * 3600");
             c.Kpis.Add("lines_per_station_hour = lines_per_hour / 6");

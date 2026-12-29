@@ -9,7 +9,7 @@ namespace SimuLean.Unity.Editor
     /// The floor of a modelling scene: <see cref="SimuLeanSceneSetup"/> lays a <see cref="SimuLeanFloor"/> of
     /// <see cref="DefaultSize"/> × <see cref="DefaultSize"/> m at the origin when the scene has no ground (a SimuLean floor,
     /// an object called Floor / Ground, or a large flat surface at ground level), so elements are dragged onto something;
-    /// <i>Tools ▸ SimuLean ▸ Fit Floor to Model</i> resizes it to everything drawn, with a margin, on whole grid cells.
+    /// <i>SimuLean ▸ Fit Floor to Model</i> resizes it to everything drawn, with a margin, on whole grid cells.
     /// </summary>
     public static class SceneFloor
     {
@@ -90,7 +90,7 @@ namespace SimuLean.Unity.Editor
             foreach (GameObject root in scene.GetRootGameObjects())
                 foreach (Renderer r in root.GetComponentsInChildren<Renderer>(true))
                 {
-                    if (r.GetComponent<SimuLeanFloor>() != null || r is ParticleSystemRenderer || r is TrailRenderer || r is LineRenderer)
+                    if (r.GetComponentInParent<SimuLeanFloor>() != null || r is ParticleSystemRenderer || r is TrailRenderer || r is LineRenderer)
                         continue;
                     if (all == null) all = r.bounds; else { Bounds b = all.Value; b.Encapsulate(r.bounds); all = b; }
                 }
@@ -149,7 +149,10 @@ namespace SimuLean.Unity.Editor
 
         private static float RoundUp(float v, float step) => Mathf.Ceil(v / step) * step;
 
-        [MenuItem("Tools/SimuLean/Fit Floor to Model", priority = 105)]
+        [MenuItem(SimuLeanMenu.Root + "Fit Floor to Model", true)]
+        private static bool CanFit() => SimuLeanMenu.CanEdit;
+
+        [MenuItem(SimuLeanMenu.Root + "Fit Floor to Model", priority = SimuLeanMenu.Scene + 1)]
         private static void FitActiveScene()
         {
             Scene scene = SceneManager.GetActiveScene();

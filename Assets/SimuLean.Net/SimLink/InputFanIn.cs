@@ -21,6 +21,9 @@ namespace SimuLean
 
         public void Add(ILink link) { if (!links.Contains(link)) links.Add(link); }
 
+        /// <summary>A new run: the first link has the first turn again.</summary>
+        public void Reset() => next = 0;
+
         public bool NotifyAvailable(Element source)
         {
             int n = links.Count;

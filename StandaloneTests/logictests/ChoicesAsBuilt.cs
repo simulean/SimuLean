@@ -39,7 +39,7 @@ static partial class Program
             [typeof(RoundRobinStrategy)] = "Route in turn (round robin)",
             [typeof(MostAvailableCapacityStrategy)] = "Route to the most free room",
             [typeof(PriorityRoutingStrategy)] = "Route by the item's priority",
-            [typeof(ParameterizedRoutingStrategy)] = "Route by item.dest",
+            [typeof(ParameterizedRoutingStrategy)] = "Route as the model parameter 'dest' says (set from code; without it, first available)",
             [typeof(ExpressionRoutingStrategy)] = "Route to output number item.k",
             [typeof(ProbabilityRoutingStrategy)] = "Route by weights 1, 3",
             [typeof(BestScoreRoutingStrategy)] = "Route best score: -out.content · if best is full: skip",

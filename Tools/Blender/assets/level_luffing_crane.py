@@ -394,8 +394,8 @@ def jib_decals():
     B, R, T = linkage(THETA_REST)
     d = (P3(T) - P3(B)).normalized()
     up = V((-d.z, 0.0, d.x))
-    c = P3(B).lerp(P3(T), 0.45)
-    h = 0.62
+    c = P3(B).lerp(P3(T), 0.375)                    # between two stiffener bands (at 0.25 and 0.5 of the nose)
+    h = 0.55
     out = []
     for sy in (1, -1):
         out.append(dict(image=img, origin=tuple(c + V((0, sy * 0.45, 0))), u=tuple(d * -sy), v=tuple(up),

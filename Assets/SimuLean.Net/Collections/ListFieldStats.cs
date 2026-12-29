@@ -11,6 +11,11 @@ namespace SimuLean.Collections
         public string Field { get; internal set; }
         public StatTally AtPush { get; } = new StatTally();
         public StatTally AtPull { get; } = new StatTally();
-        internal void Reset() { AtPush.Reset(); AtPull.Reset(); }
+        /// <summary>Entries pushed with a text in the field, which has no average: how many, and the first text.</summary>
+        internal int TextsLeftOut { get; private set; }
+        internal string FirstText { get; private set; }
+        internal void LeaveOut(string text) { if (TextsLeftOut++ == 0) FirstText = text; }
+
+        internal void Reset() { AtPush.Reset(); AtPull.Reset(); TextsLeftOut = 0; FirstText = null; }
     }
 }

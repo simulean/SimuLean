@@ -441,46 +441,36 @@ static partial class Program
         Near(r3.Distance(o, b, b), 0, "and the origin routes to it");
     }
 
-    // a shuttle (dynamic milk run) from qA at the depot A to dA at stop B (room for 10) and dB at stop C (room for 1, nothing
-    // takes from it); qA routes toward item.dest with requireRoom; every item is bound for dB
-    static SimulationConfig MilkRunModel()
+    static void TestTowardDestinationRounds()
     {
+        // a shuttle that carries two loads from qA to dA (room for 10) and dB (room for 1, nothing takes from it); qA routes
+        // toward item.dest with requireRoom and every item is bound for dB
         var c = new SimulationConfig { UseFixedSeed = true, Seed = 5, MaxSimulationTime = 200 };
         c.Elements.Add(DArrivals("src", new[] { 0.0, 0, 0 }, new[] { "dB", "dB", "dB" }));
         var qA = DJunction("qA", 10);
         Toward(qA, requireRoom: true);
+        qA.Set("offerOrder", "AnyAccepted");
+        qA.Set("transportBy.team", "rail");
         c.Elements.Add(qA);
         c.Elements.Add(DJunction("dA", 10));
         c.Elements.Add(DJunction("dB", 1));
-        DConnect(c, "src>qA");
-        var t = new ResourceTeamConfig { Id = "rail", Name = "rail" };
+        DConnect(c, "src>qA", "qA>dA", "qA>dB");
+        c.Network = new NetworkConfig();
+        foreach (var (id, x) in new[] { ("qA", 0), ("dA", 10), ("dB", 20) })
+        {
+            c.Network.Nodes.Add(NetworkNodeConfig.Of("n" + id, x, 0, 0));
+            c.Elements.First(e => e.Id == id).Set("location", "n" + id);
+        }
+        var t = new ResourceTeamConfig { Id = "rail", Name = "rail", Travel = TravelKind.Axes, AxisSpeed = new[] { 1.0, 0, 0 }, HomeNode = "nqA", Capacity = 2, Rounds = RoundRule.AnyPickUp };
         t.Members.Add(new ResourceMemberConfig { Name = "Shuttle", LoadTime = 1, UnloadTime = 1 });
         c.ResourceTeams.Add(t);
-        var mr = DCfg("milk", "MilkRun");
-        mr.Set("transportBy.team", "rail");
-        mr.Set("tourMode", "Dynamic");
-        mr.Set("capacity", 1);
-        mr.Set("depotName", "A");
-        mr.Set("originAccess", "Any");
-        mr.Set("stops", new List<MilkRunStopSettings> { MilkRunStopSettings.Of("B", "", null), MilkRunStopSettings.Of("C", "", null) });
-        mr.Set("pickups", new List<MilkRunPickupSettings> { MilkRunPickupSettings.Of("A", "qA") });
-        mr.Set("flows", new List<MilkRunFlowSettings> { MilkRunFlowSettings.Of("toA", "qA", "B", "dA"), MilkRunFlowSettings.Of("toB", "qA", "C", "dB") });
-        mr.Set("symmetricLegs", true);
-        mr.Set("legs", new List<MilkRunLegSettings>
-            { MilkRunLegSettings.Of("A", "B", SamplerSettings.Constant(10)), MilkRunLegSettings.Of("B", "C", SamplerSettings.Constant(10)), MilkRunLegSettings.Of("A", "C", SamplerSettings.Constant(20)) });
-        c.Elements.Add(mr);
-        return c;
-    }
-
-    static void TestTowardDestinationMilkRun()
-    {
-        // dB takes one item; the next ones wait at qA for room there, never loaded for dA (the only flow with room)
+        // dB takes one item; the next ones wait at qA for room there, never loaded for dA (the only output with room)
         var model = new HeadlessModelFactory(new SimClock(1), enableLogging: false);
-        model.BuildModel(MilkRunModel());
+        model.BuildModel(c);
         model.StartModel();
         model.Clock.AdvanceClock(150);
         Check(model.Find("dB").GetStatsInputCount() == 1 && model.Find("dA").GetStatsInputCount() == 0 && model.Find("qA").GetQueueLength() == 2,
-              $"a milk run carries a load only toward its destination: dB {model.Find("dB").GetStatsInputCount()}, dA {model.Find("dA").GetStatsInputCount()}, waiting {model.Find("qA").GetQueueLength()}");
+              $"a round carries a load only toward its destination: dB {model.Find("dB").GetStatsInputCount()}, dA {model.Find("dA").GetStatsInputCount()}, waiting {model.Find("qA").GetQueueLength()}");
     }
 
     static void TestTowardDestinationCatalog()

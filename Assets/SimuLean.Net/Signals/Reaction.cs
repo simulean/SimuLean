@@ -150,7 +150,20 @@ namespace SimuLean.Signals
     {
         public string Name { get; }
         public SignalKind Signal { get; }
-        public bool Enabled { get; set; } = true;
+        /// <summary>Off, it does nothing, and its times to come do not keep a run going that ends when nothing is left. It may
+        /// change during a run: switched on, the reaction fires at the times still to come.</summary>
+        public bool Enabled
+        {
+            get => enabled;
+            set
+            {
+                if (enabled == value) return;
+                enabled = value;
+                foreach (var t in ticks) t.Switched();
+                if (Signal == SignalKind.WaitTimedOut) foreach (var s in sources) s.TimeoutListenerSwitched();
+            }
+        }
+        private bool enabled = true;
         /// <summary>State changes: only to this state; stops / resumes: only stops in this state (null = any).</summary>
         public ElementState? State { get; set; }
         /// <summary>Photo-eye signals: only those of the sensor so named (null = any sensor of its lanes).</summary>
@@ -228,6 +241,7 @@ namespace SimuLean.Signals
         }
 
         private readonly List<Element> sources = new List<Element>();
+        private readonly List<Tick> ticks = new List<Tick>();   // a time signal's times to come
         private readonly SimClock clock;
         private readonly Scope scope;
 
@@ -256,43 +270,67 @@ namespace SimuLean.Signals
         {
             Fired = Skipped = 0; LastFired = double.NaN; LastItem = null; LastSource = null;
             TimedOut = 0; Waiting = 0;
-            foreach (var w in waiters) w.Pending.Clear();
+            foreach (var w in waiters) { w.Pending.Clear(); w.ForgetLate(); }
             clock.Context.Signals.ReactionStops.Clear();
             clock.Context.Signals.StoppedMembers.Clear();
             clock.Context.Signals.Register(this);
         }
 
         /// <summary>The warm-up: the counts start again (the reaction carries on).</summary>
-        public void ResetStatistics() { Fired = Skipped = 0; TimedOut = 0; }
+        public void ResetStatistics()
+        {
+            Fired = Skipped = 0; TimedOut = 0;
+            foreach (var w in waiters) w.Late = 0;
+        }
+
+        /// <summary>How many waits that ran out were looked at for a message nobody waited for: the work of telling the late ones.</summary>
+        internal long LateLooks { get; private set; }
+
+        /// <summary>The waits for a message that ran out before their message came: the wait, and how many messages did so.</summary>
+        internal IEnumerable<(ReactionAction wait, int late)> LateMessages
+        {
+            get { foreach (var w in waiters) if (w.Late > 0) yield return (w.Action, w.Late); }
+        }
 
         /// <summary>Time signals: schedules the first one (the model's <c>StartModel</c>, after the elements started).</summary>
         public void Start()
         {
+            ticks.Clear();
+            void In(double delay, double period = 0) { var t = new Tick(this, period); ticks.Add(t); t.In(delay); }
             switch (Signal)
             {
-                case SignalKind.RunStarted: clock.ScheduleEvent(new Tick(this, 0), 0); break;
-                case SignalKind.AtTime: clock.ScheduleEvent(new Tick(this, 0), Math.Max(0, At - clock.GetSimulationTime())); break;
+                case SignalKind.RunStarted: In(0); break;
+                case SignalKind.AtTime: In(Math.Max(0, At - clock.GetSimulationTime())); break;
                 case SignalKind.AtTimes:
                     if (Times == null || Times.Count == 0) throw new InvalidOperationException($"Reaction '{Name}': At Times has no time.");
                     var sorted = new List<double>(Times);
                     sorted.Sort();   // scheduled in time order (one event per time, equal times too)
-                    foreach (double t in sorted) clock.ScheduleEvent(new Tick(this, 0), Math.Max(0, t - clock.GetSimulationTime()));
+                    foreach (double t in sorted) In(Math.Max(0, t - clock.GetSimulationTime()));
                     break;
                 case SignalKind.Every:
                     double first = double.IsNaN(First) ? Period : First;
-                    clock.ScheduleEvent(new Tick(this, Period), Math.Max(0, first - clock.GetSimulationTime()));
+                    In(Math.Max(0, first - clock.GetSimulationTime()), Period);
                     break;
             }
         }
 
-        /// <summary>A time signal: fires, then (every) comes again one period later.</summary>
+        /// <summary>A time signal: fires, then (every) comes again one period later. Of a reaction that is off it is a background
+        /// event: it moves nothing, so the run need not wait for it.</summary>
         private sealed class Tick : IEvent
         {
             private readonly Reaction owner; private readonly double period;
+            private EventHandle next;
             public Tick(Reaction owner, double period) { this.owner = owner; this.period = period; }
+            public void In(double delay)
+            {
+                next = owner.clock.ScheduleEvent(this, delay);
+                Switched();
+            }
+            public void Switched() => next.SetBackground(!owner.enabled);
             public void Execute()
             {
-                if (period > 0) owner.clock.ScheduleEvent(this, period);
+                if (period > 0) In(period);
+                else owner.ticks.Remove(this);
                 ((ISignalSink)owner).OnSignal(new SignalArgs(owner.Signal, null, null, default, default, owner.clock.GetSimulationTime()));
             }
         }
@@ -367,6 +405,7 @@ namespace SimuLean.Signals
             public int Next;            // the action after the wait
             public double Since;
             public bool Done;
+            public EventHandle Timeout;   // it goes with the wait: a run that ends when nothing is left does not wait for it
         }
 
         private void Park(int index, ReactionAction a, in SignalArgs s)
@@ -375,7 +414,8 @@ namespace SimuLean.Signals
             var p = new Pending { Signal = s, Next = index + 1, Since = clock.GetSimulationTime() };
             waiter.Pending.Add(p);
             Waiting++;
-            if (a.Duration > 0) clock.ScheduleEvent(new WaitTimeout(waiter, p), a.Duration);
+            if (a.WaitSignal == SignalKind.Message) foreach (var w in waiters) w.WaitsAgain(a.Message, s.Item);
+            if (a.Duration > 0) p.Timeout = clock.ScheduleEvent(new WaitTimeout(waiter, p), a.Duration);
         }
 
         // the rest of a parked firing: its own item, element and signal back in the scope
@@ -384,6 +424,7 @@ namespace SimuLean.Signals
         private void Continue(Pending p, bool timedOut, in SignalArgs released)
         {
             p.Done = true;
+            p.Timeout?.Cancel();
             Waiting--;
             if (timedOut) TimedOut++;
             var s = p.Signal;
@@ -401,33 +442,112 @@ namespace SimuLean.Signals
             private readonly Reaction owner;
             public readonly ReactionAction Action;
             public readonly List<Pending> Pending = new List<Pending>();
-            public Waiter(Reaction owner, ReactionAction action) { this.owner = owner; Action = action; }
+            public Waiter(Reaction owner, ReactionAction action)
+            {
+                this.owner = owner; Action = action;
+                byMatch = action.WaitSignal == SignalKind.Message && action.Until != null && !action.Until.IsRandom
+                          && action.Until.Match(IsItem, IsWaited, out its, out carried);
+                forOne = action.WaitSignal == SignalKind.Message && (action.Until == null || byMatch);
+            }
+
+            // ── late messages ──
+            // The waits for a message that ran out: a message that would have ended one of them comes late. Only a message that is for
+            // one firing: the condition asks that something it carries equals a label of the waiting item, or, without a condition, it
+            // brings the item itself. One that anybody waiting then may take (a gate that opens) is late for nobody. They are
+            // kept by that value, so that a message finds its own without evaluating the condition over all of them.
+            private const int Kept = 100;
+            private readonly bool forOne, byMatch;
+            private readonly (string root, string name) its, carried;   // of the waiting item; of the message
+            private readonly Dictionary<(object, double), Pending> ranOut = new Dictionary<(object, double), Pending>();
+            private readonly Queue<((object, double) key, Pending p)> order = new Queue<((object, double) key, Pending p)>();   // the oldest first
+            public int Late;
+            public void ForgetLate() { ranOut.Clear(); order.Clear(); Late = 0; }
+
+            private static bool IsItem(string root) => root == "item";
+            private static bool IsWaited(string root) => root == "signal" || root == "waited";
+
+            // a number and a text that reads as one are the same key: the condition itself decides then
+            private static bool KeyOf(in ExprValue v, out (object, double) key)
+            {
+                double d = v.Number;
+                bool number = !v.IsText || double.TryParse(v.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out d);
+                key = number ? ((object)null, d) : (v.Text, 0);
+                return !v.Missing;
+            }
+
+            private bool KeyOfFiring(Item item, out (object, double) key)
+            {
+                key = (item, 0);
+                return item != null && (!byMatch || KeyOf(EntityScope.OfItem(item, its.name, owner.clock.GetSimulationTime()), out key));
+            }
+
+            private bool KeyOfMessage(in SignalArgs w, out (object, double) key)
+            {
+                key = (w.Item, 0);
+                if (!byMatch) return w.Item != null;
+                if (carried.root == "signal" && carried.name == "value") return KeyOf(w.Value, out key);   // the usual one, at once
+                if (carried.root == "waited") return KeyOf(EntityScope.OfItem(w.Item, carried.name, owner.clock.GetSimulationTime()), out key);
+                var keep = (owner.scope.Signal, owner.scope.Waited);
+                owner.scope.Signal = w; owner.scope.Waited = w;
+                try { return KeyOf(owner.scope.Get(carried.root, carried.name), out key); }
+                finally { (owner.scope.Signal, owner.scope.Waited) = keep; }
+            }
+
+            private void RanOut(Pending p)
+            {
+                if (!forOne || !KeyOfFiring(p.Signal.Item, out var key)) return;
+                ranOut[key] = p;
+                order.Enqueue((key, p));
+                if (order.Count <= Kept) return;
+                var oldest = order.Dequeue();
+                if (ranOut.TryGetValue(oldest.key, out var its) && its == oldest.p) ranOut.Remove(oldest.key);
+            }
+
+            /// <summary>The reaction waits again for the same message, for this item: what it waited before is over.</summary>
+            public void WaitsAgain(string message, Item item)
+            {
+                if (ranOut.Count > 0 && Action.Message == message && KeyOfFiring(item, out var key)) ranOut.Remove(key);
+            }
+
+            private void LookLate(in SignalArgs w)
+            {
+                if (!KeyOfMessage(w, out var key) || !ranOut.TryGetValue(key, out var p)) return;
+                owner.LateLooks++;
+                if (byMatch)
+                {
+                    // only looked at: it tells nothing of the labels it reads, and stops no run
+                    var message = w;
+                    if (!(owner.clock.Context.Look(() => Meets(p, message) ? 1 : 0) == 1)) return;
+                }
+                ranOut.Remove(key);
+                Late++;
+            }
+
+            private bool Meets(Pending p, in SignalArgs w)
+            {
+                if (Action.Until == null) return true;
+                var scope = owner.scope;
+                var keep = (scope.Item, scope.Element, scope.Signal, scope.Waited);
+                scope.Item = p.Signal.Item; scope.Element = p.Signal.Source; scope.Signal = w; scope.Waited = w;
+                try { return Action.Until.Condition(scope); }
+                catch (Exception e) when (!(e is OutOfMemoryException) && !(e is ReactionException)) { throw owner.Failed(e, w); }
+                finally { (scope.Item, scope.Element, scope.Signal, scope.Waited) = keep; }
+            }
 
             // the waited signal: every parked firing whose condition it meets goes on, in the order they parked
             public void OnSignal(in SignalArgs w)
             {
-                if (Pending.Count == 0) return;
+                if (Pending.Count == 0) { if (ranOut.Count > 0) LookLate(w); return; }
                 var matched = new List<Pending>();
-                var scope = owner.scope;
-                foreach (var p in Pending)
-                {
-                    bool ok = true;
-                    if (Action.Until != null)
-                    {
-                        var keep = (scope.Item, scope.Element, scope.Signal, scope.Waited);
-                        scope.Item = p.Signal.Item; scope.Element = p.Signal.Source; scope.Signal = w; scope.Waited = w;
-                        try { ok = Action.Until.Condition(scope); }
-                        catch (Exception e) when (!(e is OutOfMemoryException) && !(e is ReactionException)) { throw owner.Failed(e, w); }
-                        finally { (scope.Item, scope.Element, scope.Signal, scope.Waited) = keep; }
-                    }
-                    if (ok) matched.Add(p);
-                }
+                foreach (var p in Pending) if (Meets(p, w)) matched.Add(p);
+                if (matched.Count == 0 && ranOut.Count > 0) LookLate(w);
                 foreach (var p in matched) { Pending.Remove(p); owner.Continue(p, false, w); }
             }
 
             public void TimeOut(Pending p)
             {
                 if (p.Done || !Pending.Remove(p)) return;
+                RanOut(p);
                 owner.Continue(p, true);
             }
         }
@@ -479,7 +599,7 @@ namespace SimuLean.Signals
                     if (target is Stacker stacker) { ReleaseStacks(stacker, a); return; }
                     if (!(target is ItemsQueue gate) || !gate.Gated)
                         throw new InvalidOperationException($"a release acts on a Queue released on command or a Stacker, not on '{target?.Name ?? "(none)"}'.");
-                    double n = a.Value.IsSet ? a.Value.Evaluate(scope).AsNumber() : 1;
+                    double n = a.Value.IsSet ? NumberOf(a) : 1;
                     if (double.IsNaN(n) || n < 0 || n != Math.Floor(n))
                         throw new InvalidOperationException($"the number of items to release ({n}) must be a whole number ≥ 0.");
                     if (n > 0) gate.ReleaseItems((int)n);
@@ -521,7 +641,7 @@ namespace SimuLean.Signals
                     return;
                 case ReactionActionKind.SetRate:
                 {
-                    double rate = a.Value.Evaluate(scope).AsNumber();
+                    double rate = NumberOf(a);
                     if (double.IsNaN(rate) || double.IsInfinity(rate) || rate < 0)
                         throw new InvalidOperationException($"the rate ({rate}) must be a number ≥ 0.");
                     Control(target, a).SetRate(rate);
@@ -544,12 +664,23 @@ namespace SimuLean.Signals
             return (IFlowControl)target;
         }
 
+        // the value of a release or a rate: a text that is not a number is refused (it would count as 0)
+        private double NumberOf(ReactionAction a)
+        {
+            var v = a.Value.Evaluate(scope);
+            return v.IsNoNumber ? throw new InvalidOperationException(TextValue(a.Kind, v.Text)) : v.AsNumber();
+        }
+
+        internal static string TextValue(ReactionActionKind kind, string text)
+            => (kind == ReactionActionKind.SetRate ? "the rate" : "the value of the release (how many items, or the stack's position)") +
+               $" is the text '{text}': it must be a number.";
+
         // a Stacker: the stack on the value's position (empty = every open stack) closes, even partial, and leaves as its
         // output accepts; an empty position is nothing to release
         private void ReleaseStacks(Stacker stacker, ReactionAction a)
         {
             if (!a.Value.IsSet) { stacker.ReleaseAll(); return; }
-            double p = a.Value.Evaluate(scope).AsNumber();
+            double p = NumberOf(a);
             if (double.IsNaN(p) || p < 0 || p != Math.Floor(p) || p >= stacker.PositionCount)
                 throw new InvalidOperationException($"the stack position to release ({p}) must be a whole number from 0 to {stacker.PositionCount - 1}.");
             stacker.ReleaseStack((int)p);
@@ -666,6 +797,7 @@ namespace SimuLean.Signals
             public SimuLean.Stochastics.Streams.IRandomEngine Random
                 => random ?? (random = owner.clock.Context.CreateRandomStream("reaction:" + owner.Name, "expr"));
             public SimContext Model => owner.clock.Context;
+            public Item ReadItem => Item;
 
             public ExprValue Get(string root, string name)
             {

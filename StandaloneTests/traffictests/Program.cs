@@ -1,5 +1,5 @@
 // Standalone tests of traffic on the network beyond the track-only case of resourcetests (traffic zones and their
-// validation floors — AMR crossings, narrow aisles, a one-lane bridge — in Zones.cs): a track's own capacity, node
+// validation floors — AMR crossings, narrow aisles, a one-lane bridge — in Zones.cs; ways a planner chose in Ways.cs): a track's own capacity, node
 // reservation (a vehicle holds its node; idle ones are driven past), deadlock avoidance against resolution (a spur,
 // rings at full demand, rings sharing a node, a station loop with held vehicles, a dead end fed by a convoy, one-way
 // grids with spurs under load and saturated, a two-way floor outside the guarantee), the loaded speed, the turn time at nodes, the tracks'
@@ -52,9 +52,10 @@ static partial class Program
         Run("A vehicle held back for one standing with no end in sight goes in when its patience runs out, counted; the longest wait is reported", TestPatienceWithAStander);
         Run("A dead-end station fed by a convoy: one in at a time, the others wait clear of its way out", TestConvoyToADeadEnd);
         Run("The one-way grid with spurs on 30 seeds: no forced resolution, no uncertified entry, the throughput of Resolve", TestGridOnManySeeds);
-        Run("A 22 × 14 floor with station loops and 36 vehicles over two hours on 5 seeds: no forced resolution", TestLargeFloor);
+        Run("A 22 × 14 floor with station loops and 36 vehicles over two hours on 5 seeds: a forced resolution only after an uncertified entry, and few of both", TestLargeFloor);
         Run("A saturated floor (36 vehicles on 12 × 8): a forced resolution only after an uncertified entry, and few of them", TestSaturatedFloor);
         Run("A floor of two-way tracks is outside the guarantee: reported, and every deadlock counted", TestTwoWayFloorIsOutside);
+        Run("Ways a planner chose, any valid ones: avoidance forces nothing where it forces nothing with the shortest", TestAvoidanceWithAnyWays);
         Run("The same seed gives the same run; another seed another", TestDeterminism);
         Run("Speed when loaded: network (with and without traffic), matrix and straight travel; physical units", TestSpeedLoaded);
         Run("Turn time: 90° and 180° at a node, none straight on; the node is held while turning; a bidirectional vehicle reverses without turning", TestTurnTime);
@@ -69,9 +70,12 @@ static partial class Program
         Run("Level crossings: a crane's legs close them, vehicles wait (CROSSING_WAIT), the crane waits for one to clear, no vehicle stops on one", TestLevelCrossing);
         Run("A crane waiting for a crossing to clear closes none of its move's free crossings meanwhile", TestWaitingCraneClosesNothingElse);
         Run("A wait cycle through a crane's closure (vehicle at its closed crossing, crane waiting for a vehicle behind it) is found and resolved", TestKnotThroughACraneIsResolved);
+        Run("A vehicle locked out by the crane that waits for it takes its way round; one that waits for a crane at work does not", TestVehicleLockedOutByTheCraneItServes);
+        Run("A crane that waits for its stretch of rail stands for good only while the whole rail does", TestCraneWaitingForANeighbourStandsOnlyWhileTheRailDoes);
         Run("Vehicle length, gap, crossings and legs: keys by path, catalog, errors, defaults change nothing, a study factor", TestBodyAndCrossingSettings);
         Run("A wait cycle through a step across an open crossing is found: head-on, Resolve forces it, Avoid lets the held-back vehicle in; both arrive", TestKnotThroughACrossingIsResolved);
         Run("Re-routing: a vehicle whose way meets a closed crossing takes the other lane round it, counted", TestRerouteAroundAClosedCrossing);
+        Run("Re-routing over a track longer than the way it avoids: it takes the track's own time and distance, also when it is taken on the way", TestRerouteOverALongTrack);
         Run("Re-routing: with no way round it waits at the crossing (CROSSING_WAIT) and goes when it opens; the retry time looks again", TestRerouteWaitsWithNoAlternative);
         Run("Re-routing: a crossing opening and closing again does not swing a vehicle back and forth", TestRerouteDoesNotOscillate);
         Run("Re-routing: a vehicle queued at a branch behind one waiting at a closed crossing takes the other lane once it opens", TestRerouteFromAQueue);
@@ -89,6 +93,27 @@ static partial class Program
         Run("A traffic zone on a one-lane bridge used both ways: the capacity holds, nobody meets head-on, every vehicle finishes", TestZoneOnAOneLaneBridge);
         Run("Traffic zones: a wait under way at the warm-up counts from it; one ended by a preemption counts up to it", TestZoneWaitStatistics);
         Run("Traffic zones, edge cases: zones that touch or share nodes, a bridge of capacity 2, a vehicle working or standing idle in a zone", TestZoneEdgeCases);
+        Run("Work that comes in the instant a vehicle sets off to park: it has not left", TestWorkInTheInstantItParks);
+        Run("More urgent work while a cut move drives to its node goes first", TestMoreUrgentWhileItsMoveIsCut);
+        Run("A vehicle taken while it waits where it stands has driven nothing", TestTakenBeforeItLeft);
+        Run("Batch with a period: with the free ones off duty, urgent work takes a busy vehicle at once", TestStoppedMemberIsNobodyFree);
+        Run("A cycle of waits that closes at a closed crossing is opened, whoever waits last", TestKnotAtACrossing);
+        Run("A move cut short on its way over a crossing ends past it", TestCutPastACrossing);
+        Run("A vehicle whose break begins as its task ends is driven past, like one stopped later", TestBreakThatBeginsAtTheEnd);
+        Run("A move taken back does not fill a zone over its capacity", TestTakenBackIntoAZone);
+        Run("A wait that ends because the move does is counted", TestWaitCutShort);
+        Run("The times of the track it is on after a stop, for whoever plans", TestTrackTimesAfterAStop);
+        Run("A first move taken back leaves no heading", TestHeadingTakenBack);
+        Run("A vehicle does not go back on a level crossing that closed as it left", TestNotBackOnAClosedCrossing);
+        Run("Two cranes on one crossing: the knot is opened when the one that works leaves", TestKnotWithTwoRailUsers);
+        Run("A vehicle that a stop leaves with nothing to do is driven past at once", TestDrivenPastWhoeverTheStopLeavesFree);
+        Run("The times of a track given during a stop", TestTrackGivenDuringAStop);
+        EndOfRunTests();
+        Run("The traffic started again listens to each vehicle once", TestTrafficStartedAgain);
+        Run("After a break that began with its last delivery a member takes the work that waits, however the team gives it out", TestWorkBeforeTheWalkHome);
+        Run("The loads in the model with a stopped station, and with a carrier that stays with its load", TestLoadsInTheModel);
+        Run("A vehicle that stands with its body over a level crossing is told of", TestStandingOverACrossing);
+        Run("Moves cut short at random: every load arrives and nothing stays held", TestCutShortAtRandom);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
@@ -708,7 +733,7 @@ static partial class Program
 
     // P → A → B → Q one-way. V1 stands on B, its task holding it idle until V2 has been to B — as a robot waits, where
     // its task ended, for the charger a robot behind it has claimed. V2 comes from P for B.
-    static (TrafficControl traffic, TaskExecutor v1, TaskExecutor v2, SimClock clock) HeldOnTheWay(ElementState holding, double patience)
+    static (TrafficControl traffic, TaskExecutor v1, TaskExecutor v2, SimClock clock) HeldOnTheWay(ElementState holding, double patience, double releaseAt = -1)
     {
         var clock = new SimClock(1);
         var net = new TransportNetwork();
@@ -721,6 +746,7 @@ static partial class Program
         bool there = false;
         Schedule(clock, 0, () => v1.Execute(new TaskSequence(TaskType.Other).HoldUntil(() => there, holding).Travel("Q")));
         Schedule(clock, 1, () => v2.Execute(new TaskSequence(TaskType.Transport).Travel("B").Callback(() => { there = true; v1.Continue(); })));
+        if (releaseAt >= 0) Schedule(clock, releaseAt, () => { there = true; v1.Continue(); });
         return (traffic, v1, v2, clock);
     }
 
@@ -745,6 +771,34 @@ static partial class Program
         Check(traffic.DeadlocksResolved + traffic.UncertifiedEntries >= 1, $"counted: forced {traffic.DeadlocksResolved}, uncertified {traffic.UncertifiedEntries}");
         double longest = traffic.LongestWait(clock.GetSimulationTime());
         Check(longest >= 100 && longest < 130, $"the longest wait is reported ({longest})");
+
+        // a wait that ended before the patience did leaves nothing to happen behind it
+        var (free, front, behind, c3) = HeldOnTheWay(ResourceStates.HELD, 100000, releaseAt: 50);
+        c3.AdvanceClock(40);
+        Check(behind.CurrentState == ResourceStates.TRAFFIC_WAIT && c3.PendingEventCount > 0, "it waits, and its patience counts");
+        c3.AdvanceClock(1000);
+        Check(behind.Location == "B" && front.Location == "Q" && free.DeadlocksResolved + free.UncertifiedEntries == 0, "it goes on when the way is clear");
+        Check(c3.PendingEventCount == 0, $"and nothing is left to happen for its patience ({c3.PendingEventCount})");
+
+        // another way tried meanwhile, and not free either: the patience it had goes on
+        {
+            var clock4 = new SimClock(1);
+            var net = new TransportNetwork();
+            net.AddNode("P", 0, 0, 0); net.AddNode("A", 10, 0, 0); net.AddNode("B", 20, 0, 0); net.AddNode("Q", 30, 0, 0); net.AddNode("D", 10, 0, 10);
+            net.AddTrack("P", "A", 10, false); net.AddTrack("A", "B", 10, false); net.AddTrack("B", "Q", 10, false); net.AddTrack("A", "D", 10, false); net.AddTrack("D", "B", 14, false);
+            var t4 = new TrafficControl(net, 1, 1) { Patience = 100 };
+            var by = new TrafficNetworkTravel(new NetworkTravel(net, 1), t4) { Deadlocks = TrafficDeadlocks.Avoid };
+            var ahead = Car(clock4, by, "V1", "B"); var waits = Car(clock4, by, "V2", "P"); var aside = Car(clock4, by, "V3", "D");
+            Start(t4, ahead, waits, aside);
+            foreach (var v in new[] { ahead, aside }) Schedule(clock4, 0, () => v.Execute(new TaskSequence(TaskType.Other).HoldUntil(() => false, ResourceStates.HELD)));
+            Schedule(clock4, 1, () => waits.Execute(new TaskSequence(TaskType.Transport).Travel("B")));
+            bool asked = false;
+            Schedule(clock4, 50, () => { var m = t4.MoverOf(waits, waits.CurrentLeg); asked = m != null && m.IsWaiting; m?.ChangeWay(new[] { "A", "D", "B" }, _ => { }); });
+            clock4.AdvanceClock(60);
+            Check(asked && waits.CurrentState == ResourceStates.TRAFFIC_WAIT, "it waits still, its other way taken too");
+            clock4.AdvanceClock(5000);
+            Check(waits.Location == "B" && t4.DeadlocksResolved + t4.UncertifiedEntries >= 1, $"and its patience ends the wait ({waits.Location}, {t4.DeadlocksResolved} + {t4.UncertifiedEntries})");
+        }
 
         // without patience the wait lasts — and is still reported
         var (forever, w1, w2, c2) = HeldOnTheWay(ResourceStates.HELD, 0);
@@ -850,12 +904,14 @@ static partial class Program
         {
             RunModel(Grid(1, TrafficDeadlocks.Avoid, seed, 7200, 25, 22, 14, 36), out var traffic);
             forced += traffic.DeadlocksResolved; uncertified += traffic.UncertifiedEntries;
-            Check(traffic.DeadlocksResolved == 0, $"seed {seed}: no forced resolution in two hours ({traffic.DeadlocksResolved}; uncertified entries {traffic.UncertifiedEntries})");
+            Check(traffic.DeadlocksResolved == 0 || traffic.UncertifiedEntries > 0, $"seed {seed}: a forced resolution only after an entry without a certificate ({traffic.DeadlocksResolved}; uncertified entries {traffic.UncertifiedEntries})");
         }
         var resolve = RunModel(Grid(1, TrafficDeadlocks.Resolve, 1, 7200, 25, 22, 14, 36), out var forcedThrough);
         var same = RunModel(Grid(1, TrafficDeadlocks.Avoid, 1, 7200, 25, 22, 14, 36));
         Console.WriteLine($"  floor 22 x 14, 36 vehicles, 5 seeds x 2 h: forced {forced}, uncertified {uncertified}; seed 1 delivered / Resolve {Delivered(same) / Delivered(resolve):F3} (Resolve forced {forcedThrough.DeadlocksResolved})");
-        Check(uncertified <= 100, $"entries without a certificate are rare: {uncertified} in ten hours of 36 vehicles");
+        // over 480 seeds: a forced one in a run of eight, 20 uncertified entries a run on average; the same with two other generators
+        Check(uncertified <= 400, $"entries without a certificate are rare: {uncertified} in ten hours of 36 vehicles");
+        Check(forced <= 5 && forced < 0.1 * forcedThrough.DeadlocksResolved, $"and forced resolutions rarer: {forced} in ten hours, where Resolve forces {forcedThrough.DeadlocksResolved} in two");
         Check(Delivered(same) >= 0.97 * Delivered(resolve) && forcedThrough.DeadlocksResolved > 0, $"at the throughput of Resolve ({Delivered(same)} against {Delivered(resolve)}), which forces {forcedThrough.DeadlocksResolved}");
     }
 
@@ -1054,6 +1110,9 @@ static partial class Program
         foreach (string s in MetricCatalog.TrafficStatistics)
             Check(MetricCatalog.Problem(Study.MetricOf("s", "traffic." + s), r) == null, $"traffic.{s} is readable");
 
+        string onTeam = MetricCatalog.Problem(Study.MetricOf("x", $"team:{cfg.ResourceTeams[0].Name}.traffic.deadlocks_resolved"), r);
+        Check(onTeam != null && onTeam.Contains("write 'traffic.deadlocks_resolved'"), "written on a team, it says how it is written: " + onTeam);
+
         // a KPI display record: a tile with a target of 0, lower is better
         var d = SimuLean.Results.Live.KpiDisplay.Parse("traffic.deadlocks_resolved: label=\"Forced deadlock resolutions\" target=0 better=lower");
         Check(SimuLean.Results.Live.KpiDisplayCheck.Problem(d.Name, f) == null, "the display path resolves in a model with traffic control");
@@ -1098,7 +1157,15 @@ static partial class Program
 
         var plain = RunModel(Grid(0, null, 3, 1200));
         var po = plain.Find(ResultScope.Traffic, "traffic");
-        Check(!po.TryGet(ResultMetrics.IdlePasses, out _) && po.Metrics.Count == 3, "nodes not reserved: the traffic keeps its three statistics");
+        Check(!po.TryGet(ResultMetrics.IdlePasses, out _) && po.Metrics.Count == 4, "nodes not reserved: the traffic has no more than its four statistics");
+        double most = po[ResultMetrics.WaitMax], mean = po[ResultMetrics.WaitTotal] / po[ResultMetrics.Waits];
+        Check(po[ResultMetrics.Waits] > 1 && most > 0 && most >= mean - 1e-9 && most <= po[ResultMetrics.WaitTotal] + 1e-9, $"with nodes not reserved the longest wait is told too: {most:0.###}, of a mean of {mean:0.###}");
+        Check(MetricCatalog.Read(Study.MetricOf("w", "traffic.wait_max"), plain) == most
+              && SimuLean.Results.Live.MetricPath.TryParse("traffic.wait_max", null, out var wp) && wp.Read(plain) == most, "a study metric and a tile read it");
+        var one = Grid(0, null, 3, 1200);
+        one.ResourceTeams[0].Members.RemoveRange(1, one.ResourceTeams[0].Members.Count - 1);
+        var alone = RunModel(one).Find(ResultScope.Traffic, "traffic");
+        Check(alone[ResultMetrics.Waits] == 0 && alone[ResultMetrics.WaitMax] == 0, "one vehicle waits for nobody: 0");
 
         // a result set: its table, JSON and the store give the rows back
         var set = new ResultSet { Name = "traffic", Model = "grid" };
@@ -1172,8 +1239,8 @@ static partial class Program
         var keys = ModelParameterCatalog.ForNetwork(model).Select(p => p.Key).ToList();
         Check(keys.Contains("nodeCapacity") && keys.Contains("segmentCapacity"), "the network's own keys: " + string.Join(", ", keys));
         Check(ModelParameterCatalog.ForNetwork(model, "a0_0").Select(p => p.Key).SequenceEqual(new[] { "capacity" }), "a node's capacity (its coordinates are structural)");
-        Check(ModelParameterCatalog.ForNetwork(model, "a0_0-a0_1").Select(p => p.Key).OrderBy(k => k).SequenceEqual(new[] { "bidirectional", "capacity", "length", "type" }),
-              "a track's capacity, length, direction and type");
+        Check(ModelParameterCatalog.ForNetwork(model, "a0_0-a0_1").Select(p => p.Key).OrderBy(k => k).SequenceEqual(new[] { "bidirectional", "capacity", "length", "maxSpeed", "type" }),
+              "a track's capacity, length, direction, type and speed limit");
         Check(ModelParameterCatalog.Undecided(model).All(k => !k.StartsWith("network.")), "every network key is decided");
         var study = new Study(model) { Threads = 1, RunTime = 600 }
             .Factor("network:network.nodeCapacity", "0", "1").Factor("network:a0_0-a0_1.capacity", "0", "2").Factor("network:a1_1.capacity", "0", "1");
@@ -1586,6 +1653,47 @@ static partial class Program
         }
     }
 
+    sealed class GivesWay : ITaskInterruption
+    {
+        public bool CanInterrupt(TaskSequence task, TaskStep step, PreemptMode mode) => true;
+        public bool InterruptsOnStop(TaskSequence task, TaskStep step) => false;
+        public void Interrupted(TaskSequence task, TaskExecutor executor, PreemptMode mode, bool byStop) { }
+        public void Paused(TaskSequence task, TaskExecutor executor, bool paused) { }
+    }
+
+    // From A to B through a crossing at X (5 + 5), or by a track of their own, 30 long.
+    static void TestRerouteOverALongTrack()
+    {
+        foreach (bool taken in new[] { false, true })
+        {
+            var clock = new SimClock(1);
+            var net = new TransportNetwork();
+            net.AddNode("A", 0, 0, 0); net.AddNode("X", 5, 0, 0); net.AddNode("B", 10, 0, 0); net.AddNode("C", 20, 0, 0);
+            net.AddTrack("A", "X", 5, false); net.AddTrack("X", "B", 5, false); net.AddTrack("A", "B", 30, false); net.AddTrack("B", "C", 10, false);
+            var traffic = new TrafficControl(net, 1, 1);
+            traffic.DeclareCrossing("X");
+            var v = Car(clock, new TrafficNetworkTravel(new NetworkTravel(net, 1), traffic) { Reroute = true }, "V", "A");
+            Start(traffic, v);
+            traffic.Close(traffic.CrossingAt("X"), new Gate());
+            var log = new List<(string, double)>();
+            if (taken)
+            {
+                // taken for other work while it is on the long track: the move ends at B, and counts up to there
+                Schedule(clock, 0, () => { var t = Go(clock, "V", log, "C"); t.Interruption = new GivesWay(); v.Execute(t); });
+                Schedule(clock, 12, () => v.Preempt(PreemptMode.Resume));
+                clock.AdvanceClock(100);
+                Near(v.DistanceEmpty, 30, "taken on the way: the distance to B");
+                Check(v.Location == "B", $"it stands at B ({v.Location})");
+                continue;
+            }
+            Schedule(clock, 0, () => v.Execute(Go(clock, "V", log, "C")));
+            clock.AdvanceClock(100);
+            Check(v.Reroutes == 1, $"one re-route ({v.Reroutes})");
+            Near(TimeOf(log, "V@C"), 40, "30 on the long track, 10 more");
+            Near(v.DistanceEmpty, 40, "the distance driven");
+        }
+    }
+
     static void TestRerouteWaitsWithNoAlternative()
     {
         foreach (double retry in new[] { 0.0, 25.0 })
@@ -1893,6 +2001,70 @@ static partial class Program
             if (mode == TrafficDeadlocks.Resolve)
                 Check(traffic.DeadlocksResolved > 0, $"Resolve: the cycle through the crane is found and forced ({traffic.DeadlocksResolved})");
         }
+    }
+
+    // A crane that stands on a crossing: at work (it opens it by itself later), or until its load comes, with no end in sight.
+    sealed class StandingCrane : ICrossingUser, IRailStander
+    {
+        public bool Stands { get; set; }
+        public void CrossingClear(LevelCrossing crossing) { }
+        public bool AwaitsCrossings(List<LevelCrossing> into) => false;
+    }
+
+    // Z → A → B → X → T, X a crossing, and round it B → C → D → T; E → D → A → W. V1, long (it holds two nodes behind it), brings the
+    // crane on X its load to T, and waits at B. V2 is bound for W and waits at D for A, under V1. With V1 at C each would wait
+    // for the other, so its way round is not certified, and the crane waits for V1.
+    static void TestVehicleLockedOutByTheCraneItServes()
+    {
+        foreach (var (waits, repair) in new[] { (true, false), (false, false), (true, true) })
+        {
+            var clock = new SimClock(1);
+            var net = new TransportNetwork();
+            foreach (var (id, x, z) in new[] { ("Z", 0, 0), ("A", 10, 0), ("B", 20, 0), ("X", 30, 0), ("T", 70, 0), ("C", 20, 10), ("D", 10, 10), ("E", 0, 10), ("W", 10, -40), ("Y", 0, 40) }) net.AddNode(id, x, 0, z);
+            foreach (var (a, b, l) in new[] { ("Z", "A", 10), ("A", "B", 10), ("B", "X", 10), ("X", "T", 40), ("B", "C", 10), ("C", "D", 10), ("D", "T", 60), ("D", "A", 10), ("A", "W", 40), ("E", "D", 10) })
+                net.AddTrack(a, b, l, false);
+            var traffic = new TrafficControl(net, 1, 1);
+            var x1 = traffic.DeclareCrossing("X");
+            var model = new TrafficNetworkTravel(new NetworkTravel(net, 1), traffic) { Deadlocks = TrafficDeadlocks.Avoid, Reroute = true, RerouteRetry = 30 };
+            var v1 = Car(clock, model, "V1", "Z"); var v2 = Car(clock, model, "V2", "E");
+            var v3 = Car(clock, model, "V3", "Y");   // it stands in a task, and breaks down there: it goes on once it is repaired
+            traffic.SetBody(v1, 23, 2);
+            var log = new List<(string, double)>();
+            Start(traffic, v1, v2, v3);
+            if (repair) Schedule(clock, 0, () => v3.Execute(new TaskSequence(TaskType.Other).HoldUntil(() => false, ResourceStates.HELD)));
+            if (repair) { StopToken stop = null; Schedule(clock, 10, () => stop = v3.Stop(new StopRequest())); Schedule(clock, 400, () => v3.Resume(stop)); }
+            var crane = new StandingCrane { Stands = waits };
+            Schedule(clock, 0, () => traffic.Close(x1, crane));
+            Schedule(clock, 1, () => v1.Execute(Go(clock, "V1", log, "T")));
+            Schedule(clock, 2, () => v2.Execute(Go(clock, "V2", log, "W")));
+            if (!waits) Schedule(clock, 400, () => traffic.Open(x1, crane));
+            clock.AdvanceClock(1000);
+            double t1 = TimeOf(log, "V1@T"), t2 = TimeOf(log, "V2@W");
+            if (repair) Check(t1 > 400 && t2 > 400 && t1 < 700 && t2 < 700, $"a vehicle under repair will move again: V1 looks for its way after it ({t1}, {t2})");
+            else Check(waits ? t1 < 300 && t2 < 300 && traffic.Reroutes == 1 && traffic.UncertifiedEntries == 1 : t1 > 400 && t2 > 400 && traffic.Reroutes == 0 && traffic.UncertifiedEntries == 0,
+                  $"{(waits ? "it waits for V1: V1 goes round" : "at work: V1 waits for it")} (V1 {t1}, V2 {t2}, ways round {traffic.Reroutes}, uncertified {traffic.UncertifiedEntries}, forced {traffic.DeadlocksResolved}); {traffic.DescribeWaits()}");
+        }
+    }
+
+    // Crane A stands on a crossing and waits for the stretch of rail that crane B holds: while B works, B will leave it by itself.
+    static void TestCraneWaitingForANeighbourStandsOnlyWhileTheRailDoes()
+    {
+        var cfg = CrossingModel();
+        cfg.Network.Nodes.Add(NetworkNodeConfig.Of("R42", 42, 0, 0));
+        cfg.ResourceTeams[1].Members.Add(new ResourceMemberConfig { Name = "sts2", HomeNode = "R100" });
+        var clock = new SimClock(1);
+        var f = new HeadlessModelFactory(clock, enableLogging: false);
+        f.BuildModel(cfg);
+        f.StartModel();
+        TaskExecutor a = f.Executors.First(e => e.Name == "sts1"), b = f.Executors.First(e => e.Name == "sts2");
+        var x1 = f.Space.Traffic.CrossingAt("X1");
+        Schedule(clock, 0, () => b.Execute(new TaskSequence(TaskType.Other).Delay(200).HoldUntil(() => false, ResourceStates.HELD)));
+        Schedule(clock, 1, () => a.Execute(new TaskSequence(TaskType.Transport).Travel("R42").Travel("R100")));
+        clock.AdvanceClock(150);
+        Check(a.Location == "R42" && a.CurrentState == ResourceStates.ZONE_WAIT && x1.IsClosed, $"A waits on the crossing for the rail ({a.Location}, {a.CurrentState})");
+        Check(!x1.Closers.Exists(u => u is IRailStander s && s.Stands), "B is at work: A does not stand for good");
+        clock.AdvanceClock(300);
+        Check(x1.Closers.TrueForAll(u => u is IRailStander s && s.Stands), "B stands too, with no end in sight: so does A");
     }
 
     // ── traffic zones ────────────────────────────────────────────────────

@@ -4,24 +4,23 @@ block-assembly workshop where a hull block (assets/ship_block.py) rests on
 steel stools while it is welded and outfitted.  Lifting in and out of the bay
 uses the existing OverheadCrane kit.
 
-Two FBX sharing one atlas in Art/Models/BlockWorkspace/:
+Two kits, one atlas each: Art/Models/FlatBlockBays/ has the two bays, Art/Models/BlockWorkspace/ the scaffold.  A bay is a
+floor pad with a yellow border, hazard corners, a white dashed outline of the footprint and adjustable steel stools; its node
+BlockSocket is the stools' top at the centre, where a block's root goes.
 
-    BlockWorkspace  floor pad (16 x 20 m by default) with the yellow bay border,
-                    hazard corners, a white dashed outline of the block
-                    footprint and a yellow square around every stool, plus
-                    8 adjustable steel stools (base plate, outer tube, yellow
-                    adjusting collar and pin, inner tube, head plate, red keel
-                    block).  Node BlockSocket: the stools' top at the bay
-                    centre - put a ShipBlock root there and it rests on them.
+    BlockWorkspace_Panel      the bay of panels, webs and parts (footprint 14.4 x 6 m): five
+                    cross-trestles, so a narrow web, a 7.2 m panel or a pair of floors all
+                    rest on something, top at the same 1.20 m
+    BlockWorkspace_FlatBlock  the bay of the blocks and their sub-blocks (14.4 x 12 m): 12
+                    stools under the centre girder and two longitudinals, on the open frames
+                    and the inner floors
     BlockScaffold   one free-standing scaffold bay (2.5 x 0.75 m, deck at 2.0 m,
                     guard rails, toe boards, base jacks) to line the sides of a
                     block; place / repeat it along its local X.
 
-Built live through the blender-ship MCP:
-
-    import runpy; ns = runpy.run_path('<repo>/Tools/Blender/assets/block_workspace.py')
-    ns['build_scene']()          # workspace + scaffolds + a ShipBlock on the stools
-    ns['export']()               # bake, LODs, FBX
+Run (headless):
+    blender -b --factory-startup -P Tools/Blender/assets/block_workspace.py -- [--kit K] [--look] [--quick] [--out DIR]
+The sizes of the two flat-block bays: Tools/Blender/specs/<piece>.json; what they carry: specs/ShipStages.json.
 
 Frame (Blender, before export): length along X, breadth along Y, up +Z, pivot
 at the floor centre (z = 0 is the shop floor; the pad is 20 mm thick).
@@ -33,18 +32,22 @@ from math import pi, cos, sin
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
-if KIT not in sys.path:
-    sys.path.insert(0, KIT)
+for d in (HERE, KIT):
+    if d not in sys.path:
+        sys.path.insert(0, d)
 
 import bpy                                   # noqa: E402
 import simulean_kit as K                     # noqa: E402
 from simulean_library import library_dir, library_roots  # noqa: E402,F401
+import simulean_look as LK                   # noqa: E402
 import simulean_materials as M               # noqa: E402
 from simulean_kit import V, Part             # noqa: E402
 
 PREFIX = 'BlockWorkspace'
 REPO = os.path.abspath(os.path.join(KIT, '..', '..'))
-OUT_DIR = library_dir('BlockWorkspace')
+# each kit: its folder and texture prefix -> the pieces it holds
+KITS = {'BlockWorkspace': ('BlockScaffold',),
+        'FlatBlockBays': ('BlockWorkspace_Panel', 'BlockWorkspace_FlatBlock')}
 BUILD_DIR = os.path.join(KIT, 'build')
 
 # ---------------------------------------------------------------- colours (linear RGB)
@@ -125,12 +128,33 @@ def rect_lines(p, x0, y0, x1, y1, mat, w=LINE_W, dash=None):
                  (ax + (bx - ax) * s1, ay + (by - ay) * s1), mat, w)
 
 
+def trestle(p, x, breadth, top):
+    """A cross-trestle: a beam with a timber on it across the bay, on two posts, so a piece of any breadth rests on it."""
+    z0, zb = PAD_T, top - 0.10                                          # beam top (timber 0.10 high)
+    hb, ht = breadth / 2, 0.015
+    p.box_minmax((x - 0.11, -hb, zb - 0.22), (x + 0.11, hb, zb - 0.22 + ht), 'stool')       # H beam
+    p.box_minmax((x - 0.11, -hb, zb - ht), (x + 0.11, hb, zb), 'stool')
+    p.box_minmax((x - 0.006, -hb, zb - 0.22 + ht), (x + 0.006, hb, zb - ht), 'stool')
+    p.box_minmax((x - 0.09, -hb + 0.05, zb), (x + 0.09, hb - 0.05, top), 'keel')
+    for s in (-1, 1):
+        y = s * (hb - 0.65)
+        p.box_minmax((x - 0.30, y - 0.25, z0), (x + 0.30, y + 0.25, z0 + 0.025), 'stool')
+        p.box_minmax((x - 0.09, y - 0.09, z0 + 0.025), (x + 0.09, y + 0.09, zb - 0.22), 'stool')
+        p.box_minmax((x - 0.115, y - 0.115, z0 + 0.42), (x + 0.115, y + 0.115, z0 + 0.48), 'collar')
+        for sx in (-1, 1):                                              # gussets
+            p.extrude([(x + sx * a, b) for a, b in ((0.09, z0 + 0.025), (0.27, z0 + 0.025), (0.09, z0 + 0.27))],
+                      'Y', y - 0.008, y + 0.008, 'stool')
+    p.box_minmax((x - 0.03, -hb + 0.65, z0 + 0.32), (x + 0.03, hb - 0.65, z0 + 0.38), 'stool')      # tie
+
+
 def build_workspace(length=16.0, breadth=20.0, stool_height=1.20, block_length=12.0,
-                    block_breadth=16.0, coll=None, mats=None):
+                    block_breadth=16.0, coll=None, mats=None, prefix='WS', stools_at=None, trestles_at=None):
+    """The pad, its markings and the supports: stools in the usual layout, or at `stools_at` [(x, y)], or trestles
+    across the footprint at `trestles_at` [x]."""
     hx, hy = length / 2, breadth / 2
-    pad = Part('WS_Pad')
+    pad = Part(f'{prefix}_Pad')
     pad.box_minmax((-hx, -hy, 0.0), (hx, hy, PAD_T), 'floor')
-    marks = Part('WS_Marks')
+    marks = Part(f'{prefix}_Marks')
     inset = 0.30
     rect_lines(marks, -hx + inset, -hy + inset, hx - inset, hy - inset, 'yellow')
     # hazard corners: L-shaped striped patches inside the border
@@ -143,8 +167,10 @@ def build_workspace(length=16.0, breadth=20.0, stool_height=1.20, block_length=1
             line(marks, (x0 - sx * 0.25, y0 - sy * 0.5), (x0 - sx * 0.25, y0 - sy * c), 'hazard', 0.5)
     rect_lines(marks, -block_length / 2, -block_breadth / 2, block_length / 2, block_breadth / 2,
                'white', 0.10, dash=(0.6, 0.4))
-    stools = Part('WS_Stools')
-    for x, y in stool_layout(block_length, block_breadth):
+    stools = Part(f'{prefix}_Stools')
+    for x in trestles_at or ():
+        trestle(stools, x, block_breadth, stool_height)
+    for x, y in () if trestles_at else stools_at or stool_layout(block_length, block_breadth):
         stool(stools, x, y, stool_height)
         rect_lines(marks, x - 0.55, y - 0.55, x + 0.55, y + 0.55, 'yellow', 0.08)
     obs = []
@@ -153,6 +179,23 @@ def build_workspace(length=16.0, breadth=20.0, stool_height=1.20, block_length=1
         K.finish(ob, bevel=bevel, segments=1, sharp=35.0)
         obs.append(ob)
     return obs, V((0, 0, stool_height))
+
+
+def build_panel_workspace(**kw):
+    """Trestles under both halves of a 14.4 m piece, a 12 m web and a 7.2 m panel in the middle alike."""
+    v = lambda key: LK.value('BlockWorkspace_Panel', key)                       # noqa: E731
+    p = v('trestle_pitch')
+    return build_workspace(v('pad_length'), v('pad_breadth'), v('support_top'), v('footprint_length'), v('footprint_breadth'),
+                           prefix='WP', trestles_at=[k * p for k in (-2, -1, 0, 1, 2)], **kw)
+
+
+def build_flat_block_workspace(**kw):
+    """Stools under the block's strong points: the centre girder and a longitudinal each side, at the open frames and the
+    inner floors."""
+    v = lambda key: LK.value('BlockWorkspace_FlatBlock', key)                   # noqa: E731
+    f, y = LK.value('ShipStages', 'floor_pitch'), v('stool_row')
+    return build_workspace(v('pad_length'), v('pad_breadth'), v('support_top'), v('footprint_length'), v('footprint_breadth'),
+                           prefix='WF', stools_at=[(k * f, r) for k in (-2.5, -0.5, 0.5, 2.5) for r in (-y, 0.0, y)], **kw)
 
 
 # =============================================================================
@@ -228,70 +271,82 @@ def _clear(names):
         bpy.data.objects.remove(ob, do_unlink=True)
 
 
-def build_scene(with_block=True, scaffolds=True, **params):
-    """Preview: the workspace, a ShipBlock on its stools and scaffold bays
-    along the block's side."""
-    _clear(('BlockWorkspace', 'BlockScaffold', 'WS_', 'SC_'))
-    coll = K.collection(PREFIX)
-    mats = make_materials()
-    root = K.empty(PREFIX, (0, 0, 0), coll, size=1.0)
-    obs, socket = build_workspace(coll=coll, mats=mats, **params)
-    for ob in obs:
-        K.parent_keep_local(ob, root)
-    K.parent_keep_local(K.empty(f'{PREFIX}_BlockSocket', socket, coll, size=0.6), root)
-    print(f'[BlockWorkspace] {sum(K.tri_count(o) for o in obs)} tris')
-    if scaffolds:
-        sroot = K.empty('BlockScaffold', (0, 0, 0), coll, size=0.5)
-        sc = build_scaffold(coll=coll, mats=mats)
-        for ob in sc:
-            K.parent_keep_local(ob, sroot)
-        print(f'[BlockScaffold] {sum(K.tri_count(o) for o in sc)} tris')
-        # preview copies along the block's +Y side, rails outboard (turned 180 deg)
-        sroot.location = (-2.5, 8.9, 0)
-        sroot.rotation_euler = (0, 0, pi)
-        bpy.context.view_layer.update()
-        for i in range(1, 4):
-            for ob in sc:
-                cp = ob.copy()
-                cp.name = f'SC_Preview_{i}_{ob.name}'
-                coll.objects.link(cp)
-                cp.parent = None
-                cp.matrix_world = ob.matrix_world.copy()
-                cp.location = cp.location + V((2.5 * i, 0, 0))
-    if with_block:
-        ns = __import__('runpy').run_path(os.path.join(HERE, 'ship_block.py'))
-        blk = ns['build_block']('curved', location=tuple(socket))
-    return root
-
 
 # =============================================================================
-# Export (two FBX, one shared atlas)
+# Export (one FBX per piece, one atlas per kit)
 # =============================================================================
 
 # the pad is 320 m2 of plain concrete: give the stools and the scaffold the texels
-TEXEL_WEIGHTS = {'WS_Pad': 0.22, 'WS_Marks': 0.7, 'WS_Stools': 1.8, 'SC_Tubes': 1.4, 'SC_Deck': 1.3}
+TEXEL_WEIGHTS = {'WP_Pad': 0.22, 'WP_Marks': 0.7, 'WP_Stools': 1.5,
+                 'WF_Pad': 0.22, 'WF_Marks': 0.7, 'WF_Stools': 1.8, 'SC_Tubes': 1.4, 'SC_Deck': 1.3}
 
 
-def export(bake=4096, save=2048, **params):
-    """Rebuild both pieces at the origin, bake one atlas, build LODs, rig and
-    write Art/Models/BlockWorkspace/BlockWorkspace.fbx + BlockScaffold.fbx."""
+def build_pieces():
     import simulean_modular as KM
-    _clear(('BlockWorkspace', 'BlockScaffold', 'WS_', 'SC_'))
+    _clear(('BlockWorkspace', 'BlockScaffold', 'WP_', 'WF_', 'SC_'))
     coll = K.collection(PREFIX)
     mats = make_materials()
-    ws, socket = build_workspace(coll=coll, mats=mats, **params)
+    pieces = []
+    for name, pre, build in (('BlockWorkspace_Panel', 'WP', build_panel_workspace),
+                             ('BlockWorkspace_FlatBlock', 'WF', build_flat_block_workspace)):
+        obs, socket = build(coll=coll, mats=mats)
+        pieces.append(KM.Piece(name, 'fixed', obs, levels=3,
+                               lod={f'{pre}_Pad': (1.0, 1.0), f'{pre}_Marks': (1.0, 1.0), f'{pre}_Stools': (0.5, 0.22)},
+                               sockets={'BlockSocket': tuple(socket)}))
     sc = build_scaffold(coll=coll, mats=mats)
-    pieces = [
-        KM.Piece('BlockWorkspace', 'fixed', ws, levels=3,
-                 lod={'WS_Pad': (1.0, 1.0), 'WS_Marks': (1.0, 1.0), 'WS_Stools': (0.5, 0.22)},
-                 sockets={'BlockSocket': tuple(socket)}),
+    return pieces + [
         KM.Piece('BlockScaffold', 'fixed', sc, levels=3,
                  lod={'SC_Tubes': (0.5, 0.25), 'SC_Deck': (1.0, 0.6)}),
     ]
-    old_slot, KM.SLOT = KM.SLOT, 40.0                     # the pad is 16 x 20 m
+
+
+def look(out='', quick=False):
+    """The two flat-block bays with their source materials: checked against their specs, one contact sheet each, with
+    the steel they carry in the close-ups."""
+    import ship_stages
+    import simulean_modular as KM
+    pieces = {pc.name: pc for pc in build_pieces()}
+    ship_stages.build_materials()
+    top = LK.value('BlockWorkspace_Panel', 'support_top')
+
+    def steel(fn, at=(0, 0, 0)):
+        obs = fn().parts
+        for o in obs:
+            o.location = V(at) + V((0, 0, top))
+        return obs
+    S = ship_stages
+    loads = {'BlockWorkspace_Panel': [('a web', steel(S.build_panel_web)), ('two floors', steel(S.build_part_floors)),
+                                      ('a panel', steel(S.build_panel_stiffened)), ('a girder', steel(S.build_part_girder))],
+             'BlockWorkspace_FlatBlock': [('structure', steel(S.build_sb_structure)), ('block', steel(S.build_block_bare))]}
+    ok = True
+    for name, cases in loads.items():
+        pc = pieces[name]
+        obs = pc.parts
+        levels = [obs] + [[K.make_lod(o, pc.lod[o.name][k], f'{o.name}_look{k}') for o in obs] for k in (0, 1)]
+        ok &= LK.check(name, {name: [(lv, 1) for lv in levels]}, sockets=pc.sockets)
+        far = (11.0, -13.0, 6.5)
+        LK.contact_sheet(name, obs, out and os.path.join(out, LK.snake(name)), quick=quick,
+                         extras=[dict(name=n, loc=far, target=(0, 0, 1.0), lens=35, objs=obs + st) for n, st in cases])
+        for o in bpy.data.collections['PreviewProps'].objects[:]:
+            bpy.data.objects.remove(o)
+    return ok
+
+
+def export(kit, bake=4096, save=2048, out=''):
+    """Rebuild a kit's pieces at the origin, bake its atlas, build LODs, rig and write one FBX each to
+    Art/Models/<kit>/ (or `out`/<kit>)."""
+    import simulean_modular as KM
+    out_dir = os.path.join(out, kit) if out else library_dir(kit)
+    pieces = []
+    for pc in build_pieces():
+        if pc.name in KITS[kit]:
+            pieces.append(pc)
+        else:
+            K.remove_objects(pc.parts)
+    old_slot, KM.SLOT = KM.SLOT, 40.0                     # a pad is 16 x 15 m
     try:
         K.setup_cycles_gpu(bpy.context.scene, backends=('CUDA', 'HIP', 'ONEAPI', 'METAL'))  # OptiX bakes black
-        KM.bake_kit(pieces, OUT_DIR, PREFIX, bake, save, weights=TEXEL_WEIGHTS)
+        KM.bake_kit(pieces, out_dir, kit, bake, save, weights=TEXEL_WEIGHTS)
     finally:
         KM.SLOT = old_slot
     for pc in pieces:
@@ -300,24 +355,35 @@ def export(bake=4096, save=2048, **params):
     KM.rotate_to_export(pieces)
     for pc in pieces:
         KM.rig(pc)
-    KM.export_kit(pieces, OUT_DIR)
+    KM.export_kit(pieces, out_dir)
     return pieces
 
 
 def main():
     import argparse
-    argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
     ap = argparse.ArgumentParser()
     ap.add_argument('--bake', type=int, default=4096)
     ap.add_argument('--save', type=int, default=2048)
-    ap.add_argument('--quick', action='store_true')
-    args = ap.parse_args(argv)
+    ap.add_argument('--kit', choices=sorted(KITS), help='only this kit (default: both)')
+    args = LK.parse(LK.add_args(ap))
     if args.quick:
         args.bake, args.save = 1024, 1024
-    K.reset_scene()
-    export(args.bake, args.save)
-    os.makedirs(BUILD_DIR, exist_ok=True)
-    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(BUILD_DIR, f'{PREFIX}.blend'))
+    kits = [args.kit] if args.kit else list(KITS)
+    scene = K.reset_scene()
+    K.setup_cycles_gpu(scene, backends=('CUDA', 'HIP', 'ONEAPI', 'METAL'))
+    if args.baked:
+        for kit in kits:
+            blend = os.path.join(args.out or BUILD_DIR, f'{kit}.blend')
+            for name in KITS[kit]:
+                LK.baked_sheet(name, blend, args.out and os.path.join(args.out, LK.snake(name)), piece=name, quick=args.quick)
+        return
+    if args.look:
+        sys.exit(0 if look(args.out, args.quick) else 1)
+    os.makedirs(args.out or BUILD_DIR, exist_ok=True)
+    for kit in kits:
+        K.reset_scene()
+        export(kit, args.bake, args.save, args.out)
+        bpy.ops.wm.save_as_mainfile(filepath=os.path.join(args.out or BUILD_DIR, f'{kit}.blend'))
 
 
 if __name__ == '__main__':

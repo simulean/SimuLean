@@ -29,11 +29,15 @@ static class Program
     {
         Run("TaskSequence.Expand inserts steps where it is reached", TestExpand);
         Run("Basic tour: load in turn up to capacity, legs, unload per stop; waiting when nothing is ready", TestBasic);
+        Run("The labels set when an item leaves and when it enters, carried by a milk run", TestLabels);
         Run("A flow rack passing its bins through is a milk run's origin: the train loads them", TestFlowRackOrigin);
         Run("A rack delivering to the lane: the train loads each bin at its location, the team only puts away", TestRackLocationsMilkRun);
         Run("The departure wait is its own state (WAITING_DEPARTURE): not busy, the member still reserved", TestDepartureWaitNotBusy);
         Run("Reference model milk_run_two_tours: hand-checked tours A, B, A, B, A, empties, stages, link statistics", TestReference);
         Run("Departure: Schedule (every 50) and All rule", TestScheduleAndAll);
+        Run("A run that ends when nothing is left does not wait for a departure with nothing to carry, and does for one with something", TestScheduleWithNothingToCarry);
+        Run("A train waits its longest wait only while there is something to carry, and it counts from its arrival", TestMaxWaitWithNothingToCarry);
+        Run("What a milk run leaves at its origins with nothing left to do is told at the end; a run cut short, a full line and empties left are not", TestLeftUndelivered);
         Run("Pattern on demand; capacity by carrier type", TestOnDemandAndTypes);
         Run("Departure rule per flow: a full load (min per tour, queued carriers counted) and optional flows", TestMinPerTourAndOptional);
         Run("A destination full on arrival keeps the train HELD until it has room", TestFullDestination);
@@ -41,17 +45,8 @@ static class Program
         Run("A break of the member pauses the tour", TestBreak);
         Run("Spatial train: network travel between the stops' locations", TestNetwork);
         Run("Config errors fail loudly", TestErrors);
-        Run("Dynamic shuttle, capacity 1, FIFO: pick-ups and deliveries on demand through a machine", TestShuttleCapacityOne);
-        Run("Dynamic shuttle: time-out waits for a second carrier; fill-then-deliver visits origins until full", TestShuttlePolicies);
-        Run("Assigned before the trip: delivery in loading order or nearest first; fill time-out (none, T, until full)", TestAssignedBeforeTrip);
-        Run("One stop per trip: a second load only from the same origin for the same destination (a lift serving one level a trip)", TestOneStopPerTrip);
-        Run("Opportunistic: a carrier loaded for the stop it is at is unloaded before the next is loaded", TestOpportunisticSameStop);
-        Run("Origin access Any: carriers behind a blocked head are requests; order by an origin property", TestOriginAccessAndProperty);
-        Run("Statistics: load on board, distance, time in system at the sink", TestShuttleStatistics);
-        Run("Named request orders: choices for the optimiser; reference model milk_run_shuttle_line", TestNamedOrders);
-        Run("Urgency rule: origin fill / free, calculated request fields, multi-key order (nearest with priority to near-full origins)", TestUrgencyOrder);
-        Run("Request fields cannot read other elements (content / free / get) nor origin.NAME; a machine's state is no expression value", TestRequestFieldsReach);
-        Run("Dynamic tours over fixed-tour data (origins in no stop's pick-ups): carriers collected at the depot, the clock never spins", TestDynamicOverFixedTourData);
+        Run("Origin access Any: a carrier behind one whose destination is full goes on the tour; Head: it waits for its turn", TestOriginAccess);
+        Run("A machine's state, its content and a property are values of a routing expression", TestMachineState);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
@@ -124,7 +119,7 @@ static class Program
         r.Factory = new HeadlessModelFactory(r.Clock);
         r.El = r.Factory.BuildModel(c);
         r.Milk = (MilkRun)r.El["milk"];
-        r.Milk.TourEnded += (m, t) => r.Tours.Add((r.Clock.GetSimulationTime(), t.TourType?.Name ?? "dynamic", t.DepartTime));
+        r.Milk.TourEnded += (m, t) => r.Tours.Add((r.Clock.GetSimulationTime(), t.TourType.Name, t.DepartTime));
         r.Factory.StartModel();
         before?.Invoke(r);
         r.Clock.AdvanceClock(c.MaxSimulationTime);
@@ -263,6 +258,16 @@ static class Program
               $"the operator's tasks are the 12 put-aways only, no retrieval walks ({r.Factory.Executors.First(x => x.Name == "Op").TasksDone})");
     }
 
+    static void TestLabels()
+    {
+        var c = Basic();
+        c.Elements.Find(e => e.Id == "orgA").Set("exitLabels", new List<string> { "tout = now()" });
+        c.Elements.Find(e => e.Id == "lineA").Set("entryLabels", new List<string> { "tarr = now()", "n = (item.n ?? 0) + 1" });
+        var arrived = new List<string>();
+        Build(c, r => r.El["lineA"].ItemEntered += (_, i) => arrived.Add($"{i.GetLabelOrDefault("tout")} {i.GetLabelOrDefault("tarr")} {i.GetLabelOrDefault("n")}"));
+        Check(string.Join(" / ", arrived) == "0 15 1 / 2 17 1" || string.Join(" / ", arrived) == "1 15 1 / 3 17 1", "loaded, and put down: " + string.Join(" / ", arrived));
+    }
+
     static void TestBasic()
     {
         var r = Build(Basic());
@@ -347,6 +352,8 @@ static class Program
         Check(o != null && o.TryGet(ResultMetrics.DepartureWaitTotal, out double w) && Math.Abs(w - 28) < 1e-9, "RunResults: departure_wait_total");
     }
 
+    static int pendingWithout;
+
     static void TestScheduleAndAll()
     {
         var c = Basic();
@@ -373,6 +380,198 @@ static class Program
         var r3 = Build(c3);
         Check(r3.Tours.Count == 2, "max wait: a second tour (" + Ends(r3) + ")");
         if (r3.Tours.Count == 2) Near(r3.Tours[1].depart, 57, "it leaves after waiting 20 (loads the B at 56–57)");
+
+        // the end of its wait goes with it: a train that left for another reason leaves nothing pending behind
+        foreach (double wait in new[] { 0.0, 400.0 })
+        {
+            var c4 = Basic();
+            c4.Elements.Find(e => e.Id == "milk").Set("readyMaxWait", wait);
+            int pending = -1;
+            Build(c4, run => run.Clock.ScheduleEvent(new At(() => pending = run.Clock.PendingEventCount), 5));
+            if (wait == 0) pendingWithout = pending;
+            else Check(pending == pendingWithout, $"a train on its way with a wait of {wait}: {pending} events pending, {pendingWithout} without it");
+        }
+    }
+
+    static void TestScheduleWithNothingToCarry()
+    {
+        // both lines have room for everything; the run ends when nothing is left, or at 100000
+        (Run1 run, double end) Runs(Action<ElementConfig> set, params (double, int)[] a)
+        {
+            var c = Basic();
+            c.MaxSimulationTime = 100000; c.StopWhenEmpty = true;
+            c.Elements.RemoveAll(e => e.Id == "lineA" || e.Id == "lineB" || e.Id == "srcA" || e.Id == "srcB");
+            c.Elements.Add(Queue("lineA", 100)); c.Elements.Add(Queue("lineB", 100));
+            c.Elements.Add(Batches("srcA", "WagonA", a)); c.Elements.Add(Batches("srcB", "ToteB", (0, 1)));
+            var m = c.Elements.Find(e => e.Id == "milk");
+            m.Set("departure", "ScheduleWhenReady"); m.Set("departureInterval", 300.0);
+            set?.Invoke(m);
+            var run = Build(c);
+            return (run, run.Clock.GetSimulationTime());
+        }
+        void EndsWithItsTour(string what, (Run1 run, double end) r, params double[] departures)
+        {
+            Check(r.end == r.run.Tours[r.run.Tours.Count - 1].end, $"{what}: the run ends with its last tour ({r.end}; {Ends(r.run)})");
+            Check(r.run.Tours.Select(t => 300 * Math.Floor(t.depart / 300)).SequenceEqual(departures), $"{what}: departures in the slots {string.Join(" ", departures)} ({string.Join(" ", r.run.Tours.Select(t => t.depart))})");
+        }
+        EndsWithItsTour("one tour", Runs(null, (0, 2)), 0);
+        EndsWithItsTour("what one train cannot take waits for the next departure", Runs(null, (0, 5)), 0, 300);
+        EndsWithItsTour("a load that comes at 1000 leaves then, a departure being due", Runs(m => m.Set("firstDeparture", 100.0), (0, 2), (1000, 1)), 0, 900);
+        EndsWithItsTour("a timetable of 0 and 5000", Runs(m => m.Set("timetable", new[] { 0.0, 5000.0 }), (0, 2)), 0);
+        EndsWithItsTour("a timetable every 10000", Runs(m => { m.Set("timetable", new[] { 0.0 }); m.Set("timetableCycle", 10000.0); }, (0, 2)), 0);
+        EndsWithItsTour("with a longest wait", Runs(m => m.Set("readyMaxWait", 50.0), (0, 2)), 0);
+    }
+
+    static void TestLeftUndelivered()
+    {
+        (Run1 run, List<string> told) End(double wait, string filter, int lineA = 100, double until = 5000, Action<SimulationConfig> also = null)
+        {
+            var c = Basic();
+            c.MaxSimulationTime = until; c.StopWhenEmpty = true;
+            c.Elements.RemoveAll(e => e.Id == "lineA" || e.Id == "lineB");
+            c.Elements.Add(Queue("lineA", lineA)); c.Elements.Add(Queue("lineB", 100));
+            var m = c.Elements.Find(e => e.Id == "milk");
+            var a = MilkRunFlowSettings.Of("fA", "orgA", "S1", "lineA");
+            a.Filter = filter;
+            m.Set("flows", new List<MilkRunFlowSettings> { a, MilkRunFlowSettings.Of("fB", "orgB", "S2", "lineB") });
+            m.Set("readyMaxWait", wait);
+            also?.Invoke(c);
+            var r = Build(c);
+            RunResults.Capture(r.Factory);   // looked at twice, told once
+            return (r, RunResults.Capture(r.Factory).Info.Warnings.Select(w => w.Text).Where(t => t.Contains("undelivered")).ToList());
+        }
+        var (run, told) = End(500, "now() > 900");
+        Check(run.Milk.Delivered == 2 && run.Clock.Context.Run.EndReason == RunEndReason.Finished, $"the four of the filter stay: {run.Milk.Delivered} delivered, {run.Clock.Context.Run.EndReason}");
+        Check(told.Count == 1 && told[0].Contains("'milk'") && told[0].Contains("4 load(s)") && told[0].Contains("'orgA'") && told[0].Contains("500"), "they are told: " + string.Join(" | ", told));
+        Check(End(0, "now() > 900").told.Count == 1, "without a longest wait too");
+
+        var all = End(1000, "now() > 900");
+        Check(all.run.Milk.Delivered == 6 && all.told.Count == 0, $"a filter that opens within the wait: all delivered, nothing told ({all.run.Milk.Delivered}; {string.Join(" | ", all.told)})");
+        Check(End(500, null).told.Count == 0, "no filter: nothing told");
+        Check(End(500, "now() > 900", until: 60).told.Count == 0, "a run cut before: its loads are under way");
+        var full = End(0, null, lineA: 2);
+        Check(full.run.Milk.Delivered == 4 && full.told.Count == 0, $"a line side that is full has all it can take ({full.run.Milk.Delivered}; {string.Join(" | ", full.told)})");
+        // one origin for two lines, one of them full: whose the loads left are, only the filters know
+        var shared = End(0, null, lineA: 2, also: c =>
+        {
+            c.Connections.RemoveAll(x => x.SourceId == "srcB"); c.Connections.Add(new ConnectionConfig("srcB", "orgA", "General"));
+            var m = c.Elements.Find(e => e.Id == "milk");
+            var a = MilkRunFlowSettings.Of("fA", "orgA", "S1", "lineA"); a.Filter = "item.type == 'WagonA'";
+            var b = MilkRunFlowSettings.Of("fB", "orgA", "S2", "lineB"); b.Filter = "item.type == 'ToteB'";
+            m.Set("originAccess", "Any");
+            m.Set("flows", new List<MilkRunFlowSettings> { a, b });
+        });
+        Check(shared.run.Milk.Delivered == 4 && shared.run.El["orgA"].GetQueueLength() == 2 && shared.told.Count == 0, $"what is left is for the full line ({shared.run.Milk.Delivered}; {string.Join(" | ", shared.told)})");
+        // what minPerTour and optional ask for: no tour for less than a full load, none for an optional flow alone
+        foreach (var (what, lineA, set, left) in new (string, int, Action<ElementConfig, MilkRunFlowSettings>, int)[]
+        {
+            ("room for 2 of the 4 of a second tour", 6, (m, f) => m.Set("flowReadiness", new List<MilkRunReadinessSettings> { MilkRunReadinessSettings.Of("fA", 4, false) }), 4),
+            ("two left of a flow that goes by threes", 100, (m, f) => m.Set("flowReadiness", new List<MilkRunReadinessSettings> { MilkRunReadinessSettings.Of("fA", 3, false) }), 2),
+            ("an optional flow", 100, (m, f) =>
+            {
+                f.MaxPerTour = 1;
+                m.Set("flows", new List<MilkRunFlowSettings> { f, MilkRunFlowSettings.Of("fB", "orgB", "S2", "lineB") });
+                m.Set("flowReadiness", new List<MilkRunReadinessSettings> { MilkRunReadinessSettings.Of("fA", 0, true) });
+            }, 7),
+        })
+        {
+            var (r, said) = End(0, null, lineA: lineA, also: c =>
+            {
+                var m = c.Elements.Find(e => e.Id == "milk");
+                var a = MilkRunFlowSettings.Of("fA", "orgA", "S1", "lineA");
+                c.Elements.RemoveAll(e => e.Id == "srcA"); c.Elements.Add(Batches("srcA", "WagonA", (0, 8)));
+                m.Set("capacity", left == 2 ? 3 : 4); m.Set("originAccess", "Any");
+                m.Set("flows", new List<MilkRunFlowSettings> { a });
+                set(m, a);
+            });
+            Check(r.El["orgA"].GetQueueLength() == left && said.Count == 0, $"{what}: {r.El["orgA"].GetQueueLength()} left, nothing told ({string.Join(" | ", said)})");
+        }
+        // empties that wait for the next tour, at the end of a run whose loads are all delivered
+        var empties = End(0, null, also: c =>
+        {
+            c.Elements.Add(Batches("srcE", "Empty", (1000, 2))); c.Elements.Add(Queue("empties", 10)); c.Elements.Add(Queue("back", 10));
+            c.Connections.Add(new ConnectionConfig("srcE", "empties", "General"));
+            var m = c.Elements.Find(e => e.Id == "milk");
+            m.Set("emptiesDestination", "back");
+            m.Set("stops", new List<MilkRunStopSettings> { MilkRunStopSettings.Of("S1", "", new List<string> { "empties" }), MilkRunStopSettings.Of("S2", "", null) });
+        });
+        Check(empties.run.El["empties"].GetQueueLength() == 2 && empties.told.Count == 0, "empties left at a stop are no delivery: " + string.Join(" | ", empties.told));
+    }
+
+    static void TestMaxWaitWithNothingToCarry()
+    {
+        // both lines have room for everything: once all is delivered no train can have anything to wait for
+        (Run1 run, double last) Emptied(double wait, int trains = 1, Action<SimulationConfig> also = null)
+        {
+            var c = Basic();
+            c.MaxSimulationTime = 100000;
+            c.Elements.RemoveAll(e => e.Id == "lineA" || e.Id == "lineB");
+            c.Elements.Add(Queue("lineA", 100)); c.Elements.Add(Queue("lineB", 100));
+            for (int i = 1; i < trains; i++) c.ResourceTeams[0].Members.Add(new ResourceMemberConfig { Name = "Tugger" + i, LoadTime = 1, UnloadTime = 2 });
+            var m = c.Elements.Find(e => e.Id == "milk");
+            m.Set("trains", trains);
+            m.Set("readyMaxWait", wait);
+            also?.Invoke(c);
+            double last = 0;
+            var run = Build(c, r => r.Clock.Idle += () => last = r.Clock.GetSimulationTime());   // nothing is left to happen
+            return (run, last);
+        }
+        foreach (int trains in new[] { 1, 2 })
+        {
+            var without = Emptied(0, trains);
+            foreach (double wait in new[] { 300.0, 50000.0 })
+            {
+                var with = Emptied(wait, trains);
+                Check(Ends(with.run) == Ends(without.run), $"{trains} train(s), wait {wait}: the same tours ({Ends(with.run)} / {Ends(without.run)})");
+                Near(with.last, without.last, $"{trains} train(s), wait {wait}: the run ends with its last delivery");
+            }
+        }
+        // one load is left behind for one of the two trains: it is waited for once, and the other train then waits for nothing
+        var share = Emptied(50000, 2, c =>
+        {
+            c.Elements.RemoveAll(e => e.Id == "srcA" || e.Id == "srcB");
+            c.Elements.Add(Batches("srcA", "WagonA", (0, 3))); c.Elements.Add(Batches("srcB", "ToteB", (0, 1)));
+            c.Elements.Find(e => e.Id == "milk").Set("readyRule", "All");
+        });
+        Check(share.run.Tours.Count == 2 && share.run.Tours[1].depart == 50001, "All: the load left behind goes after the longest wait (" + Ends(share.run) + ")");
+        Near(share.last, share.run.Tours[share.run.Tours.Count - 1].end, "and the run ends with it");
+
+        // a load that comes while the train waits: the wait counts from its arrival at the depot, not from the load's
+        double Second(double comes, double wait)
+        {
+            var c = Basic();
+            c.MaxSimulationTime = 1000;
+            c.Elements.RemoveAll(e => e.Id == "srcA" || e.Id == "srcB" || e.Id == "lineA");
+            c.Elements.Add(Batches("srcA", "WagonA", (0, 1), (comes, 1))); c.Elements.Add(Batches("srcB", "ToteB", (0, 1)));
+            c.Elements.Add(Queue("lineA", 100));
+            var m = c.Elements.Find(e => e.Id == "milk");
+            m.Set("readyRule", "All");
+            m.Set("readyMaxWait", wait);
+            var r = Build(c);
+            return r.Tours.Count > 1 ? r.Tours[1].depart - 1 : -1;   // it loads the one it has (1)
+        }
+        double back = Second(500, 1) >= 0 ? Emptied(0, 1, c =>
+        {
+            c.Elements.RemoveAll(e => e.Id == "srcA" || e.Id == "srcB");
+            c.Elements.Add(Batches("srcA", "WagonA", (0, 1))); c.Elements.Add(Batches("srcB", "ToteB", (0, 1)));
+        }).run.Tours[0].end : -1;
+        Near(Second(back + 10, 60), back + 60, "one that comes 10 after the train: it leaves when the train has waited 60");
+        Near(Second(back + 200, 60), back + 200, "one that comes when the wait is over: it leaves at once");
+        Near(Second(back + 10, 0), -1, "without a longest wait it stays");
+
+        // a filter that reads the time takes the load later, and no event tells of it: the end of the wait finds it
+        var aged = Basic();
+        aged.Elements.RemoveAll(e => e.Id == "srcA");
+        aged.Elements.Add(Batches("srcA", "WagonA", (0, 1)));
+        aged.Elements.RemoveAll(e => e.Id == "srcB");
+        aged.Connections.RemoveAll(x => x.SourceId == "srcB");
+        var am = aged.Elements.Find(e => e.Id == "milk");
+        var fA = MilkRunFlowSettings.Of("fA", "orgA", "S1", "lineA");
+        fA.Filter = "now() > 50";
+        am.Set("flows", new List<MilkRunFlowSettings> { fA });
+        am.Set("readyMaxWait", 60.0);
+        var ra = Build(aged);
+        Check(ra.Tours.Count == 1 && ra.Tours[0].depart == 61, "a load that its filter takes only later goes at the end of the wait (" + Ends(ra) + ")");
     }
 
     static void TestOnDemandAndTypes()
@@ -503,499 +702,35 @@ static class Program
         if (r.Tours.Count == 1) Near(r.Tours[0].end, 3 + 10 + 4 + 5 + 2 + back, "network tour end", 1e-6);
         Check(r.Milk.Depot.Location == "D" && r.Milk.Stop("S2").Location == "P2", "locations taken from the elements");
         Check(r.Member.Location == "D", "back at the depot");
+        c.Elements.Find(e => e.Id == "orgA").Set("pickupLocation", "P2");
+        Check(Build(c).Milk.Depot.Location == "P2", "the depot stands where its origin's items are taken from");
     }
 
-    // ── dynamic tours (rail shuttle) ────────────────────────────────────
-
-    /// <summary>Stops In (the depot), M, Out on a line (legs 10, 10, 20 both ways); inQ at In → machine feed at M; the machine's
-    /// output queue at M → outQ at Out. Load / unload 1.</summary>
-    static SimulationConfig Shuttle(int capacity, int items, params (double time, int count)[] extra)
+    static void TestOriginAccess()
     {
-        var c = new SimulationConfig { UseFixedSeed = true, Seed = 3, MaxSimulationTime = 300 };
-        var rows = new List<(double, int)> { (0, items) };
-        rows.AddRange(extra);
-        c.Elements.Add(Batches("src", "Part", rows.ToArray()));
-        c.Elements.Add(Queue("inQ", 10)); c.Elements.Add(Queue("mFeed", 2)); c.Elements.Add(Server("mach", 5));
-        c.Elements.Add(Queue("mOut", 10)); c.Elements.Add(Queue("outQ", 10));
-        c.Connections.Add(new ConnectionConfig("src", "inQ", "General"));
-        c.Connections.Add(new ConnectionConfig("mFeed", "mach", "General")); c.Connections.Add(new ConnectionConfig("mach", "mOut", "General"));
-        var t = new ResourceTeamConfig { Id = "rail", Name = "rail" };
-        t.Members.Add(new ResourceMemberConfig { Name = "Shuttle", LoadTime = 1, UnloadTime = 1 });
-        c.ResourceTeams.Add(t);
-        var mr = El("milk", "MilkRun");
-        mr.Set("transportBy.team", "rail");
-        mr.Set("tourMode", "Dynamic");
-        mr.Set("capacity", capacity);
-        mr.Set("depotName", "In");
-        mr.Set("stops", new List<MilkRunStopSettings> { MilkRunStopSettings.Of("M", "", null), MilkRunStopSettings.Of("Out", "", null) });
-        mr.Set("pickups", new List<MilkRunPickupSettings> { MilkRunPickupSettings.Of("In", "inQ"), MilkRunPickupSettings.Of("M", "mOut") });
-        mr.Set("flows", new List<MilkRunFlowSettings> { MilkRunFlowSettings.Of("toMachine", "inQ", "M", "mFeed"), MilkRunFlowSettings.Of("toOut", "mOut", "Out", "outQ") });
-        mr.Set("symmetricLegs", true);
-        mr.Set("legs", new List<MilkRunLegSettings>
-            { MilkRunLegSettings.Of("In", "M", SamplerSettings.Constant(10)), MilkRunLegSettings.Of("M", "Out", SamplerSettings.Constant(10)), MilkRunLegSettings.Of("In", "Out", SamplerSettings.Constant(20)) });
-        c.Elements.Add(mr);
-        return c;
-    }
-
-    static void TestShuttleCapacityOne()
-    {
-        var times = new List<double>();
-        var r = Build(Shuttle(1, 3), run => run.El["outQ"].ItemEntered += (e, it) => times.Add(run.Clock.GetSimulationTime()));
-        // Hand trace (oldest request first, a full shuttle only delivers): I1 0–1 → M 11, unload 11–12 (machine 12–17);
-        // I2 at In 22–23 → M 33–34 (machine 34–39), picks I1 34–35 → Out 45, unload 45–46; I3 at In (66) 66–67 → M 77–78
-        // (machine 78–83), picks I2 78–79 → Out 89–90; picks I3 at M 100–101 → Out 111–112; nothing left: the trip ends.
-        Check(string.Join(" ", times) == "46 90 112", "deliveries at Out " + string.Join(" ", times));
-        Check(r.Tours.Count == 1 && r.Tours[0].end == 112, "one trip, ends at 112 (" + Ends(r) + ")");
-        Check(r.El["inQ"].GetStatsOutputCount() == 3 && r.El["mFeed"].GetStatsInputCount() == 3 && r.El["mOut"].GetStatsOutputCount() == 3,
-              "link statistics through the machine");
-        var m = r.Milk;
-        Check(m.Requests.Count == 0 && m.Requests.Pulled == 6, $"requests: 6 pick-ups served, none open ({m.Requests.Pulled}, {m.Requests.Count})");
-        Check(m.CurrentState == MilkRun.WAITING_DEPARTURE && r.Member.CurrentState == ResourceStates.WAITING_DEPARTURE, "idle at the end, waiting for requests");
-    }
-
-    static void TestShuttlePolicies()
-    {
-        // Time-out: capacity 2, one part at 0 and one at 3 at In, nothing goes through the machine queue limit.
-        var c = Shuttle(2, 1, (3, 1));
-        var mr = c.Elements.Find(e => e.Id == "milk");
-        mr.Set("loadTimeout", 5.0);
-        var times = new List<double>();
-        var r = Build(c, run => run.El["mFeed"].ItemEntered += (e, it) => times.Add(run.Clock.GetSimulationTime()));
-        // load P1 0–1, wait (up to 5) for P2: offered at 3, loaded 3–4 (full) → M 14, unload 14–15, 15–16.
-        Check(times.Count == 2 && times[0] == 15 && times[1] == 16, "time-out: both delivered together (" + string.Join(" ", times) + ")");
-
-        var c2 = Shuttle(2, 1, (3, 1));
-        var times2 = new List<double>();
-        Build(c2, run => run.El["mFeed"].ItemEntered += (e, it) => times2.Add(run.Clock.GetSimulationTime()));
-        // without: P1 0–1 → M 11–12; back to In 22, P2 22–23 → M 33–34.
-        Check(times2.Count == 2 && times2[0] == 12 && times2[1] == 34, "no time-out: one at a time (" + string.Join(" ", times2) + ")");
-
-        // Fill then deliver: capacity 2, a part at In and a finished part already at M (fed straight into mOut).
-        var c3 = Shuttle(2, 1);
-        c3.Elements.Add(Batches("done", "Part", (0, 1)));
-        c3.Connections.Add(new ConnectionConfig("done", "mOut", "General"));
-        c3.Elements.Find(e => e.Id == "milk").Set("policy", "FillThenDeliver");
-        c3.Elements.Find(e => e.Id == "milk").Set("requestOrder", "|distance");
-        var events = new List<string>();
-        var r3 = Build(c3, run =>
+        // one origin holds A, A, B; lineA has room for one A and nothing leaves it
+        Run1 With(string access)
         {
-            run.El["mFeed"].ItemEntered += (e, it) => events.Add("feed@" + run.Clock.GetSimulationTime());
-            run.El["outQ"].ItemEntered += (e, it) => events.Add("out@" + run.Clock.GetSimulationTime());
-        });
-        // P1 at In 0–1; not full and a pick-up waits at M → M 11, picks the finished part 11–12 (full) → deliver: nearest is M
-        // (P1, unload 12–13), then Out 23–24; then P1 comes out of the machine at 18 → M ... later trips.
-        Check(events.Count >= 2 && events[0] == "feed@13" && events[1] == "out@24", "fill then deliver: " + string.Join(" ", events));
-    }
-
-    // ── assignment before the trip, delivery orders, fill time-out, free access ─────────
-
-    /// <summary>Stops A (the depot), B, C on a line (legs 10, 10, 20 both ways, constant: also their distances); origin qA at
-    /// A; sinks sB at B and sC at C (system time on); label d = 1 → B, 2 → C. Load / unload 1. Rows: (time, d).</summary>
-    static SimulationConfig Line(int capacity, params (double time, int d)[] rows)
-    {
-        var c = new SimulationConfig { UseFixedSeed = true, Seed = 5, MaxSimulationTime = 120 };
-        var table = new Dictionary<string, List<string>> { ["Time"] = new List<string>(), ["Name"] = new List<string>(), ["Q"] = new List<string>(), ["d"] = new List<string>() };
-        foreach (var r in rows)
-        {
-            table["Time"].Add(r.time.ToString(CultureInfo.InvariantCulture)); table["Name"].Add("Box"); table["Q"].Add("1");
-            table["d"].Add(r.d.ToString(CultureInfo.InvariantCulture));
-        }
-        var src = El("src", "Source");
-        src.Set("mode", "Schedule"); src.Set("arrivalsTable", table);
-        c.Elements.Add(src);
-        c.Elements.Add(Queue("qA", 10));
-        foreach (var s in new[] { "sB", "sC" }) { var e = El(s, "Sink"); e.Set("tallies", new List<string> { "time_in_system = age" }); c.Elements.Add(e); }
-        c.Connections.Add(new ConnectionConfig("src", "qA", "General"));
-        var t = new ResourceTeamConfig { Id = "rail", Name = "rail" };
-        t.Members.Add(new ResourceMemberConfig { Name = "Shuttle", LoadTime = 1, UnloadTime = 1 });
-        c.ResourceTeams.Add(t);
-        var mr = El("milk", "MilkRun");
-        mr.Set("transportBy.team", "rail");
-        mr.Set("tourMode", "Dynamic");
-        mr.Set("capacity", capacity);
-        mr.Set("depotName", "A");
-        mr.Set("originAccess", "Any");
-        mr.Set("stops", new List<MilkRunStopSettings> { MilkRunStopSettings.Of("B", "", null), MilkRunStopSettings.Of("C", "", null) });
-        mr.Set("pickups", new List<MilkRunPickupSettings> { MilkRunPickupSettings.Of("A", "qA") });
-        mr.Set("flows", new List<MilkRunFlowSettings>
-            { MilkRunFlowSettings.Of("toB", "qA", "B", "sB", 0, null, null, "item.d == 1"), MilkRunFlowSettings.Of("toC", "qA", "C", "sC", 0, null, null, "item.d == 2") });
-        mr.Set("symmetricLegs", true);
-        mr.Set("legs", new List<MilkRunLegSettings>
-            { MilkRunLegSettings.Of("A", "B", SamplerSettings.Constant(10)), MilkRunLegSettings.Of("B", "C", SamplerSettings.Constant(10)), MilkRunLegSettings.Of("A", "C", SamplerSettings.Constant(20)) });
-        mr.Set("namedOrders", new List<NamedOrderSettings> { NamedOrderSettings.Of("Loading", "|pushTime"), NamedOrderSettings.Of("Nearest", "|distance") });
-        c.Elements.Add(mr);
-        return c;
-    }
-
-    static SimulationConfig FillLine(string deliveryOrder, double fillTimeout, params (double time, int d)[] rows)
-    {
-        var c = Line(2, rows);
-        var p = c.Elements.Find(e => e.Id == "milk");
-        p.Set("policy", "FillThenDeliver");
-        p.Set("assignment", "BeforeTrip");
-        p.Set("fillTimeout", fillTimeout);
-        p.Set("deliveryOrder", deliveryOrder);
-        return c;
-    }
-
-    static List<string> Arrivals(Run1 run, params string[] sinks)
-    {
-        var log = new List<string>();
-        foreach (var s in sinks) { string n = s; run.El[s].ItemEntered += (e, it) => log.Add(n + "@" + run.Clock.GetSimulationTime().ToString(CultureInfo.InvariantCulture)); }
-        return log;
-    }
-
-    static void TestAssignedBeforeTrip()
-    {
-        List<string> log = null;
-        // P1 (loading order): X (→ C) loaded 0–1, Y (→ B) 1–2; full: X first: A → C 2–22, unload 22–23; C → B 23–33, unload 33–34.
-        Build(FillLine("Loading", -1, (0, 2), (0, 1)), run => log = Arrivals(run, "sB", "sC"));
-        Check(string.Join(" ", log) == "sC@23 sB@34", "loading order: " + string.Join(" ", log));
-        // P2 (nearest destination): B first: A → B 2–12, unload 12–13; B → C 13–23, unload 23–24.
-        Build(FillLine("Nearest", -1, (0, 2), (0, 1)), run => log = Arrivals(run, "sB", "sC"));
-        Check(string.Join(" ", log) == "sB@13 sC@24", "nearest first: " + string.Join(" ", log));
-
-        // Until full (−1): X loaded 0–1, waits for Y (offered at 50), loads it 50–51, delivers X: A → C 51–71, unload 71–72; B 82–83.
-        var r = Build(FillLine("Loading", -1, (0, 2), (50, 1)), run => log = Arrivals(run, "sB", "sC"));
-        Check(string.Join(" ", log) == "sC@72 sB@83", "fill until full: " + string.Join(" ", log));
-        Near(r.Member.GetTimeInState(ResourceStates.WAITING), 49, "waits 1–50 with X on board (busy)");
-        Near(r.Member.GetTimeInState(ResourceStates.WAITING_DEPARTURE), 120 - 83, "then idle, waiting for a request (not busy)");
-        // Time-out 10: X 0–1, delivers at 11: A → C 11–31, unload 31–32. Y at 50: C → A 50–70, load 70–71, waits until 81,
-        // A → B 81–91, unload 91–92.
-        Build(FillLine("Loading", 10, (0, 2), (50, 1)), run => log = Arrivals(run, "sB", "sC"));
-        Check(string.Join(" ", log) == "sC@32 sB@92", "fill time-out 10: " + string.Join(" ", log));
-        // No time-out (0, the default): X at once: A → C 1–21, unload 21–22; Y: C → A 50–70, load 70–71, A → B 71–81, 81–82.
-        Build(FillLine("Loading", 0, (0, 2), (50, 1)), run => log = Arrivals(run, "sB", "sC"));
-        Check(string.Join(" ", log) == "sC@22 sB@82", "no time-out: " + string.Join(" ", log));
-    }
-
-    static void TestOneStopPerTrip()
-    {
-        List<string> log = null;
-        // X (→ C) and Y (→ B) both at A: X loaded 0–1; Y goes elsewhere, so the fill ends: A → C 1–21, unload 21–22;
-        // back for Y: C → A 22–42, load 42–43, A → B 43–53, unload 53–54.
-        var one = FillLine("Loading", 0, (0, 2), (0, 1));
-        one.Elements.Find(e => e.Id == "milk").Set("oneStopPerTrip", true);
-        Build(one, run => log = Arrivals(run, "sB", "sC"));
-        Check(string.Join(" ", log) == "sC@22 sB@54", "different destinations: one per trip: " + string.Join(" ", log));
-        // the same two loads without the switch share the trip (as in the loading-order case above)
-        Build(FillLine("Loading", 0, (0, 2), (0, 1)), run => log = Arrivals(run, "sB", "sC"));
-        Check(string.Join(" ", log) == "sC@23 sB@34", "without it: both on one trip: " + string.Join(" ", log));
-
-        // two loads for the same destination still travel together: X 0–1, Y 1–2, A → B 2–12, unload 12–13, 13–14
-        var same = FillLine("Loading", 0, (0, 1), (0, 1));
-        same.Elements.Find(e => e.Id == "milk").Set("oneStopPerTrip", true);
-        Build(same, run => log = Arrivals(run, "sB", "sC"));
-        Check(string.Join(" ", log) == "sB@13 sB@14", "same origin and destination: a full trip: " + string.Join(" ", log));
-
-        // the origin's routing chooses only among the flows the trip allows: qA alternates between B and C (round robin, no
-        // filters), yet the second load joins the first one's destination, both one unload apart
-        var rr = FillLine("Loading", 0, (0, 1), (0, 2));
-        var rm = rr.Elements.Find(e => e.Id == "milk");
-        rm.Set("oneStopPerTrip", true);
-        rm.Set("flows", new List<MilkRunFlowSettings> { MilkRunFlowSettings.Of("toB", "qA", "B", "sB"), MilkRunFlowSettings.Of("toC", "qA", "C", "sC") });
-        rr.Elements.Find(e => e.Id == "qA").Set("outputStrategy.strategyType", "RoundRobin");
-        Build(rr, run => log = Arrivals(run, "sB", "sC"));
-        Check(log.Count == 2 && log[0].Substring(0, 3) == log[1].Substring(0, 3), "a full first trip to one destination: " + string.Join(" ", log));
-        if (log.Count == 2)
-            Near(double.Parse(log[1].Substring(3), CultureInfo.InvariantCulture) - double.Parse(log[0].Substring(3), CultureInfo.InvariantCulture), 1, "one unload apart");
-
-        // a load waiting at another origin for the same destination is not picked up on the way: qB at B also feeds sC
-        var two = FillLine("Loading", 0, (0, 2));
-        two.Elements.Add(Queue("qB", 10));
-        var srcB = El("srcB", "Source");
-        srcB.Set("mode", "Schedule");
-        srcB.Set("arrivalsTable", new Dictionary<string, List<string>>
-            { ["Time"] = new List<string> { "0" }, ["Name"] = new List<string> { "Box" }, ["Q"] = new List<string> { "1" }, ["d"] = new List<string> { "2" } });
-        two.Elements.Add(srcB);
-        two.Connections.Add(new ConnectionConfig("srcB", "qB", "General"));
-        var m = two.Elements.Find(e => e.Id == "milk");
-        m.Set("oneStopPerTrip", true);
-        m.Set("pickups", new List<MilkRunPickupSettings> { MilkRunPickupSettings.Of("A", "qA"), MilkRunPickupSettings.Of("B", "qB") });
-        m.Set("flows", new List<MilkRunFlowSettings>
-            { MilkRunFlowSettings.Of("toB", "qA", "B", "sB", 0, null, null, "item.d == 1"), MilkRunFlowSettings.Of("toC", "qA", "C", "sC", 0, null, null, "item.d == 2"),
-              MilkRunFlowSettings.Of("BtoC", "qB", "C", "sC") });
-        var r = Build(two, run => log = Arrivals(run, "sB", "sC"));
-        Check(log.Count == 2 && log.All(x => x.StartsWith("sC@")), "both reach C: " + string.Join(" ", log));
-        Check(r.Tours.Count >= 1 && r.El["qA"].GetStatsOutputCount() == 1 && r.El["qB"].GetStatsOutputCount() == 1, "both picked up");
-        // the first trip carries one load only: the two deliveries at C are a trip apart, not one unload apart
-        if (log.Count == 2)
-        {
-            double t1 = double.Parse(log[0].Substring(3), CultureInfo.InvariantCulture), t2 = double.Parse(log[1].Substring(3), CultureInfo.InvariantCulture);
-            Check(t2 - t1 > 1, $"one origin per trip: deliveries at {t1} and {t2}");
-        }
-    }
-
-    static void TestOpportunisticSameStop()
-    {
-        // Shuttle (In, M, Out): two parts already in the machine's output queue at M, both for Out — and a third origin queue
-        // at M whose carriers go to the machine feed at the same stop. Capacity 2; the train starts at In (empty).
-        var c = Shuttle(2, 0);
-        c.Elements.Find(e => e.Id == "src").Set("arrivalsTable", new Dictionary<string, List<string>>
-            { ["Time"] = new List<string> { "0" }, ["Name"] = new List<string> { "Part" }, ["Q"] = new List<string> { "1" } });
-        c.Connections.RemoveAll(x => x.SourceId == "src");
-        c.Elements.Add(Queue("mIn", 5));
-        c.Connections.Add(new ConnectionConfig("src", "mIn", "General"));
-        c.Elements.Add(Batches("done", "Part", (0, 1)));
-        c.Connections.Add(new ConnectionConfig("done", "mOut", "General"));
-        var p = c.Elements.Find(e => e.Id == "milk");
-        p.Set("pickups", new List<MilkRunPickupSettings> { MilkRunPickupSettings.Of("M", "mIn", "mOut") });
-        p.Set("flows", new List<MilkRunFlowSettings> { MilkRunFlowSettings.Of("feed", "mIn", "M", "mFeed"), MilkRunFlowSettings.Of("toOut", "mOut", "Out", "outQ") });
-        p.Set("originAccess", "Any");
-        c.Elements.Find(e => e.Id == "mach").Set("delayStrategy.constantValue", 1000.0);   // keeps the fed part
-        var log = new List<string>();
-        Build(c, run =>
-        {
-            run.El["mFeed"].ItemEntered += (e, it) => log.Add("feed@" + run.Clock.GetSimulationTime());
-            run.El["outQ"].ItemEntered += (e, it) => log.Add("out@" + run.Clock.GetSimulationTime());
-        });
-        // In → M 0–10; load the mIn part 10–11 (for this very stop), unload it 11–12; load the mOut part 12–13; M → Out 13–23,
-        // unload 23–24.
-        Check(string.Join(" ", log) == "feed@12 out@24", "opportunistic at one stop: " + string.Join(" ", log));
-    }
-
-    static void TestOriginAccessAndProperty()
-    {
-        // A blocked head: sB is a queue of capacity 1 filled at 0 by another source; qA gets X (→ B) then Y (→ C) at 1.
-        SimulationConfig Blocked(string access)
-        {
-            var c = Line(1, (1, 1), (1, 2));
-            c.Elements.RemoveAll(e => e.Id == "sB");
-            c.Elements.Add(Queue("sB", 1));
-            c.Elements.Add(Batches("block", "Blocker", (0, 1)));
-            c.Connections.Add(new ConnectionConfig("block", "sB", "General"));
-            c.Elements.Find(e => e.Id == "milk").Set("originAccess", access);
-            return c;
-        }
-        List<string> log = null;
-        Build(Blocked("Any"), run => log = Arrivals(run, "sC"));
-        // Y is a request too: loaded 1–2, A → C 2–22, unload 22–23.
-        Check(string.Join(" ", log) == "sC@23", "free access: " + string.Join(" ", log));
-        Build(Blocked("Head"), run => log = Arrivals(run, "sC"));
-        Check(log.Count == 0, "head only: Y waits behind X (" + string.Join(" ", log) + ")");
-
-        // Order by a property of the origin: two origins, qA at A and qB at B (property prio = 1), one carrier each at 1, both
-        // for C. Capacity 1, opportunistic. By distance: qA first (A 1–2, → C 2–22, 22–23; C → B 23–33, 33–34, → C 34–44, 44–45).
-        // By origin.prio desc: qB first (A → B 1–11, 11–12, → C 12–22, 22–23; C → A 23–43, 43–44, → C 44–64, 64–65).
-        SimulationConfig TwoOrigins(string order)
-        {
-            var c = Line(1, (1, 2));
-            c.Elements.Add(Queue("qB", 5));
-            c.Elements.Find(e => e.Id == "qB").Set("properties", new List<PropertySettings> { PropertySettings.Number("prio", 1) });
-            var t2 = new Dictionary<string, List<string>> { ["Time"] = new List<string> { "1" }, ["Name"] = new List<string> { "Box" }, ["Q"] = new List<string> { "1" }, ["d"] = new List<string> { "2" } };
-            var s2 = El("srcB", "Source"); s2.Set("mode", "Schedule"); s2.Set("arrivalsTable", t2);
-            c.Elements.Add(s2);
-            c.Connections.Add(new ConnectionConfig("srcB", "qB", "General"));
-            var p = c.Elements.Find(e => e.Id == "milk");
-            p.Set("pickups", new List<MilkRunPickupSettings> { MilkRunPickupSettings.Of("A", "qA"), MilkRunPickupSettings.Of("B", "qB") });
-            (p.Get<List<MilkRunFlowSettings>>("flows")).Add(MilkRunFlowSettings.Of("bToC", "qB", "C", "sC", 0, null, null, "item.d == 2"));
-            p.Set("requestOrder", order);
-            return c;
-        }
-        Build(TwoOrigins("Nearest"), run => log = Arrivals(run, "sC"));
-        Check(string.Join(" ", log) == "sC@23 sC@45", "nearest first: " + string.Join(" ", log));
-        Build(TwoOrigins("|origin.prio desc"), run => log = Arrivals(run, "sC"));
-        Check(string.Join(" ", log) == "sC@23 sC@65", "origin property first: " + string.Join(" ", log));
-    }
-
-    static void TestUrgencyOrder()
-    {
-        // Multi-key orders in the text form: each key keeps its direction; a single key is unchanged.
-        var spec = SimuLean.Collections.ListQuerySpec.Decode("|urgent desc, distance");
-        Check(spec.orderBy == "urgent desc, distance" && !spec.descending, "multi-key order decoded: " + spec.orderBy);
-        Check(spec.Encode() == "|urgent desc, distance", "multi-key order round trip: " + spec.Encode());
-        var single = SimuLean.Collections.ListQuerySpec.Decode("|origin.content DESC");
-        Check(single.orderBy == "origin.content" && single.descending && single.Encode() == "|origin.content desc", "single key, DESC in any case");
-
-        // qA at A (capacity 10): one carrier at 1 for C; qB at B (capacity 2): two carriers at 1 for C (full). Capacity 1,
-        // opportunistic, the train at A. Nearest: qA (A 1–2, → C 2–22, 22–23), then qB twice (C → B 23–33, 33–34, → C 34–44,
-        // 44–45; C → B 45–55, 55–56, → C 56–66, 66–67). Urgent first (originFill ≥ 0.8), then nearest: qB is full → B first
-        // (A → B 1–11, 11–12, → C 12–22, 22–23); then qB holds 1 of 2 (0.5, not urgent): nearest from C = B (23–33, 33–34,
-        // → C 34–44, 44–45); then qA (C → A 45–65, 65–66, → C 66–86, 86–87).
-        SimulationConfig TwoOrigins(string order)
-        {
-            var c = Line(1, (1, 2));
-            c.Elements.Add(Queue("qB", 2));
-            var t2 = new Dictionary<string, List<string>> { ["Time"] = new List<string> { "1" }, ["Name"] = new List<string> { "Box" }, ["Q"] = new List<string> { "2" }, ["d"] = new List<string> { "2" } };
-            var s2 = El("srcB", "Source"); s2.Set("mode", "Schedule"); s2.Set("arrivalsTable", t2);
-            c.Elements.Add(s2);
-            c.Connections.Add(new ConnectionConfig("srcB", "qB", "General"));
-            var p = c.Elements.Find(e => e.Id == "milk");
-            p.Set("pickups", new List<MilkRunPickupSettings> { MilkRunPickupSettings.Of("A", "qA"), MilkRunPickupSettings.Of("B", "qB") });
-            (p.Get<List<MilkRunFlowSettings>>("flows")).Add(MilkRunFlowSettings.Of("bToC", "qB", "C", "sC", 0, null, null, "item.d == 2"));
-            p.Set("requestFields", new List<MilkRunRequestFieldSettings> { MilkRunRequestFieldSettings.Of("urgent", "originFill >= 0.8") });
-            (p.Get<List<NamedOrderSettings>>("namedOrders")).Add(NamedOrderSettings.Of("NearestUrgent", "|urgent desc, distance"));
-            p.Set("requestOrder", order);
-            return c;
-        }
-        List<string> log = null;
-        Build(TwoOrigins("Nearest"), run => log = Arrivals(run, "sC"));
-        Check(string.Join(" ", log) == "sC@23 sC@45 sC@67", "nearest: " + string.Join(" ", log));
-        var fields = new List<string>();
-        Build(TwoOrigins("NearestUrgent"), run =>
-        {
-            log = Arrivals(run, "sC");
-            run.Clock.ScheduleEvent(new At(() =>
+            var c = Basic();
+            c.Elements.RemoveAll(e => e.Id == "srcB" || e.Id == "orgB");
+            c.Connections.RemoveAll(k => k.SourceId == "srcB");
+            c.Elements.Find(e => e.Id == "srcA").Set("arrivalsTable", new Dictionary<string, List<string>>
+                { ["Time"] = new List<string> { "0", "0", "0" }, ["Name"] = new List<string> { "A", "A", "B" }, ["Q"] = new List<string> { "1", "1", "1" } });
+            c.Elements.Find(e => e.Id == "lineA").Set("capacity", 1);
+            var milk = c.Elements.Find(e => e.Id == "milk");
+            milk.Set("originAccess", access);
+            milk.Set("flows", new List<MilkRunFlowSettings>
             {
-                var req = run.Milk.Requests;
-                foreach (var e in req.Ordered(SimuLean.Collections.ListQuery.All))
-                {
-                    var r = (MilkRunRequest)e.Value;
-                    fields.Add(string.Format(CultureInfo.InvariantCulture, "{0}:{1}/{2}/{3}", r.Origin.Name,
-                        req.GetNumber(e, "originFill"), req.GetNumber(e, "origin.free"), req.GetNumber(e, "urgent")));
-                }
-            }), 1.5);
-        });
-        Check(string.Join(" ", log) == "sC@23 sC@45 sC@87", "urgent first, then nearest: " + string.Join(" ", log));
-        // at 1.5 the train is on its way to B (AtStop: nothing assigned yet): qA holds 1 of 10, qB 2 of 2 (urgent)
-        Check(string.Join(" ", fields) == "qA:0.1/9/0 qB:1/0/1 qB:1/0/1", "request fields originFill / origin.free / urgent: " + string.Join(" ", fields));
-
-        // bad record fails loudly
-        var bad = TwoOrigins("NearestUrgent");
-        bad.Elements.Find(e => e.Id == "milk").Set("requestFields", new List<MilkRunRequestFieldSettings> { new MilkRunRequestFieldSettings { Name = "noformula" } });
-        bool threw = false;
-        try { Build(bad); } catch (FormatException) { threw = true; }
-        Check(threw, "a request field without '=' fails");
-    }
-
-    static void TestShuttleStatistics()
-    {
-        var c = FillLine("Loading", -1, (0, 2), (0, 1));
-        c.MaxSimulationTime = 40;
-        var r = Build(c);
-        // X on board 1–23, Y 2–34: integral 22 + 32 = 54 over 40; distance A → C 20 + C → B 10.
-        Near(r.Milk.LoadOnBoard.GetTimeWeightedAverage(40), 54 / 40.0, "load on board (time-weighted)");
-        Near(r.Milk.DistanceTraveled, 30, "distance of the legs");
-        var res = RunResults.Capture(r.Factory, "line");
-        var m = res.Find(ResultScope.Element, "milk");
-        Check(m != null && m.TryGet(ResultMetrics.LoadAvg, out double la) && Math.Abs(la - 54 / 40.0) < 1e-9, "RunResults: load_avg");
-        Check(m != null && m.TryGet(ResultMetrics.Distance, out double di) && Math.Abs(di - 30) < 1e-9, "RunResults: distance");
-        var sc = res.Find(ResultScope.Element, "sC");
-        var sb = res.Find(ResultScope.Element, "sB");
-        string tis = ResultMetrics.Tally("time_in_system", ResultMetrics.TallyMean);
-        Check(sc != null && sc.TryGet(tis, out double tc) && Math.Abs(tc - 23) < 1e-9, "time in system at sC = 23 (a sink tally)");
-        Check(sb != null && sb.TryGet(tis, out double tb) && Math.Abs(tb - 34) < 1e-9, "time in system at sB = 34 (a sink tally)");
-
-        // Spatial (axes, 2 m/s, 1 m/s²): A(0) → C(26 m) = 26 / 2 + 2 = 15 s; distance = metres.
-        var c3 = FillLine("Loading", -1, (0, 2));
-        c3.Network = new NetworkConfig();
-        foreach (var n in new[] { ("nA", 0.0), ("nB", 10.0), ("nC", 26.0) }) c3.Network.Nodes.Add(NetworkNodeConfig.Of(n.Item1, n.Item2, 0, 0));
-        var t = c3.ResourceTeams[0]; t.Travel = TravelKind.Axes; t.AxisSpeed = new double[] { 2, 2, 2 }; t.AxisAccel = new double[] { 1, 1, 1 }; t.HomeNode = "nA";
-        var p = c3.Elements.Find(e => e.Id == "milk");
-        p.Remove("legs");
-        p.Set("depotNode", "nA");
-        p.Set("stops", new List<MilkRunStopSettings> { MilkRunStopSettings.Of("B", "nB", null), MilkRunStopSettings.Of("C", "nC", null) });
-        p.Set("fillTimeout", 0.0);
-        List<string> log = null;
-        var r3 = Build(c3, run => log = Arrivals(run, "sC"));
-        // load 0–1, A → C 1–16, unload 16–17
-        Check(string.Join(" ", log) == "sC@17", "axes travel with acceleration: " + string.Join(" ", log));
-        Near(r3.Milk.DistanceTraveled, 26, "distance in metres (axes)");
-    }
-
-    static void TestNamedOrders()
-    {
-        var c = FillLine("Loading", -1, (0, 2));
-        var milk = c.Elements.Find(e => e.Id == "milk");
-        milk.Set("requestOrder", "Nearest");
-        var info = SimuLean.Optimization.ModelParameterCatalog.ForElement(milk);
-        var ro = info.FirstOrDefault(i => i.Key == "requestOrder");
-        var dor = info.FirstOrDefault(i => i.Key == "deliveryOrder");
-        Check(ro != null && ro.Kind == SimuLean.Optimization.VariableKind.Choice && string.Join(",", ro.Options) == "Loading,Nearest" && ro.CurrentText == "Nearest",
-              "request order offered as a choice of the named orders");
-        Check(dor != null && dor.CurrentText == "Loading", "delivery order offered too");
-        Check(info.Any(i => i.Key == "policy") && info.Any(i => i.Key == "assignment") && info.Any(i => i.Key == "fillTimeout")
-              && info.Any(i => i.Key == "capacity"), "policy, assignment, fill time-out and capacity are parameters");
-        milk.Set("requestOrder", "|distance");
-        var inPlaceOrder = SimuLean.Optimization.ModelParameterCatalog.ForElement(milk).FirstOrDefault(i => i.Key == "requestOrder");
-        Check(inPlaceOrder != null && inPlaceOrder.IsText && inPlaceOrder.CurrentText == "|distance", "an order written in place is a text setting, not a choice");
-        Check(SimuLean.Optimization.ModelParameterCatalog.Undecided(ReferenceModels.MilkRunShuttleLine()).Count == 0, "shuttle model: every key decided");
-
-        // the reference model: deterministic, conserves items, never waits HELD (room counted with the assigned carriers)
-        (Dictionary<string, Element> el, TaskExecutor member) RunRef()
-        {
-            var cfg = ReferenceModels.MilkRunShuttleLine();
-            var clock = new SimClock(cfg.Seed);
-            var f = new HeadlessModelFactory(clock);
-            var el = f.BuildModel(cfg);
-            f.StartModel();
-            clock.AdvanceClock(cfg.MaxSimulationTime);
-            return (el, f.Executors[0]);
+                MilkRunFlowSettings.Of("fA", "orgA", "S1", "lineA", 0, null, null, "item.type == 'A'"),
+                MilkRunFlowSettings.Of("fB", "orgA", "S2", "lineB", 0, null, null, "item.type == 'B'"),
+            });
+            return Build(c);
         }
-        var r1 = RunRef();
-        var r2 = RunRef();
-        double th1 = r1.el["D1"].GetStatsInputCount() + r1.el["D2"].GetStatsInputCount();
-        double th2 = r2.el["D1"].GetStatsInputCount() + r2.el["D2"].GetStatsInputCount();
-        Check(th1 > 150 && th1 == th2, "deliveries in the hour after the warm-up: " + th1);
-        Near(r1.member.GetStateRatio(ResourceStates.HELD), 0, "never HELD at a full feed queue");
-        Check(r1.el["Feed"].GetStatsContentMax() <= 5, "feed queue within its capacity");
-    }
-
-    // Runs the model on a worker thread with an event budget: a zero-time loop fails the test instead of hanging the suite.
-    static Run1 BuildGuarded(SimulationConfig c, long maxEvents, int timeoutMs, out string failure)
-    {
-        Run1 result = null, running = null;
-        Exception error = null;
-        double tick = Math.Max(1, c.MaxSimulationTime / 1000);   // the guard's own events stay far below the budget
-        var worker = new System.Threading.Thread(() =>
-        {
-            try
-            {
-                result = Build(c, run =>
-                {
-                    running = run;
-                    IEvent guard = null;
-                    guard = new At(() =>
-                    {
-                        if (run.Clock.EventsExecuted > maxEvents) { run.Clock.Stop(); return; }
-                        run.Clock.ScheduleEvent(guard, tick);
-                    });
-                    run.Clock.ScheduleEvent(guard, 0);   // a loop that moves time is stopped by the budget; one at a single time by the timeout
-                });
-            }
-            catch (Exception ex) { error = ex; }
-        }, 16 * 1024 * 1024) { IsBackground = true };
-        worker.Start();
-        failure = null;
-        if (!worker.Join(timeoutMs))
-        {
-            failure = $"did not return within {timeoutMs} ms (a zero-time loop)";
-            running?.Clock.Stop();   // an event loop ends at its next event: the rest of the suite does not run beside it
-            worker.Join(5000);
-            return null;
-        }
-        if (error != null) { failure = "exception: " + error; return null; }
-        if (result.Clock.IsStopped) failure = $"more than {maxEvents} events (stopped at {result.Clock.StopTime})";
-        return result;
-    }
-
-    static void TestDynamicOverFixedTourData()
-    {
-        // the reference fixed-tour model switched to dynamic tours: its origins are in no stop's pick-ups, so their carriers
-        // are requests at the depot
-        var c = ReferenceModels.MilkRunTwoTours();
-        c.Elements.Find(e => e.Id == "milk").Set("tourMode", "Dynamic");
-        var r = BuildGuarded(c, 200000, 20000, out string failure);
-        Check(failure == null, "reference model with dynamic tours runs to the horizon: " + failure);
-        if (r != null)
-        {
-            Check(r.Clock.GetSimulationTime() == c.MaxSimulationTime, "clock at the horizon " + r.Clock.GetSimulationTime());
-            Check(r.Milk.Delivered > 0, "carriers delivered " + r.Milk.Delivered);
-        }
-
-        // the basic model (plain queues as origins, depot legs only) with dynamic tours
-        var b = Basic();
-        b.Elements.Find(e => e.Id == "milk").Set("tourMode", "Dynamic");
-        var rb = BuildGuarded(b, 200000, 20000, out string failureB);
-        Check(failureB == null, "basic model with dynamic tours runs to the horizon: " + failureB);
-        if (rb != null)
-        {
-            var m = rb.Milk;
-            // lineA holds 2, lineB 5: every B and two A are delivered, two A stay at their origin with no room
-            Check(m.Delivered == 4 && m.DeliveredByFlow["fA"] == 2 && m.DeliveredByFlow["fB"] == 2, $"delivered {m.Delivered}");
-            Check(rb.El["orgA"].GetQueueLength() == 2, "two A wait at the depot for room at lineA");
-            Check(m.CurrentState == MilkRun.WAITING_DEPARTURE, "the train waits for a request, without spinning (" + m.CurrentState + ")");
-        }
+        var any = With("Any");
+        Check(any.Milk.DeliveredByFlow["fA"] == 1 && any.Milk.DeliveredByFlow["fB"] == 1, "Any: the B behind the second A is delivered");
+        var head = With("Head");
+        Check(head.Milk.DeliveredByFlow["fA"] == 1 && head.Milk.DeliveredByFlow["fB"] == 0 && head.El["orgA"].GetQueueLength() == 2,
+              "Head: the second A keeps the B waiting");
     }
 
     static void TestErrors()
@@ -1016,38 +751,9 @@ static class Program
               "empties without a destination");
     }
 
-    // a calculated request field reads the model's
-    // elements (content('X') / free('X') / get('X', 'p')) as every other expression does; get('m', 'state') reads the element's
-    // state, so a reaction on StateChanged is no longer needed to keep it in a property.
-    static void TestRequestFieldsReach()
+    // src → router (routing expression) → m1 | m2 (5 each); parts at 0, 1, 2
+    static void TestMachineState()
     {
-        SimulationConfig WithField(string formula)
-        {
-            var c = FillLine("Loading", -1, (0, 2), (0, 1));
-            var p = c.Elements.Find(e => e.Id == "milk");
-            p.Set("requestFields", new List<MilkRunRequestFieldSettings> { MilkRunRequestFieldSettings.Of("f", formula) });
-            (p.Get<List<NamedOrderSettings>>("namedOrders")).Add(NamedOrderSettings.Of("ByF", "|f"));
-            p.Set("deliveryOrder", "ByF");
-            return c;
-        }
-        List<string> log = null;
-        Build(WithField("distance * 2"), run => log = Arrivals(run, "sB", "sC"));
-        Check(string.Join(" ", log) == "sB@13 sC@24", "a formula over the request's own fields works (nearest first): " + string.Join(" ", log));
-        foreach (string formula in new[] { "content(destination.name)", "destination.content", "content('sB')", "free('sC')", "get('sB', 'content')" })
-        {
-            var cfg = WithField(formula);
-            var f = new HeadlessModelFactory(new SimClock(cfg.Seed));
-            f.BuildModel(cfg);
-            string error = null;
-            try { Build(cfg); } catch (InvalidOperationException ex) { error = ex.Message; }
-            Check(error == null, $"'{formula}': a request field reads other elements: {error}");
-        }
-        // origin.x in a formula reads the origin, as in an order key; a property no element has fails the build
-        string parse = null;
-        try { Build(WithField("origin.prio + origin.content")); } catch (FormatException ex) { parse = ex.Message; }
-        Check(parse != null && parse.Contains("no element has a property 'prio'"), "origin.x is checked when the model is built: " + parse);
-
-        // a machine's state: src → router (routing expression) → m1 | m2 (5 each); parts at 0, 1, 2
         string Routed(string expr, bool busyReactions)
         {
             var c = new SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 50 };

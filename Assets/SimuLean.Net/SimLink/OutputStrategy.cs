@@ -106,6 +106,12 @@ namespace SimuLean
         public int Remembered => chosen.Count;
     }
 
+    /// <summary>A strategy that takes the outputs in turn: a new run starts from the first again.</summary>
+    internal interface IRoutingTurns
+    {
+        void Reset();
+    }
+
     /// <summary>
     /// Default strategy: selects the first available output that can accept the item.
     /// </summary>
@@ -125,9 +131,11 @@ namespace SimuLean
     /// <summary>
     /// Round-robin strategy: cycles through outputs sequentially.
     /// </summary>
-    public class RoundRobinStrategy : IOutputStrategy
+    public class RoundRobinStrategy : IOutputStrategy, IRoutingTurns
     {
         private int currentIndex = 0;
+
+        void IRoutingTurns.Reset() => currentIndex = 0;
 
         public int SelectOutput(List<Element> outputs, Item item, Element source, OutputStrategyContext context)
         {
@@ -153,9 +161,11 @@ namespace SimuLean
     /// last, in connection order, wins — so equal outputs share the work instead of the first taking every tie (two
     /// equal aisles got 90 % / 10 %). Deterministic: the first decision goes to the first tied output.
     /// </summary>
-    public class ShortestQueueStrategy : IOutputStrategy
+    public class ShortestQueueStrategy : IOutputStrategy, IRoutingTurns
     {
         private int lastChosen = -1;
+
+        void IRoutingTurns.Reset() => lastChosen = -1;
 
         public int SelectOutput(List<Element> outputs, Item item, Element source, OutputStrategyContext context)
         {
@@ -216,8 +226,13 @@ namespace SimuLean
     /// Model parameter-driven routing strategy.
     /// Uses a model parameter to determine which strategy to apply.
     /// </summary>
-    public class ParameterizedRoutingStrategy : IOutputStrategy
+    public class ParameterizedRoutingStrategy : IOutputStrategy, IRoutingTurns
     {
+        void IRoutingTurns.Reset()
+        {
+            foreach (var s in new[] { shortestQueue, roundRobin, defaultStrategy }) (s as IRoutingTurns)?.Reset();
+        }
+
         private readonly string parameterKey;
         private readonly IOutputStrategy defaultStrategy;
 
@@ -269,8 +284,10 @@ namespace SimuLean
     /// Item priority-based routing strategy.
     /// Routes high-priority items to specific outputs.
     /// </summary>
-    public class PriorityRoutingStrategy : IOutputStrategy
+    public class PriorityRoutingStrategy : IOutputStrategy, IRoutingTurns
     {
+        void IRoutingTurns.Reset() => ((IRoutingTurns)shortestQueue).Reset();
+
         private readonly ShortestQueueStrategy shortestQueue = new ShortestQueueStrategy();
 
         public int SelectOutput(List<Element> outputs, Item item, Element source, OutputStrategyContext context)
@@ -294,7 +311,7 @@ namespace SimuLean
     /// Routes by an expression over the item and the routing element (the common syntax): its value is the output index
     /// (0-based) — e.g. <c>item.color == 'red' ? 0 : 1</c>, or a bare label holding the index — or, with a
     /// <c>value → output</c> map, the key of the map. Unmapped / out-of-range values use <see cref="DefaultIndex"/>
-    /// (−1 = wait). The chosen output must be able to accept the item, otherwise the item waits (no fallback), which
+    /// (−1 = wait); a text that is not a number is refused (it would count as 0, the first output). The chosen output must be able to accept the item, otherwise the item waits (no fallback), which
     /// keeps routing deterministic.
     /// <para><b>Random functions draw once per item.</b> An expression is evaluated again each time its item is
     /// offered (the chosen output was full, the item waits and is offered again). Its random draws (<c>rand()</c>,
@@ -330,13 +347,13 @@ namespace SimuLean
         {
             var stream = source?.RandomStreamFor("routing");
             double v;
-            if (stream == null || item == null) { scope.RandomStream = stream; v = expression.Number(scope.Set(item, source)); }
+            if (stream == null || item == null) { scope.RandomStream = stream; v = expression.Output(scope.Set(item, source)); }
             else
             {
                 draws.TryGetValue(item, out var recorded);
                 replay.Begin(stream, recorded);
                 scope.RandomStream = replay;
-                try { v = expression.Number(scope.Set(item, source)); }
+                try { v = expression.Output(scope.Set(item, source)); }
                 finally { scope.RandomStream = null; }
                 if (recorded == null && replay.Recorded != null) draws[item] = replay.Recorded;
                 replay.End();
@@ -357,7 +374,7 @@ namespace SimuLean
         /// evaluation named an output. The diagnosis reports it instead of "waits for" the outputs.</summary>
         public string Unrouted { get; private set; }
 
-        private HashSet<double> warned;
+        private Dictionary<double, ModelWarning> warned;   // null = logged only (no model)
 
         // an index that names no output holds the item for ever: say so once per element and value
         private void Unroutable(int outputs, Item item, Element source, double v, bool mapped)
@@ -365,12 +382,14 @@ namespace SimuLean
             string value = v.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
             Unrouted = (mapped ? $"routing gives output {value} of {outputs} (0 to {outputs - 1})" : $"routing gives {value}, which is not mapped to an output")
                        + $" for '{expression.Text}': the item waits";
-            if (warned == null) warned = new HashSet<double>();
-            if (!warned.Add(v)) return;
+            if (warned == null) warned = new Dictionary<double, ModelWarning>();
+            if (warned.TryGetValue(v, out var told)) { told?.CountItem(item); return; }
             var clock = source?.GetSimClock();
             string at = clock != null ? "t=" + clock.GetSimulationTime().ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + " " : "";
             string message = $"[SimuLean] {at}Element '{source?.Name}': {Unrouted} (item {item?.GetId().ToString() ?? "-"}); later items with this value wait too, without another warning.";
-            if (clock != null) clock.Context.Warn(message); else SimLog.Warning(message);
+            if (clock != null) told = clock.Context.Warn(message); else SimLog.Warning(message);
+            warned[v] = told;
+            told?.CountItem(item);
         }
 
         public void Forget(Item item) => draws.Remove(item);

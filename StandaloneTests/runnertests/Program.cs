@@ -38,6 +38,7 @@ static class Program
         Run("StudySpec: set, metrics, scenarios, where, derived — the same results as the Study API; the answer", TestStudySpecRuns);
         Run("StudySpec: a Queue a run filled at the default capacity is noted in warnings; no number changes", TestDefaultCapacityNote);
         Run("StudySpec: min / max over the replications with detail=full; compareTo gives paired differences on common seeds", TestPairedAndRange);
+        Run("What was seen when a model was made is told by its check, its runs and their results, once, and does not make it another model", TestWarningsOfTheConfig);
         Run("StudySpec: the model's own warnings travel in the results and the answer gives each cause once, capped", TestModelWarnings);
         Run("StudySpec: metrics of a Source / Sink that are no KPIs, an expression as a metric, a constant derived metric, a range as a level are flagged", TestStudyMetricNotes);
         Run("StudySpec: factor levels echoed typed; a factor whose every level gives the same results is noted", TestStudyLevelNotes);
@@ -60,6 +61,7 @@ static class Program
         Run("BatchedObjective: an optimisation by batches (as to the runner) makes the same search as the classic one", TestBatchedObjective);
         Run("Runner --stream: each run on its own line as it ends, the set last; reassembled it is the study's", TestStreaming);
         Run("Runner serve: the editor's session — batches by id on the standard input, errors answered, exit", TestServe);
+        Run("Runner serve: a model kept loaded, evaluated by points and saved", TestModelSession);
         Run("Runner: a designed experiment and a search over a text key and a number key give the same values as in process", TestRunnerTextAndNumberKeys);
         Run("Runner: every reference model's statistics out of process are the in-process ones", TestRunnerStatisticsOfEveryModel);
         Run("Runner: a study past its size limits is refused, counted, before anything runs", TestRunnerRefusesHugeStudy);
@@ -249,6 +251,33 @@ static class Program
         Check(StudySpec.DefaultCapacityNotes(ks.Model, kr).Count == 0, "a Queue that never filled is not noted");
     }
 
+    static void TestWarningsOfTheConfig()
+    {
+        const string Old = "Walk grid 'Floor' was baked before something on its floor changed.";
+        var model = ReferenceModels.BasicLine();
+        string plain = ConfigJson.Serialize(model), print = ModelComparison.Fingerprint(model);
+        Check(!plain.Contains("\"Warnings\""), "a model without them is written as before");
+        model.Warnings.Add(Old);
+        model.Warnings.Add(Old);
+        Check(ConfigJson.Deserialize(ConfigJson.Serialize(model)).Warnings.Count == 2, "they travel in the model's file, to the runner");
+        Check(ModelComparison.Fingerprint(model) == print && ModelComparison.Changes(ReferenceModels.BasicLine(), model).Count == 0, "the model is the same one");
+
+        var study = new StudySpec { Horizon = 300, Replications = 2, Metrics = "out=sink.input" }.Build(model, out var options, out var warnings);
+        Check(study.Check().Warnings.Count(w => w.Contains(Old)) == 1, "a check says it");
+        var results = study.Run();
+        options.Finish(results);
+        Check(results.Runs.All(r => r.Results.Info.Warnings.Count(w => w.Text.Contains(Old)) == 1), "each run keeps it with its results");
+        warnings = StudySpec.Checked(study);
+        var told = ((List<object>)StudySpec.Answer(results, false, warnings)["warnings"]).Cast<string>().ToList();
+        Check(told.Count(w => w.Contains(Old)) == 1, "the answer says it once: " + string.Join(" | ", told));
+
+        // one layout of two: once too, after its name
+        var two = new Study(ReferenceModels.BasicLine()) { RunTime = 300 };
+        two.Layout("Near", model).Factor(Study.LayoutFactor, Study.BaseLayout, "Near").Metric("out", "sink.input");
+        told = ((List<object>)StudySpec.Answer(two.Run(), false, StudySpec.Checked(two))["warnings"]).Cast<string>().Where(w => w.Contains(Old)).ToList();
+        Check(told.Count == 1 && told[0].Contains("Near"), "of one layout: once, with its name: " + string.Join(" | ", told));
+    }
+
     static void TestModelWarnings()
     {
         // basic_line routed by a label nothing sets: the model warns once per run, at the first item (a time per seed)
@@ -261,13 +290,13 @@ static class Program
         var results = study.Run();
         options.Finish(results);
         Check(results.Runs.Count == 3 && results.Runs.All(r => r.Results != null && r.Results.Info.Warnings.Count == 1
-                                                               && r.Results.Info.Warnings[0].Contains("'tpye' is not set")),
+                                                               && r.Results.Info.Warnings[0].Text.Contains("'tpye' is not set")),
               "each run's results carry its model warning");
         var back = ResultSetJson.Deserialize(ResultSetJson.Serialize(results));
         Check(back.Runs.Select(r => string.Join("|", r.Results.Info.Warnings)).SequenceEqual(results.Runs.Select(r => string.Join("|", r.Results.Info.Warnings))),
               "the warnings travel in the result set's JSON (the runner's answer)");
         var notes = ((List<object>)StudySpec.Answer(results, false, warnings)["warnings"]).Cast<string>().Where(w => w.StartsWith("[SimuLean] t=")).ToList();
-        Check(notes.Count == 1 && notes[0].Contains("'tpye' is not set") && (results.Runs.Select(r => r.Results.Info.Warnings[0]).Distinct().Count() == 1
+        Check(notes.Count == 1 && notes[0].Contains("'tpye' is not set") && (results.Runs.Select(r => r.Results.Info.Warnings[0].Text).Distinct().Count() == 1
                                                                            || notes[0].Contains("more run(s) of this answer")),
               "one line for the three runs: " + string.Join(" | ", notes));
 
@@ -276,10 +305,32 @@ static class Program
         co.Finish(cr);
         Check(StudySpec.ModelWarningNotes(cr).Count == 0 && cr.Runs.All(r => r.Results.Info.Warnings.Count == 0), "no warning, no line");
 
+        // how often, after the runs; a command that also logged the text does not list it twice
+        var often = new ResultSet();
+        foreach (int seed in new[] { 1, 2 })
+            often.Runs.Add(new ResultRun { Scenario = "s", Seed = seed, Warnings = new List<RunWarning> { new RunWarning($"[SimuLean] t={seed} 'M' warned", 10 * seed) } });
+        string line = StudySpec.ModelWarningNotes(often).Single();
+        Check(line.EndsWith("(and in 1 more run(s) of this answer, at other times) (it happened 10 times in the run)"), "one line for runs that differ in how often: " + line);
+        Check(RunWarning.Says(new[] { "a (it happened 3 times in the run)" }, "a") && !RunWarning.Says(new[] { "ab" }, "a"), "the logged copy of a counted warning is the same warning");
+        Check(RunWarning.Says(new[] { "Scenario 'A': a" }, "a") && RunWarning.Says(new[] { "Scenarios 'A', 'B' and 2 more: a (it happened 3 times in the run)" }, "a") && RunWarning.Says(new[] { "Layout 'U-line': a" }, "a"),
+              "also when it is told of a scenario or a layout");
+        Check(!RunWarning.Says(new[] { "Scenario 'A': b a", "Team 'T': a", "Scenario 'A': ab" }, "a"), "another warning that holds its text is not it");
+
+        // what the check told of each scenario, with the number of each, is not told again for the runs together
+        const string Few = "[SimuLean] 'Press' asks for 5 of team 'Crew', and the team has ";
+        var lacking = new ResultSet();
+        foreach (int members in new[] { 1, 2, 2 })
+            lacking.Runs.Add(new ResultRun { Scenario = "Crew=" + members, Seed = 1, Warnings = new List<RunWarning> { new RunWarning(Few + members, members == 1 ? 1 : 7) } });
+        List<string> Lacks(params string[] told) => ((List<object>)StudySpec.Answer(lacking, false, told.ToList())["warnings"]).Cast<string>().Where(w => w.Contains(Few)).ToList();
+        var checkedBoth = new[] { "Scenario 'Crew=1': " + Few + 1, "Scenario 'Crew=2': " + Few + 2 };
+        Check(Lacks(checkedBoth).SequenceEqual(checkedBoth), "each once: " + string.Join(" | ", Lacks(checkedBoth)));
+        Check(Lacks(Few + 1, Few + 2).Count == 2, "also when they name no scenario: " + string.Join(" | ", Lacks(Few + 1, Few + 2)));
+        Check(Lacks(checkedBoth[0]).Count == 2 && Lacks().Count == 1, "one that was not told of every number still is: " + string.Join(" | ", Lacks(checkedBoth[0])));
+
         // twelve causes in one run: the first ten, then a count; the same kind twice in a run (two elements) is two causes
         var set = new ResultSet();
         var run = new ResultRun { Scenario = "s", Results = new RunResults() };
-        foreach (char c in "abcdefghijkl") run.Results.Info.Warnings.Add("[SimuLean] t=1 '" + c + "' warned");
+        foreach (char c in "abcdefghijkl") run.Results.Info.Warnings.Add(new RunWarning("[SimuLean] t=1 '" + c + "' warned"));
         set.Runs.Add(run);
         var capped = StudySpec.ModelWarningNotes(set);
         Check(capped.Count == StudySpec.MaxModelWarnings + 1 && capped.Last().Contains("2 more model warning(s)"), "capped: " + string.Join(" | ", capped));
@@ -287,8 +338,8 @@ static class Program
         foreach (int seed in new[] { 1, 2 })
         {
             var r = new ResultRun { Scenario = "s", Seed = seed, Results = new RunResults() };
-            r.Results.Info.Warnings.Add($"[SimuLean] t={seed} 'M1' warned");
-            r.Results.Info.Warnings.Add($"[SimuLean] t={seed} 'M2' warned");
+            r.Results.Info.Warnings.Add(new RunWarning($"[SimuLean] t={seed} 'M1' warned"));
+            r.Results.Info.Warnings.Add(new RunWarning($"[SimuLean] t={seed} 'M2' warned"));
             twice.Runs.Add(r);
         }
         var two = StudySpec.ModelWarningNotes(twice);
@@ -453,6 +504,11 @@ static class Program
         var withError = (Dictionary<string, object>)((List<object>)StudySpec.Answer(set, true, null)["scenarios"])[0];
         Check((string)withError["firstError"] == "boom" && ((List<object>)withError["perRun"]).Cast<Dictionary<string, object>>().Any(r => r.TryGetValue("error", out object x) && (string)x == "boom"),
               "a failed run: firstError and perRun carry it");
+        // a run that ended without a value: the mean is of the others, and the answer says so
+        List<string> Said() => ((List<object>)StudySpec.Answer(set, false, null)["warnings"]).Cast<string>().Where(w => w.Contains("'out' has a value in")).ToList();
+        Check(Said().Count == 0, "every run that ended has its value: nothing said");
+        set.Runs[1].Error = null;
+        Check(Said().Count == 1 && Said()[0].Contains("in 1 of 2 runs"), "one of two runs without a value: " + string.Join(" | ", Said()));
     }
 
     // the arguments of a page's next: "… top=25 offset=50 sort=-out"
@@ -631,6 +687,20 @@ static class Program
         var h = ((List<object>)extras["history"]).Cast<List<object>>().ToList();
         Check(h.Count == 2 && Num(h[1][1]) == 20 && Num(h[1][2]) == -10, "the history where it changed: " + MiniJson.Serialize(h));
         Check(StudySpec.OptimizationExtras(new ResultSet { Source = "study" }, 5, true).Count == 0, "another set adds nothing");
+
+        // the order of the tasks of a large work: whole for the best, how it begins for the others
+        var works = new ResultSet { Name = "GA", Source = "optimization" };
+        string Order(int first) => string.Join(" > ", Enumerable.Range(first, 60).Select(i => "task " + i));
+        for (int i = 0; i < 2; i++)
+        {
+            var c = new ResultCandidate { Fitness = -i };
+            c.Parameters.Add(new KeyValuePair<string, string>("Site.taskOrder", Order(i)));
+            works.Candidates.Add(c);
+        }
+        string OrderAt(bool full, int i) => (string)((Dictionary<string, object>)((Dictionary<string, object>)((List<object>)StudySpec.OptimizationExtras(works, 0, full)["candidates"])[i])["values"])["Site.taskOrder"];
+        Check(OrderAt(false, 0) == Order(0), "the best order is whole");
+        Check(OrderAt(false, 1).StartsWith("task 1 > task 2 > task 3 > …") && OrderAt(false, 1).Contains("60 tasks"), "another one tells how it begins: " + OrderAt(false, 1));
+        Check(OrderAt(true, 1) == Order(1), "detail=full gives them all");
     }
 
     static void TestAnswerPages()
@@ -1144,7 +1214,7 @@ static class Program
         a.Metric("end", "model.end_time");
         var b = new Study(ReferenceModels.All().First(m => m.Key == "basic_line").Value) { Threads = 2 }.WithReplications(2).WithSeed(4);
         b.Metric("end", "model.end_time");
-        string input = StudyBatch.Serialize(a.Batch(), "a") + "\n" + "{\"kind\":\"nonsense\",\"id\":\"x\"}\n" +
+        string input = StudyBatch.Serialize(a.Batch(), "a") + "\n" + "{\"kind\":\"nonsense\",\"id\":\"x\"}\n{\"kind\":\"release\"}\n" +
                        StudyBatch.Serialize(b.Batch(), "b") + "\n{\"kind\":\"exit\"}\n";
         var o = new System.IO.StringWriter();
         int code = SimuLean.Runner.RunnerCli.Run(new[] { "serve" }, new System.IO.StringReader(input), o, new System.IO.StringWriter());
@@ -1164,8 +1234,77 @@ static class Program
         var sb = Of("b");
         Check(sa != null && Comparable(sa) == Comparable(a.Run()), "batch a, answered with its id: the study's set");
         Check(sb != null && Comparable(sb) == Comparable(b.Run()), "batch b in the same session: the study's set");
+        Check(lines.Count(l => (string)l["kind"] == "released") == 1, "asked to end the planners' programs, it says when it has");
         var bad = lines.FirstOrDefault(l => l.TryGetValue("id", out object i) && (string)i == "x");
         Check(bad != null && (string)bad["kind"] == "error" && ((string)bad["message"]).Contains("nonsense"), "an unknown request answers an error and the session goes on");
+    }
+
+    static List<Dictionary<string, object>> Serve(params string[] requests)
+    {
+        var o = new System.IO.StringWriter();
+        SimuLean.Runner.RunnerCli.Run(new[] { "serve" }, new System.IO.StringReader(string.Join("\n", requests) + "\n{\"kind\":\"exit\"}\n"), o, new System.IO.StringWriter());
+        return o.ToString().Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(l => (Dictionary<string, object>)MiniJson.Parse(l.Trim())).ToList();
+    }
+
+    static void TestModelSession()
+    {
+        string folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "simulean-session-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(folder);
+        try
+        {
+            var model = new SimulationConfig { MaxSimulationTime = 500 };
+            ElementConfig El(string type, string name) { var e = new ElementConfig(name, type, name); model.Elements.Add(e); return e; }
+            void Exponential(ElementConfig e, string key, double rate) { e.Set(key + ".strategyType", "Exponential"); e.Set(key + ".exponentialRate", rate); }
+            var arrivals = El("Source", "In"); arrivals.Set("mode", "InterArrival"); Exponential(arrivals, "interArrivalDistribution", 1);
+            El("Queue", "Wait").Set("capacity", 5);
+            var work = El("MultiServer", "Work"); work.Set("capacity", 1); Exponential(work, "delayStrategy", 0.4);
+            El("Sink", "Out");
+            foreach (var (from, to) in new[] { ("In", "Wait"), ("Wait", "Work"), ("Work", "Out") }) model.Connections.Add(new ConnectionConfig(from, to, "General"));
+            string file = System.IO.Path.Combine(folder, "model.json"), saved = System.IO.Path.Combine(folder, "results.json");
+            System.IO.File.WriteAllText(file, "{\"engine\":\"abc\"," + ConfigJson.Serialize(model).Substring(1));
+            string load = "{\"kind\":\"load\",\"id\":\"l\",\"file\":" + MiniJson.Serialize(file) + "}";
+            string Ask(string id, string points, string metrics = "{\"out\":\"Out.input\"}", string more = "")
+                => "{\"kind\":\"evaluate\",\"id\":\"" + id + "\",\"replications\":3,\"seed\":4,\"metrics\":" + metrics + ",\"points\":" + points + more + "}";
+            var lines = Serve(Ask("early", "[{}]"), load,
+                              Ask("a", "[{\"Work.capacity\":2},{\"Work.capacity\":2.3},{\"Work.capacity\":3.0},{}]"),
+                              Ask("alone", "[{\"Work.capacity\":2.3}]"), Ask("path", "[{\"Wrok.capacity\":2}]"), Ask("metric", "[{}]", "{\"out\":\"Uot.input\"}"),
+                              Ask("seeds", "[{}]").Replace("\"seed\":4", "\"seed\":3000000000"),
+                              "{\"kind\":\"describe\",\"id\":\"d\"}",
+                              Ask("s", "[{\"Work.capacity\":2},{\"Work.capacity\":2}]", more: ",\"file\":" + MiniJson.Serialize(saved)).Replace("\"evaluate\"", "\"save\""));
+            List<Dictionary<string, object>> Of(string id) => lines.Where(l => l.TryGetValue("id", out object i) && (string)i == id).ToList();
+            string Message(string id) => Of(id).Last()["message"] as string ?? "";
+            Check(Message("early").Contains("load"), "a point before the model: told to load one");
+            Check((string)Of("l").Single()["writtenBy"] == "abc" && Convert.ToDouble(Of("l").Single()["horizon"]) == 500, "loaded: the engine that wrote the file and the horizon");
+
+            var study = new Study(model).WithReplications(3).WithSeed(4).Factor("Work.capacity", "2", "3").Metric("out", "Out.input");
+            var expected = study.Run();
+            Check(expected.Runs.All(r => r.Error == null), "the study runs: " + expected.Runs.FirstOrDefault(r => r.Error != null)?.Error);
+            List<double> Values(List<Dictionary<string, object>> of, int point) => of.Where(l => (string)l["kind"] == "evaluation" && (long)l["point"] == point)
+                .OrderBy(l => (long)l["replication"]).Where(l => l.ContainsKey("values")).Select(l => Convert.ToDouble(((List<object>)l["values"])[0])).ToList();
+            var a = Of("a");
+            foreach (var (point, scenario) in new[] { (0, 0), (2, 1) })
+                Check(Values(a, point).SequenceEqual(expected.RunsOf(expected.Scenarios[scenario].Name).Select(r => r.Metrics["out"])), "point " + point + ": each replication as a study gives it");
+            var refused = a.Where(l => (string)l["kind"] == "evaluation" && (long)l["point"] == 1).ToList();
+            Check(refused.Count == 3 && refused.All(l => ((string)l["error"]).Contains("whole numbers")), "a number of servers that is not whole is refused, whatever it is sent with");
+            Check(Of("alone").Where(l => (string)l["kind"] == "evaluation").All(l => ((string)l["error"]).Contains("whole numbers")), "and alone, with the same words");
+            Check(Values(a, 3).Count == 3 && (string)a.Last()["kind"] == "evaluated" && Math.Abs(Convert.ToDouble(a.First()["t"]) - 4.3027) < 1e-3, "the other points are run, each run with the quantile of the interval");
+            Check(Message("path").Contains("Work") && Message("metric").Contains("Out"), "an unknown name refuses the request and suggests the closest");
+
+            Check(Message("seeds").Contains("2147483647"), "seeds past the last are refused, not all taken for it");
+
+            var described = Of("d").Single();
+            var parameters = ((List<object>)described["parameters"]).Cast<Dictionary<string, object>>().ToDictionary(p => (string)p["path"]);
+            Check((string)parameters["Work.capacity"]["kind"] == "integer" && Convert.ToDouble(parameters["Work.capacity"]["value"]) == 1, "what can be set, with its kind and value");
+            var metrics = ((List<object>)described["metrics"]).Cast<Dictionary<string, object>>().Select(m => (string)m["path"]).ToList();
+            Check(metrics.Contains("Out.input") && metrics.Contains("model.end_time"), "what can be read");
+            foreach (string path in metrics) { study.Metrics.Clear(); study.Metric("m", path); }   // every path listed is one a study takes
+            Check(study.Check().Ok, "a listed path is one a study takes");
+
+            var tables = (Dictionary<string, object>)((Dictionary<string, object>)MiniJson.Parse(System.IO.File.ReadAllText(saved)))["tables"];
+            var runs = ((List<object>)tables["runs"]).Cast<Dictionary<string, object>>().ToList();
+            Check(runs.Count == 6 && runs.Select(r => (string)r["scenario"]).Distinct().Count() == 2, "saved: every run, the same point twice under two names");
+        }
+        finally { System.IO.Directory.Delete(folder, true); }
     }
 
     static void TestErrors()

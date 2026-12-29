@@ -7,7 +7,7 @@ namespace SimuLean.Unity
     /// The mechanics of a crane model that <see cref="CraneResourceView"/> drives for a crane resource: the head's plan
     /// position (frame x / z: trolley along the bridge = x, bridge along the runway = z) and its cup height (frame y,
     /// where a load's top hangs). Implemented by the library's gantry portal (<see cref="GantryRig"/>), the hall overhead
-    /// crane (<see cref="UnityOverheadCrane"/>) and the travelling-leg gantries (<see cref="TravelingGantryRig"/>: Goliath crane,
+    /// crane (<see cref="UnityOverheadCrane"/>), the travelling-leg gantries (<see cref="TravelingGantryRig"/>: Goliath crane,
     /// welding gantry). A member prefab carrying one is driven as a crane (<see cref="UnityResourceTeam"/>). View only.
     /// </summary>
     public interface ICraneRig
@@ -33,5 +33,12 @@ namespace SimuLean.Unity
 
         /// <summary>Sizes and places the crane so its head reaches every world point given (with a margin).</summary>
         void FitAround(IEnumerable<Vector3> worldPoints, float margin = 1f);
+
+        /// <summary>The head's plan at <paramref name="share"/> (0..1) of its way between two points. A bridge and a trolley
+        /// follow their axes, as the engine moves them: <paramref name="onAxes"/>, the default.</summary>
+        Vector2 PlanBetween(Vector2 from, Vector2 to, float share, Vector2 onAxes) => onAxes;
+
+        /// <summary>What holds a load under the hook (a spreader beam, a chain sling), told of the load by the view; null = none.</summary>
+        CraneLoadGear LoadGear => null;
     }
 }

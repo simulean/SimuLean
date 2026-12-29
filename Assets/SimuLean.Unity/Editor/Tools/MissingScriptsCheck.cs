@@ -5,13 +5,13 @@ using UnityEngine.SceneManagement;
 namespace SimuLean.Unity.Editor
 {
     /// <summary>
-    /// <i>Tools ▸ SimuLean ▸ Checks ▸ Remove Missing Scripts</i>: removes the components whose script no longer exists
+    /// <i>SimuLean ▸ Maintenance ▸ Remove Missing Scripts</i>: removes the components whose script no longer exists
     /// from every object of the open scenes (Undo-recorded) — e.g. after a SimuLean component was retired
     /// (<c>SElementStatsDisplay</c>), in scenes the migration did not touch.
     /// </summary>
     public static class MissingScriptsCheck
     {
-        [MenuItem("Tools/SimuLean/Checks/Remove Missing Scripts")]
+        [MenuItem(SimuLeanMenu.Checks + "Remove Missing Scripts", priority = SimuLeanMenu.Maintenance + 1)]
         public static void RemoveFromOpenScenes()
         {
             int removed = 0;
@@ -29,6 +29,7 @@ namespace SimuLean.Unity.Editor
                     }
             }
             Debug.Log($"[SimuLean] Removed {removed} missing script component(s) from the open scenes.");
+            Notice.InScene(removed == 0 ? "No missing scripts in the open scenes" : $"Removed {removed} missing script(s): Undo brings them back");
         }
     }
 }

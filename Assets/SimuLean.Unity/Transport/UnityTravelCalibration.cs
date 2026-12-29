@@ -58,14 +58,14 @@ namespace SimuLean.Unity
         {
             LastComparison.Clear();
             var sim = UnitySimClock.Instance;
-            if (sim == null || team == null) return;
+            if (sim == null || team == null) { Debug.LogWarning("[SimuLean] Travel Calibration: nothing to compare without a clock and a team."); return; }
             double t = sim.clock.GetSimulationTime();
-            if (t <= 0) return;
+            if (t <= 0) { Debug.LogWarning("[SimuLean] Travel Calibration: nothing to compare yet, the run has not started."); return; }
 
             SimulationConfig cfg = SceneExtractor.Extract().Config;
 
             var clock = new SimClock(cfg.Seed);
-            var factory = new HeadlessModelFactory(clock);
+            using var factory = new HeadlessModelFactory(clock) { PlannerPatience = 2 };   // the scene itself may hold the planner
             var built = factory.BuildModel(cfg);
             factory.StartModel();
             clock.AdvanceClock(t);

@@ -23,7 +23,7 @@ namespace SimuLean.Unity
         public string configFileName = "simulation_config.json";
 
         /// <summary>The model of the scene (or of <see cref="modelRoot"/>) as a <see cref="SimulationConfig"/>.</summary>
-        public SimulationConfig ExtractConfiguration() => SceneExtractor.Extract(modelRoot).Config;
+        public SimulationConfig ExtractConfiguration() => SceneExtractor.ExtractForRun(modelRoot).Config;
 
         // =====================================================================
         //  JSON import / export helpers

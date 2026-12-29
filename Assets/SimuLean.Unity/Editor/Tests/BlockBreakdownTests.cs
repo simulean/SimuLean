@@ -166,7 +166,9 @@ namespace SimuLean.Unity.Editor.Tests
                 var go = SimuLeanWindow.Place(entry, Vector3.zero);
                 created.Add(go);
                 Assert.IsNotNull(go.GetComponent(type), name);
-                Assert.IsNotNull(go.GetComponent<StationModel>()?.Instance, $"{name}: no model in the scene");
+                if (type == typeof(UnityErectionDock)) Assert.IsTrue(go.GetComponent<UnityBerth>().HasGenerated, $"{name}: no berth in the scene");
+                else if (go.TryGetComponent(out ModularAssetBehaviour own)) Assert.IsTrue(own.HasGenerated, $"{name}: not drawn");
+                else Assert.IsNotNull(go.GetComponent<StationModel>()?.Instance, $"{name}: no model in the scene");
                 Assert.IsNotNull(AssetDatabase.LoadMainAssetAtPath(LibraryModels.Path(entry.IconPath) ?? entry.IconPath), $"{name}: icon");
             }
             var stock = SimuLeanWindow.Place(SimuLeanWindow.CollectEntries().First(e => e.Name == "Steel Stockyard"), Vector3.zero);
@@ -176,34 +178,52 @@ namespace SimuLean.Unity.Editor.Tests
             var line = SimuLeanWindow.Place(SimuLeanWindow.CollectEntries().First(e => e.Name == "Panel Line"), Vector3.zero);
             created.Add(line);
             var panel = line.GetComponentsInChildren<UnityMultiServer>();
-            Assert.AreEqual(4, panel.Length, "the panel line's 4 stations");
-            for (int i = 0; i < 3; i++) CollectionAssert.AreEqual(new[] { panel[i + 1] }, panel[i].nextElements, "connected in line");
+            Assert.AreEqual(5, panel.Length, "the panel line's stations");
 
             var dockEntry = SimuLeanWindow.CollectEntries().First(e => e.Type == typeof(UnityErectionDock));
             Assert.AreEqual(SimuLeanModules.Shipbuilding, dockEntry.Subgroup);
             Assert.IsNotNull(AssetDatabase.LoadMainAssetAtPath(LibraryModels.Path(dockEntry.IconPath) ?? dockEntry.IconPath), "the element's icon");
         }
 
+        // the plate lies on the bed, not on top of the portal; the portal passes over the whole bed
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
         [Test]
-        public void TheBlockProcessCompositeBuildsTheShipFromTheSampleHull()
+        public void ThePlateCuttingPresetLaysThePlateOnTheBedUnderItsPortal()
         {
-            var root = SimuLean.Unity.Editor.Naval.NavalPresets.BlockProcess(null, dbPath);
+            var go = SimuLeanWindow.Place(SimuLeanWindow.CollectEntries().First(e => e.Name == "Plate Cutting"), Vector3.zero);
+            created.Add(go);
+            var place = go.GetComponent<UnityMultiServer>().inItemPosition;
+            Assert.IsNotNull(place, "the plate's place");
+            Assert.AreEqual(0.7f, place.position.y, 0.01f, "the top of the bed");
+            var portal = go.GetComponentsInChildren<Transform>().First(t => t.name == MachineStateView.PortalNode);
+            Assert.AreEqual(12.8f, Mathf.Abs(MachineStateView.PortalTravel(portal, place).x), 0.05f, "the portal's way");
+            go.GetComponent<StationModel>().Rebuild();
+            var after = go.GetComponent<UnityMultiServer>().inItemPosition;
+            Assert.IsTrue(after != null && after.name == MachineStateView.PlateNode, "the place survives a rebuild of the model");
+        }
+
+        [RequiresPack(SimuLeanPacks.Shipbuilding)]
+        [Test]
+        public void TheBlockShopTemplateAssemblesTheSampleHullsBlocksFromTheirOwnSubBlocks()
+        {
+            var root = SimuLean.Unity.Editor.Naval.NavalPresets.BlockShop(null, dbPath);
             created.Add(root);
             Assert.IsTrue(ProjectDatabaseRegistry.GetOrOpen(dbPath).TableExists(SimuLean.Unity.Editor.Naval.NavalPresets.SampleHullTable));
             Assert.IsFalse(SimuLean.Unity.Editor.Naval.NavalPresets.EnsureSampleHull(dbPath), "an existing table is kept");
-            Assert.AreEqual(4, root.GetComponentInChildren<UnityErectionDock>().expectedBlocks);
+            root.GetComponentsInChildren<UnitySink>().Single().keepItems = true;
 
             var cfg = SceneExtractor.Extract(root).Config;
-            cfg.MaxSimulationTime = 2000;
+            cfg.MaxSimulationTime = 20000;
             var clock = new SimClock(7);
             var model = new SimuLean.Headless.HeadlessModelFactory(clock);
             model.BuildModel(cfg);
             model.StartModel();
-            clock.AdvanceClock(2000);
-            var dock = (ErectionDock)model.Find("Slipway");
-            var launch = (Sink)model.Find("Launch");
-            Assert.AreEqual(1, dock.ShipsLaunched, "the ship is launched");
-            Assert.AreEqual(4, launch.Kept[0].GetSubItems().Count, "with its 4 blocks");
+            clock.AdvanceClock(20000);
+            var made = ((Sink)model.Find("Finished Blocks")).Kept;
+            CollectionAssert.AreEquivalent(new[] { 1.0, 2.0, 3.0, 4.0 }, made.Select(b => b.GetLabelOrDefault("block", 0)).ToArray());
+            var second = made.First(b => b.GetLabelOrDefault("block", 0) == 2);
+            Assert.AreEqual("curved", second.GetLabelText("kind"), "a side block, though its first sub-block is a panel of shell");
+            Assert.AreEqual(7.2, second.GetLabelOrDefault("depth", 0), 1e-6);
             Assert.AreEqual(0, model.Find("Sub-Block Yard").GetQueueLength());
         }
 

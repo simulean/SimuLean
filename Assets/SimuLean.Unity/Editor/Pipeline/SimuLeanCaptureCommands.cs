@@ -84,7 +84,7 @@ namespace SimuLean.Unity.Editor
                             "(or objects=).")] string view = "",
             [CliArg("screen", "The Game view as the user sees it in Play — the runtime HUD, the badges and every screen overlay " +
                               "(a camera picture has none of them): the run under way, or paused at a moment by at=… exitPlay=false " +
-                              "first. width / height / size scale it; not with at= in the same call.")] bool screen = false,
+                              "first. width / size scale it, the height follows the Game view's proportions; not with at= in the same call.")] bool screen = false,
             [CliArg("views", "Optional views switched for this picture only, put back after it: 'Footfall Map' shown, '-Element Label' " +
                              "(or 'Name=off') hidden, separated by ';' — a view by its Library name or component type. A view that " +
                              "draws only in a run (a heat map) needs at=.")] string views = "")
@@ -152,6 +152,19 @@ namespace SimuLean.Unity.Editor
         internal static object CaptureOf(string targets, float elevation, float azimuth, float distance, float fov, string shot,
                                         int width, int height, string path, string connections, string size, bool check, string detail,
                                         string view = "", string views = "")
+            => WithOpenLayout(PictureOf(targets, elevation, azimuth, distance, fov, shot, width, height, path, connections, size, check, detail, view, views));
+
+        /// <summary>The answer with the name of the layout the scene shows (<c>openLayout</c>); as it is when the scene is its base.</summary>
+        private static object WithOpenLayout(Func<object> answer) => WithOpenLayout(answer());
+
+        private static object WithOpenLayout(object answer)
+        {
+            if (OpenLayout.NameIn(UnityEngine.SceneManagement.SceneManager.GetActiveScene()) is string layout && answer is IDictionary<string, object> told) told["openLayout"] = layout;
+            return answer;
+        }
+
+        private static object PictureOf(string targets, float elevation, float azimuth, float distance, float fov, string shot,
+                                        int width, int height, string path, string connections, string size, bool check, string detail, string view, string views)
         {
             bool sheet = string.Equals(shot?.Trim(), "all", StringComparison.OrdinalIgnoreCase);
             var askedViews = CaptureViews(views);
@@ -297,6 +310,19 @@ namespace SimuLean.Unity.Editor
         // target, which a camera render never sees), written where the agent asks instead of under Assets
         internal static object ScreenOfForTests(int width, int height, string size, string path) => ScreenOf(width, height, size, path);
 
+        /// <summary>The height of a picture <paramref name="width"/> pixels wide of a Game view of size <paramref name="view"/>:
+        /// the pipeline stretches the view to the size it is given. <paramref name="height"/> as asked when it is the view's
+        /// within a pixel, when the size is not known, or when the proportions would pass the pipeline's largest picture.</summary>
+        internal static int ScreenHeight(int width, int height, Vector2 view)
+        {
+            if (view.x < 1f || view.y < 1f || width < 1) return height;
+            int own = Mathf.Max(1, Mathf.RoundToInt(width * view.y / view.x));
+            return Mathf.Abs(own - height) <= 1 || own > LargestCapture || width > LargestCapture ? height : own;
+        }
+
+        // the pipeline's cap on a side of a picture
+        private const int LargestCapture = 4096;
+
         private static object ScreenOf(int width, int height, string size, string path)
         {
             if (!UnityEditor.EditorApplication.isPlaying)
@@ -313,6 +339,9 @@ namespace SimuLean.Unity.Editor
                        ?? throw new InvalidOperationException("the Unity pipeline's screen capture is not in this editor.");
             var method = type.GetMethod("CaptureGameView", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
                          ?? throw new InvalidOperationException("the Unity pipeline's capture_game_view changed: screen=true needs updating.");
+            var view = UnityEditor.Handles.GetMainGameViewSize();
+            int asked = height;
+            height = ScreenHeight(width, height, view);
             object result;
             try { result = method.Invoke(null, new object[] { width, height, null, null, false, 0, "screen" }); }
             catch (System.Reflection.TargetInvocationException e) { throw e.InnerException ?? e; }
@@ -327,6 +356,8 @@ namespace SimuLean.Unity.Editor
                 ["height"] = result.GetType().GetProperty("Height")?.GetValue(result),
                 ["source"] = "the Game view (HUD and overlays included)",
             };
+            if (height != asked)
+                answer["gameView"] = $"{view.x:0} × {view.y:0}: the picture keeps its proportions, {width} × {height} instead of {width} × {asked}";
             var sim = UnitySimClock.Instance;
             if (sim != null && sim.clock != null) answer["now"] = sim.clock.GetSimulationTime();
             return answer;

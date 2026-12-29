@@ -1,0 +1,19 @@
+{
+  "name": "Block_Side",
+  "description": "The side block of the reference merchant ship (kit frame: length on Unity X, breadth on Z, base on the pivot): bilge, double bottom, hopper, double side and deck, beside the double-bottom block of ShipStages.json, whose length, floors and double-bottom height it shares. The lugs stand 0.33 m over the top.",
+  "turn": 180,
+  "size": [14.4, 7.53, 6.0],
+  "size_tolerance": 0.02,
+  "base": 0.0,
+  "budget": {
+    "tris": [12000]
+  },
+  "values": {
+    "breadth": [6.0, 0.001],
+    "depth": [7.2, 0.001],
+    "double_side": [1.5, 0.001],
+    "bilge_radius": [1.5, 0.001],
+    "hopper": [1.2, 0.001],
+    "stringer": [4.5, 0.001]
+  }
+}

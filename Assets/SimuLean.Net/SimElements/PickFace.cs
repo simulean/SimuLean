@@ -54,9 +54,9 @@ namespace SimuLean
             Sku = sku ?? "";
             Positions = Math.Max(1, positions);
             StatsCollector.CountSubItemsOnEntry = true;
-            EmptiesPort = new OutboundPort(name + "/empties", simClock);
+            EmptiesPort = new OutboundPort(name + "/empties", simClock) { PortOf = this };
             emptiesLink = new DirectLink(EmptiesPort);
-            initialSource = new OutboundPort(name + "/initial", simClock, generates: true);
+            initialSource = new OutboundPort(name + "/initial", simClock, generates: true) { PortOf = this };
             initialLink = new DirectLink(this);
             ports = new List<KeyValuePair<string, Element>> { new KeyValuePair<string, Element>("empties", EmptiesPort) };
         }
@@ -147,6 +147,9 @@ namespace SimuLean
             base.ResetStatistics();
             PiecesTaken = LoadsReceived = LoadsEmptied = LoadsOrdered = stockOuts = 0;
         }
+
+        /// <summary>The item labels it writes itself.</summary>
+        public override IEnumerable<string> OwnLabels => new[] { SkuLabel };
 
         public override void Start()
         {

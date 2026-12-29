@@ -6,7 +6,7 @@ using UnityEngine;
 namespace SimuLean.Unity.Editor
 {
     /// <summary>
-    /// Two buttons of the main toolbar, next to Play: <b>Game / Scene</b> brings the other view to the
+    /// Buttons of the main toolbar, next to Play: <b>SimuLean</b> opens its window, <b>Game / Scene</b> brings the other view to the
     /// front (from a maximized Game view too), and <b>Maximize</b> (per user) plays with the Game view maximized and
     /// restores it when Play stops — Unity keeps that option in the Game view's own menu, where it is hard to find.
     /// Their place can be changed from the toolbar's context menu, as any main toolbar element.
@@ -14,6 +14,7 @@ namespace SimuLean.Unity.Editor
     [InitializeOnLoad]
     public static class SimuLeanMainToolbar
     {
+        private const string WindowPath = "SimuLean/Open SimuLean";
         private const string ViewPath = "SimuLean/Scene or Game";
         private const string MaximizePath = "SimuLean/Play Maximized";
         private const string MaximizePref = "SimuLean.PlayMaximized";
@@ -34,6 +35,11 @@ namespace SimuLean.Unity.Editor
             get => EditorPrefs.GetBool(MaximizePref, false);
             set => EditorPrefs.SetBool(MaximizePref, value);
         }
+
+        [MainToolbarElement(WindowPath, defaultDockPosition = MainToolbarDockPosition.Middle)]
+        private static MainToolbarElement WindowButton()
+            => new MainToolbarButton(new MainToolbarContent("SimuLean", UnityEngine.Resources.Load<Texture2D>(SimuLeanWindow.BrandFolder + Results.Live.UiTokens.Icon.File),
+                                                            "Open the SimuLean window (Ctrl+Shift+L)"), SimuLeanWindow.Open);
 
         [MainToolbarElement(ViewPath, defaultDockPosition = MainToolbarDockPosition.Middle)]
         private static MainToolbarElement ViewButton()

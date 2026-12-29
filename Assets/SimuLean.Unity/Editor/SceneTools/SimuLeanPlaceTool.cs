@@ -242,7 +242,6 @@ namespace SimuLean.Unity.Editor
             {
                 if (!PlaceToolGeometry.IsDrag(downMouse, e.mousePosition)) return;
                 dragging = true;
-                if (mode == Mode.Move || mode == Mode.Turn) Undo.RecordObjects(moving.ToArray(), mode == Mode.Move ? "Place" : "Turn");
             }
             switch (mode)
             {
@@ -257,8 +256,7 @@ namespace SimuLean.Unity.Editor
                         Vector3 lead = startPositions[0] + delta;
                         delta = new Vector3(SnapTo(lead.x, MoveStep), lead.y, SnapTo(lead.z, MoveStep)) - startPositions[0];
                     }
-                    for (int i = 0; i < moving.Count; i++)
-                        if (moving[i] != null) moving[i].position = startPositions[i] + delta;
+                    Shift(delta);
                     break;
                 }
                 case Mode.Turn:
@@ -269,6 +267,7 @@ namespace SimuLean.Unity.Editor
                     lastBearing = bearing;
                     float yaw = snap ? SnapTo(turned, AngleStep) : turned;
                     Quaternion q = Quaternion.AngleAxis(yaw, Vector3.up);
+                    Record("Turn");
                     for (int i = 0; i < moving.Count; i++)
                     {
                         if (moving[i] == null) continue;
@@ -281,6 +280,24 @@ namespace SimuLean.Unity.Editor
                     Pan(e, view);
                     break;
             }
+        }
+
+        // at each step, before the change: Unity keeps only what has changed when the event ends, and the first steps of a slow drag are still on the
+        // same point of the grid. The steps of one drag are one Undo group.
+        private void Record(string what) => Undo.RecordObjects(moving.FindAll(t => t != null).ToArray(), what);
+
+        private void Shift(Vector3 delta)
+        {
+            Record("Place");
+            for (int i = 0; i < moving.Count; i++)
+                if (moving[i] != null) moving[i].position = startPositions[i] + delta;
+        }
+
+        /// <summary>The steps of a drag of <paramref name="objects"/>, each an offset from where they were.</summary>
+        internal void DragBy(Transform[] objects, IEnumerable<Vector3> offsets, System.Action afterEach)
+        {
+            Capture(objects);
+            foreach (var o in offsets) { Shift(o); afterEach(); }
         }
 
         // Pans like a map: the ground point grabbed at the press stays under the cursor. Moving the camera by a
@@ -321,6 +338,7 @@ namespace SimuLean.Unity.Editor
         private void Restore()
         {
             if (!dragging || (mode != Mode.Move && mode != Mode.Turn)) return;
+            Record(mode == Mode.Move ? "Place" : "Turn");
             for (int i = 0; i < moving.Count; i++)
                 if (moving[i] != null) { moving[i].position = startPositions[i]; moving[i].rotation = startRotations[i]; }
         }
@@ -524,6 +542,9 @@ namespace SimuLean.Unity.Editor
             return ObjectNames.NicifyVariableName(name);
         }
 
+        /// <summary>The selected objects that can be moved, in the order they were selected.</summary>
+        internal static Transform[] SelectedInOrder() => InSelectionOrder(Selection.GetTransforms(SelectionMode.TopLevel | SelectionMode.Editable));
+
         // An ordered selection, the order the objects were selected in, for "the first selected".
         private static Transform[] InSelectionOrder(Transform[] selected)
         {
@@ -552,9 +573,10 @@ namespace SimuLean.Unity.Editor
                     () => Selection.objects = AllOfType(type));
             }
             else menu.AddDisabledItem(new GUIContent("Select All of This Type"));
-            AddIf(menu, "Align in Row (X)", ordered.Length >= 2, () => AlignInRow(ordered, true));
-            AddIf(menu, "Align in Row (Z)", ordered.Length >= 2, () => AlignInRow(ordered, false));
-            AddIf(menu, "Distribute Evenly", ordered.Length >= 3, () => DistributeEvenly(ordered));
+            bool edit = SimuLeanMenu.CanEdit;
+            AddIf(menu, "Align in Row (X)", edit && ordered.Length >= 2, () => AlignInRow(ordered, true));
+            AddIf(menu, "Align in Row (Z)", edit && ordered.Length >= 2, () => AlignInRow(ordered, false));
+            AddIf(menu, "Distribute Evenly", edit && ordered.Length >= 3, () => DistributeEvenly(ordered));
             menu.AddSeparator("");
 
             menu.AddItem(new GUIContent("Connect…"), false, SimuLeanConnectTool.Activate);
@@ -562,7 +584,7 @@ namespace SimuLean.Unity.Editor
             menu.AddItem(new GUIContent("Delete"), false, () => EditorApplication.ExecuteMenuItem("Edit/Delete"));
             menu.AddSeparator("");
             menu.AddItem(new GUIContent("Snap to Grid"), Snap, () => Snap = !Snap);
-            menu.AddItem(new GUIContent("Fit Floor to Model"), false, () => EditorApplication.ExecuteMenuItem("Tools/SimuLean/Fit Floor to Model"));
+            AddIf(menu, "Fit Floor to Model", edit, () => EditorApplication.ExecuteMenuItem(SimuLeanMenu.Root + "Fit Floor to Model"));
             menu.ShowAsContext();
         }
 

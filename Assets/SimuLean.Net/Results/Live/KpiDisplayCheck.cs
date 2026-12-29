@@ -93,8 +93,8 @@ namespace SimuLean.Results.Live
                         return ResultMetrics.ZoneStatistics.Contains(stat) ? null
                             : $"'{name}': a traffic zone has no statistic '{stat}' (one of {string.Join(", ", ResultMetrics.ZoneStatistics)}).";
                     }
-                    return ResultMetrics.Traffic.Contains(m) || m == ResultMetrics.IdlePasses || m == ResultMetrics.UncertifiedEntries || m == ResultMetrics.WaitMax
-                        ? null : $"'{name}': the traffic has no statistic '{m}' (one of {string.Join(", ", ResultMetrics.Traffic)}, {ResultMetrics.IdlePasses}, {ResultMetrics.UncertifiedEntries}, {ResultMetrics.WaitMax}).";
+                    return ResultMetrics.Traffic.Contains(m) || m == ResultMetrics.IdlePasses || m == ResultMetrics.UncertifiedEntries
+                        ? null : $"'{name}': the traffic has no statistic '{m}' (one of {string.Join(", ", ResultMetrics.Traffic)}, {ResultMetrics.IdlePasses}, {ResultMetrics.UncertifiedEntries}).";
                 case ResultScope.Reaction:
                 {
                     // as a study metric names it (reaction:Id.fired): by its id or its name

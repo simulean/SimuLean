@@ -301,7 +301,7 @@ namespace SimuLean.Unity
             try
             {
                 var live = simClock.CaptureLive();
-                var set = ResultsOutput.SingleRun(live, gameObject.scene.name, DateTime.Now);
+                var set = ResultsOutput.SingleRun(live, gameObject.scene.name, DateTime.Now, layout: OpenLayout.NameIn(gameObject.scene));
                 var files = ResultsOutput.Export(set, formats, ResultsOutput.ProjectRoot);
                 exportNote.text = files.Count > 0 ? "Written: " + string.Join(", ", files.Select(Path.GetFileName)) : "Nothing written.";
             }

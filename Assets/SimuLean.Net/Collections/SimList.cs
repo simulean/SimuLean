@@ -110,7 +110,7 @@ namespace SimuLean.Collections
         /// <summary>Registers a calculated numeric field usable in queries like a stored one.</summary>
         public void DefineField(string name, Func<ListEntry, double> compute) => calculated[name] = compute;
 
-        /// <summary>Where its calculated fields are written (a list's, or a milk run's request fields): the roots they read.</summary>
+        /// <summary>Where its calculated fields are written (a list's): the roots they read.</summary>
         public SimuLean.Expressions.ExpressionContext FieldContext { get; set; } = SimuLean.Expressions.ExpressionContext.ListField;
 
         /// <summary>Fields defined with <see cref="DefineFields"/> (copies).</summary>
@@ -189,17 +189,21 @@ namespace SimuLean.Collections
         private readonly struct EntryScope : SimuLean.Expressions.IExpressionScope, SimuLean.Expressions.IDataScope,
                                              SimuLean.Expressions.IModelScope, SimuLean.Expressions.IRandomScope
         {
-            private readonly SimList list; private readonly ListEntry e; private readonly FieldStream field;
-            public EntryScope(SimList list, ListEntry e, FieldStream field) { this.list = list; this.e = e; this.field = field; }
+            private const double NoLimit = 1e12;
+            private readonly SimList list; private readonly ListEntry e; private readonly FieldStream draws;
+            public EntryScope(SimList list, ListEntry e, FieldStream field) { this.list = list; this.e = e; draws = field; }
             public SimuLean.Data.ModelData Data => list.Clock.Context.Data;
             public SimContext Model => list.Clock.Context;
-            public SimuLean.Stochastics.Streams.IRandomEngine Random => field.Stream;
+            public Item ReadItem => e.ReadItem;
+            public SimuLean.Stochastics.Streams.IRandomEngine Random => draws.Stream;
             public double Now => list.Clock.GetSimulationTime();
             public SimuLean.Expressions.ExprValue Get(string root, string name)
             {
                 // item.x / origin.x / destination.x: the entry's item, origin, destination; entry.x and a bare name: its field
                 string field = root == null || root == "entry" ? name : root + "." + name;
                 double v = list.GetNumber(e, field);
+                // no due time, a place out of reach: a formula reads a very large number, so it is last, as with the plain field
+                if (double.IsPositiveInfinity(v)) v = NoLimit;
                 if (!double.IsNaN(v)) return SimuLean.Expressions.ExprValue.Of(v);
                 string t = list.GetText(e, field);
                 return t != null ? SimuLean.Expressions.ExprValue.Of(t) : SimuLean.Expressions.ExprValue.None;
@@ -220,6 +224,8 @@ namespace SimuLean.Collections
             {
                 double v = GetNumber(e, s.Field);
                 if (!double.IsNaN(v)) (push ? s.AtPush : s.AtPull).Update(v);
+                // (a calculated field gives a number, and asking it again would draw its random numbers again)
+                else if (push && !calculated.ContainsKey(s.Field) && GetText(e, s.Field) is string text) s.LeaveOut(text);
             }
         }
 
@@ -485,49 +491,78 @@ namespace SimuLean.Collections
             return SimuLean.Expressions.ExprValue.None;
         }
 
-        private HashSet<string> warnedFields;
+        private Dictionary<string, ModelWarning> warnedFields;
 
         /// <summary>An order or a filter read <paramref name="field"/> of an item entry that does not have it (a label set
-        /// during the run): warned once per list and field, as an expression's missing label.</summary>
+        /// during the run): warned once per list and field, as an expression's missing label. The same for a label of the item
+        /// that an entry is about (a request's load); what else such an entry lacks is no slip (a request without a destination).</summary>
         internal void MissingField(ListEntry e, string field)
         {
-            if (e.Item == null) return;
-            if (warnedFields == null) warnedFields = new HashSet<string>();
-            if (!warnedFields.Add(field)) return;
-            Clock.Context.Warn($"[SimuLean] t={Now.ToString("0.###", CultureInfo.InvariantCulture)} list '{Name}': an entry has no field '{field}' " +
+            if (e.ReadItem == null || e.Item == null && !field.StartsWith("item.", StringComparison.Ordinal) || Clock.Context.Looking) return;
+            if (warnedFields == null) warnedFields = new Dictionary<string, ModelWarning>();
+            if (!warnedFields.TryGetValue(field, out var told))
+                warnedFields[field] = told = Clock.Context.Warn($"[SimuLean] t={Now.ToString("0.###", CultureInfo.InvariantCulture)} list '{Name}': an entry has no field '{field}' " +
                                "(read as 0 / no text by an order or a query); warned once.");
+            told.CountItem(e.ReadItem);
+        }
+
+        /// <summary>Its orders take field names only, no formulas (a team's members): what a warning advises keeps to it.</summary>
+        internal bool OrdersByFieldsOnly { get; set; }
+
+        /// <summary>An order read <paramref name="text"/>, which is no number, in <paramref name="field"/>: warned once per list and field,
+        /// counting the items (an entry is compared many times).</summary>
+        internal void TextOrder(ListEntry e, string field, string text)
+        {
+            var model = Clock.Context;
+            if (model.Looking) return;
+            var cause = (Name, "order", field);
+            var told = model.Told(cause) ?? model.Tell(cause, $"[SimuLean] t={Now.ToString("0.###", CultureInfo.InvariantCulture)} list '{Name}': the order key '{field}' reads the text '{text}', " +
+                               $"which is not a number: it counts as 0 (warned once). " +
+                               (OrdersByFieldsOnly ? $"Order by a property that is a number in every one of them: this order takes a field, no formula." : $"Order by a number, or compare the text (({field} == '{text}' ? 2 : 1) desc)."));
+            told.CountItem(e.ReadItem);
+        }
+
+        // A text that reads as a number was compared with a number as a text, and as a number it would have come out otherwise ('10'
+        // comes before 5): warned once per list and field, counting the items.
+        private void ComparedAsText(ListEntry e, string field, ListOp op, string text, string want)
+        {
+            var model = Clock.Context;
+            if (model.Looking) return;
+            var cause = (Name, "compare", field);
+            var told = model.Told(cause) ?? model.Tell(cause, $"[SimuLean] t={Now.ToString("0.###", CultureInfo.InvariantCulture)} list '{Name}': the condition '{field} {ListQuerySpec.OpText(op)} {want}' reads the text '{text}' in '{field}', " +
+                               $"so it compares letter by letter, not as numbers, and that changes the answer (warned once). Give '{field}' a number" +
+                               (e.Item != null ? $", or write the condition as a formula, in brackets: ({field} {ListQuerySpec.OpText(op)} {want})." : "."));   // only a list of items takes one
+            told.CountItem(e.ReadItem);
+        }
+
+        private static bool Holds(ListOp op, double lhs, double rhs)
+        {
+            switch (op)
+            {
+                case ListOp.Equal: return lhs == rhs;
+                case ListOp.NotEqual: return lhs != rhs;
+                case ListOp.Less: return lhs < rhs;
+                case ListOp.LessOrEqual: return lhs <= rhs;
+                case ListOp.Greater: return lhs > rhs;
+                default: return lhs >= rhs;
+            }
         }
 
         internal static double NumberOf(object o) => ToNumber(o);
         internal bool Compare(ListEntry e, string field, ListOp op, object value)
             => Compare(e, field, op, ToNumber(value), value == null ? null : Convert.ToString(value, CultureInfo.InvariantCulture));
-        internal bool Compare(ListEntry e, string field, ListOp op, double rhs, string want)
+        internal bool Compare(ListEntry e, string field, ListOp op, double rhs, string want, bool asText = false)
         {
             double lhs = GetNumber(e, field);
-            if (!double.IsNaN(rhs) && !double.IsNaN(lhs))
-            {
-                switch (op)
-                {
-                    case ListOp.Equal: return lhs == rhs;
-                    case ListOp.NotEqual: return lhs != rhs;
-                    case ListOp.Less: return lhs < rhs;
-                    case ListOp.LessOrEqual: return lhs <= rhs;
-                    case ListOp.Greater: return lhs > rhs;
-                    case ListOp.GreaterOrEqual: return lhs >= rhs;
-                }
-            }
+            if (!double.IsNaN(rhs) && !double.IsNaN(lhs)) return Holds(op, lhs, rhs);
             string text = GetText(e, field);
             if (text == null && double.IsNaN(lhs)) MissingField(e, field);
             int c = string.CompareOrdinal(text, want);
-            switch (op)
-            {
-                case ListOp.Equal: return text != null && c == 0;
-                case ListOp.NotEqual: return c != 0;
-                case ListOp.Less: return text != null && c < 0;
-                case ListOp.LessOrEqual: return text != null && c <= 0;
-                case ListOp.Greater: return text != null && c > 0;
-                default: return text != null && c >= 0;
-            }
+            if (op == ListOp.NotEqual) return c != 0;
+            bool holds = text != null && Holds(op, c, 0);
+            if (!asText && op != ListOp.Equal && text != null && !double.IsNaN(rhs) && ToNumber(text) is var number && !double.IsNaN(number) && Holds(op, number, rhs) != holds)
+                ComparedAsText(e, field, op, text, want);
+            return holds;
         }
 
         private static double ToNumber(object o)

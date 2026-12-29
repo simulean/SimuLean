@@ -663,8 +663,11 @@ namespace SimuLean.Resources
             return sb.ToString();
         }
 
-        private sealed class Member : ICrossingUser
+        private sealed class Member : ICrossingUser, IRailStander
         {
+            // (one that waits for its stretch of rail stands only while all the rail does: a neighbour that moves on frees it)
+            public bool Stands => AtRest && (Ticket == null || Zone == null || !Zone.members.Exists(o => !o.AtRest));
+            private bool AtRest => !Moving && !Executor.IsDown && double.IsNaN(Executor.StepEndTime);
             public TaskExecutor Executor;
             public RailZone Zone;
             public double[] Legs;                                                    // its own legs (null: the team's)

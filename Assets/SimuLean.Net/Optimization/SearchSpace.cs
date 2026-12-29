@@ -30,7 +30,7 @@ namespace SimuLean.Optimization
         public double Max { get; }
         /// <summary>Values of the variable: 1 for a single number or choice; the items of a vector / permutation.</summary>
         public int Length { get; }
-        /// <summary>The options of a Choice (empty otherwise).</summary>
+        /// <summary>The options of a Choice, or the names of what a Permutation orders (empty: they have none, or it is of another kind).</summary>
         public IReadOnlyList<string> Options { get; }
 
         private DecisionVariable(string name, VariableKind kind, double min, double max, int length, IReadOnlyList<string> options = null)
@@ -59,6 +59,15 @@ namespace SimuLean.Optimization
         {
             if (length < 1) throw new ArgumentException($"Variable '{name}': a permutation needs at least one item.");
             return new DecisionVariable(name, VariableKind.Permutation, 0, length - 1, length);
+        }
+
+        /// <summary>An order of <paramref name="items"/>, by their names (at least one, all different).</summary>
+        public static DecisionVariable Permutation(string name, IEnumerable<string> items)
+        {
+            var list = new List<string>(items ?? throw new ArgumentNullException(nameof(items)));
+            if (list.Count == 0) throw new ArgumentException($"Variable '{name}': a permutation needs at least one item.");
+            if (new HashSet<string>(list).Count < list.Count) throw new ArgumentException($"Variable '{name}': two items have the same name.");
+            return new DecisionVariable(name, VariableKind.Permutation, 0, list.Count - 1, list.Count, list);
         }
 
         public static DecisionVariable Binary(string name, int length)
@@ -115,6 +124,24 @@ namespace SimuLean.Optimization
             variables.Add(v);
             return this;
         }
+
+        private readonly Dictionary<int, Func<Candidate, bool>> usedWhen = new Dictionary<int, Func<Candidate, bool>>();
+
+        /// <summary>Says that variable <paramref name="i"/> has a part only in the candidates of which <paramref name="used"/> holds:
+        /// two that differ in it elsewhere are one point, evaluated once.</summary>
+        public SearchSpace UseOnlyWhen(int i, Func<Candidate, bool> used) { usedWhen[i] = used; return this; }
+
+        /// <summary>False when variable <paramref name="i"/> has no part in <paramref name="candidate"/>.</summary>
+        public bool IsUsed(int i, Candidate candidate) => !usedWhen.TryGetValue(i, out var used) || used(candidate);
+
+        internal bool HasCondition(int i) => usedWhen.ContainsKey(i);
+
+        private readonly List<(int variable, double[] value)> starts = new List<(int, double[])>();
+
+        /// <summary>Values of a variable that a search should try before others.</summary>
+        public IReadOnlyList<(int variable, double[] value)> Starts => starts;
+
+        public SearchSpace StartFrom(int i, double[] value) { starts.Add((i, value)); return this; }
 
         public int IndexOf(string name) => index.TryGetValue(name, out int i) ? i : -1;
 
@@ -202,7 +229,7 @@ namespace SimuLean.Optimization
         public string Option(int i) => Space.Variables[i].Options[(int)values[i][0]];
 
         /// <summary>The value of variable <paramref name="i"/> as text: a number, the option, or the values separated by
-        /// commas (invariant culture).</summary>
+        /// commas (invariant culture), an order by its names <c>first &gt; second</c>; <see cref="Study.NotApplicable"/> when it has no part in the candidate.</summary>
         public string Text(int i) => Text(i, "R");
 
         /// <summary>Variable <paramref name="i"/> rounded for display (6 significant digits). <see cref="Text(int)"/> is
@@ -212,8 +239,14 @@ namespace SimuLean.Optimization
         private string Text(int i, string format)
         {
             var v = Space.Variables[i];
+            if (!Space.IsUsed(i, this)) return Study.NotApplicable;
             if (v.Kind == VariableKind.Choice) return Option(i);
             var parts = new string[values[i].Length];
+            if (v.Kind == VariableKind.Permutation && v.Options.Count > 0)
+            {
+                for (int k = 0; k < parts.Length; k++) parts[k] = v.Options[(int)values[i][k]];
+                return TaskTurns.Text(parts);
+            }
             for (int k = 0; k < parts.Length; k++) parts[k] = values[i][k].ToString(format, CultureInfo.InvariantCulture);
             return string.Join(", ", parts);
         }
@@ -224,17 +257,19 @@ namespace SimuLean.Optimization
         {
             var v = Space.Variables[i];
             text = (text ?? "").Trim();
+            if (text == Study.NotApplicable && Space.HasCondition(i)) return this;
             if (v.Kind == VariableKind.Choice)
             {
                 // the option as written first (text options may differ only by case: 'A' and 'a' in an expression)
                 int o = -1;
                 for (int k = 0; k < v.Options.Count && o < 0; k++) if (string.Equals(v.Options[k], text, StringComparison.Ordinal)) o = k;
                 if (o < 0) for (int k = 0; k < v.Options.Count; k++) if (string.Equals(v.Options[k], text, StringComparison.OrdinalIgnoreCase)) o = k;
-                if (o < 0 && !int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out o))
+                if (o < 0 && !(int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out o) && o >= 0 && o < v.Options.Count))
                     throw new FormatException($"Variable '{v.Name}': '{text}' is not one of {string.Join(", ", v.Options)}.");
                 return SetNumber(i, o);
             }
             if (v.Kind == VariableKind.Binary && v.Length == 1 && bool.TryParse(text, out bool b)) return SetNumber(i, b ? 1 : 0);
+            if (v.Kind == VariableKind.Permutation && v.Options.Count > 0) return SetVector(i, OrderOf(v, text));
             string[] parts = text.Trim('[', ']').Split(new[] { ',', ';', '|' }, StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length != v.Length)
                 throw new FormatException($"Variable '{v.Name}': {v.Length} value(s) expected, '{text}' has {parts.Length}.");
@@ -243,6 +278,21 @@ namespace SimuLean.Optimization
                 if (!double.TryParse(parts[k].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out d[k]))
                     throw new FormatException($"Variable '{v.Name}': '{parts[k].Trim()}' is not a number.");
             return SetValues(i, d);
+        }
+
+        private static int[] OrderOf(DecisionVariable v, string text)
+        {
+            if (text == TaskOrderParameter.Any)
+                throw new FormatException($"Variable '{v.Name}': '{text}' looks for the best order, as an optimiser does. A study compares the orders it is given (first > second > …).");
+            var names = TaskTurns.Names(text);
+            var place = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int k = 0; k < v.Length; k++) place[v.Options[k]] = k;
+            var order = new int[v.Length];
+            for (int k = 0; k < names.Count; k++)
+                if (!place.TryGetValue(names[k], out int at)) throw new FormatException($"Variable '{v.Name}': '{names[k]}' is not one of what it orders." + SimuLean.Serialization.NameSuggestions.DidYouMean(names[k], v.Options));
+                else if (k < order.Length) order[k] = at;
+            if (names.Count != v.Length) throw new FormatException($"Variable '{v.Name}': {v.Length} names expected, there are {names.Count}.");
+            return order;
         }
 
         public Candidate Clone()
@@ -262,6 +312,7 @@ namespace SimuLean.Optimization
                 for (int i = 0; i < values.Length; i++)
                 {
                     if (i > 0) sb.Append(';');
+                    if (!Space.IsUsed(i, this)) { sb.Append('-'); continue; }
                     for (int k = 0; k < values[i].Length; k++)
                     {
                         if (k > 0) sb.Append(',');

@@ -6,10 +6,12 @@
 // Run: dotnet run  (from StandaloneTests/warehousetests)
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using SimuLean;
 using SimuLean.Collections;
 using SimuLean.Headless;
 using SimuLean.Results;
+using SimuLean.Optimization;
 using SimuLean.Serialization;
 using SimuLean.Storage;
 using SimuLean.Testing;
@@ -52,6 +54,17 @@ static class Program
         Run("Cross-belt sorter: items to their chute, a full chute's items go round and the reject chute takes them after 3 rounds", TestCrossBeltSorterRecirculation);
         Run("Cross-belt sorter: every item rides one carrier (entries at the lanes' carrier times), the ring never waits for the induction", TestCrossBeltSorterCarriers);
         Run("Cross-belt sorter: the composition's lanes, chutes and connections; a spec that cannot be built fails naming it", TestCrossBeltSorterLayout);
+        Run("Cross-belt sorter element: the loop from its size, a whole number of carriers, every part on one set of settings", TestSorterElementParts);
+        Run("Cross-belt sorter element: items ride one carrier round after round and a chute holds what fits in its length", TestSorterElementRun);
+        Run("Cross-belt sorter element: a study varies it as one element; param() reads it; a stop stops the whole ring", TestSorterElementAsOne);
+        Run("Cross-belt sorter element: an outlet without a chute hands its items to the next element, or they go round again", TestSorterElementWithoutChutes);
+        Run("Cross-belt sorter element: what follows its chutes names the sorter as its feeder", TestSorterElementFeeds);
+        Run("Cross-belt sorter element: what cannot be built or connected fails naming the sorter", TestSorterElementErrors);
+        Run("Cross-belt sorter element: a reaction that listens to it or acts on it is refused by its name", TestSorterElementReactions);
+        Run("Cross-belt sorter element: an item without a destination goes to the reject chute, whatever its route", TestSorterElementNoDestination);
+        Run("Cross-belt sorter element: a metric of the sorter names its parts", TestSorterElementMetricHint);
+        Run("Cross-belt sorter element: an item for a chute there is not is told once after five rounds; one the reject chute takes, or that gets its route late, is not", TestSorterElementLostItems);
+        Run("A storage whose next element never gets a load is warned about; a dwell, a list or no next element is not", TestStorageThatKeepsAll);
         Console.WriteLine($"\n{passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
@@ -81,7 +94,7 @@ static class Program
 
     // A 57.4 m ring (82 carriers at 0.7 m, 1.5 m/s, one lap 38.27 s), chutes 1–4 at 10, 20, 30, 40 m, the reject chute at
     // 55 m. 20 parcels inducted from 0, one every 0.5 s, routes 1, 2, 3, 4 in turn (5 each), then one with no destination
-    // at 10. Chutes 1–3 feed a sink each; chute 4 feeds nothing, so it holds its first 3 parcels (capacity 3) and is full
+    // at 10. Chutes 1–3 feed a sink each; chute 4 feeds nothing, so it holds its first 3 parcels (0.6 m each on 2 m) and is full
     // for good: route 4's last 2 parcels circle the loop three times and the reject chute takes them, with the one without a
     // destination after its first round. Deterministic (no draw): one run.
     static (SimulationConfig config, CrossBeltSorterLayout layout) SorterModel(int parcels = 20)
@@ -89,7 +102,7 @@ static class Program
         var c = new SimulationConfig { Seed = 1 };
         var spec = new CrossBeltSorterSpec
         {
-            Name = "XB", RingLength = 57.4, CarrierPitch = 0.7, Speed = 1.5, Phase = 0, RejectPosition = 55,
+            Name = "XB", RingLength = 57.4, CarrierPitch = 0.7, Speed = 1.5, Phase = 0, RejectPosition = 55, ChuteLength = 2,
             Chutes = { new SorterOutlet(10), new SorterOutlet(20), new SorterOutlet(30), new SorterOutlet(40) },
         };
         var src = new ElementConfig("Parcels", "Source", "Parcels");
@@ -108,10 +121,10 @@ static class Program
         for (int k = 1; k <= 3; k++)
         {
             c.Elements.Add(new ElementConfig("Out" + k, "Sink", "Out" + k));
-            c.Connections.Add(new ConnectionConfig(layout.Chutes[k - 1], "Out" + k));
+            layout.Connect(c, layout.Exits[k - 1], "Out" + k);
         }
         c.Elements.Add(new ElementConfig("Rejected", "Sink", "Rejected"));
-        c.Connections.Add(new ConnectionConfig(layout.RejectChute, "Rejected"));
+        layout.Connect(c, layout.Reject, "Rejected");
         return (c, layout);
     }
 
@@ -132,7 +145,7 @@ static class Program
         for (int k = 1; k <= 3; k++)
             Check(routes["Out" + k].Count == 5 && routes["Out" + k].TrueForAll(r => r == k + "/1"),
                   $"chute {k}: its 5 parcels, on their first round: {string.Join(" ", routes["Out" + k])}");
-        Check(f.GetElement(layout.Chutes[3]).GetQueueLength() == 3, "chute 4 holds its first 3 parcels: " + f.GetElement(layout.Chutes[3]).GetQueueLength());
+        Check(f.GetElement(layout.Exits[3].Chute).GetQueueLength() == 3, "chute 4 holds its first 3 parcels: " + f.GetElement(layout.Exits[3].Chute).GetQueueLength());
         var rejected = routes["Rejected"];
         Check(rejected.Count == 3 && rejected.FindAll(r => r == "4/3").Count == 2 && rejected.Contains("0/1"),
               "rejected: route 4's last 2 after 3 rounds, the one without a destination after 1: " + string.Join(" ", rejected));
@@ -185,7 +198,7 @@ static class Program
     static void TestCrossBeltSorterLayout()
     {
         var (c, layout) = SorterModel(4);
-        Check(layout.Ring.Count == 6 && layout.Induction == "XB_Ring00" && layout.Chutes.Count == 4 && layout.RejectChute == "XB_Reject",
+        Check(layout.Ring.Count == 6 && layout.Induction == "XB_Ring00" && layout.Exits.Count == 5 && layout.Reject.Chute == "XB_Reject",
               "6 lanes (induction, 4 chutes, reject), chutes XB_Chute01–04, XB_Reject: " + string.Join(",", layout.Ring));
         var ring0 = c.Elements.Find(e => e.Name == "XB_Ring00");
         var lls = (LengthLimitedQueueSettings)ring0.Settings;
@@ -210,6 +223,356 @@ static class Program
             try { CrossBeltSorter.AddTo(new SimulationConfig(), spec); Check(false, "must fail: " + what); }
             catch (FormatException e) { Check(e.Message.Contains("'Bad'") && e.Message.Contains(what), "fails naming the sorter and the cause: " + e.Message); }
         }
+    }
+
+    // Straights of 10 m and a radius of 5 / π m (half-turns of 5 m): a loop of 30 m, on it 43 carriers at 0.7 m wanted
+    // (30 ÷ 0.7 = 42.86). Induction at 1 m; chutes at 3, 5, 7 m of each straight; 12 parcels at once for chutes 1 and 6.
+    static SimulationConfig SorterElement()
+    {
+        var c = new SimulationConfig { Seed = 1 };
+        var src = new ElementConfig("Parcels", "Source", "Parcels");
+        var table = new Dictionary<string, List<string>> { ["Time"] = new List<string>(), ["Name"] = new List<string>(), ["Q"] = new List<string>(), ["route"] = new List<string>() };
+        for (int i = 0; i < 12; i++) { table["Time"].Add("0"); table["Name"].Add("P"); table["Q"].Add("1"); table["route"].Add(i % 2 == 0 ? "1" : "6"); }
+        ((SourceSettings)src.Settings).ArrivalsTable = table;
+        c.Elements.Add(src);
+        var e = new ElementConfig("id-7", "CrossBeltSorter", "S");
+        var s = e.SettingsAs<CrossBeltSorterSettings>();
+        s.StraightLength = 10; s.CurveRadius = 5 / Math.PI; s.InductionPosition = 1; s.ChutesPerStraight = 3; s.FirstChute = 3; s.ChuteSpacing = 2;
+        s.ChuteLength = 2; s.DefaultItemLength = 0.6; s.ChuteGap = 0.1; s.MaxRounds = 3;
+        c.Elements.Add(e);
+        c.Elements.Add(new ElementConfig("Out", "Sink", "Out"));
+        c.Elements.Add(new ElementConfig("Rejected", "Sink", "Rejected"));
+        c.Connections.Add(new ConnectionConfig("Parcels", "id-7"));
+        c.Connections.Add(new ConnectionConfig("id-7", "Out", "PortOutput") { Port = "1" });
+        c.Connections.Add(new ConnectionConfig("id-7", "Rejected", "PortOutput") { Port = "reject" });
+        return c;
+    }
+
+    static void TestSorterElementLostItems()
+    {
+        List<string> Said(string lost, int maxRounds, bool corrected = false, string noDestination = null)
+        {
+            var c = SorterElement();
+            var table = ((SourceSettings)c.Elements[0].Settings).ArrivalsTable;
+            table["route"][3] = table["route"][5] = lost;
+            c.Elements[1].SettingsAs<CrossBeltSorterSettings>().MaxRounds = maxRounds;
+            var labels = new List<string>();
+            if (noDestination != null) labels.Add("nodest = " + noDestination);
+            if (labels.Count > 0) c.Elements[0].Set("createLabels", labels);
+            var (f, clock, t) = Build(c, "Out", "Rejected");
+            clock.AdvanceClock(40);
+            if (corrected)
+                foreach (var e in f.GetAllElements().Values)
+                    if (e.Name.StartsWith("S_Ring")) foreach (Item item in e.StatsCollector.ItemsInside) if (item.GetLabelText("route") == lost) item.SetLabelValue("route", 1.0);
+            clock.AdvanceClock(1000);
+            return clock.Context.CountedWarnings.Where(w => w.Text.Contains("Sorter 'S'")).Select(w => w.Times + " x " + w.Text).ToList();
+        }
+        var w = Said("9", 1000000);
+        // chute 6 has nowhere to go in this model: only the value without a chute is told
+        Check(w.Count == 1 && w[0].StartsWith("2 x ") && w[0].Contains("'route' is '9'") && w[0].Contains("1, 2, 3, 4, 5, 6"), "told once for two items of one value: " + string.Join(" | ", w));
+        Check(Said("9", 3).Count == 0, "the reject chute takes them after 3 rounds: in silence");
+        Check(Said("1.0", 1000000).Count == 0, "the same number written otherwise is the chute's");
+        Check(Said("9", 1000000, corrected: true).Count == 0, "one that gets its route as it circles: in silence");
+        Check(Said("9", 1000000, noDestination: "1").Count == 0, "one without a destination leaves by the reject chute: in silence");
+    }
+
+    static void TestSorterElementParts()
+    {
+        var given = SorterElement();
+        var c = CompositeExpansion.Expand(given);
+        Check(given.Elements.Count == 4 && given.Connections.Count == 3 && given.Elements[1].Type == "CrossBeltSorter", "the given config is left as it was");
+        Check(c.Elements.TrueForAll(e => e.Type != "CrossBeltSorter"), "no sorter element in what is built");
+        var lanes = c.Elements.FindAll(e => e.Name.StartsWith("S_Ring"));
+        Check(lanes.Count == 8, "8 ring lanes: the induction, 6 chutes and the reject chute: " + lanes.Count);
+        double total = 0, at = 0;
+        var starts = new List<double>();
+        foreach (var l in lanes)
+        {
+            var q = l.SettingsAs<LengthLimitedQueueSettings>();
+            starts.Add(at + 1); at += q.LaneLengths[0]; total += q.LaneLengths[0];
+            Near(q.EntryPitch, 30.0 / 43, l.Name + ": the pitch that closes the loop with 43 carriers", 1e-12);
+        }
+        Near(total, 30, "the lanes make the loop", 1e-9);
+        Times(starts, new[] { 1.0, 3, 5, 7, 18, 20, 22, 24 }, "a lane starts at the induction and at each outlet (second straight from 15; reject 1 m before its end)");
+        var chute = c.Elements.Find(e => e.Name == "S_Chute06");
+        Check(chute.Type == "LengthLimitedQueue" && chute.SettingsAs<LengthLimitedQueueSettings>().LaneLengths[0] == 2, "a chute is a lane of its length");
+        Check(c.Connections.Exists(k => k.SourceId == "Parcels" && k.TargetId == "S_Ring00") && c.Connections.Exists(k => k.SourceId == "S_Chute01" && k.TargetId == "Out")
+              && c.Connections.Exists(k => k.SourceId == "S_Reject" && k.TargetId == "Rejected"), "its connections go to its parts");
+        var plain = ReferenceModels.StorageStockListPull();
+        Check(ReferenceEquals(CompositeExpansion.Expand(plain), plain), "a model with no composite element is built from the config itself");
+
+        // given positions, names, routes and conditions; two chutes at one place (both sides of the loop)
+        var s = given.Elements[1].SettingsAs<CrossBeltSorterSettings>();
+        s.ChutePositions = new[] { 4.0, 4, 0.5 };
+        s.ChuteNames = new List<string> { "North", "South" };
+        s.ChuteRoutes = new List<string> { "N", "" };
+        s.ChuteConditions = new List<string> { "item.age < 100 || item.rounds > 1" };
+        c = CompositeExpansion.Expand(given);
+        string Cond(string n) => c.Elements.Find(e => e.Name == n).Get<string>("inputStrategy.condition");
+        Check(Cond("North") == "item.route == 'N' && (item.nodest ?? 0) != 1 && (item.age < 100 || item.rounds > 1)" && Cond("South").StartsWith("item.route == 2 && (item.nodest ?? 0) != 1 && (")
+              && Cond("S_Chute03").StartsWith("item.route == 3 && (item.nodest ?? 0) != 1 && ("), "each chute's route and the common condition: " + Cond("North"));
+        Check(c.Elements.FindAll(e => e.Name.StartsWith("S_Ring")).Count == 4, "two chutes at one place share the lane before them; one before the induction is reached at the end of the round");
+        Check(c.Connections.Exists(k => k.SourceId == "North" && k.TargetId == "Out"), "port 1 is the first chute, whatever its name");
+    }
+
+    static void TestSorterElementRun()
+    {
+        var (f, clock, t) = Build(SorterElement(), "Out", "Rejected");
+        int offCarrier = 0, late = 0;
+        var entered = new Dictionary<Item, (int lane, double t)>();
+        for (int i = 0; i < 8; i++)
+        {
+            int idx = i;
+            var lane = (LengthLimitedQueue)f.GetElement($"S_Ring{i:00}");
+            var before = (LengthLimitedQueue)f.GetElement($"S_Ring{(i + 7) % 8:00}");
+            lane.ItemEntered += (e, it) =>
+            {
+                double now = clock.GetSimulationTime(), k = (now - lane.EntryPhase) / lane.CarrierInterval;
+                if (Math.Abs(k - Math.Round(k)) * lane.CarrierInterval > 1e-6) offCarrier++;
+                if (entered.TryGetValue(it, out var was) && Math.Abs(now - was.t - before.LaneLengths[0] / before.Speed) > 1e-6) late++;
+                entered[it] = (idx, now);
+            };
+        }
+        clock.AdvanceClock(300);
+        Check(offCarrier == 0 && late == 0, $"round after round on one carrier: {offCarrier} off it, {late} late");
+        // the first parcel: 2 m of ring and 2 m of chute, 1.5 and 1.2 m/s
+        Near(t["Out"][0], 2 / 1.5 + 2 / 1.2, "the first parcel out");
+        Check(t["Out"].Count == 6, "route 1: all 6 out: " + t["Out"].Count);
+        Check(f.GetElement("S_Chute06").GetQueueLength() == 3, "a 2 m chute that feeds nothing holds 3 parcels of 0.6 m at 0.1 m: " + f.GetElement("S_Chute06").GetQueueLength());
+        Check(t["Rejected"].Count == 3, "the 3 that never found room are rejected after their rounds: " + t["Rejected"].Count);
+    }
+
+    static void TestSorterElementWithoutChutes()
+    {
+        // outlet 1 into a sink and outlet 6 into a place for one item that nothing empties; the reject outlet has no chute either
+        var c = SorterElement();
+        var s = c.Elements[1].SettingsAs<CrossBeltSorterSettings>();
+        s.ChuteLengths = new double[] { 0, 2, 2, 2, 2, 0 };
+        s.RejectLength = 0;
+        var place = new ElementConfig("Place", "Queue", "Place");
+        place.Set("capacity", 1);
+        c.Elements.Add(place);
+        c.Connections.Add(new ConnectionConfig("id-7", "Place", "PortOutput") { Port = "6" });
+        var x = CompositeExpansion.Expand(c);
+        Check(!x.Elements.Exists(e => e.Name == "S_Chute01" || e.Name == "S_Chute06" || e.Name == "S_Reject") && x.Elements.Exists(e => e.Name == "S_Chute02"),
+              "no element for an outlet without a chute");
+        string To(string from, SimulationConfig m) => string.Join(",", m.Connections.FindAll(k => k.SourceId == from).ConvertAll(k => k.TargetId));
+        Check(To("S_Ring00", x) == "Out,S_Ring01" && To("S_Ring01", x) == "S_Chute02,S_Ring02", "the ring lane is connected to what follows, before the next lane: " + To("S_Ring00", x));
+
+        var (f, clock, t) = Build(c, "Out", "Place", "Rejected");
+        var wrong = new List<string>();
+        f.GetElement("Out").ItemEntered += (e, it) => { if ((string)it.GetLabelOrDefault("route").ToString() != "1") wrong.Add("Out"); };
+        f.GetElement("Rejected").ItemEntered += (e, it) => { if (it.GetLabelOrDefault("rounds").ToString() != "3") wrong.Add("Rejected"); };
+        clock.AdvanceClock(300);
+        Near(t["Out"][0], 2 / 1.5, "straight off its carrier: no chute time");
+        Check(t["Out"].Count == 6 && t["Place"].Count == 1, $"route 1 out, one item in the place for one: {t["Out"].Count}, {t["Place"].Count}");
+        Check(t["Rejected"].Count == 5 && wrong.Count == 0, $"the other 5 of route 6 go round three times and are rejected: {t["Rejected"].Count}; {string.Join(",", wrong)}");
+
+        // the place empties: the next one round takes it
+        place.Set("capacity", 1);
+        c.Elements.Add(new ElementConfig("After", "MultiServer", "After"));
+        c.Elements[c.Elements.Count - 1].Set("delayStrategy", SamplerSettings.Constant(5));
+        c.Elements.Add(new ElementConfig("Done", "Sink", "Done"));
+        c.Connections.Add(new ConnectionConfig("Place", "After"));
+        c.Connections.Add(new ConnectionConfig("After", "Done"));
+        s.MaxRounds = 1000;
+        (f, clock, t) = Build(c, "Out", "Done", "Rejected");
+        clock.AdvanceClock(300);
+        Check(t["Done"].Count == 6 && t["Rejected"].Count == 0, $"all 6 get in as there is room: {t["Done"].Count} done, {t["Rejected"].Count} rejected");
+
+        // an outlet that leads nowhere lets its items go on; the ring stopped, no item leaves by an outlet that is not its own
+        var nowhere = SorterElement();
+        nowhere.Elements[1].SettingsAs<CrossBeltSorterSettings>().ChuteLength = 0;
+        var stop = new DowntimeConfig("stop", "Timetable", "id-7");
+        stop.Set("rows", new List<DowntimeIntervalSettings> { DowntimeIntervalSettings.Of("id-7", 2, 10) });
+        nowhere.Downtimes.Add(stop);
+        (f, clock, t) = Build(nowhere, "Out", "Rejected");
+        wrong.Clear();
+        f.GetElement("Out").ItemEntered += (e, it) => { if (it.GetLabelOrDefault("route").ToString() != "1") wrong.Add("Out"); };
+        clock.AdvanceClock(300);
+        Check(t["Out"].Count == 6 && t["Rejected"].Count == 6 && wrong.Count == 0, $"6 out, the 6 with nowhere to go rejected: {t["Out"].Count}, {t["Rejected"].Count}; {string.Join(",", wrong)}");
+
+        // two outlets at one position, one with a chute: in their order; both into one element: one connection, either route
+        var both = SorterElement();
+        s = both.Elements[1].SettingsAs<CrossBeltSorterSettings>();
+        s.ChutePositions = new[] { 4.0, 4 };
+        s.ChuteLengths = new[] { 0.0, 2 };
+        both.Connections.Add(new ConnectionConfig("id-7", "Rejected", "PortOutput") { Port = "2" });
+        Check(To("S_Ring00", CompositeExpansion.Expand(both)) == "Out,S_Chute02,S_Ring01", "the first outlet's element, the second's chute, the next lane");
+        s.ChuteLengths = new[] { 2.0, 0 };
+        Check(To("S_Ring00", CompositeExpansion.Expand(both)) == "S_Chute01,Rejected,S_Ring01", "the first outlet's chute, the second's element, the next lane");
+        s.ChuteLength = 0; s.ChuteLengths = null;
+        both.Connections[both.Connections.Count - 1].TargetId = "Out";
+        x = CompositeExpansion.Expand(both);
+        var ring = x.Elements.Find(e => e.Name == "S_Ring00");
+        string label = ring.Get<List<string>>("entryLabels").Find(r => r.StartsWith("sorterOutlet"));
+        Check(To("S_Ring00", x) == "Out,S_Ring01" && label == "sorterOutlet = (item.route == 1 && (item.nodest ?? 0) != 1) ? 'Out' : (item.route == 2 && (item.nodest ?? 0) != 1) ? 'Out' : ''",
+              "both into one element: " + To("S_Ring00", x) + " " + label);
+
+        // the reject outlet where an outlet is that is always full: its items are rejected all the same
+        var shared = SorterElement();
+        s = shared.Elements[1].SettingsAs<CrossBeltSorterSettings>();
+        s.ChuteLength = 0; s.RejectLength = 0;
+        s.ChutePositions = new[] { 4.0, 12 };
+        s.RejectPosition = 12;
+        s.ChuteRoutes = new List<string> { "1", "6" };
+        shared.Elements.Add(place);
+        shared.Connections.Add(new ConnectionConfig("id-7", "Place", "PortOutput") { Port = "2" });
+        (f, clock, t) = Build(shared, "Out", "Place", "Rejected");
+        clock.AdvanceClock(300);
+        Check(t["Out"].Count == 6 && t["Place"].Count == 1 && t["Rejected"].Count == 5, $"one place for both: {t["Out"].Count} out, {t["Place"].Count} in the place, {t["Rejected"].Count} rejected");
+
+        // straight into another sorter whose carriers come by at the same times (else none is there to take the item): the
+        // destination is its induction lane, whichever of the two is built first
+        foreach (bool first in new[] { true, false })
+        {
+            var two = SorterElement();
+            two.Elements[1].SettingsAs<CrossBeltSorterSettings>().ChuteLength = 0;
+            var second = new ElementConfig("id-8", "CrossBeltSorter", "S2") { Settings = two.Clone().Elements[1].Settings };
+            second.SettingsAs<CrossBeltSorterSettings>().Phase = two.Elements[1].SettingsAs<CrossBeltSorterSettings>().ToSpec("S").Chutes[5].Position / 1.5;
+            two.Elements.Insert(first ? 1 : 2, second);
+            two.Elements.Add(new ElementConfig("Out2", "Sink", "Out2"));
+            two.Connections.Add(new ConnectionConfig("id-7", "id-8", "PortOutput") { Port = "6" });
+            two.Connections.Add(new ConnectionConfig("id-8", "Out2", "PortOutput") { Port = "6" });
+            (f, clock, t) = Build(two, "Out", "Out2", "Rejected");
+            clock.AdvanceClock(600);
+            Check(t["Out"].Count == 6 && t["Out2"].Count == 6 && t["Rejected"].Count == 0, $"two sorters in a row: {t["Out"].Count}, {t["Out2"].Count}, {t["Rejected"].Count}");
+        }
+    }
+
+    static void TestSorterElementAsOne()
+    {
+        var c = SorterElement();
+        // one factor moves every part
+        var faster = c.Clone();
+        faster.Elements[1].Set("speed", 3.0);
+        var parts = CompositeExpansion.Expand(faster).Elements.FindAll(e => e.Name.StartsWith("S_Ring"));
+        Check(parts.TrueForAll(e => e.SettingsAs<LengthLimitedQueueSettings>().Speed == 3), "its speed is every lane's");
+        string problem = new SimuLean.Optimization.Study(c).Factor("S.speed", "1.5", "2").Factor("S.chuteLength", "2", "4").Metric("out", "Out.input").Validate();
+        Check(problem == null, "its settings are study factors: " + problem);
+        problem = new SimuLean.Optimization.Study(c).Factor("S.speed", "1.5", "2").Metric("held", "S_Chute06.content").Validate();
+        Check(problem == null, "a part's statistic is a metric: " + problem);
+        var back = ConfigJson.Deserialize(ConfigJson.Serialize(c));
+        Check(back.Elements[1].SettingsAs<CrossBeltSorterSettings>().ChutesPerStraight == 3, "it is saved and read as one element");
+        Check(SimuLean.Logic.ModelLogic.UnsetLabelReads(c).TrueForAll(w => !w.Contains("rounds")), "the label it counts the rounds in is known: " + string.Join("; ", SimuLean.Logic.ModelLogic.UnsetLabelReads(c)));
+
+        // an expression reads its settings
+        c.Elements[2].Set("tallies", new List<string> { "v = param('S', 'speed')" });
+        // stopped from 2 to 12: nothing gets out in between, and everything arrives in the end
+        var stop = new DowntimeConfig("stop", "Timetable", "id-7");
+        stop.Set("rows", new List<DowntimeIntervalSettings> { DowntimeIntervalSettings.Of("id-7", 2, 10) });
+        c.Downtimes.Add(stop);
+        var (f, clock, t) = Build(c, "Out", "Rejected");
+        clock.AdvanceClock(400);
+        var stopped = f.DowntimesById["stop"];
+        Check(stopped.Count == 8, "a stop of the sorter stops its 8 ring lanes: " + stopped.Count);
+        int during = t["Out"].FindAll(x => x > 2 + 2 / 1.2 + 1e-6 && x < 12).Count;
+        Check(during == 0, "no parcel leaves the ring while it is stopped: " + during);
+        Check(t["Out"].Count == 6 && t["Rejected"].Count == 3, $"all arrive afterwards: {t["Out"].Count} out, {t["Rejected"].Count} rejected");
+    }
+
+    static void TestSorterElementFeeds()
+    {
+        // what stands after its chutes names the sorter: its first feeder, its main input, the legs of a transfer
+        var c = SorterElement();
+        c.Elements.Add(new ElementConfig("By hand", "Source", "By hand"));
+        var line = new ElementConfig("Line", "Queue", "Line");
+        line.Set("inputStrategy.priority", new List<string> { "S" });
+        var pack = new ElementConfig("Pack", "Combiner", "Pack");
+        pack.Set("inputOrder", new List<string> { "id-7", "By hand" });
+        var turn = new ElementConfig("Turn", "Transfer", "Turn");
+        turn.Set("inputs", new List<string> { "By hand", "id-7" });
+        turn.Set("inputLegs", new[] { 1.0, 2.0 });
+        turn.Set("inputHeadings", new[] { 0.0, 90.0 });
+        c.Elements.AddRange(new[] { line, pack, turn });
+        void Port(string port, string to) => c.Connections.Add(new ConnectionConfig("id-7", to, "PortOutput") { Port = port });
+        Port("2", "Line"); Port("3", "Pack"); Port("4", "Turn"); Port("5", "Turn");
+        var owners = new Dictionary<string, string>();
+        var x = CompositeExpansion.Expand(c, null, owners);
+        string Join<T>(IEnumerable<T> list) => string.Join(",", list);
+        ElementConfig Named(string n) => x.Elements.Find(e => e.Name == n);
+        Check(Join(Named("Line").Get<List<string>>("inputStrategy.priority", null)) == "S_Chute02", "the priority is its chute's");
+        Check(Join(Named("Pack").SettingsAs<CombinerSettings>().InputOrder) == "S_Chute03,By hand", "the main input is its chute");
+        var t = Named("Turn").SettingsAs<TransferSettings>();
+        Check(Join(t.Inputs) == "By hand,S_Chute04,S_Chute05" && Join(t.InputLegs) == "1,2,2" && Join(t.InputHeadings) == "0,90,90", "each chute comes in where the sorter did: " + Join(t.Inputs));
+        Check(owners["S_Chute04"] == "id-7" && owners["S_Ring00"] == "id-7" && !owners.ContainsKey("Line"), "each part's owner is known");
+        Check(Math.Abs(c.Elements[1].SettingsAs<CrossBeltSorterSettings>().ToSpec("S").RingLength - 30) < 1e-9, "its size is known without building it");
+    }
+
+    static void TestSorterElementErrors()
+    {
+        void Fails(string what, Action<SimulationConfig, CrossBeltSorterSettings> change)
+        {
+            var c = SorterElement();
+            change(c, c.Elements[1].SettingsAs<CrossBeltSorterSettings>());
+            try { new HeadlessModelFactory(new SimClock(1)).BuildModel(c); Check(false, "must fail: " + what); }
+            catch (FormatException e) { Check(e.Message.Contains("'S'") && e.Message.Contains(what), $"fails naming the sorter and '{what}': {e.Message}"); }
+        }
+        Fails("chuteLengths has 7 entries", (c, s) => s.ChuteLengths = new double[7]);
+        Fails("reads element.content", (c, s) => { s.ChuteLength = 0; s.ChuteConditions = new List<string> { "element.content < 2" }; });
+        Fails("reads origin.name", (c, s) => { s.ChuteLengths = new double[] { 0 }; s.ChuteConditions = new List<string> { "origin.name == 'x'", "" }; });
+        Fails("would never take one", (c, s) =>
+        {
+            s.ChuteLength = 0;
+            var pack = new ElementConfig("Pack", "MultiServer", "Pack");
+            pack.Set("processBy.team", "Packers");
+            pack.Set("processBy.acquireBeforeEntry", true);
+            c.Elements.Add(pack);
+            c.Connections[1].TargetId = "Pack";
+        });
+        Fails("several elements have", (c, s) =>
+        {
+            s.ChuteLength = 0;
+            c.Elements.Add(new ElementConfig("Other", "Sink", "Out"));
+        });
+        Fails("leads on to the other", (c, s) =>
+        {
+            s.ChuteLength = 0;
+            s.ChutePositions = new[] { 4.0, 4 };
+            c.Elements.Add(new ElementConfig("Before", "Queue", "Before"));
+            c.Connections.Add(new ConnectionConfig("Before", "Out"));
+            c.Connections.Add(new ConnectionConfig("id-7", "Before", "PortOutput") { Port = "2" });
+        });
+        Fails("must be ≥ 0", (c, s) => s.ChuteLengths = new[] { -1.0 });
+        Fails("curveRadius", (c, s) => s.CurveRadius = 0);
+        Fails("less than 2 carriers", (c, s) => s.CarrierPitch = 40);
+        Fails("off a straight of 10 m", (c, s) => s.ChutesPerStraight = 5);
+        Fails("chute 2 at 31", (c, s) => s.ChutePositions = new[] { 5.0, 31 });
+        Fails("chute 1 is at the induction", (c, s) => s.ChutePositions = new[] { 1.0 });
+        Fails("chuteRoutes has 7 entries", (c, s) => s.ChuteRoutes = new List<string>(new string[7]));
+        Fails("the speed 0", (c, s) => s.Speed = 0);
+        Fails("it has no location", (c, s) => s.Location = "n1");
+        Fails("names no port", (c, s) => c.Connections[1].ConnectionType = "General");
+        Fails("names the port '7'", (c, s) => c.Connections[1].Port = "7");
+        Fails("stop together only at given times", (c, s) => c.Downtimes.Add(new DowntimeConfig("d", "MtbfMttr", "id-7")));
+        Fails("stop together only at given times", (c, s) =>
+        {
+            var d = new DowntimeConfig("d", "Timetable", "id-7");
+            d.Set("rows", new List<DowntimeIntervalSettings> { DowntimeIntervalSettings.Of(null, 2, 10) });
+            d.Set("repairBy.requirements[0].team", "Mechanics");
+            c.Downtimes.Add(d);
+        });
+        Fails("which is the port of", (c, s) => s.ChuteNames = new List<string> { "6" });
+        Fails("which is the port of", (c, s) => s.ChuteNames = new List<string> { "reject" });
+        Fails("is at the induction", (c, s) => { s.FirstChute = 2.45; s.ChuteSpacing = 1.2; s.InductionPosition = 3.65; });
+
+        // the last chute at the very end of the straight, by a sum that rounds up
+        var edge = SorterElement();
+        var size = edge.Elements[1].SettingsAs<CrossBeltSorterSettings>();
+        size.StraightLength = 3.3; size.FirstChute = 1.1; size.ChuteSpacing = 1.1;
+        size.RejectPosition = 0.5;
+        Check(CompositeExpansion.Expand(edge).Elements.Exists(e => e.Name == "S_Chute06"), "chutes up to the end of the straight are accepted");
+
+        // the label check: by the sorter's name, and on a sorter that cannot be built
+        var unset = SorterElement();
+        unset.Elements[1].SettingsAs<CrossBeltSorterSettings>().ChuteConditions = new List<string> { "item.ready == 1" };
+        Check(SimuLean.Logic.ModelLogic.UnsetLabelReads(unset, null, "S").Exists(w => w.Contains("'ready'")), "a sorter's unset label is found by the sorter's name");
+        Check(SimuLean.Logic.ModelLogic.UnsetLabelReads(unset, null, "Out").Count == 0, "and not under another element");
+        Check(string.Join("|", SimuLean.Logic.ModelLogic.UnsetLabelReadsOf(unset, null, new[] { "Out", "S" })) == string.Join("|", SimuLean.Logic.ModelLogic.UnsetLabelReads(unset, null, "S")), "several owners asked at once: what each one alone gives");
+        unset.Elements[1].SettingsAs<CrossBeltSorterSettings>().CurveRadius = 0;
+        SimuLean.Logic.ModelLogic.UnsetLabelReads(unset);
+        Check(true, "a sorter that cannot be built does not break the label check");
+        Fails("has the name of another element", (c, s) => c.Elements[2].Name = "S_Ring03");
     }
 
     // Network dock(0) — n1(10) — n2(20) — face(30), forklift 1 m/s, load / unload 1, home dock; the queue at face (1)
@@ -310,6 +673,84 @@ static class Program
 
     // An instant storage (no transport) publishing to a list with no puller: a programmatic retrieval takes the item out
     // of the list and hands it to the callback only (the list is not a destination).
+    static void TestSorterElementReactions()
+    {
+        string Refusal(Action<ReactionConfig> set)
+        {
+            var c = SorterElement();
+            var r = new ReactionConfig("Watch");
+            r.Set("signal", "ItemEntered");
+            set(r);
+            c.Reactions.Add(r);
+            try { new HeadlessModelFactory(new SimClock(1)).BuildModel(c); return ""; }
+            catch (FormatException e) { return e.Message; }
+        }
+        string listens = Refusal(r => { r.Sources.Add("id-7"); r.AddAction("SetItemLabel", name: "seen", value: 1); });
+        Check(listens.Contains("'Watch'") && listens.Contains("'S'") && listens.Contains("before it or after it") && !listens.Contains("id-7"), "listening: " + listens);
+        string acts = Refusal(r => { r.Sources.Add("Out"); r.AddAction("Stop", target: "id-7"); });
+        Check(acts.Contains("'Watch'") && acts.Contains("'S'") && acts.Contains("Timetable") && !acts.Contains("id-7"), "acting: " + acts);
+        Check(Refusal(r => { r.Sources.Add("Out"); r.AddAction("SetItemLabel", name: "seen", value: 1); }) == "", "the element after it can be listened to");
+    }
+
+    static void TestSorterElementNoDestination()
+    {
+        foreach (double chute in new[] { 2.0, 0 })
+        {
+            var c = SorterElement();
+            c.Elements[1].SettingsAs<CrossBeltSorterSettings>().ChuteLength = chute;
+            var table = ((SourceSettings)c.Elements[0].Settings).ArrivalsTable;
+            table["nodest"] = new List<string>();
+            for (int i = 0; i < 12; i++) { table["route"][i] = "1"; table["nodest"].Add(i % 3 == 0 ? "1" : "0"); }
+            var clock = new SimClock(1);
+            var f = new HeadlessModelFactory(clock);
+            f.BuildModel(c);
+            var wrong = new List<string>();
+            int rejected = 0;
+            f.GetElement("Out").ItemEntered += (e, it) => { if (it.GetLabelOrDefault("nodest") == 1) wrong.Add("out"); };
+            f.GetElement("Rejected").ItemEntered += (e, it) => { if (it.GetLabelOrDefault("nodest") == 1) rejected++; };
+            f.StartModel();
+            clock.AdvanceClock(300);
+            Check(rejected == 4 && wrong.Count == 0, $"chute length {chute}: the 4 of route 1 without a destination are rejected ({rejected}; {wrong.Count} went out)");
+        }
+    }
+
+    static void TestSorterElementMetricHint()
+    {
+        string Error(string path)
+        {
+            try { return string.Join(" ", new Study(SorterElement()) { Threads = 1 }.WithRunTime(50).Metric("m", path).Check().Errors); }
+            catch (ArgumentException e) { return e.Message; }
+        }
+        string hint = Error("S.input");
+        Check(hint.Contains("'S_Ring00.input'") && hint.Contains("S_Chute01") && hint.Contains("S_Reject"), "its parts are named: " + hint);
+        Check(Error("S_Ring00.input") == "", "and the path it gives is read");
+        Check(Error("S_Chute02.last_entry") == "", "the last entry of a chute nothing entered is no misspelling");
+    }
+
+    static void TestStorageThatKeepsAll()
+    {
+        List<string> Warnings(Action<ElementConfig, SimulationConfig> set)
+        {
+            var c = new SimulationConfig { Seed = 1 };
+            var src = new ElementConfig("Src", "Source", "Src");
+            src.Set("mode", "InterArrival");
+            var store = new ElementConfig("Rack", "StorageSystem", "Rack");
+            store.SettingsAs<StorageSystemSettings>().LaneGrids = new List<StorageLaneGridSettings>
+                { new StorageLaneGridSettings { Pattern = "L{x}", CountX = 50, PitchX = 1, Capacity = 1, Access = AccessDiscipline.Direct } };
+            c.Elements.Add(src); c.Elements.Add(store); c.Elements.Add(new ElementConfig("Out", "Sink", "Out"));
+            c.Connections.Add(new ConnectionConfig("Src", "Rack")); c.Connections.Add(new ConnectionConfig("Rack", "Out"));
+            set(store, c);
+            var check = new Study(c) { Threads = 1 }.WithRunTime(10).Metric("in", "Rack.input").Check();
+            Check(check.Ok, "it builds: " + string.Join(" ", check.Errors));
+            return check.Warnings.FindAll(w => w.Contains("releaseAfterDwell"));
+        }
+        var kept = Warnings((s, c) => { });
+        Check(kept.Count == 1 && kept[0].Contains("'Rack'") && kept[0].Contains("minimumDwellTime"), "told: " + string.Join(" ", kept));
+        Check(Warnings((s, c) => s.Set("releaseAfterDwell", true)).Count == 0, "released after its dwell: nothing to tell");
+        Check(Warnings((s, c) => c.Connections.RemoveAt(1)).Count == 0, "a store with no next element is a store");
+        Check(Warnings((s, c) => { c.Lists.Add(new ListConfig { Id = "stock", Name = "stock" }); s.Set("publishTo", "stock"); }).Count == 0, "its stock is pulled from a list");
+    }
+
     static void TestProgrammaticRetrieval()
     {
         var clock = new SimClock(1);

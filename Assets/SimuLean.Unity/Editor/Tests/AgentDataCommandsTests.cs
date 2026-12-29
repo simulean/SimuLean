@@ -128,6 +128,27 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void AFileWithAnyColumnNamesIsImported()
+        {
+            string id = Guid.NewGuid().ToString("N").Substring(0, 8), csv = Path.GetFullPath($"Temp/results {id} (1).csv"), table = null;
+            File.WriteAllText(csv, "scenario,CI 95% low\nA,1.5\nB,2.5\n");
+            try
+            {
+                var imported = J(SimuLeanCommands.Query(import: csv));
+                table = (string)imported["imported"];
+                Assert.AreEqual(2, (int)imported["rows"], imported.ToString());
+                StringAssert.Contains("\"CI 95% low\"", (string)imported["note"]);
+                StringAssert.DoesNotContain("scenario", (string)imported["note"], "only those that need the quotes");
+                Assert.AreEqual(1, (int)J(SimuLeanCommands.Query($"SELECT \"CI 95% low\" FROM \"{table}\" WHERE \"CI 95% low\" > 2"))["count"]);
+            }
+            finally
+            {
+                if (table != null) SimuLeanCommands.Query($"DROP TABLE IF EXISTS \"{table}\"");
+                File.Delete(csv);
+            }
+        }
+
+        [Test]
         public void TheProjectDatabaseIsListedQueriedAndFed()
         {
             string table = "__cs2_test_" + Guid.NewGuid().ToString("N").Substring(0, 8);

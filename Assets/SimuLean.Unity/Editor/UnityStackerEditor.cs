@@ -15,7 +15,7 @@ namespace SimuLean.Unity
     {
         private const string GantryModel = "GantryStacker/GantryStacker.fbx";
 
-        protected override void DrawParameters() => DrawRemaining(false);
+        protected override void DrawParameters() { }   // the shared rule: the first in sight, the others in More
 
         protected override void DrawVisual()
         {

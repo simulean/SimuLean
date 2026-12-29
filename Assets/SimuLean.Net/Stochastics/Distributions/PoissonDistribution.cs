@@ -38,7 +38,7 @@ namespace SimuLean.Stochastics.Distributions
         }
 
         public double Lambda => lambda;
-        public double Mean => lambda;
+        public override double Mean => lambda;
         public double Variance => lambda;
 
         public void SetLambda(double value)

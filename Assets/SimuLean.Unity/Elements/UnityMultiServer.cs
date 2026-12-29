@@ -211,6 +211,26 @@ namespace SimuLean.Unity
             return true;
         }
 
+        /// <summary>The item <paramref name="member"/> of its team works on here (or comes to), or null.</summary>
+        public Item ItemServedBy(SimuLean.Resources.TaskExecutor member)
+        {
+            if (theWorkstation == null || member == null) return null;
+            var working = theWorkstation.workInProgress;
+            for (int i = 0; i < working.Count; i++) if (Serves(working[i], member)) return working[i].theItem;
+            var awaiting = theWorkstation.AwaitingResource;
+            for (int i = 0; i < awaiting.Count; i++) if (Serves(awaiting[i], member)) return awaiting[i].theItem;
+            return null;
+        }
+
+        public int ServiceSlots => capacity;
+
+        internal static bool Serves(ServerProcess slot, SimuLean.Resources.TaskExecutor member)
+        {
+            var assigned = slot?.job?.Request?.Assigned;
+            for (int i = 0; assigned != null && i < assigned.Count; i++) if (ReferenceEquals(assigned[i], member)) return true;
+            return false;
+        }
+
         // each item's span, pivot height and person animator, measured again only when its look, carrier, tilt or scale
         // changes: a renderer walk per item and frame was the station's cost, and a slot does not depend on where the item
         // stands

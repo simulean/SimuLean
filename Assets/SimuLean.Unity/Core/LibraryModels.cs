@@ -198,6 +198,28 @@ namespace SimuLean.Unity
 #endif
         }
 
+        /// <summary>" Did you mean 'BaggageTrain/BaggageCart'?" for a model name no library model has: the closest ids, by
+        /// their whole id or by their file's name alone; "" when none is close.</summary>
+        public static string DidYouMean(string name)
+        {
+#if UNITY_EDITOR
+            string wanted = System.IO.Path.GetFileNameWithoutExtension((name ?? "").Trim().Replace('\\', '/').TrimEnd('/'));
+            if (wanted.Length == 0) return "";
+            var byFile = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (string guid in UnityEditor.AssetDatabase.FindAssets("t:Model", Roots().Select(r => r.TrimEnd('/')).ToArray()))
+            {
+                string id = IdOf(UnityEditor.AssetDatabase.GUIDToAssetPath(guid));
+                string file = System.IO.Path.GetFileNameWithoutExtension(id);
+                if (!byFile.TryGetValue(file, out var ids)) byFile[file] = ids = new List<string>();
+                ids.Add(id.Substring(0, id.Length - System.IO.Path.GetExtension(id).Length));
+            }
+            var close = SimuLean.Serialization.NameSuggestions.Closest(wanted, byFile.Keys).SelectMany(f => byFile[f]).Take(3).ToList();
+            return close.Count == 0 ? "" : " Did you mean " + string.Join(" or ", close.Select(x => "'" + x + "'")) + "?";
+#else
+            return "";
+#endif
+        }
+
         /// <summary>The model of an id, else null with one warning per id and editor session that names what is missing
         /// and, when the id belongs to a content pack, the pack that provides it. <paramref name="context"/> says who asked
         /// (a preset, a command).</summary>

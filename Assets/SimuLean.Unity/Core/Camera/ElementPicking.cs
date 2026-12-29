@@ -20,7 +20,8 @@ namespace SimuLean.Unity
                 {
                     if (c == null) continue;
                     Element el = null;
-                    if (c is SElement se) { try { el = se.GetElement(); } catch { } }
+                    if (c is ICompositeElement composite) el = composite.PartAt(go);
+                    else if (c is SElement se) { try { el = se.GetElement(); } catch { } }
                     else el = ReflectElement(c);
                     if (el != null) { owner = t.gameObject; return el; }
                 }

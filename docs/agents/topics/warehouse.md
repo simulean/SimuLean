@@ -45,6 +45,10 @@ preset places a Storage Rack with its `style` and a starting layout (Pallet Rack
   where the load is delivered) chooses among the matching loads of a programmatic retrieval; with `scorePulls = true` also
   for a pull of the published stock, from the puller's location (`-lane.distance`: the pod nearest the requesting
   station; ties keep the list's order).
+- **A store or a buffer that lets go:** a Storage keeps its loads until something asks for them: a pull from the list its
+  stock is published to (`publishTo`, or `sendTo = List`) or a work sequence. To pass every load on to its Next Element after a time,
+  `releaseAfterDwell = true` and `minimumDwellTime` (0 = at once); `simulean_validate` warns of a Storage with a next element and
+  none of these.
 - **Several I/O points:** `ioNodes[i]` (`node`, `side`); a load whose text label `side` (`ioSideLabel`) matches a point's
   side comes in and goes out there, else the first point; none = the rack's `location`.
 - **Many lanes without nodes (a container block, a ship's bays):** `laneGrids[i]` lays out `countX` × `countZ` lanes
@@ -67,16 +71,21 @@ preset places a Storage Rack with its `style` and a starting layout (Pallet Rack
   shuttle. One out-buffer per level (connected from the storage, each with its `location`) and `reserveExit = true` with
   a routing such as `outputStrategy` Expression `item.level - 1`: a retrieval (or a pass-through release) starts only
   with a place reserved in its level's out-buffer, and the shuttle carries the load to that buffer (not to the
-  storage's location). The lift is a `Dynamic` Milk Run (capacity 2, `policy = FillThenDeliver`, `fillTimeout = 0`,
-  `originAccess = Any`) with `oneStopPerTrip = true`: loaded, it takes a second load only from the same origin for the
-  same destination — one level per trip. In-lift flows go from the in-spur to each level's in-buffer (filter
-  `item.level == k`); out-lift flows from each out-buffer to the out-spur.
+  storage's location). The lift is a team of one (`travel = Axes`, `axisSpeed` only in y, `capacity = 2`,
+  `rounds = SamePickUp`, `oneDrop = true`): it takes a second load only from the same place for the same destination — one
+  level per trip. The in-spur and the out-buffers are carried by it (`transportBy.team`, `offerOrder = AnyAccepted`): the
+  in-spur is connected to every in-buffer and routed by level (`item.level - 1`), each out-buffer to the out-spur. A buffer the
+  shuttle fills at one end and the lift empties at the other has two nodes: `location` where loads are brought,
+  `pickupLocation` where they are taken from. To draw a buffer's loads on its shelf, one behind the other: `itemPosition` =
+  the shelf model's downstream place, `layoutMode = Line`, `separation` = the distance between its places, the buffer
+  turned so that its +X is the flow. A load stays on the shelf until the shuttle takes it.
 - **Called stock through the output (a station calls a tote, a decant leg pulls an empty):** `publishTo = <list>`
   publishes the storage's loads to the list while its output connection stays (do not connect the storage to the list —
   that is a push, and the build refuses both). A load a station calls (`callFrom` = the list, `callTo` its approach
   cell) or a lane pulls (`receiveFrom = List`, `pullsInTransit`) gets its caller's name in `callerLabel` (default
   `dest`; e.g. `dest = Station1In`) and leaves through the output — with `reserveExit` via its level's out-buffer and the
-  lift — so route the rest of the way by it: `outputStrategy` Expression on `item.dest`, or conveyor routing. The
+  lift — so route the rest of the way by it: `outputStrategy.strategyType` = `TowardDestination` (`outputStrategy.destinationLabel` = that label), or an
+  Expression that compares it (`item.dest == 'Station1In' ? 1 : 0`); `item.dest` alone is a name, not an output's number, and is refused. The
   caller's place stays promised until the load arrives; a routing that sends it elsewhere keeps it promised for good.
   A load stored again loses the label. `callerLabel` must not be a label the storage reads (`laneLabels`, `ioSideLabel`,
   size or sequence labels).
@@ -297,17 +306,40 @@ against `Batch` with a `batchPeriod` on `distance_empty` per `tasks` ([resources
 
 ## Sorter loop (cross-belt sorter)
 
-No element of its own: a loop of **Conveyors (Length-Limited Lanes) with carriers**, cut at the induction (position 0)
-and at each chute point. Every lane: `speed` (e.g. 1.5), `entryPitch` (0.7), `entryPhase` = the first lane's + its start
-÷ speed, `gap` 0, Next Elements = the chute(s) at its end first, then the next lane (`FirstAvailable`). The induction
-lane: `inputStrategy.priority` = the last lane (the ring first: the induction takes only free carriers) and
-`entryLabels` `rounds = (item.rounds ?? 0) + 1`. Chutes: Delays (`capacity` 3, 2.5 s) with
-`inputStrategy.condition` `item.route == k`; the reject chute (last point before the induction)
-`(item.rounds ?? 0) >= 3 || item.nodest == 1`. An item whose chute is full goes round again. Check: `rounds` on what
-leaves (recirculation), the reject chute's `input`. Engine helper: `SimuLean.Intralogistics.CrossBeltSorter.AddTo`.
-The **Cross-Belt Sorter** preset (Intralogistics) builds it with that helper on the kit's 57.4 m loop (22 chutes, a reject
-chute, the induction) and moves each sorter piece's carriers with the ring (`CarrierChainView`); the ring lanes draw
-their parcels straight along each lane (a lane follows a turn only when its own bed is shaped, below).
+In a model file (the runner, a study) it is one element, type `CrossBeltSorter`, given by its size: `straightLength`,
+`curveRadius`, `carrierPitch`, `speed`, `inductionPosition`, the chutes (`chutesPerStraight`, `firstChute`,
+`chuteSpacing`, or `chutePositions`), `chuteLength`, `chuteSpeed`, `maxRounds`; each is a study factor
+(`Sorter.speed`). An item goes to the chute of its `route` (1, 2… unless `chuteRoutes` says otherwise); `nodest` = 1
+(whatever its `route`) or `maxRounds` rounds, to the reject chute. Connect the induction to it, and each way out as a `PortOutput` with `port` the
+chute's number (or name) or `reject`. A chute holds the items that fit in its length (`length` label).
+**No chute** (`chuteLength` = 0; `chuteLengths[k]` for one of them; `rejectLength`): the items go from the carrier straight into
+the next element — a conveyor, a Stacker — and go round again when it cannot take them; never a Delay in between; a Queue before a station with
+`processBy.acquireBeforeEntry`. A condition of such an outlet reads the item, not `element.` / `origin.`.
+Its next element needs a name of its own. It is destination routing (`TowardDestination`, the label `sorterOutlet` written by the sorter); items that already carry a
+destination name: `routeLabel=dest` and those names in `chuteRoutes`. Into a lane with carriers of its own (`entryPitch`,
+another sorter) an item gets on only when one comes by just then: put a belt between. With nothing
+connected they go round until `maxRounds`. A baggage carousel: no chutes, a high `maxRounds`. Results name its
+parts: `Sorter_Chute07.input`, `Sorter_Reject.input`, `Sorter_Ring00.input` (the induction); a reaction listens to the element before or after it, not to the sorter. Stop it with a Timetable or a Shift.
+
+In a scene it is one element too, *Cross-Belt Sorter Loop* (the **Cross-Belt Sorter** preset places it with its infeed
+belt), with the same settings; its deck, carriers and chutes are drawn from them, so change a size with `simulean_set`
+and the look follows. `carrier` = `CrossBelt`, `TiltTray` (a tray tips at its item's outlet) or `Plate` (a carousel): look
+only. **Its position is the start of its first straight, not its centre:** from there the straight runs along its +X, and the
+loop lies on its left, up to `2 × curveRadius` in +Z; positions along it (`inductionPosition`, `chutePositions`)
+count from that point. A loop around (145, 32) with straights of 64 m and a radius of 4 stands at (113, 28).
+Connect the infeed to it (`simulean_connect`) and end it at the induction. Its Next Elements are its chutes' in order: the first
+element connected takes chute 1, the next one chute 2…; for one chute set `nextElements[4]` (chute 5; the same element may
+take several, an empty one leaves its chute with nowhere to go), and `rejectTo` for the reject chute. A click on a chute in
+Play opens that chute. Nobody walks to a sorter or carries from it: put a Queue or a Stacker after the chute and let the
+team take the items there.
+
+Under it is a loop of **Conveyors (Length-Limited Lanes) with carriers**, cut at the induction (position 0) and at each
+chute; build one by hand only for what the element does not have (a ring with another station on it). Every lane:
+`speed`, `entryPitch`, `entryPhase` = the first lane's + its start ÷ speed, `gap` 0, Next Elements = the chute(s) at its end
+first, then the next lane (`FirstAvailable`). The induction lane: `inputStrategy.priority` = the last lane (the ring first:
+the induction takes only free carriers) and `entryLabels` `rounds = (item.rounds ?? 0) + 1`. Chutes admit
+`item.route == k && (item.nodest ?? 0) != 1`, the reject chute (last point before the induction) `(item.rounds ?? 0) >= 3 || (item.nodest ?? 0) == 1`. An
+item whose chute is full goes round again. Check: `rounds` on what leaves (recirculation), the reject chute's `input`.
 
 **A conveyor lane that turns a corner, climbs or curves** is one lane whose own bed (`UnityRollerConveyor`, the
 lane's `Rollers` child) is shaped: `segments` in flow order, each a `Straight` (length), an `Arc` (radius, angle, right
@@ -316,6 +348,12 @@ bed is rebuilt), its items ride along it facing the flow, and its joints are the
 `route=` (below) or set `segments` on its bed.
 
 ## Laying conveyors (corners, junctions, the joint check)
+
+**A connection is not a belt.** Items cross it in no time, so two conveyors joined in the flow but apart on the floor lose
+the time of the way between them and are drawn jumping. Lay every stretch the plan has, each end on the next one's start,
+at the same height (a climb or a drop is an incline piece of the bed), and finish the line when the check below reports
+nothing. A plan's lengths stay: the way through a joint keeps its length, since what a corner or side Transfer takes from the
+lanes it carries at their speed (the answer's `path` says so, or by how much it changes).
 
 Lay conveyor lines with the commands, never by moving pieces by hand: `simulean_connect` joins two conveyors where they
 meet, trims the lanes so that each lane's length is its drawn centre line, and adds a **Transfer** (one element: a
@@ -328,7 +366,8 @@ drawn by its own bed (straight or shaped) and Transfers; anything else is not jo
   upstream, the downstream part is `B 2` with its settings and connections; the run is the first input); **B starting
   on A's side** splits A around a side Transfer, a divert — route it by the Transfer's `outputStrategy` (output 0 on
   along the run, output 1 the side lane; the answer says so). A lane to or from a Transfer gets a port on a free side of
-  it (`from=Lane to=<Transfer>`; a side already taken is refused). Widths come from the lanes (a narrower side lane is
+  it (`from=Lane to=<Transfer>`; a side already taken is refused, and a lane at a small angle to the run — under the arctangent of
+  `moduleWidth ÷ moduleLength`, 45° on a square module — takes the end, not the side). Widths come from the lanes (a narrower side lane is
   fine). Everything is planned before anything changes: a joint that would leave a lane under 0.3 m, a height step, a
   shaped lane to split or an arc to trim refuses the connect, nothing changed (`piece=none` only connects). Connecting
   again lays nothing more. `piece=curve` / `piece=transfer` between elements that are not two such conveyors is
@@ -344,10 +383,13 @@ drawn by its own bed (straight or shaped) and Transfers; anything else is not jo
   ends, headings, width, model and drawn length, its bed's shape or a Transfer's ports) and every bad joint along the
   flow connections: a missing corner, an angled joint, a gap, an overlap, a side offset, a height step, a width change,
   an end landing on another conveyor's side, a lane that does not meet its Transfer port, conveyors running through
-  each other, a lane longer in the model than drawn (end faces more than 1 cm apart or headings more than 2° apart is a
+  each other, a lane longer in the model than drawn, a **jump** (connected ends over 3 m apart that no team bridges with
+  `transportBy`, or a conveyor over 1 m from the sorter's outlet or infeed point it is connected to; the text gives the
+  point) (end faces more than 1 cm apart or headings more than 2° apart is a
   bad joint) — each with its fix (usually a `simulean_connect`). A fix is proposed only when that connect, tried
   without changing anything, lays something: apply the fixes one by one, re-reading the check, until
-  it reports none. `simulean_validate` repeats them as `conveyors:` warnings; a laid-out line has none.
+  it reports none. A machine that moves its items along its model (*Baggage Screening Machine*) is checked where a belt meets it; the summary names the
+  connections with anything else (a server, a sink) as not checked: look at those yourself. `simulean_validate` repeats them as `conveyors:` warnings; a laid-out line has none.
 
 ## Fulfilment centre presets
 
@@ -355,17 +397,18 @@ The Intralogistics pack's presets for a tote-based fulfilment centre. Each place
 inside it (so `simulean_types type=…` gives each element's fields and every key stays a study parameter); what joins
 the groups — the tote loop, the orders, the stock list a station calls from — is yours. Flow along the group's +X,
 front on −Z; times in seconds and speeds in m/s, converted to the clock's unit when placed; names unique per scene
-(routing expressions read them: renamed, update the expression).
+(routing expressions read them; they follow when the preset is placed with `name=` or its group renamed, and one part renamed alone
+leaves the values that name it, `item.dest == '…'`, to correct: `warnings` says where). The group is moved, renamed, removed and repeated by its name.
 
 | Preset (`simulean_add_element type=…`) | Places | Wire |
 |---|---|---|
-| `Shuttle AS-RS Aisle` | a Storage System of 2 × 80 double-deep (`capacity` 2, `Lifo`) positions × 12 levels (lanes `AL01P01`…), a shuttle per level (one team on `Axes`, 3 m/s, members `level = k`, requirement `level == lane.level`), an in- and an out-buffer of 2 per level (`ioNodes` by `level`, `inboundPerIoNode`), in- and out-lifts (Dynamic Milk Runs of 2, `oneStopPerTrip`), the in- and out-spur; stored totes published to `<name> Stock` (`publishTo`, `reserveExit`) | feed the in-spur (a tote without `level` gets one in rotation); connect the out-spur on and route by `item.dest` |
+| `Shuttle AS-RS Aisle` | a Storage System of 2 × 80 double-deep (`capacity` 2, `Lifo`) positions × 12 levels (lanes `AL01P01`…), a shuttle per level (one team on `Axes`, 3 m/s, members `level = k`, requirement `level == lane.level`), an in- and an out-buffer of 2 per level (`ioNodes` by `level`, `inboundPerIoNode`), in- and out-lifts (teams of one with two places, `rounds`, `oneDrop`), the in- and out-spur; stored totes published to `<name> Stock` (`publishTo`, `reserveExit`) | feed the in-spur (a tote without `level` gets one in rotation); connect the out-spur on and route by `item.dest` |
 | `Tote Spur Module` | lane in (1 m/s) → pop-up divert (through / side transfers, one tote each) → spur in (0.6 m/s); spur out → pop-up merge (the lane first) → lane out | totes with `dest` = the spur in's name go down it while it has room |
 | `Tote Picking Station` | a Picking Station (`sourceContainers`, `cellLabel = side`, 2 open orders, lines 6-7-8 s) with a leg in / swap (1.7 s, `reserveExit`) / leg out for the source and for batch places A and B | batches labelled `side` 0 / 1; to call totes set `callAhead`, `callFrom` (the aisle's stock list), `callTo`, `waitingOrders` |
 | `Put Wall + Packing Benches` | a Picking Station on the put wall (`subItemStock`, 70 open orders, lines 5–6 s, `cellLights`, `holdCellUntil` = Done), the batch leg / swap / leg out, the orders' queue, Done → two packers → Pack (Multi-Server of 2, 40-48-60 s) → push-off | orders into `<name> Orders`, batch totes into `Batch In`, the push-off on to the carton line |
 | `Single Bench` | a Picking Station of one order (4 s a line + 24 s) on the single bench, its leg / swap / leg out, the orders' queue, the bag carried by the bench's operator to the outfeed | orders into `<name> Orders`, batches into `Batch In` |
 | `Decant Station` | a Combiner (empty tote + one case, `stockFromComponents`, 40–60 s, `MainOnly`), the tote leg / swap / leg out, a Line-Side Unpacker on the pallet lift table (case per pull, the decanter carries it), the empty-pallet stack | pallets of cases (`sku`, `units`) into `Pallet Place`, empty totes into `Tote In` |
-| `Cross-Belt Sorter` | see *Sorter loop* above | parcels with `route` 1–22 into the induction; each chute on |
+| `Cross-Belt Sorter` | see *Sorter loop* above | parcels with `route` 1–22 into the infeed; the sorter's Next Elements in chute order, `rejectTo` |
 | `Dispatch Dock` | a Stacker of a roll cage per route (`ByKey` on `route`, 48 a cage) released by an `AtTimes` reaction at the cut-offs (13:45, 17:45, 21:15), 2 slot lanes of 7 cages (`Side`), 2 cage pushers, the trailer (a gated Queue on its deck) released to `Departed` at 14:00, 18:00, 21:30 | the sorter's chutes into the cages |
 | `Fulfilment Waves` | three schedule Sources (batches, multi-line and single-line orders) with inline tables of hourly waves 07–19 h (`pick_<SKU>`, `route`, `cutoff`, `side` / `wall` / `bench`), each into its waiting queue | each waiting queue on to its stations |
 
@@ -434,9 +477,11 @@ only, not a study parameter; off by default.
     default) that is one (non-optional) flow ready; with `All`, every flow. A flow is ready when its origin offers
     max(1, `minPerTour`) carriers not claimed by another train **and** its destination has room for them: with the default
     `minPerTour`, one carrier waiting is enough. Several trains each check this on their own.
-  - `readyMaxWait` (> 0): a train that has waited that long leaves as soon as any flow of the tour is ready. `fillTimeout`
-    and `oneStopPerTrip` (a train with a load takes more only from the same origin for the same destination) are for
-    `Dynamic` tours only.
+  - `readyMaxWait` (> 0): a train that has waited that long leaves as soon as any flow of the tour is ready.
+    The wait counts from its arrival at the depot. With nothing left to carry it does not lengthen the run.
+    A load that its flow's filter takes only later than that stays at its origin: the run tells what was left undelivered.
+- **On demand, with no fixed tour** (a shuttle or a lift that goes where something waits): not a Milk Run but a team with `capacity` and
+  `rounds` ([resources.md](resources.md) *Several loads per trip*).
 - **Empties — the one pattern:** an element that empties carriers (a Line-Side Unpacker, a Separator) sends them through
   its `emptiesDestination` to a **Queue at the stop**; that Queue is listed in `stops[i].emptiesOrigins`; the train
   brings them to `emptiesDestination` of the milk run. Listing the unpacker itself, or any element with its own Next

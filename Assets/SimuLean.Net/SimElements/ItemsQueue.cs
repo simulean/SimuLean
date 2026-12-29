@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace SimuLean
 {
@@ -120,8 +121,23 @@ namespace SimuLean
                 any = true;
                 NotifyInput();
             }
-            if (any) SetHoldState();
+            if (any)
+            {
+                SetHoldState();
+                PrepareLine();   // another item may be first now
+                OfferNextHeld();
+            }
             return any;
+        }
+
+        // An item left: the one that is offered now and was not before.
+        private void OfferNextHeld()
+        {
+            if (itemsQ.Count == 0 || GateClosed) return;
+            if (OfferOrder != OfferOrder.AnyAccepted) OfferNext(Head());
+            else if (OfferScan > 0 && itemsQ.Count >= OfferScan)   // one more is within the scan
+                OfferNext((OfferSort == null ? (IEnumerable<Item>)itemsQ : InOfferOrder()).ElementAt(OfferScan - 1));
+            else if (OutputGivesTurns) OfferNext(Head());
         }
 
         private int credits;
@@ -251,7 +267,7 @@ namespace SimuLean
         private bool ReleaseDownstream()
         {
             if (GateClosed && itemsQ.Count > 0) return false;   // waiting for a release, not for the receiver
-            if (SendGrouped()) return true;
+            if (SendGrouped()) { OfferNextHeld(); return true; }
             if (itemsQ.Count > 0 && OfferOrder == OfferOrder.AnyAccepted)
             {
                 // Offer each held item, oldest (or best: OfferSort) first, until a receiver accepts one (bounded by OfferScan).
@@ -273,7 +289,7 @@ namespace SimuLean
                     if (candidate == null) break;
                     offered++;
                     if (!nodes.ContainsKey(candidate)) continue;   // left meanwhile (a nested send)
-                    if (SendHeldItem(candidate)) return true;
+                    if (SendHeldItem(candidate)) { OfferNextHeld(); return true; }
                 }
                 Refused();
                 return false;
@@ -308,6 +324,8 @@ namespace SimuLean
                     NotifyInput();
                 }
                 SetHoldState();
+                PrepareLine();   // another item is first now
+                OfferNextHeld();
                 return true;
             }
             else if (capacity == 0)
@@ -345,6 +363,7 @@ namespace SimuLean
                     if (behind && OfferSort != null && OfferOrder == OfferOrder.FIFO && !GroupBySetup && !GateClosed
                         && !OutputRequestsCarriers && !(GetOutput() is IAdvertisingLink) && Head() == theItem)
                         ReleaseDownstream();
+                    else if (behind) PrepareLine();   // not offered yet: a station may prepare for it too
                     // Pushing to a list: every item is advertised, not only the head.
                     if (waiting && GetOutput() is IAdvertisingLink list) list.Advertise(theItem, this);
                 }
@@ -406,6 +425,22 @@ namespace SimuLean
             }
             if (!left) Refused();
             return left;
+        }
+
+        protected override bool LineReorders => OfferSort != null;
+        protected override int MayLeave => Gated ? credits : int.MaxValue;
+
+        // the held items in offer order, as many as the gate lets go; with AnyAccepted each is offered by itself
+        protected override IEnumerable<Item> LineToOffer() => OfferOrder == OfferOrder.FIFO ? Line() : null;
+
+        private IEnumerable<Item> Line()
+        {
+            int left = Gated ? credits : int.MaxValue;
+            foreach (Item it in OfferSort == null ? (IEnumerable<Item>)itemsQ : InOfferOrder())
+            {
+                if (left-- <= 0) yield break;
+                if (!AwaitsCarrier(it)) yield return it;
+            }
         }
 
         // An earlier item still to be offered (FIFO: a new item queues behind it). Items waiting for their carrier have

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using UnityEditor;
 using UnityEngine;
 
 namespace SimuLean.Unity.Editor
@@ -74,12 +75,66 @@ namespace SimuLean.Unity.Editor
                                                                      AddWarning(e, $"'{q.name}' lane {i} is drawn by a shaped bed: its length is the bed's centre line " +
                                                                                    $"({bed.CentreLength:0.###} m), not the value set; change the bed's segments to change it.");
                                                              q.FitLaneViews();
+                                                             e.Session?.RedrawIfUndone(q, q.FitLaneViews);
                                                          }),
+            // a conveyor's bed changed: drawn again at once, and the lane it draws takes its length (an incline or a turn set
+            // piece by piece left the lane's old length to be read until the scene was opened again)
+            PostSetHook.Rebuilds<UnityRollerConveyor>((bed, e) => true, AfterBedEdit),
+            // a panel line's size or stations changed: its stations are made again (in a session once, after its last edit)
+            PostSetHook.Rebuilds<SimuLean.Unity.Naval.UnityPanelLine>((line, e) => true, (line, e) =>
+            {
+                if (e.Session != null) { e.Session.RebuildLater(line); return; }
+                Naval.PanelLineBuilder.Build(line);
+                e.Rebuilt = "panel line";
+            }),
+            // a berth's size or kind changed: it is drawn again
+            PostSetHook.Rebuilds<SimuLean.Unity.Naval.UnityBerth>((berth, e) => true, (berth, e) =>
+            {
+                Naval.NavalPresets.FitBerth(berth);
+                e.Rebuilt = berth.GetSummary();
+            }),
+            // a paint hall's, block bays' or a block turner's size changed, or its station's number of cells: it is drawn again
+            PostSetHook.Rebuilds<SimuLean.Unity.Naval.UnityBlockStation>((places, e) => true, (places, e) => { places.Fit(); e.Rebuilt = places.GetSummary(); }),
+            PostSetHook.Rebuilds<SimuLean.Unity.Naval.UnityBlockTurner>((turner, e) => true, (turner, e) => { turner.Fit(); e.Rebuilt = turner.GetSummary(); }),
+            PostSetHook.Rebuilds<SElement>((station, e) => e.Path == "capacity" && station.TryGetComponent<SimuLean.Unity.Naval.UnityBlockStation>(out _), (station, e) =>
+            {
+                var places = station.GetComponent<SimuLean.Unity.Naval.UnityBlockStation>();
+                places.Fit();
+                e.Rebuilt = places.GetSummary();
+            }),
+            // a wall's, a column's, a strip's or a crane's sizes changed: built again at once, for what reads it next (a walk grid
+            // baked further on in the list)
+            PostSetHook.Rebuilds<ModularAssetBehaviour>((kit, e) => !(kit is SimuLean.Unity.Naval.UnityBerth || kit is SimuLean.Unity.Naval.UnityBlockStation || kit is SimuLean.Unity.Naval.UnityBlockTurner),
+                                                        (kit, e) =>
+                                                        {
+                                                            kit.Rebuild();
+                                                            e.Session?.RedrawIfUndone(kit, kit.Rebuild);
+                                                            e.Rebuilt = kit.GetSummary();
+                                                        }),
+            PostSetHook.Rebuilds<RobotCellFence>((fence, e) => true, (fence, e) =>
+            {
+                fence.Rebuild();   // (its pieces are in the undo: an undone list has the former ones back)
+                e.Rebuilt = "robot cell fence";
+            }),
+            // a sorter's size or look changed: its deck, carriers and chutes are generated again
+            PostSetHook.Rebuilds<UnityCrossBeltSorter>((sorter, e) => true, (sorter, e) => sorter.RebuildIfChanged()),
             // a station's look changed (its model, option, turn, hidden parts): the model is rebuilt at once
             PostSetHook.Rebuilds<StationModel>((sm, e) => StationModel.LookFields.Contains(e.Path.Split('.')[0].Split('[')[0]), (sm, e) =>
             {
                 sm.Rebuild();
                 e.Rebuilt = "station model";
+            }),
+            // shown as a model, a virtual step or nothing: its own renderers and stand-in follow at once
+            PostSetHook.Rebuilds<StationModel>((sm, e) => e.Path == nameof(StationModel.look) || e.Path.StartsWith("virtual", StringComparison.Ordinal), (sm, e) =>
+            {
+                void Draw()
+                {
+                    if (sm.Stale) sm.Rebuild();
+                    sm.ApplyLook();
+                }
+                if (e.Session != null) { e.Session.DrawLater(sm, Draw); return; }
+                Draw();
+                e.Rebuilt = "station look";
             }),
             // a Delay's derived view or its settings changed (no inspector OnValidate): its path and a transfer's track at once
             PostSetHook.Rebuilds<UnityDelay>((d, e) => IsDelayViewField(e.Path), AfterDelayViewEdit),
@@ -94,7 +149,11 @@ namespace SimuLean.Unity.Editor
                                              (sm, e) =>
                                              {
                                                  AddWarning(e, sm.Instance != null ? ModelParts.UnmatchedWarning(sm.name, sm.Instance, sm.hiddenParts) : null);
-                                                 if (e.Path.Split('.')[0].Split('[')[0] == HiddenPartsKey) AddWarning(e, PiecesUnderStationWarning(sm));
+                                                 if (e.Path.Split('.')[0].Split('[')[0] != HiddenPartsKey) return;
+                                                 AddWarning(e, PiecesUnderStationWarning(sm));
+                                                 if (sm.Instance == null && sm.StandIn != null && ModelParts.Names(sm.hiddenParts).Count > 0)
+                                                     AddWarning(e, $"'{sm.name}' has no model of its own chosen: it shows its stand-in, and hiddenParts hides " +
+                                                                   $"nothing of it. To draw nothing: simulean_set object='{sm.name}' key=look value=None.");
                                              }),
             PostSetHook.Checks<HiddenModelParts>((hp, e) => true,
                                                  (hp, e) => AddWarning(e, ModelParts.UnmatchedWarning(hp.name, hp.transform, hp.hiddenParts))),
@@ -103,6 +162,13 @@ namespace SimuLean.Unity.Editor
             {
                 zone.Rebuild();
                 e.Rebuilt = "floor zone";
+            }),
+            // a sign's text, size or colours changed: its board is built again at once
+            PostSetHook.Rebuilds<UnitySign>((sign, e) => true, (sign, e) =>
+            {
+                if (e.Session != null) { e.Session.DrawLater(sign, sign.Build); return; }
+                sign.Build();
+                e.Rebuilt = "sign";
             }),
             // the network floor markings' sizes, colours or filters changed: rebuilt at once
             PostSetHook.Rebuilds<UnityNetworkMarkings>((m, e) => true, (m, e) =>
@@ -133,6 +199,28 @@ namespace SimuLean.Unity.Editor
             PostSetHook.Checks<Component>((c, e) => e.Expression != null && e.Session == null,
                                           (c, e) => e.Warnings.AddRange(LabelWarnings(new[] { e.Owner.name }))),
         };
+
+        // The first piece made an incline or an arc in a bed that was one plain straight has no length of its own yet: the
+        // incline takes the straight's (it became a vertical drop); an arc has nothing to take and the conveyor check names it.
+        private static void AfterBedEdit(UnityRollerConveyor bed, FieldEdit e)
+        {
+            var lane = bed.transform.parent != null ? bed.transform.parent.GetComponent<UnityLengthLimitedQueue>() : null;
+            if (lane != null) Undo.RegisterCompleteObjectUndo(lane, "Set " + e.Key);
+            if (e.Path.EndsWith("].kind", StringComparison.Ordinal) && bed.segments.Count == 1 && bed.segments[0].kind == ConveyorSegmentKind.Incline
+                && !(bed.segments[0].length > 0f))
+            {
+                var first = bed.segments[0];
+                first.length = bed.length;
+                bed.segments[0] = first;
+                EditorUtility.SetDirty(bed);
+                AddWarning(e, $"'{(lane != null ? lane.name : e.Owner.name)}' was one straight: its incline takes that length, segments[0].length = " +
+                              $"{bed.length.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} m.");
+            }
+            bed.Rebuild();
+            e.Session?.RedrawIfUndone(bed, bed.Rebuild);   // drawn now: the edits after it read the lane's length
+            if (lane != null) EditorUtility.SetDirty(lane);
+            e.Rebuilt = "conveyor bed";
+        }
 
         // a station's hiddenParts hides parts of its own model only: the pieces placed under it (kit pieces, decoration that
         // moves with it) which have a part of those names and do not hide it are named, with the command that hides it

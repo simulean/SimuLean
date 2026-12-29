@@ -290,6 +290,72 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void ALoadAStorageTakesAtOnceStandsInItsBufferUntilTheShuttleLoadsIt()
+        {
+            Scene(test =>
+            {
+                UnityTransportNode Node(string id, Vector3 at)
+                {
+                    var n = test.Make<UnityTransportNode>(id);
+                    n.transform.position = at;
+                    return n;
+                }
+                var team = test.Make<UnityResourceTeam>("Shuttle");
+                team.travel = TeamTravel.Axes;
+                team.axisSpeed = new Vector3(1f, 1f, 1f);
+                team.memberPrefab = LibraryModels.Load("ToteShuttleAsrs/ToteShuttle.fbx");
+                // far away: a load waits 20 for it
+                team.members.Add(new ResourceMemberSpec { name = "Shuttle 1", homeNode = Node("Home", new Vector3(20f, 0f, 0f)), loadTime = 4f, unloadTime = 4f });
+
+                var store = test.Make<UnityStorageSystem>("Rack");
+                store.laneGrids.Add(new StorageLaneGridDefinition { pattern = "E{z}", origin = new Vector3(3f, 0f, 3f), countX = 1, countZ = 5, pitchZ = 0.5f });
+                store.lanePoints = true;
+                store.location = Node("In", Vector3.zero);
+                store.transportBy.team = team;
+
+                // a buffer of two places on a shelf 1 m high, its exit towards +X
+                var shelf = new GameObject("Shelf Place").transform;
+                shelf.SetParent(test.Root.transform);
+                shelf.position = new Vector3(-1f, 1f, 0f);
+                var buffer = test.Make<UnityQueue>("Buffer");
+                buffer.transform.position = new Vector3(-1f, 0f, 0f);
+                buffer.capacity = 2;
+                buffer.layoutMode = QueueLayoutMode.Line;
+                buffer.separation = 0.75f;
+                buffer.itemPosition = shelf;
+                buffer.nextElements = new List<SElement> { store };
+                Feed(test, "Totes", Box(test, 0.4f), buffer, 10f).transform.position = new Vector3(-9f, 0f, 0f);
+
+                var clock = new SimClock(1);
+                SceneModelBuilder.Build(clock, new List<SElement>(), test.Root).StartModel();
+                team.OnRunStarted();   // the member views, as the clock spawns them in Play
+                var view = team.MemberViews[0].GetComponent<UnityVehicleAnimator>();
+                void Until(double t) { clock.AdvanceClock(t); view.Animate(t, 1); }
+                var system = store.GetStorageSystem();
+                Vector3 first = shelf.position + Vector3.up * 0.2f, second = first + Vector3.left * 0.75f;
+
+                double now = 0;
+                while (system.PutAwaysInProgress == 0 && now < 30) Until(now += 0.5);
+                Item load = system.StoredItems.Single().Item;
+                Vector3 At(Item item) => ((GameObject)item.vItem).transform.position;
+                Assert.AreEqual(0, buffer.Content, "the storage took it at once: the buffer holds nothing");
+                Assert.IsTrue(system.AwaitsPutAway(load));
+                Assert.Less((At(load) - first).magnitude, 1e-3f, "it stands on the buffer's first place, not where it came from");
+
+                while (buffer.Content == 0 && now < 60) Until(now += 0.5);
+                Item next = ((ItemsQueue)buffer.GetElement()).GetItems().Single();
+                Assert.IsTrue(system.AwaitsPutAway(load), "the shuttle has not come yet");
+                Assert.Less((At(load) - first).magnitude, 1e-3f, "it keeps its place");
+                Assert.Less((At(next) - second).magnitude, 1e-3f, "the next one stands behind it, not in it");
+
+                while (system.AwaitsPutAway(load) && now < 90) Until(now += 0.5);
+                Assert.IsTrue(UnityVehicleAnimator.DrawsOnCarrier(load), "the shuttle has it");
+                Assert.IsTrue(system.AwaitsPutAway(next), "the storage took the next one");
+                Assert.Less((At(next) - first).magnitude, 1e-3f, "which moved up to the first place");
+            });
+        }
+
+        [Test]
         public void AShuttleReachingFromItsTrackKeepsItsBodyOnTheAisleWhileTheLoadReachesTheLane()
         {
             Scene(test =>

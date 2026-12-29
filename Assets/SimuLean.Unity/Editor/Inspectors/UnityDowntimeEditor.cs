@@ -12,6 +12,7 @@ namespace SimuLean.Unity.Editor
     {
         public override void OnInspectorGUI()
         {
+            using var rows = SimuLeanGUI.RoomyRows.Begin();
             serializedObject.Update();
             var d = (UnityDowntime)target;
 

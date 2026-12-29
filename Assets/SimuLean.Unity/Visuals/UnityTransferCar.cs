@@ -7,7 +7,7 @@ namespace SimuLean.Unity
     /// A procedural <b>transfer car</b> (rail shuttle with parallel roller decks; geometry <see cref="TransferCarMesh"/>),
     /// sized by the loads it carries: <see cref="capacity"/> → lanes = min(C, <see cref="maxLanes"/>) decks side by side
     /// along the track, each ceil(C / lanes) positions deep. Purely visual (no engine, serialization or headless part):
-    /// use it as the member prefab of a resource team whose milk run shows its loads <i>On Board</i> — the sockets
+    /// use it as the member prefab of a resource team with rounds, or whose milk run shows its loads <i>On Board</i> — the sockets
     /// <c>Slot_&lt;lane&gt;_&lt;depth&gt;</c> (their +Z along the lane, i.e. across the track) are where
     /// <see cref="MilkRunTrainView"/> puts them, depth first, then lane. Local axes: +Z along the track, +X across it (the
     /// lanes' run direction: loads transfer sideways onto / off the car), origin on the floor at the car's centre; a

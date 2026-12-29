@@ -133,9 +133,14 @@ namespace SimuLean.Downtime
             Name   = GetType().Name + ":" + target.Name;
         }
 
+        /// <summary>The planned stop its target is in, or else the next one (a shift, a timetable, a periodic stop): from when and
+        /// until when, as planned. False: none, or its stops are not planned (failures are never told).</summary>
+        public virtual bool NextPlanned(out double from, out double until) { from = until = double.NaN; return false; }
+
         /// <summary>Resets counters and schedules the first stop. Call once per run.</summary>
         public void Start()
         {
+            Target.PlannedBy(this);
             CancelPending();
             Repair?.Reset(Now);
             StopCount = 0;
@@ -315,6 +320,20 @@ namespace SimuLean.Downtime
             Repair?.CancelAll();
         }
 
+        public override bool NextPlanned(out double from, out double until)
+        {
+            double now = Now;
+            from = until = double.NaN;
+            for (int i = Math.Max(0, next - 1); i < intervals.Count; i++)   // the last one started may still run
+            {
+                if (intervals[i].Duration <= 0 || intervals[i].End <= now) continue;
+                from = intervals[i].Start;
+                until = intervals[i].End;
+                return true;
+            }
+            return false;
+        }
+
         private void ScheduleNext()
         {
             double now = Now;
@@ -468,6 +487,15 @@ namespace SimuLean.Downtime
             Repair?.CancelAll();
         }
 
+        public override bool NextPlanned(out double from, out double until)
+        {
+            double now = Now;
+            long k = next > 0 && StartOf(next - 1) + Duration > now ? next - 1 : next;
+            from = StartOf(k);
+            until = from + Duration;
+            return from < Until;
+        }
+
         private void ScheduleNext()
         {
             double now = Now;
@@ -526,8 +554,9 @@ namespace SimuLean.Downtime
 
         public DowntimeBasis Basis { get; set; } = DowntimeBasis.CalendarTime;
 
-        /// <summary>States that count as busy for <see cref="DowntimeBasis.BusyTime"/> (default PROCESSING).</summary>
-        public HashSet<ElementState> BusyStates { get; } = new HashSet<ElementState> { ElementState.PROCESSING };
+        /// <summary>States that count as busy for <see cref="DowntimeBasis.BusyTime"/> (default PROCESSING; of a member of a
+        /// team, every state it works for a task in: a vehicle is never in PROCESSING).</summary>
+        public HashSet<ElementState> BusyStates { get; }
 
         /// <summary>Code attached to generated stops.</summary>
         public string Code { get; set; } = "MTBF";
@@ -545,6 +574,7 @@ namespace SimuLean.Downtime
         {
             TimeToFailure = timeToFailure ?? throw new ArgumentNullException(nameof(timeToFailure));
             TimeToRepair  = timeToRepair  ?? throw new ArgumentNullException(nameof(timeToRepair));
+            BusyStates = new HashSet<ElementState>(target is SimuLean.Resources.Resource ? SimuLean.Resources.ResourceStates.Busy : new[] { ElementState.PROCESSING });
             failEvent   = new BackgroundActionEvent(OnFailure);   // the next failure: background; the repair is not
             repairEvent = new ActionEvent(OnRepair);
         }
@@ -695,6 +725,24 @@ namespace SimuLean.Downtime
             pending?.Cancel();
             pending = null;
             due = null;
+        }
+
+        public override bool NextPlanned(out double from, out double until)
+        {
+            SimCalendar cal = Clock.Context.Calendar;
+            from = until = double.NaN;
+            DateTime now = cal.ToDateTime(Now), off = now;
+            if (current != null) from = Now;   // off now, since before
+            else
+            {
+                off = Pattern.NextChange(now);
+                if (off == DateTime.MaxValue) return false;
+                if (Pattern.IsWorking(off)) return false;
+                from = cal.ToSimTime(off);
+            }
+            DateTime back = Pattern.NextChange(off);
+            until = back == DateTime.MaxValue ? double.PositiveInfinity : cal.ToSimTime(back);
+            return true;
         }
 
         /// <summary>Off shift with the next window's tick pending (a background event): the stop will end.</summary>

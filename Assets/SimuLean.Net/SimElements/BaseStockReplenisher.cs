@@ -101,7 +101,7 @@ namespace SimuLean
         public BaseStockReplenisher(string name, SimClock simClock, IVElement vElement = null) : base(name, simClock, vElement)
         {
             StatsCollector.TracksContent = false;   // a generator: its loads never entered
-            initialSource = new OutboundPort(name + "/initial", simClock, generates: true);
+            initialSource = new OutboundPort(name + "/initial", simClock, generates: true) { PortOf = this };
         }
 
         // ── configuration ────────────────────────────────────────────────────
@@ -370,6 +370,9 @@ namespace SimuLean
             ConsumedCount = 0;
             LeadTimes.Reset(); UnloadTimes.Reset();
         }
+
+        /// <summary>The item labels it writes itself.</summary>
+        public override IEnumerable<string> OwnLabels => new[] { PickFace.SkuLabel, UnitsLabel };
 
         public override void Start()
         {

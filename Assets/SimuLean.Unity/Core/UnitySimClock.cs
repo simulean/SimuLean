@@ -1,5 +1,6 @@
 ﻿using SimuLean;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 
 namespace SimuLean.Unity
@@ -204,6 +205,20 @@ namespace SimuLean.Unity
         }
 
         /// <summary>
+        /// The run going on for some charts: its statistics now with the part of the timeline (null = none) and, if any of them draws it, the
+        /// series — so that a dashboard refreshed every second does not copy the whole history of a long run each time.
+        /// </summary>
+        public SimuLean.Results.RunResults CaptureFor(IReadOnlyCollection<SimuLean.Results.Charts.ChartQuery> charts)
+        {
+            if (Model == null) return null;
+            var part = SimuLean.Results.Charts.ChartBuilder.Needs(charts, clock.GetSimulationTime());
+            var results = SimuLean.Results.RunResults.Capture(Model, gameObject.scene.name, part);
+            if (recorder != null && charts.Any(q => q != null && q.Kind == SimuLean.Results.Charts.ChartKind.Line))
+                foreach (var ts in recorder.Series) results.Series.Add(Copy(ts));
+            return results;
+        }
+
+        /// <summary>
         /// The run going on for a live view refreshed often (the runtime HUD): its statistics now, no timeline, and only the
         /// last <paramref name="seriesTail"/> points of each recorded series — a cost that does not grow with the run.
         /// </summary>
@@ -249,6 +264,15 @@ namespace SimuLean.Unity
                 return new SimCalendar(start, unit);
             Debug.LogWarning($"[UnitySimClock] Invalid start date '{startDateTime}' — using the default calendar.");
             return SimCalendar.Undated(unit);
+        }
+
+        /// <summary>The date of the model's time 0: <see cref="StartDateTime"/>, or, in a run, the instant from which its works go on.
+        /// False without a date.</summary>
+        public bool TryGetModelStart(out System.DateTime start)
+        {
+            if (!SimCalendar.TryParseDate(startDateTime, out start)) return false;
+            if (simStarted && clock?.Context.Calendar is SimCalendar running && !running.IsDefault) start = running.Start;
+            return true;
         }
 
         /// <summary>Calendar date of the current simulation time.</summary>
@@ -441,6 +465,7 @@ namespace SimuLean.Unity
         private void OnDisable()
         {
             ClearStage();
+            Model?.Dispose();
             simEvents.OnSimStart         -= RestartSim;
             simEvents.OnSimStop          -= PauseSim;
             simEvents.OnSimResume        -= ResumeSim;
@@ -478,14 +503,32 @@ namespace SimuLean.Unity
                 recorder?.RunTo(clock.GetSimulationTime(), final: true);   // the last, shorter interval
                 var results = SimuLean.Results.RunResults.Capture(Model, gameObject.scene.name, recordTimeline, footfall: true);
                 recorder?.AddTo(results);
-                var set = ResultsOutput.SingleRun(results, gameObject.scene.name, System.DateTime.Now);
+                foreach (var w in results.Info.Warnings) if (w.Key.Length > 0) Debug.LogWarning(w.Text);   // told only at the end: the others were logged as they came
+                var set = ResultsOutput.SingleRun(results, gameObject.scene.name, System.DateTime.Now, layout: OpenLayout.NameIn(gameObject.scene));
                 foreach (string path in ResultsOutput.Export(set, exportOnFinish, ResultsOutput.ProjectRoot))
                     Debug.Log($"[UnitySimClock] Results: {path}");
             }
             catch (System.Exception e) { Debug.LogWarning($"[UnitySimClock] Results of the run not exported: {e.Message}"); }
         }
 
+        // A run that failed ends here, once, and its results are not published. One that had not started yet leaves its events
+        // on the clock: as after a stop, the next run begins on a new one.
+        private void EndFailedRun(string problem)
+        {
+            simOn = false;
+            Model?.Dispose();
+            if (!simStarted) StopSimulation();
+            Debug.LogError("[SimuLean] " + problem);
+            simEvents.OnSimFailed?.Invoke(problem);
+        }
+
         void Update()
+        {
+            try { Advance(); }
+            catch (SimuLean.Planning.PlannerException e) { EndFailedRun("The run ends: " + e.Message); }
+        }
+
+        private void Advance()
         {
             if (simOn && !simRestarted && !simStopped)
             {
@@ -496,6 +539,7 @@ namespace SimuLean.Unity
                     {
                         simOn = false;
                         PublishRun();
+                        Model?.Dispose();   // what its planners hold is free for another run
                         simEvents.OnSimFinish?.Invoke();
                     }
                 }
@@ -508,6 +552,7 @@ namespace SimuLean.Unity
                         // Disable first so any subscriber that calls RestartSim toggles simOn back to true.
                         simOn = false;
                         PublishRun();
+                        Model?.Dispose();   // what its planners hold is free for another run
                         simEvents.OnSimFinish?.Invoke();
                     }
                 }
@@ -525,17 +570,24 @@ namespace SimuLean.Unity
                     // frame, logging a new seed each time).
                     SimuLean.Headless.HeadlessModelFactory model;
                     var stage = new VisualStage { TimeScale = StageSpeed };
+                    ServicePlaces.ForgetScene();
                     try { model = SceneModelBuilder.Build(clock, elements, null, ConfigureRun, stage); }
                     catch (System.Exception e)
                     {
                         simOn = false;
                         Debug.LogError("[SimuLean] The model cannot be built: " + e.Message);
+                        simEvents.OnSimFailed?.Invoke("The model cannot be built: " + e.Message);
                         return;
                     }
                     Model = model;
                     Stage = stage.Active ? stage : null;
                     if (recordTimeline) SimuLean.Results.JobRecorder.Attach(model);   // the job Gantt
-                    model.StartModel();
+                    model.PlannerPatience = 2;   // the editor would stand still while a study uses it
+                    try { model.StartModel(); }
+                    catch (System.Exception e) { EndFailedRun("The model cannot be started: " + e.Message); return; }
+                    if (warmupTime > 0 && warmupTime >= maxTime)
+                        clock.Context.Warn(string.Format(System.Globalization.CultureInfo.InvariantCulture, "[SimuLean] The run ends at {0:G6}, and its warm-up ({1:G6}) is not over before: " +
+                                                         "nothing is measured apart from it. Give the clock a longer Max Time, or a shorter Warm-up Time (0 = none).", maxTime, warmupTime));
                     recorder = seriesInterval > 0 ? new SimuLean.Results.SeriesRecorder(model, seriesInterval) : null;
                     var timing = model.Timing;
                     timing.Restart();
@@ -728,7 +780,7 @@ namespace SimuLean.Unity
         /// clock, which is not advanced any more, and the new context starts without the old elements and lists
         /// (reusing one clock would leave the previous model running alongside the new one).
         /// </summary>
-        private void NewModelClock() { clock = new SimClock(); recorder = null; ItemWalkView.Clear(); }
+        private void NewModelClock() { Model?.Dispose(); clock = new SimClock(); recorder = null; ItemWalkView.Clear(); }
 
         public void FinishSim()
         {
@@ -750,6 +802,7 @@ namespace SimuLean.Unity
                 // Anchor the timer to NOW so the accumulated Unity time before the
                 // Run button was pressed is not counted as simulation time.
                 timer?.OnRestart();
+                simRestarted = false;   // reset after a run that failed before it started
                 simOn = true;
             }
         }

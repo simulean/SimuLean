@@ -58,7 +58,7 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
-        public void TheTwoStageSwitchesOfAStorageAndALiftReachTheModel()
+        public void TheTwoStageSwitchesOfAStorageReachTheModel()
         {
             using (var test = new TestScene("Model"))
             {
@@ -66,18 +66,13 @@ namespace SimuLean.Unity.Editor.Tests
                 store.laneGrids.Add(new StorageLaneGridDefinition { pattern = "L{y}S{x}", countX = 2, pitchX = 1f, countY = 2, pitchY = 0.5f, level = 1, capacity = 1 });
                 store.inboundPerIoNode = true;
                 store.reserveExit = true;
-                var lift = test.Make<UnityMilkRun>("Lift");
-                lift.tourMode = SimuLean.Resources.MilkRunTourMode.Dynamic;
-                lift.oneStopPerTrip = true;
 
                 var cfg = SceneExtractor.Extract(test.Root).Config;
                 var storage = cfg.Elements.Single(e => e.Type == "StorageSystem");
                 Assert.IsTrue(storage.SettingsAs<StorageSystemSettings>().InboundPerIoNode);
                 Assert.IsTrue(storage.Settings.ReserveExit, "a storage has the reserve-exit setting");
-                Assert.IsTrue(cfg.Elements.Single(e => e.Type == "MilkRun").SettingsAs<MilkRunSettings>().OneStopPerTrip);
                 Assert.IsEmpty(SimuLean.Optimization.ModelParameterCatalog.Undecided(cfg), "every key decided");
 
-                Object.DestroyImmediate(lift.gameObject);   // a lift without stops or a team is not a model to build
                 var clock = new SimClock(1);
                 SceneModelBuilder.Build(clock, new List<SElement>(), test.Root);
                 var built = store.GetStorageSystem();

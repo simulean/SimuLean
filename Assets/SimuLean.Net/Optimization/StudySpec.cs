@@ -109,18 +109,37 @@ namespace SimuLean.Optimization
             options.AddMetrics(study, StudyInputs.MetricsOf(Metrics));
             options.Apply(study, factors.Count > 0);
             // a reference that names no scenario fails before any run
-            if (!string.IsNullOrWhiteSpace(CompareTo)) ScenarioNamed(study.Plan().Select(s => s.Name).ToList(), CompareTo);   // Plan checks the size first
+            if (!string.IsNullOrWhiteSpace(CompareTo))
+            {
+                var plan = study.Plan();   // it checks the size first
+                ScenarioNamed(plan.Select(s => s.Name).ToList(), CompareTo, plan.Select(study.LayoutOf).ToList());
+            }
             return options;
         }
 
         /// <summary>The scenario <paramref name="given"/> names among <paramref name="names"/>: its name (exact, else ignoring
-        /// case), else its 1-based position; none = an <see cref="ArgumentException"/> listing them.</summary>
-        public static string ScenarioNamed(IList<string> names, string given)
+        /// case), else its 1-based position, else the layout that it alone runs (<paramref name="layouts"/>: each scenario's, null
+        /// without one); none, or a number that is the position of one scenario and the layout of another = an <see cref="ArgumentException"/> listing them.</summary>
+        public static string ScenarioNamed(IList<string> names, string given, IList<string> layouts = null)
         {
             string g = (given ?? "").Trim();
             string found = names.FirstOrDefault(n => n == g) ?? names.FirstOrDefault(n => string.Equals(n, g, StringComparison.OrdinalIgnoreCase));
             if (found != null) return found;
-            if (int.TryParse(g, NumberStyles.Integer, CultureInfo.InvariantCulture, out int k) && k >= 1 && k <= names.Count) return names[k - 1];
+            // a layout of the study by its name: the scenario that runs it, whatever that one is called
+            var ofLayout = names.Where((n, i) => layouts != null && string.Equals(layouts[i]?.Trim(), g, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (int.TryParse(g, NumberStyles.Integer, CultureInfo.InvariantCulture, out int k) && k >= 1 && k <= names.Count)
+            {
+                string at = names[k - 1];
+                // a layout may be called by a number: nothing says which of the two was meant
+                if (ofLayout.Count > 1 || ofLayout.Count == 1 && ofLayout[0] != at)
+                    throw new ArgumentException($"compareTo: '{given}' is the position of '{at}' and also the layout of " +
+                                                string.Join(", ", ofLayout.Take(20).Select(n => $"'{n}'")) + (ofLayout.Count > 20 ? ", …" : "") + " — give the scenario's name.");
+                return at;
+            }
+            if (ofLayout.Count == 1) return ofLayout[0];
+            if (ofLayout.Count > 1)
+                throw new ArgumentException($"compareTo: {ofLayout.Count} scenarios run the layout '{given}' — give one's name or its position: " +
+                                            string.Join(", ", ofLayout.Take(20).Select(n => $"'{n}'")) + (ofLayout.Count > 20 ? ", …" : "") + ".");
             throw new ArgumentException($"compareTo: no scenario '{given}' — give a scenario's name or its position 1..{names.Count}: " +
                                         string.Join(", ", names.Take(20).Select((n, i) => $"{i + 1} = '{n}'")) + (names.Count > 20 ? ", …" : "") + "." +
                                         Serialization.NameSuggestions.DidYouMean(g, names));
@@ -284,8 +303,58 @@ namespace SimuLean.Optimization
                 ["confidence"] = study.Confidence,
             };
             if (perScenario != null) settings["replicationsPerScenario"] = perScenario;
+            if (m.StartedFrom.Count > 0) settings["startsFrom"] = StartsFrom(m.StartedFrom);
+            if (study.OpenLayout != null) settings["openLayout"] = study.OpenLayout;
+            if (study.LayoutNames.Count > 1) settings["layouts"] = study.LayoutsRun().Cast<object>().ToList();
             if (study.Design != null && study.Scenarios.Count == 0)
                 foreach (var kv in study.Design.Describe(study.FactorSizes.Count)) settings[kv.Key == "runs" ? "designScenarios" : kv.Key] = kv.Value;
+            return settings;
+        }
+
+        /// <summary>The works that a model goes on with from their progress (<see cref="SimulationConfig.StartedFrom"/>), and how they stood; null when it is the whole plan.</summary>
+        public static object StartsFrom(IReadOnlyList<WorksStarted> works)
+        {
+            if (works.Count == 0) return null;
+            var w = works[0];
+            return new Dictionary<string, object>
+            {
+                ["station"] = w.Station, ["now"] = Math.Round(w.Now, 4), ["date"] = w.Date, ["done"] = w.Done, ["underWay"] = w.UnderWay, ["toDo"] = w.ToDo,
+                ["shareDone"] = Math.Round(w.ShareDone, 3), ["timeOverPlan"] = w.TimeOverPlan.ToDictionary(f => f.Key, f => (object)Math.Round(f.Value, 3)), ["spread"] = Math.Round(w.Spread, 3),
+            };
+        }
+
+        /// <summary>
+        /// The settings that a set's own runs say, for one that is read without the study that made it (kept in the project, or an
+        /// optimisation's): the unit of its times ("unknown" when it was not kept with them; each when the runs do not share one),
+        /// where the runs ended when they all ended at one time, the warm-up (the model's, also when the runs did not reach it:
+        /// <see cref="Answer"/> warns of it), the replications, the seeds and the confidence. Null
+        /// without a run that kept its statistics.
+        /// </summary>
+        public static Dictionary<string, object> SettingsOfRuns(ResultSet set)
+        {
+            var runs = set.Runs.Where(r => r.Results != null).ToList();
+            if (runs.Count == 0) return null;
+            object One(IEnumerable<object> values)
+            {
+                var all = values.Distinct().ToList();
+                return all.Count == 1 ? all[0] : all;
+            }
+            var ends = runs.Select(r => r.Results.Info.EndTime).Distinct().ToList();
+            var units = runs.Select(r => r.Results.Info.TimeUnitSeconds).ToList();
+            int reps = set.Scenarios.Count == 0 ? runs.Count : set.Scenarios.Max(s => set.Runs.Count(r => r.Scenario == s.Name));
+            var seeds = set.Runs.Select(r => r.Seed).Distinct().OrderBy(s => s).ToList();
+            string modelWarmup = set.Metadata.FirstOrDefault(kv => kv.Key == Study.ModelWarmupKey).Value;
+            var settings = new Dictionary<string, object>
+            {
+                ["timeUnit"] = One(units.Select(u => (object)ResultMetrics.TimeUnitName(u))),
+                ["secondsPerTimeUnit"] = One(units.Select(u => double.IsNaN(u) ? null : (object)u)),
+                ["warmup"] = double.TryParse(modelWarmup, NumberStyles.Float, CultureInfo.InvariantCulture, out double w) ? w
+                             : One(runs.Select(r => (object)r.Results.Info.WarmupTime)),
+                ["replications"] = reps,
+                ["seeds"] = seeds[seeds.Count - 1] - seeds[0] == seeds.Count - 1 ? SeedRange(seeds[0], seeds.Count) : string.Join(", ", seeds),
+                ["confidence"] = set.Confidence,
+            };
+            if (ends.Count == 1) settings["endTime"] = ends[0];
             return settings;
         }
 
@@ -298,7 +367,8 @@ namespace SimuLean.Optimization
         /// and the first error when one failed — a failed run is never averaged in nor reported as a null metric —, the end
         /// reasons counted (<see cref="EndReasonCounts"/>) with the runs that <c>deadlocked</c> / <c>stalled</c> when any did,
         /// each metric as mean ± half-width over the completed runs (<c>n</c> = the runs that gave a number), and the model
-        /// block when a run deadlocked, stalled or ended on no progress. The compact answer (not <paramref name="full"/>)
+        /// block when a run deadlocked, stalled or ended on no progress. A team with a planner is named in <c>planners</c>
+        /// (which one, the real time a run waited for its plans, how many tasks were given outside them). The compact answer (not <paramref name="full"/>)
         /// gives its numbers to <see cref="CompactDigits"/> significant digits; with <paramref name="full"/> every digit, the
         /// model block always, the elements' KPIs that mean something for their type (a source its output, a sink its input and time in system, an element that only holds items no utilisation) with their own statistics and item statistics (tallies, <c>tally:NAME[split]:stat</c>; at most <see cref="MaxTallySplits"/> split values per tally) and the resources' KPIs (means), the teams' and lists' statistics (means; only
         /// when the model has teams / lists) and <c>perRun</c> (each run's seed, end reason and
@@ -306,7 +376,8 @@ namespace SimuLean.Optimization
         /// scenarios with failed runs; <c>warnings</c> the model's own warnings of the runs (<see cref="ModelWarningNotes"/>).
         /// With the study's <paramref name="model"/>, a Queue left at the default capacity that a
         /// run filled is noted in <c>warnings</c> (<see cref="DefaultCapacityNotes"/>; no number changes). With
-        /// <paramref name="full"/> each metric also gives its <c>min</c> / <c>max</c> over the runs (two runs or more). With
+        /// <paramref name="full"/>, or when the works of the model go faster or slower as a whole in each run (<see cref="AssemblyStationSettings.WorksTimeFactor"/>: a few late runs pull the
+        /// mean, which is not a date to promise), each metric also gives its <c>min</c> / <c>max</c> over the runs (two runs or more), <c>p50</c> and <c>p80</c> (five or more). With
         /// <paramref name="compareTo"/> (<see cref="CompareTo"/>) every other scenario carries <c>paired</c>: per metric the
         /// difference to that scenario on common random numbers (<see cref="PairedOf"/>).
         /// </summary>
@@ -317,14 +388,21 @@ namespace SimuLean.Optimization
             warnings = new List<string>(warnings ?? new List<string>());
             if (resultSet.Metadata.Any(kv => kv.Key == "cancelled"))
                 warnings.Add("The study was cancelled: the scenarios hold the runs done so far.");
-            warnings.AddRange(ModelWarningNotes(resultSet));
+            foreach (var kv in resultSet.Metadata)
+                if (kv.Key == Study.WarmupNotReachedKey && !warnings.Contains(kv.Value)) warnings.Add(kv.Value);   // a study's check said it already
+            // what the check already said of the model as built (perhaps after the scenario or the layout that says it): once
+            warnings.AddRange(ModelWarningNotes(resultSet, warnings));
             if (model != null) warnings.AddRange(DefaultCapacityNotes(model, resultSet));
+            bool range = full || (model != null && model.Elements.Exists(e => e.SettingsAs<AssemblyStationSettings>()?.WorksTimeFactor != null));
             warnings.AddRange(IdenticalLevelNotes(resultSet, model));
             string reference = null;
             if (!string.IsNullOrWhiteSpace(compareTo))
             {
-                try { reference = ScenarioNamed(resultSet.Scenarios.Select(s => s.Name).ToList(), compareTo); }
+                try { reference = ScenarioNamed(resultSet.Scenarios.Select(s => s.Name).ToList(), compareTo,
+                                                resultSet.Scenarios.Select(s => s.Parameters.Find(p => p.Key == Study.LayoutFactor).Value).ToList()); }
                 catch (ArgumentException e) { warnings.Add(e.Message); }
+                if (reference != null && resultSet.MetricNames.Count == 0 && resultSet.Scenarios.Count > 1)
+                    warnings.Add($"compareTo: the study has no named metric, so nothing is compared with '{reference}': give metrics=.");
             }
             var referenceRuns = reference == null ? null
                 : resultSet.Runs.Where(r => r.Scenario == reference && r.Error == null).GroupBy(r => r.Seed).ToDictionary(g => g.Key, g => g.First());
@@ -335,6 +413,12 @@ namespace SimuLean.Optimization
                 var failed = runs.Where(r => r.Error != null).ToList();
                 if (failed.Count > 0)
                     errors.Add($"Scenario '{sc.Name}': {failed.Count} of {runs.Count} runs failed (seed {failed[0].Seed}): {failed[0].Error}");
+                foreach (string m in resultSet.MetricNames)
+                {
+                    int with = ResultSet.ValuesOf(ok, m).Count;
+                    if (with > 0 && with < ok.Count)
+                        warnings.Add($"Scenario '{sc.Name}': '{m}' has a value in {with} of {ok.Count} runs, and its mean is of those: the others may be the worst (a time not reached) or have nothing to measure. Look at them (detail=full, perRun).");
+                }
                 var results = ok.Where(r => r.Results != null).Select(r => r.Results).ToList();
                 var summary = results.Count > 0 ? ResultSummary.Of(results) : null;
                 // the runs that deadlocked or stalled, also when the run went on to its horizon (a periodic event)
@@ -346,11 +430,16 @@ namespace SimuLean.Optimization
                     ["parameters"] = sc.Parameters.ToDictionary(p => p.Key, p => TypedLevel(p.Value)),
                     ["runs"] = new Dictionary<string, object> { ["ok"] = ok.Count, ["failed"] = failed.Count },
                 };
+                var planners = PlannerEntries(ok, summary, full);
+                if (planners.Count > 0) answer["planners"] = planners;
                 if (failed.Count > 0) answer["firstError"] = failed[0].Error;
                 answer["endReasons"] = EndReasonCounts(results);
                 if (deadlocked > 0) answer["deadlocked"] = deadlocked;
                 if (stalled > 0) answer["stalled"] = stalled;
-                answer["metrics"] = resultSet.MetricNames.ToDictionary(m => m, m => (object)Shown(IntervalOf(ok.Select(r => r.Metrics.TryGetValue(m, out double v) ? v : double.NaN), resultSet.Confidence, full), full));
+                // a metric no run of the scenario carries is on something its layout does not have: told, not given as 0 or empty
+                var absent = ok.Count == 0 ? new List<string>() : resultSet.MetricNames.Where(m => !m.Contains("[") && ok.TrueForAll(r => !r.Metrics.ContainsKey(m))).ToList();
+                if (absent.Count > 0) answer["notPresent"] = absent.Cast<object>().ToList();
+                answer["metrics"] = resultSet.MetricNames.Where(m => !absent.Contains(m)).ToDictionary(m => m, m => (object)Shown(IntervalOf(ok.Select(r => r.Metrics.TryGetValue(m, out double v) ? v : double.NaN), resultSet.Confidence, range), full));
                 // the model block (end time, makespan, deadlock and stall times): in the compact answer only when a run
                 // deadlocked, stalled or ended on no progress — it says when and for how long; detail=full always
                 bool halted = deadlocked > 0 || stalled > 0 || results.Any(r => r.Info.EndReason == nameof(RunEndReason.NoProgress));
@@ -359,7 +448,7 @@ namespace SimuLean.Optimization
                     answer["paired"] = new Dictionary<string, object>
                     {
                         ["to"] = reference,
-                        ["metrics"] = resultSet.MetricNames.ToDictionary(m => m, m => (object)Shown(PairedOf(ok, referenceRuns, m, resultSet.Confidence), full)),
+                        ["metrics"] = resultSet.MetricNames.Where(m => !absent.Contains(m)).ToDictionary(m => m, m => (object)Shown(PairedOf(ok, referenceRuns, m, resultSet.Confidence), full)),
                     };
                 // who waited for what in the first run that stalled or deadlocked: simulean_diagnose shows the whole state
                 var stuck = results.FirstOrDefault(r => r.Info.Waiting.Count > 0);
@@ -398,6 +487,21 @@ namespace SimuLean.Optimization
                 ["warnings"] = warnings.Cast<object>().ToList(),
             };
         }
+
+        // the planners of a scenario's teams: which decided, how long a run waited for them (mean) and how much was decided
+        // without them (means; only of runs that kept their statistics)
+        private static List<object> PlannerEntries(List<ResultRun> runs, ResultSummary summary, bool full)
+            => runs.SelectMany(r => r.Planners).GroupBy(p => (p.TeamId, p.Team, p.Planner, p.Version, p.SourceHash)).Select(g =>
+            {
+                double Number(double v) => full ? v : Significant(v, CompactDigits);
+                var d = new Dictionary<string, object> { ["team"] = g.Key.Team, ["planner"] = g.Key.Planner };
+                if (g.Key.Version.Length > 0) d["version"] = g.Key.Version;
+                if (g.Key.SourceHash.Length > 0) d["source"] = g.Key.SourceHash;
+                d["solvingSeconds"] = Number(g.Average(p => p.SolvingSeconds));
+                var team = summary?.Of(ResultScope.Team).FirstOrDefault(o => o.Id == g.Key.TeamId);
+                foreach (var kv in Stats(team, ResultMetrics.Planning.ToArray()) ?? new Dictionary<string, object>()) d[kv.Key] = kv.Value;
+                return (object)d;
+            }).ToList();
 
         /// <summary>How many of <paramref name="results"/> ended for each reason (<see cref="RunEndReason"/>), in the order
         /// they first occur: <c>{"Horizon": 20}</c> — the per-run reasons are in <c>perRun</c> (detail=full).</summary>
@@ -546,31 +650,34 @@ namespace SimuLean.Optimization
         /// <summary>
         /// The warnings the model gave while it ran (<see cref="RunInfo.Warnings"/>), carried in the runs' results — a run
         /// outside the editor logs them where the answer does not read. One line per cause: the same warning in several runs
-        /// (differing only in its numbers: the time, an item's id) is its first text, with "(and in k more run(s) of this
-        /// answer, at other times)" as the command's log gives a repeated deadlock; the first <see cref="MaxModelWarnings"/>,
-        /// then a count of the others. None when the runs gave none.
+        /// (differing only in its numbers: the time, an item's id; or with the same <see cref="RunWarning.Key"/>) is its first text, with "(and in k more run(s) of this
+        /// answer, at other times)" as the command's log gives a repeated deadlock, then how often it happened in the first of
+        /// them (<see cref="RunWarning.HowOften"/>); the first <see cref="MaxModelWarnings"/>,
+        /// then a count of the others. None when the runs gave none. A cause whose every text ends one of <paramref name="told"/>
+        /// (what the check said, perhaps of each scenario with its own number) is left out.
         /// </summary>
-        public static List<string> ModelWarningNotes(ResultSet resultSet)
+        public static List<string> ModelWarningNotes(ResultSet resultSet, IReadOnlyCollection<string> told = null)
         {
-            var groups = new List<(string key, List<string> texts)>();
+            var groups = new List<(string key, List<string> texts, string howOften)>();
             foreach (var run in resultSet?.Runs ?? new List<ResultRun>())
             {
-                if (run.Results == null) continue;
                 // the k-th warning of a kind in one run is another cause (another element): kept apart
                 var inRun = new Dictionary<string, int>(StringComparer.Ordinal);
-                foreach (string w in run.Results.Info.Warnings)
+                foreach (var warning in run.Warnings)
                 {
+                    string w = warning.Text;
                     if (string.IsNullOrWhiteSpace(w)) continue;
-                    string kind = System.Text.RegularExpressions.Regex.Replace(w, @"\d+(\.\d+)?", "#");
+                    string kind = warning.Key.Length > 0 ? warning.Key : System.Text.RegularExpressions.Regex.Replace(w, @"\d+(\.\d+)?", "#");
                     inRun[kind] = inRun.TryGetValue(kind, out int k) ? k + 1 : 0;
                     string key = kind + "\u0001" + inRun[kind];
                     var g = groups.FirstOrDefault(x => x.key == key);
-                    if (g.texts == null) groups.Add(g = (key, new List<string>()));
+                    if (g.texts == null) groups.Add(g = (key, new List<string>(), warning.HowOften));
                     if (!g.texts.Contains(w)) g.texts.Add(w);
                 }
             }
+            if (told != null) groups.RemoveAll(g => g.texts.All(t => told.Any(w => w.EndsWith(t, StringComparison.Ordinal))));
             var notes = groups.Take(MaxModelWarnings)
-                              .Select(g => g.texts.Count > 1 ? g.texts[0] + $" (and in {g.texts.Count - 1} more run(s) of this answer, at other times)" : g.texts[0])
+                              .Select(g => g.texts[0] + (g.texts.Count > 1 ? $" (and in {g.texts.Count - 1} more run(s) of this answer, at other times)" : "") + g.howOften)
                               .ToList();
             if (groups.Count > MaxModelWarnings)
                 notes.Add($"… and {groups.Count - MaxModelWarnings} more model warning(s): simulean_diagnose lists a run's.");
@@ -628,17 +735,36 @@ namespace SimuLean.Optimization
         /// <summary>The candidates shown when <c>top</c> is not given.</summary>
         public const int DefaultCandidates = 10;
 
+        /// <summary>The metadata key of a search's result set that says whether its fitness is maximised or minimised.</summary>
+        public const string GoalKey = "goal", Maximise = "maximise", Minimise = "minimise";
+
+        /// <summary>The algorithms that a search compared, the best on average first: a row of <see cref="AlgorithmComparison.SummaryTable"/> each. Null for a search with one.</summary>
+        public static List<object> AlgorithmsOf(ResultSet set, bool full)
+        {
+            var table = set.Extra.FirstOrDefault(t => t.Name == AlgorithmComparison.SummaryTable);
+            return table?.Rows.Select(r => (object)table.Columns.Select((c, i) => (c, i)).ToDictionary(x => x.c, x => r[x.i] is double v ? Finite(full ? v : Significant(v, CompactDigits)) : r[x.i])).ToList();
+        }
+
+        /// <summary>Whether the lowest fitness of these results is the best one.</summary>
+        public static bool Minimises(ResultSet set)
+        {
+            foreach (var kv in set.Metadata) if (kv.Key == GoalKey) return kv.Value == Minimise;
+            return false;
+        }
+
         /// <summary>
         /// What an optimisation's set (<see cref="ResultSet.Source"/> <c>optimization</c>) adds to its read answer, beside
         /// its scenarios: <c>candidates</c>, the best <paramref name="top"/> distinct evaluated candidates by fitness
         /// (0 = <see cref="DefaultCandidates"/>; each with its values, the order of each sequence by row id, its fitness and
-        /// metrics), and <c>history</c>, the convergence (<c>[iteration, evaluations, best fitness]</c> where it changed).
+        /// metrics; of a long order of tasks, whole for the best only unless <paramref name="full"/>), and <c>history</c>, the convergence (<c>[iteration, evaluations, best fitness]</c> where it changed).
         /// Empty for any other set. The numbers as the study answer gives them (<paramref name="full"/>: every digit).
         /// </summary>
         public static Dictionary<string, object> OptimizationExtras(ResultSet set, int top, bool full)
         {
+            bool least = set != null && Minimises(set);
             var extras = new Dictionary<string, object>();
             if (set == null || set.Source != "optimization") return extras;
+            if (AlgorithmsOf(set, full) is List<object> algorithms) extras["algorithms"] = algorithms;
             var rows = new Dictionary<string, List<string>>();
             foreach (var kv in set.Metadata)
                 if (kv.Key.StartsWith(SequenceRowsKey, StringComparison.Ordinal) && MiniJson.Parse(kv.Value) is List<object> ids)
@@ -647,14 +773,14 @@ namespace SimuLean.Optimization
 
             extras["candidates"] = set.Candidates
                 .Where(c => c.Error == null && !double.IsNaN(c.Fitness) && !double.IsInfinity(c.Fitness))
-                .OrderByDescending(c => c.Fitness)
+                .OrderByDescending(c => least ? -c.Fitness : c.Fitness)
                 .GroupBy(c => string.Join("|", c.Parameters.Select(p => p.Value))).Select(g => g.First())
                 .Take(top > 0 ? top : DefaultCandidates)
-                .Select(c =>
+                .Select((c, i) =>
                 {
                     var entry = new Dictionary<string, object>
                     {
-                        ["values"] = c.Parameters.Where(p => !rows.ContainsKey(p.Key)).ToDictionary(p => p.Key, p => (object)p.Value),
+                        ["values"] = c.Parameters.Where(p => !rows.ContainsKey(p.Key)).ToDictionary(p => p.Key, p => (object)(full || i == 0 ? p.Value : ShortOrder(p.Value))),
                     };
                     if (rows.Count > 0)
                         entry["orders"] = c.Parameters.Where(p => rows.ContainsKey(p.Key)).ToDictionary(p => p.Key, p => (object)OrderOf(p.Value, rows[p.Key]));
@@ -680,6 +806,15 @@ namespace SimuLean.Optimization
             return extras;
         }
 
+        // the order of the tasks of a large work is thousands of characters, and ten of them hide the figures: how it begins
+        private static string ShortOrder(string text)
+        {
+            const int Long = 200;
+            if (text == null || text.Length <= Long) return text;
+            var tasks = text.Split(new[] { " > " }, StringSplitOptions.None);
+            return tasks.Length < 6 ? text : string.Join(" > ", tasks.Take(3)) + $" > … ({tasks.Length} tasks; detail=full gives them)";
+        }
+
         // a permutation's text (0-based rows, comma-separated) as its rows' ids
         private static List<object> OrderOf(string text, List<string> ids)
             => (text ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
@@ -688,7 +823,8 @@ namespace SimuLean.Optimization
 
         /// <summary>A metric over the replications: mean, half-width of the <paramref name="confidence"/> interval (null with
         /// fewer than two values) and n, the finite values (a time not reached is NaN and left out); with
-        /// <paramref name="range"/> and two values or more also their <c>min</c> and <c>max</c>.</summary>
+        /// <paramref name="range"/> and two values or more also their <c>min</c> and <c>max</c>, and from five on <c>p50</c> and <c>p80</c>:
+        /// what half of the runs, and 80 of each 100, do not go over.</summary>
         public static Dictionary<string, object> IntervalOf(IEnumerable<double> values, double confidence, bool range = false)
         {
             var v = values.Where(x => !double.IsNaN(x) && !double.IsInfinity(x)).ToList();
@@ -696,7 +832,17 @@ namespace SimuLean.Optimization
             var st = StatSummary.Of(v, confidence);
             var d = new Dictionary<string, object> { ["mean"] = Finite(st.Mean), ["halfWidth"] = st.HasInterval ? Finite(st.HalfWidth) : null, ["n"] = v.Count };
             if (range && v.Count > 1) { d["min"] = Finite(st.Min); d["max"] = Finite(st.Max); }
+            if (range && v.Count >= 5) { d["p50"] = Finite(PercentileOf(v, 0.5)); d["p80"] = Finite(PercentileOf(v, 0.8)); }
             return d;
+        }
+
+        /// <summary>The value that a share (0–1) of <paramref name="values"/> do not go over (<see cref="SimuLean.Statistics.TallySamples"/>); NaN
+        /// when one of them is not a number: a run that did not get there has none to rank.</summary>
+        internal static double PercentileOf(IReadOnlyList<double> values, double share)
+        {
+            var samples = new SimuLean.Statistics.TallySamples();
+            foreach (double v in values) { if (double.IsNaN(v)) return double.NaN; samples.Add(v); }
+            return samples.Percentile(share);
         }
 
         /// <summary>

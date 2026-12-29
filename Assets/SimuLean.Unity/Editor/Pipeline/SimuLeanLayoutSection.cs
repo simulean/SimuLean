@@ -60,9 +60,13 @@ namespace SimuLean.Unity.Editor
             var layout = LayoutCheck.Of(root);
             var named = NameList(objects);
             HashSet<string> only = null;
+            var byPath = new Dictionary<GameObject, string>();   // named by a path: that object, not the others of its name
+            var byName = new HashSet<string>();
+            var pieces = new List<LayoutCheck.Item>();           // the building kit's, which the layout's objects leave out
             if (named.Count > 0)
             {
-                var names = new HashSet<string>(layout.Items.Select(i => i.Name));
+                pieces = layout.BuildingPieces.Where(kv => kv.Key != null).Select(kv => PieceItem(kv.Key, kv.Value)).ToList();
+                var names = new HashSet<string>(layout.Items.Concat(pieces).Select(i => i.Name));
                 only = new HashSet<string>();
                 foreach (var n in named)
                 {
@@ -72,14 +76,28 @@ namespace SimuLean.Unity.Editor
                         var nodes = layout.Of(LayoutCheck.ItemKind.Node).Select(i => i.Name).ToList();
                         if (nodes.Count == 0) throw new ArgumentException($"objects: '{layout.Scene.name}' has no transport network.");
                         only.UnionWith(nodes);
+                        byName.UnionWith(nodes);
+                        continue;
+                    }
+                    if (!names.Contains(n) && (n.Contains("/") || n.Contains("#")))
+                    {
+                        // a path, as the other commands take it (or name#2, one of several of a name)
+                        var go = FindObject(n);
+                        var item = layout.Items.Concat(pieces).FirstOrDefault(i => i.Object == go)
+                                   ?? throw new ArgumentException($"objects: '{n}' is in the scene, but it is not an object of the layout of '{layout.Scene.name}' " +
+                                                                  "(an element, a team, a node, a decoration…; a part of one goes with it: name that one).");
+                        byPath[go] = item.Name;
+                        only.Add(item.Name);
                         continue;
                     }
                     if (!names.Contains(n))
                         throw new ArgumentException($"objects: no object '{n}' in the layout of '{layout.Scene.name}'." +
                                                     SimuLean.Serialization.NameSuggestions.DidYouMean(n, names));
                     only.Add(n);
+                    byName.Add(n);
                 }
             }
+            bool Asked(LayoutCheck.Item item) => byName.Contains(item.Name) || byPath.ContainsKey(item.Object);
             bool rows = mode != "only" && (rowsAsked || only != null || full || mode == "none");
 
             var found = LayoutCheck.Check(layout, aisle).Where(p => p.Names(only)).ToList();
@@ -108,7 +126,7 @@ namespace SimuLean.Unity.Editor
             {
                 if (only != null)
                 {
-                    if (only.Contains(item.Name)) objectRows.Add(Row(item, wanted, full));
+                    if (Asked(item)) objectRows.Add(Row(item, wanted, full));
                     continue;
                 }
                 switch (item.Kind)
@@ -124,6 +142,12 @@ namespace SimuLean.Unity.Editor
                         objectRows.Add(Row(item, wanted, full));
                         break;
                 }
+            }
+            foreach (var piece in pieces.Where(Asked))
+            {
+                var row = Row(piece, wanted, full);
+                if (piece.Object.GetComponent<UnityModularWall>() is UnityModularWall wall && (wanted.Count == 0 || wanted.Contains("at"))) row["runs"] = WallRun(wall);
+                objectRows.Add(row);
             }
             int nodeCount = layout.Of(LayoutCheck.ItemKind.Node).Count();
             if (only == null && !full && nodeCount > nodeRows.Count) nodeRows.Add($"… {nodeCount - nodeRows.Count} more: detail=full lists them.");
@@ -174,6 +198,14 @@ namespace SimuLean.Unity.Editor
             if (notes > 0) bySeverity.Add($"{notes} {(notes == 1 ? "note" : "notes")}");
             return text + $"; {found.Count} {(found.Count == 1 ? "problem" : "problems")} ({string.Join(", ", bySeverity)})";
         }
+
+        // a wall or a column of the building kit as an object of the layout: its rows are given when it is named
+        private static LayoutCheck.Item PieceItem(GameObject piece, Bounds box)
+            => new LayoutCheck.Item
+            {
+                Object = piece, Name = piece.name, Kind = LayoutCheck.ItemKind.Decor,
+                Type = piece.GetComponent<UnityModularWall>() != null ? "Wall" : "Column", Box = box, Plan = ModelLayout.FootprintOf(piece),
+            };
 
         // one object: its name, then the fields asked for (all by default), defaults left out; the footprint in the object's
         // own frame (length along its X, depth along its Z, height), turned by its rotY

@@ -277,6 +277,156 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.AreEqual(0f, truck.transform.position.y, 1e-4f, "standing on the floor under it");
         }
 
+        // A clock faster than the frames ends a move, or several, between two of them: the vehicle still stands along the last
+        // track it drove (the train in its lane), not along the last one that was drawn
+        [TestCase(true)]
+        [TestCase(false)]
+        public void AVehicleStandsAlongItsLastTrackEvenWhenNoFrameDrewIt(bool traffic)
+        {
+            var net = new TransportNetwork();
+            net.AddNode("Park", 0, 0, 0);
+            net.AddNode("Corner", 20, 0, 0);
+            net.AddNode("Lane", 20, 0, 20);
+            net.AddNode("Out", 0, 0, 20);
+            foreach (var (from, to) in new[] { ("Park", "Corner"), ("Corner", "Lane"), ("Lane", "Out"), ("Out", "Park") }) net.AddTrack(from, to, 20, false, TrackType.TravelPath);
+            var clock = new SimClock(1);
+            ITravelModel travel = traffic ? new TrafficNetworkTravel(new NetworkTravel(net, 2), new TrafficControl(net)) : new NetworkTravel(net, 2);
+            var member = new TaskExecutor("Train", clock, ResourceMode.Spatial) { HomeNode = "Park", TravelModel = travel };
+            member.Start();
+            var train = Make("Train");
+            var view = train.AddComponent<UnityVehicleAnimator>();
+            view.yawOffset = 0f;
+            view.Bind(member, net, Vector3.zero);
+            member.Execute(new TaskSequence(TaskType.Transport).Travel("Lane"));
+            clock.AdvanceClock(2);
+            view.Animate(2, 1);
+            SameHeading(90f, Yaw(train), "on the road, along +X");
+            clock.AdvanceClock(100);
+            view.Animate(100, 1);
+            Assert.AreEqual("Lane", member.Location, "arrived");
+            SameHeading(0f, Yaw(train), "along its lane (+Z), a track no frame drew");
+
+            member.Execute(new TaskSequence(TaskType.Transport).Travel("Out"));
+            clock.AdvanceClock(200);
+            view.Animate(200, 1);
+            Assert.AreEqual("Out", member.Location, "arrived");
+            SameHeading(270f, Yaw(train), "along the whole move no frame drew (-X)");
+
+            view.keepHeading = true;   // on rails: it drives both ways with the heading it has
+            member.Execute(new TaskSequence(TaskType.Transport).Travel("Park"));
+            clock.AdvanceClock(205);
+            view.Animate(205, 1);
+            clock.AdvanceClock(300);
+            view.Animate(300, 1);
+            Assert.AreEqual("Park", member.Location, "arrived");
+            SameHeading(270f, Yaw(train), "a rail vehicle keeps its heading");
+        }
+
+        // A train in one prefab (a tractor and two carts, each with its hitches) bends in a turn: every cart, and the part of
+        // the load that stands on it, goes round the corner by the way the tractor drove — also when no frame drew the corner —
+        // and stands straight behind it further on
+        [TestCase(0.25)]
+        [TestCase(6.0)]
+        public void TheCartsOfATrainAndTheirLoadFollowTheTractorRoundACorner(double frame)
+        {
+            var net = new TransportNetwork();
+            net.AddNode("Park", 0, 0, 0);
+            net.AddNode("Corner", 20, 0, 0);
+            net.AddNode("Lane", 20, 0, 30);
+            net.AddTrack("Park", "Corner", 20, false, TrackType.TravelPath);
+            net.AddTrack("Corner", "Lane", 30, false, TrackType.TravelPath);
+            var clock = new SimClock(1);
+            var member = new TaskExecutor("Train", clock, ResourceMode.Spatial) { HomeNode = "Park", TravelModel = new TrafficNetworkTravel(new NetworkTravel(net, 1), new TrafficControl(net)) };
+            member.Start();
+            var train = Make("Train");
+            train.transform.rotation = Quaternion.Euler(0f, 90f, 0f);
+            Transform Node(Transform parent, string name, float z)
+            {
+                var t = new GameObject(name).transform;
+                t.SetParent(parent, false);
+                t.localPosition = new Vector3(0f, 0f, z);
+                return t;
+            }
+            Node(train.transform, "Hitch_Rear", -1f);
+            var carts = new List<Transform>();
+            for (int i = 0; i < 2; i++)
+            {
+                var cart = Node(train.transform, "Cart", -3f - 4f * i);
+                Node(cart, "Hitch_Front", 2f); Node(cart, "Hitch_Rear", -2f);
+                carts.Add(cart);
+            }
+            Node(train.transform, "LoadSocket", -3f);
+            var load = Make("Load");
+            Node(load.transform, "CarrySocket", 0f);
+            var bags = new List<Transform>();
+            for (int i = 0; i < 2; i++)
+            {
+                var block = GameObject.CreatePrimitive(PrimitiveType.Cube).transform;
+                block.SetParent(load.transform, false);
+                block.localPosition = new Vector3(0f, 0.5f, -4f * i);
+                bags.Add(block);
+            }
+            var view = train.AddComponent<UnityVehicleAnimator>();
+            view.carryLift = view.emptyLift = 0f;
+            view.Bind(member, net, Vector3.zero);
+            var item = new Item(0) { vItem = load };
+            member.Execute(new TaskSequence(TaskType.Transport).Load(item).Travel("Lane"));
+
+            void OnItsCart(string when)
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    Vector3 d = bags[i].position - carts[i].position; d.y = 0f;
+                    Assert.Less(d.magnitude, 1e-3f, $"{when}: the bags on cart {i + 1}");
+                    SameHeading(carts[i].eulerAngles.y, bags[i].eulerAngles.y, $"{when}: turned with cart {i + 1}");
+                }
+            }
+            for (double t = frame; t <= 24.0; t += frame) { clock.AdvanceClock(t); view.Animate(t, 1); }
+            // 4 m into the lane: the first cart is in the corner, the second still on the road
+            Assert.AreEqual(new Vector3(20f, 0f, 4f), train.transform.position, "the tractor");
+            Assert.Greater(Mathf.Abs(Mathf.DeltaAngle(train.transform.eulerAngles.y, carts[1].eulerAngles.y)), 60f, "the last cart is still along the road");
+            Assert.Less(carts[1].position.x, 19f, "on the road");
+            Assert.AreEqual(0f, carts[1].position.z, 0.6f, "and not swung out behind the tractor");
+            OnItsCart("in the corner");
+
+            clock.AdvanceClock(60);
+            view.Animate(60, 1);
+            Assert.AreEqual("Lane", member.Location, "arrived");
+            for (int i = 0; i < 2; i++)
+                Assert.Less(Vector3.Distance(new Vector3(20f, 0f, 27f - 4f * i), carts[i].position), 0.05f, $"cart {i + 1} straight behind in the lane");
+            OnItsCart("in the lane");
+        }
+
+        // A vehicle that drives either end first, waiting for a taken track with its back to it, stands as it is: it does not
+        // turn round to face a track it will back onto
+        [Test]
+        public void AVehicleWaitingForItsFirstTrackKeepsItsHeading()
+        {
+            var net = new TransportNetwork();
+            net.AddNode("A", 0, 0, 0);
+            net.AddNode("B", 20, 0, 0);
+            net.AddTrack("A", "B", 20, false, TrackType.TravelPath);
+            var clock = new SimClock(1);
+            var traffic = new TrafficControl(net);
+            var first = new TaskExecutor("AGV 1", clock, ResourceMode.Spatial) { HomeNode = "A", TravelModel = new TrafficNetworkTravel(new NetworkTravel(net, 1), traffic) { Bidirectional = true } };
+            var second = new TaskExecutor("AGV 2", clock, ResourceMode.Spatial) { HomeNode = "A", TravelModel = new TrafficNetworkTravel(new NetworkTravel(net, 1), traffic) { Bidirectional = true } };
+            first.Start(); second.Start();
+            var agv = Make("AGV 2");
+            agv.transform.rotation = Quaternion.Euler(0f, -90f, 0f);
+            var view = agv.AddComponent<UnityVehicleAnimator>();
+            view.Bind(second, net, Vector3.zero);
+            first.Execute(new TaskSequence(TaskType.Transport).Travel("B"));
+            second.Execute(new TaskSequence(TaskType.Transport).Travel("B"));
+            clock.AdvanceClock(5);
+            view.Animate(5, 1);
+            Assert.AreEqual(-1, second.CurrentLeg.SegmentIndex, "it waits: the first one has the track");
+            SameHeading(-90f, Yaw(agv), "waiting");
+            clock.AdvanceClock(30);
+            view.Animate(30, 1);
+            Assert.AreEqual(0, second.CurrentLeg.SegmentIndex, "on the track");
+            SameHeading(-90f, Yaw(agv), "backing along it");
+        }
+
         // A picker walking straight to a shelf's top level (a storage lane's automatic point 1.8 m up) walks on the floor and
         // stands on it there, reaching up — never floating up to the shelf; a raised point that is no shelf (a platform)
         // keeps its height
@@ -526,6 +676,48 @@ namespace SimuLean.Unity.Editor.Tests
             heat.Visible = false;
             Assert.IsFalse(heat.Drawn, "hidden at once (a capture restores its views before the next frame)");
             Assert.IsFalse(heat.LegendShown);
+        }
+
+        [Test]
+        public void TheWaysAheadAreDrawnFromEachVehicleToWhereItGoes()
+        {
+            // two vehicles that go round the square the same way: side by side on the tracks they share
+            var net = new TransportNetwork();
+            foreach (var n in Square().Nodes) net.AddNode(n.Id, n.X, n.Y, n.Z);
+            foreach (var t in Square().Tracks) net.AddTrack(t.From, t.To, 1.5, t.Bidirectional, TrackType.TravelPath);
+            var clock = new SimClock(1);
+            var traffic = new TrafficControl(net);
+            TaskExecutor Driver(string name, string home)
+            {
+                var v = new TaskExecutor(name, clock, ResourceMode.Spatial) { HomeNode = home, TravelModel = new TrafficNetworkTravel(new NetworkTravel(net, 1), traffic) };
+                traffic.AddMember(v);
+                v.Start();
+                return v;
+            }
+            var first = Driver("AGV 1", "N00");
+            var second = Driver("AGV 2", "N10");
+            var ways = Make("Ways").AddComponent<UnityVehicleWays>();
+            ways.ShowNow(traffic, Square());
+            Assert.IsFalse(ways.Drawn, "nobody goes anywhere");
+            first.Execute(new TaskSequence(TaskType.Transport).Travel("N11"));
+            second.Execute(new TaskSequence(TaskType.Transport).Travel("N11"));
+            clock.AdvanceClock(0.5);
+            ways.ShowNow(traffic, null);
+            Assert.IsTrue(ways.Drawn);
+            string Of(string vehicle) => string.Join(" ", ways.Strips.Where(s => s.vehicle == vehicle).Select(s => s.track.From + ">" + s.track.To));
+            Assert.AreEqual("N00>N10 N10>N11", Of("AGV 1"), "the track it is on, and those ahead");
+            Assert.AreEqual("N10>N11", Of("AGV 2"));
+            var shared = ways.Strips.Where(s => s.track.From == "N10").Select(s => s.track.A).ToList();
+            Assert.AreEqual(1.2f * ways.width, Vector3.Distance(shared[0], shared[1]), 1e-4f, "side by side");
+            Assert.AreNotEqual(UnityVehicleWays.ColorOf(0, 1f), UnityVehicleWays.ColorOf(1, 1f), "a colour each");
+
+            ways.vehicleFilter = "*2";
+            ways.ShowNow(traffic, null);
+            Assert.AreEqual("", Of("AGV 1"), "only those asked for");
+            clock.AdvanceClock(20);
+            ways.vehicleFilter = "";
+            ways.ShowNow(traffic, null);
+            Assert.IsFalse(ways.Drawn, "arrived: no way ahead");
         }
 
         [Test]

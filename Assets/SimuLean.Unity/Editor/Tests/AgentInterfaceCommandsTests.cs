@@ -130,6 +130,9 @@ namespace SimuLean.Unity.Editor.Tests
             set = J(SimuLeanCommands.Set("XShift", "actions[0].value", "1 - get('Flex Cel X','open')"));
             Assert.IsTrue(Strings(set["warnings"]).Any(w => w.Contains("No element 'Flex Cel X'") && w.Contains("Flex Cell X")),
                           "a misspelt name still warns, with the suggestion: " + set["warnings"]);
+            SimuLeanCommands.AddTeam("XCrew", members: 2, parent: Root);
+            set = J(SimuLeanCommands.Set("XShift", "actions[0].value", "stat('XCrew_1','utilization')"));
+            Assert.IsFalse(Strings(set["warnings"]).Any(w => w.Contains("No element")), "a member of a team is read by its name: " + set["warnings"]);
         }
 
         [Test]
@@ -593,6 +596,25 @@ namespace SimuLean.Unity.Editor.Tests
             int Int(string key) => int.Parse(System.Text.RegularExpressions.Regex.Match(next, @"\b" + key + @"=(\d+)").Groups[1].Value);
             var sort = System.Text.RegularExpressions.Regex.Match(next, @"\bsort=(\S+)");
             return (next.Contains("detail=full") ? "full" : "", Int("top"), Int("offset"), sort.Success ? sort.Groups[1].Value : "");
+        }
+
+        [Test]
+        public void ABackgroundRunSaysHowManyRunsItHasFromTheStart()
+        {
+            Line("G");
+            // runs enough not to be over when it is asked
+            SimuLeanCommands.RunStart(2000, 5000, 1, "GBuf.capacity=1|2|3", "out=GSink.input", Root, "metrics");
+            try
+            {
+                var first = J(SimuLeanCommands.RunStatus().Result);
+                Assert.AreEqual("running", (string)first["status"], first.ToString());
+                Assert.AreEqual(15000, (int)first["total"], first.ToString());
+            }
+            finally
+            {
+                SimuLeanCommands.RunStatus(cancel: true).Wait();
+                Assert.IsTrue(SimuLeanCommands.WaitForBackgroundRun(60), "cancelled, it ends within 60 s");
+            }
         }
 
         [Test]

@@ -18,9 +18,24 @@ namespace SimuLean.Unity.Editor
         /// <summary>At most this many messages of each kind in an answer (the count of the rest is given).</summary>
         private const int MaxMessages = 20;
 
+        private static bool within;
+
         /// <summary>Runs <paramref name="body"/> capturing the log; its answer (an object) with <c>errors</c> / <c>warnings</c>
         /// added to any the body reports itself.</summary>
-        public static object Of(Func<object> body) => Run(body);
+        public static object Of(Func<object> body)
+        {
+            if (within) return Run(body);   // a command that another one calls is part of it
+            bool changed = UnityEngine.SceneManagement.SceneManager.GetActiveScene().isDirty;
+            var made = AgentModels.Before();
+            JObject answer;
+            within = true;
+            try { answer = Run(body); }
+            finally { within = false; AgentModels.After(made); }
+            // the scene's first change, told now rather than at the save
+            if (!changed && UnityEngine.SceneManagement.SceneManager.GetActiveScene().isDirty && SimuLeanCommands.UnsavedExampleWarning() is string told)
+                Merge(answer, "warnings", new[] { told });
+            return answer;
+        }
 
         /// <summary><see cref="Of"/> typed: for a command that reads the answer of another (<c>simulean_apply</c>'s operations,
         /// the status waits) without a JSON round-trip.</summary>
@@ -57,7 +72,7 @@ namespace SimuLean.Unity.Editor
         {
             var list = new List<string>();
             if (o[name] is JArray a) list.AddRange(a.Select(x => (string)x));
-            foreach (string m in extra ?? Enumerable.Empty<string>()) if (!string.IsNullOrEmpty(m) && !list.Contains(m)) list.Add(m);
+            foreach (string m in extra ?? Enumerable.Empty<string>()) if (!string.IsNullOrEmpty(m) && !SimuLean.Results.RunWarning.Says(list, m)) list.Add(m);
             o[name] = new JArray(Cap(list).Cast<object>().ToArray());
         }
 

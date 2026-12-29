@@ -55,7 +55,9 @@ namespace SimuLean.Unity
         private Vector3 ropesRest, hookRest;
         private float unitDrop = 1f, socketBelowPivot;
         private Vector3 railOrigin, railDir;
-        private float travel, lastU;
+        private float travel, lastU, loadTop;
+        private TaskStep loadStep;
+        private Vector3 loadAt;
         private float jibAngle0, tieAngle0;
         private Vector2 tip0;
         private bool warnedReach;
@@ -132,11 +134,16 @@ namespace SimuLean.Unity
             if (step != null && (step.Kind == StepKind.Load || step.Kind == StepKind.Unload))
             {
                 float u = StepFraction(now);
-                float target = TargetHook(step, plan);
+                float target = TargetHook(step, plan, out Vector3? over);
                 float down = lowerShare, up = 1f - lowerShare;
-                hookY = u < down ? Mathf.Lerp(hookY, target, Ease(u / down))
-                      : u < up ? target
-                      : Mathf.Lerp(target, hookY, Ease((u - up) / (1f - up)));
+                float k = u < down ? u / down : u < up ? 1f : (1f - u) / (1f - up);     // the way there, and back
+                // to a place beside the point (a block's in the yard or on the hull) the hook goes across first, high, then down
+                if (over.HasValue)
+                {
+                    plan = Vector3.Lerp(plan, over.Value, Ease(2f * k));
+                    k = 2f * k - 1f;
+                }
+                hookY = Mathf.Lerp(hookY, target, Ease(k));
                 if (step.Kind == StepKind.Load && u >= 0.5f) gripped = step.Item;
                 if (step.Kind == StepKind.Unload && u >= 0.5f) releasedStepItem = true;
             }
@@ -178,7 +185,7 @@ namespace SimuLean.Unity
             Vector3 toHook = transform.InverseTransformDirection(hook - slew.position);
             float reach = new Vector2(toHook.x, toHook.z).magnitude;
             if (reach > 1e-3f)
-                slew.localRotation = slewRest * Quaternion.Euler(0f, Mathf.Atan2(-toHook.z, toHook.x) * Mathf.Rad2Deg, 0f);
+                slew.localRotation = slewRest * JibCrane.Facing(toHook.x, toHook.z);
             if ((reach > rMax + 0.05f || reach < rMin - 0.05f) && !warnedReach)
             {
                 warnedReach = true;
@@ -198,11 +205,8 @@ namespace SimuLean.Unity
             if (ropes != null)
             {
                 Vector3 ropeTop = ropesRest + new Vector3(tip.x - tip0.x, tip.y - tip0.y, 0f);
-                ropes.localPosition = ropeTop;
                 float topY = slew.TransformPoint(ropeTop).y;
-                float drop = Mathf.Max(0.5f, topY - hook.y);
-                ropes.localScale = new Vector3(1f, drop / unitDrop, 1f);
-                if (hookBlock != null) hookBlock.localPosition = ropeTop + (hookRest - ropesRest) - new Vector3(0f, drop - unitDrop, 0f);
+                JibCrane.LowerHook(ropes, hookBlock, ropeTop, Mathf.Max(0.5f, topY - hook.y), unitDrop);
             }
         }
 
@@ -238,12 +242,25 @@ namespace SimuLean.Unity
             return 0.5f * (lo + hi);
         }
 
-        // Hook block top for the step: above the load's top where it lies (load), or above where it will rest (unload).
-        private float TargetHook(TaskStep step, Vector3 at)
+        // Hook block top for the step: above the load's top where it lies (load), or above where it will rest (unload): on
+        // the point, or at `over`, the place its destination's view keeps for it (IItemRestPlace); `over` is also where a load to be taken lies.
+        private float TargetHook(TaskStep step, Vector3 at, out Vector3? over)
         {
+            over = null;
             var go = step.Item?.vItem as GameObject;
             float top;
-            if (step.Kind == StepKind.Load && go != null && !Contains(executor.Carried, step.Item)) top = Top(go);
+            if (step.Kind == StepKind.Load && go != null && !Contains(executor.Carried, step.Item))
+            {
+                // where it lay when the step began: once gripped it hangs under the hook
+                if (!ReferenceEquals(step, loadStep)) { loadStep = step; loadAt = go.transform.position; loadTop = Top(go); }
+                over = loadAt;
+                top = loadTop;
+            }
+            else if (step.Kind == StepKind.Unload && go != null && ItemRestPlaces.Find(step.Item, executor.Location, executor, out Vector3 pivot))
+            {
+                over = pivot;
+                top = pivot.y + Top(go) - go.transform.position.y;
+            }
             else top = at.y + (go != null ? Top(go) - Bottom(go) : 1f);
             return top + slingLength + socketBelowPivot;
         }

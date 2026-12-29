@@ -134,7 +134,7 @@ Signals come only from changes: the initial level raises none, and a level hover
 
 | Action | Keys | Effect |
 |---|---|---|
-| `SetRate` | `target`, `value` (a number ≥ 0 or an expression) | sets the max rate of a FlowSource, FlowSink or FlowStation until another `SetRate` |
+| `SetRate` | `target`, `value` (a number ≥ 0 or an expression; a text that is not a number is refused) | sets the max rate of a FlowSource, FlowSink or FlowStation until another `SetRate` |
 | `SetFractions` | `target`, `fractions` (one per output, ≥ 0, not all 0) | a FlowSplit in `Fractions` mode splits by these from now on |
 | `Bypass` | `target`, `value` (empty or true = on, false = off) | a FlowStation passes the flow straight to its first output |
 

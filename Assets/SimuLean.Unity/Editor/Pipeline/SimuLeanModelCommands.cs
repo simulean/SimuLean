@@ -20,28 +20,30 @@ namespace SimuLean.Unity.Editor
     public static partial class SimuLeanCommands
     {
         [CliCommand("simulean_models", "The project's models (one folder each under the models folder: scene, model card, data) " +
-                                       "and the example scenes. action: list (default; with the examples), new (a folder of that name that holds no model yet, " +
+                                       "and the example scenes. action: list (default: the examples, then the models, a line each; detail=full: the whole description, the scene and the copies), new (a folder of that name that holds no model yet, " +
                                        "e.g. its data, is used as it is), open, duplicate, " +
                                        "rename, copy_example (an example is never opened itself: it is copied into a new model, " +
                                        "whose card names it, with its own copies of the example folder's assets — never written back over " +
                                        "the example), save (the open model, when these commands created or opened it in this " +
-                                       "editor session; never an example or another scene), neutral (back to the project's neutral scene when done). " +
+                                       "editor session; never an example or another scene), discard (the open model as it was last saved: its unsaved changes are lost; " +
+                                       "only a model save would save), delete (a model that new, duplicate or copy_example made in this editor session and nobody else has touched since, to the system's trash; any other is refused), neutral (back to the project's neutral scene when done). " +
                                        "An example's maintainer opens the example itself with action=open example=<name> maintain=true; " +
                                        "save then saves it in place (only an example opened so in this editor session). " +
                                        "Opening refuses while a scene has unsaved changes.", Tags = new[] { Tag })]
         public static object Models(
-            [CliArg("action", "list | new | open | duplicate | rename | copy_example | save | neutral (open the project's neutral scene, alone, to leave the editor clean; refused while a scene has unsaved changes).")] string action = "list",
-            [CliArg("model", "The model (new: its name; open / duplicate / rename: an existing model's name; save: empty = the open one, else it must be the open one).")] string model = "",
-            [CliArg("newName", "duplicate / rename: the new name (duplicate: empty = a free numbered name).")] string newName = "",
-            [CliArg("example", "copy_example: the example (its name or scene path, as list gives them); open with maintain=true: the example opened itself.")] string example = "",
+            [CliArg("action", "list | new | open | duplicate | rename | copy_example | save | discard (the open model back to its last save; the unsaved changes are lost) | delete (one that these commands made, closed) | neutral (open the project's neutral scene, alone, to leave the editor clean; refused while a scene has unsaved changes).")] string action = "list",
+            [CliArg("model", "The model (new: its name; open / duplicate / rename / delete: an existing model's name; save: empty = the open one, else it must be the open one).")] string model = "",
+            [CliArg("newName", "duplicate / rename / copy_example: the new name (duplicate, copy_example: empty = a free numbered name).")] string newName = "",
+            [CliArg("example", "copy_example: the example (its name, as list gives it, or its scene path); open with maintain=true: the example opened itself.")] string example = "",
             [CliArg("open", "new / duplicate / copy_example: open the model afterwards.")] bool open = true,
             [CliArg("timeUnit", "new: the model's time unit — s (the default), min, h, d, or the seconds per unit (e.g. 60). Every time of the model (delays, horizon, warm-up) is in it.")] string timeUnit = "",
             [CliArg("horizon", "new: the run length (the clock's maxTime) in that unit (-1 = the clock's default; the answer gives it).")] double horizon = -1,
             [CliArg("seed", "new: a fixed model seed (the clock's seed mode Fixed with this seed: every run of the scene is reproducible; -1 = a new seed each run, the default).")] int seed = -1,
             [CliArg("warmup", "new: the warm-up in the model's time unit (statistics are reset then; -1 = none).")] double warmup = -1,
             [CliArg("maintain", "open with example=: open the example scene itself, to maintain it (its changes are the repository's example: " +
-                                "save writes them in place). Default false: an example is copied (copy_example), never opened.")] bool maintain = false)
-            => AgentReply.Of(() => ModelsOf((action ?? "list").Trim().ToLowerInvariant(), model, newName, example, open, timeUnit, horizon, seed, warmup, maintain));
+                                "save writes them in place). Default false: an example is copied (copy_example), never opened.")] bool maintain = false,
+            [CliArg("detail", "list: 'summary' (the default) or 'full'.")] string detail = "")
+            => AgentReply.Of(() => ModelsOf((action ?? "list").Trim().ToLowerInvariant(), model, newName, example, open, timeUnit, horizon, seed, warmup, maintain, detail));
 
         /// <summary>Seconds per model time unit from <c>s</c>, <c>min</c>, <c>h</c>, <c>d</c> (and their long forms) or a number of
         /// seconds; empty = 1 (a new model runs in seconds, which nothing else said).</summary>
@@ -97,8 +99,11 @@ namespace SimuLean.Unity.Editor
         }
 
         private static object ModelsOf(string action, string name, string newName, string example, bool open, string timeUnit = "", double horizon = -1,
-                                       int seed = -1, double warmup = -1, bool maintain = false)
+                                       int seed = -1, double warmup = -1, bool maintain = false, string detail = "")
         {
+            string d = (detail ?? "").Trim().ToLowerInvariant();
+            if (d.Length > 0 && d != "full" && d != "summary") throw new ArgumentException($"detail: '{detail}' is not summary or full.");
+            if (d.Length > 0 && action.Length > 0 && action != "list") throw new ArgumentException("detail: taken with action=list only.");
             if (maintain && action != "open")
                 throw new ArgumentException("maintain=true opens an example itself: give action=open example=<name> (an example is never " +
                                             "copied, saved or renamed through maintain; save saves the example opened so).");
@@ -113,6 +118,7 @@ namespace SimuLean.Unity.Editor
             {
                 case "":
                 case "list":
+                    if (d != "full") return ShortList();
                     return new
                     {
                         modelsFolder = SimuLeanModels.ModelsFolder,
@@ -130,12 +136,14 @@ namespace SimuLean.Unity.Editor
                     if (open) RefuseUnsaved("new");
                     double unit = TimeUnitSeconds(timeUnit);
                     double maxTime = 0;
+                    var there = FilesThere(name);
                     var made = SimuLeanModels.Create(name, open, "", scene =>
                     {
                         maxTime = SetClock(scene, unit, horizon);
                         SetClockRun(scene, seed, warmup);
                     });
                     RecordAgentScene(made.ScenePath);
+                    AgentModels.Made(made, there);
                     return new
                     {
                         created = ModelSummary(made), opened = open,
@@ -154,31 +162,41 @@ namespace SimuLean.Unity.Editor
                     RefuseUnsaved("open");
                     SimuLeanModels.Open(m);
                     RecordAgentScene(m.ScenePath);
-                    return new { opened = ModelSummary(m) };
+                    return new { opened = ModelSummary(SimuLeanModels.Get(m.Name)) };   // read again: opening a scene unloads the card read before
                 }
                 case "duplicate":
                 {
                     var m = SimuLeanModels.Get(name);
                     if (open) RefuseUnsaved("duplicate");
+                    var there = FilesThere(newName);
                     var copy = SimuLeanModels.Duplicate(m, newName, open);
                     RecordAgentScene(copy.ScenePath);
+                    AgentModels.Made(copy, there);
                     return new { created = ModelSummary(copy), from = m.Name, opened = open };
                 }
                 case "rename":
                 {
                     var m = SimuLeanModels.Get(name);
                     string before = m.ScenePath;
+                    var follow = AgentModels.Renaming(m);
                     var renamed = SimuLeanModels.Rename(m, newName);
-                    if (AgentScenes.Contains(before)) RecordAgentScene(renamed.ScenePath);
+                    follow(renamed);
+                    if (AgentScenes.Contains(before)) { ForgetAgentScene(before); RecordAgentScene(renamed.ScenePath); }
                     return new { renamed = ModelSummary(renamed), from = m.Name };
                 }
                 case "copy_example":
                 {
                     var e = ExampleNamed(example);
+                    // the copy's name comes in either; two that differ are a slip
+                    if (string.IsNullOrWhiteSpace(name)) name = newName;
+                    else if (!string.IsNullOrWhiteSpace(newName) && newName.Trim() != name.Trim())
+                        throw new ArgumentException($"copy_example: model '{name}' and newName '{newName}' are two names for one copy; give one.");
                     if (open) RefuseUnsaved("copy_example");
                     var copies = SimuLeanModels.CopiesOf(e.ScenePath).Select(m => m.Name).ToList();
+                    var there = FilesThere(string.IsNullOrWhiteSpace(name) ? SimuLeanModels.FreeName(e.Name) : name);
                     var made = SimuLeanModels.CopyExample(e.ScenePath, string.IsNullOrWhiteSpace(name) ? null : name, open, out var own);
                     RecordAgentScene(made.ScenePath);
+                    AgentModels.Made(made, there);
                     var warnings = new List<string>();
                     if (MissingPacksWarning(e.Name, e.MissingPacks) is string lacks) warnings.Add(lacks);
                     if (copies.Count > 0)
@@ -192,6 +210,10 @@ namespace SimuLean.Unity.Editor
                 }
                 case "save":
                     return SaveModel(name);
+                case "discard":
+                    return DiscardModel(name);
+                case "delete":
+                    return DeleteModel(name, example);
                 case "neutral":
                 {
                     string r = SimuLean.Unity.Editor.SimuLeanTestRunner.OpenNeutral();
@@ -199,7 +221,7 @@ namespace SimuLean.Unity.Editor
                     return new { opened = SceneManager.GetActiveScene().path };
                 }
                 default:
-                    throw new ArgumentException($"action: '{action}' is not one of list, new, open, duplicate, rename, copy_example, save, neutral.");
+                    throw new ArgumentException($"action: '{action}' is not one of list, new, open, duplicate, rename, copy_example, save, discard, delete, neutral.");
             }
         }
 
@@ -241,6 +263,18 @@ namespace SimuLean.Unity.Editor
             };
         }
 
+        /// <summary>The warning for a command that made the first change of an example opened another way than
+        /// <c>maintain=true</c>: <c>action=save</c> refuses it at the end, when the edits would have to be made again. Null otherwise.</summary>
+        internal static string UnsavedExampleWarning()
+        {
+            string path = SceneManager.GetActiveScene().path;
+            if (string.IsNullOrEmpty(path) || MaintainedExamples.Contains(path)) return null;
+            var ex = SimuLeanModels.Examples().FirstOrDefault(x => x.ScenePath == path);
+            return ex == null ? null
+                : $"{path} is a repository example that was not opened with maintain=true: simulean_models action=save will refuse these changes. " +
+                  $"Work in a copy (action=copy_example example={ex.Name}) or, as its maintainer, open it with action=open example={ex.Name} maintain=true before editing.";
+        }
+
         private const string MaintainedExamplesKey = "SimuLean.MaintainedExamples";
 
         /// <summary>The example scenes opened with <c>maintain=true</c> in this editor session (kept across domain reloads,
@@ -259,7 +293,8 @@ namespace SimuLean.Unity.Editor
                                      "copied from. No field = the whole card; field + value = set it (displayName, description, " +
                                      "author, represents, kpis, parameters, assumptions; append=true adds the value after the field's text). Read it when you start on a model; " +
                                      "write what you learn. scripts (the open model): its choice rules (owner, setting, Why, reads, " +
-                                     "parameters) and its decisions by rung of the ladder field / expression / query / reaction / rule.", Tags = new[] { Tag })]
+                                     "parameters) and its decisions by rung of the ladder field / expression / query / reaction / rule. templates: the " +
+                                     "simulean_apply templates kept with it, what each made and when.", Tags = new[] { Tag })]
         public static object Card(
             [CliArg("field", "The field to set (empty = read the card).")] string field = "",
             [CliArg("value", "Its new text (with field).")] string value = "",
@@ -297,7 +332,7 @@ namespace SimuLean.Unity.Editor
                 return new
                 {
                     scene = where, card = card.ToDictionary(), field = string.IsNullOrWhiteSpace(field) ? null : field.Trim(), previous,
-                    scripts = CardScripts(where),
+                    scripts = CardScripts(where), templates = TemplateRecords.Of(card),
                 };
             });
 
@@ -313,7 +348,7 @@ namespace SimuLean.Unity.Editor
             if (string.IsNullOrEmpty(scenePath) || scenePath != SceneManager.GetActiveScene().path)
                 return new Dictionary<string, object> { ["note"] = "open the model (simulean_models action=open) to list its scripted logic" };
             SimuLean.Serialization.SimulationConfig model;
-            try { model = SceneStudy.Of(root).Model; }
+            try { model = SceneStudy.ModelOf(root); }
             catch (Exception e) { return new Dictionary<string, object> { ["note"] = "the scene's model could not be read: " + e.Message }; }
             return SimuLean.Logic.ModelLogic.Of(model).Scripts();
         }
@@ -323,6 +358,73 @@ namespace SimuLean.Unity.Editor
         {
             var card = SimuLeanModels.CardOf(SceneManager.GetActiveScene().path);
             return card != null ? card.ToDictionary() : null;
+        }
+
+        // what a folder of that name holds before a model is made in it
+        private static List<string> FilesThere(string name)
+            => string.IsNullOrWhiteSpace(name) || name.IndexOfAny("/\\.<>:|?*\"".ToCharArray()) >= 0 ? new List<string>()   // (not a model's name: refused next)
+                : AgentModels.Look(SimuLeanModels.ModelsFolder + "/" + name.Trim()).Keys.ToList();
+
+        // enough to choose one; the examples first, since a project has few models of its own at the start
+        private static object ShortList() => new
+        {
+            modelsFolder = SimuLeanModels.ModelsFolder,
+            open = SceneManager.GetActiveScene().path,
+            examples = SimuLeanModels.ExamplesWithNotInstalled().Select(e => Row(e.Name, e.DisplayName, e.Description, e.Category,
+                e.MissingPacks.Count > 0 ? e.MissingPacks : null, SimuLeanModels.CopiesOf(e.ScenePath).Count)).ToList(),
+            models = SimuLeanModels.List().Select(m => Row(m.Name, m.DisplayName, m.Description)).ToList(),
+            note = "The start of each description: detail=full gives all of it, the scenes, the dates and the names of the copies.",
+        };
+
+        private static Dictionary<string, object> Row(string name, string title, string description, string category = null, List<string> missingPacks = null, int copies = 0)
+        {
+            var row = new Dictionary<string, object> { ["name"] = name };
+            if (category != null) row["category"] = category;
+            if (title != name && title != name.Replace('_', ' ')) row["displayName"] = title;
+            if (!string.IsNullOrWhiteSpace(description)) row["description"] = Start(description);
+            if (missingPacks != null) row["missingPacks"] = missingPacks;
+            if (copies > 0) row["copies"] = copies;
+            return row;
+        }
+
+        /// <summary>The first sentence of <paramref name="text"/>, cut at a word when it is long.</summary>
+        internal static string Start(string text, int longest = 160)
+        {
+            string line = (text ?? "").Trim().Split('\n')[0].TrimEnd();
+            var end = System.Text.RegularExpressions.Regex.Match(line, @"[.!?](?=\s+\p{Lu})");   // not "1 L. of", "e.g. a"
+            if (end.Success) line = line.Substring(0, end.Index + 1);
+            if (line.Length <= longest) return line;
+            int space = line.LastIndexOf(' ', longest - 1);
+            return line.Substring(0, space > 0 ? space : longest - 1).TrimEnd(' ', ',', ';', ':') + "…";
+        }
+
+        /// <summary>Moves to the system's trash a model that these commands made (<see cref="AgentModels"/>), whole and closed.</summary>
+        private static object DeleteModel(string name, string example)
+        {
+            if (!string.IsNullOrWhiteSpace(example)) throw new ArgumentException("delete: an example is never deleted; give model=, one that these commands made.");
+            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("delete: give model=, the name of the model to delete.");
+            var m = SimuLeanModels.Get(name);
+            // two models may have one title: only the name of its folder says which
+            if (!string.Equals(m.Name, name.Trim(), StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException($"delete: '{name.Trim()}' is the title of the model '{m.Name}': nothing was deleted. Give its name.");
+            if (AgentModels.NotOurs(m) is string why) throw new InvalidOperationException("delete: " + why);
+            for (int i = 0; i < SceneManager.sceneCount; i++)
+            {
+                var s = SceneManager.GetSceneAt(i);
+                if (!s.path.StartsWith(m.Folder + "/", StringComparison.OrdinalIgnoreCase)) continue;
+                throw new InvalidOperationException(s.isDirty
+                    ? $"delete: '{m.Name}' is open and has unsaved changes: nothing was deleted. If they are yours to lose: action=discard, then action=neutral, and delete it."
+                    : $"delete: '{m.Name}' is open: nothing was deleted. Close it first (action=neutral).");
+            }
+            var users = SimuLeanModels.UsersOf(m);
+            if (users.Count > 0)
+                throw new InvalidOperationException($"delete: {string.Join(", ", users.Take(5).Select(u => $"'{u}'"))}{(users.Count > 5 ? ", …" : "")} {(users.Count == 1 ? "uses" : "use")} files of '{m.Name}': nothing was deleted.");
+            string guid = UnityEditor.AssetDatabase.AssetPathToGUID(m.ScenePath), results = ResultsOutput.Folder(ResultsOutput.ProjectRoot, m.Name);
+            bool own = System.IO.Path.GetFileName(results) == m.Name && System.IO.Directory.Exists(results);
+            SimuLeanModels.Delete(m);
+            AgentModels.Forget(guid);
+            ForgetAgentScene(m.ScenePath);
+            return new { deleted = m.Name, folder = m.Folder, to = "the system's trash", note = own ? $"Its exported results stay in {results.Replace('\\', '/')}." : null };
         }
 
         private static object ModelSummary(SimuLeanModels.Model m) => new
@@ -345,6 +447,13 @@ namespace SimuLean.Unity.Editor
             if (set.Add(scenePath)) UnityEditor.SessionState.SetString(AgentScenesKey, string.Join("|", set));
         }
 
+        // another model may take the name, and it would not be one of these
+        private static void ForgetAgentScene(string scenePath)
+        {
+            var set = AgentScenes;
+            if (set.Remove(scenePath)) UnityEditor.SessionState.SetString(AgentScenesKey, string.Join("|", set));
+        }
+
         /// <summary>Saves the open model (<c>simulean_models action=save</c>): only a project model (not an example, the
         /// neutral scene or another scene) that the commands created, copied or opened in this editor session — else its
         /// changes may be the user's, and the rule is never to save someone else's scene.</summary>
@@ -352,6 +461,10 @@ namespace SimuLean.Unity.Editor
         {
             var scene = SceneManager.GetActiveScene();
             string path = scene.path;
+            if (LayoutReplay.Open is var (layout, _))
+                throw new InvalidOperationException($"save: the layout '{layout}' is open, and saving the scene would make it the base. Keep its " +
+                                                    "changes with simulean_layout action=save, then go back (action=base). To change the model itself: simulean_layout action=base force=true " +
+                                                    "(what the layout has not saved is lost), make the change there and save.");
             var m = SimuLeanModels.ModelOfScene(path);
             if (m == null && !string.IsNullOrEmpty(path) && SimuLeanModels.Examples().FirstOrDefault(x => x.ScenePath == path) is SimuLeanModels.Example ex)
             {
@@ -383,11 +496,37 @@ namespace SimuLean.Unity.Editor
             return new { saved = true, scene = path, model = m.Name };
         }
 
+        /// <summary>The open model back to its file (<c>simulean_models action=discard</c>): a trial that is not to stay. The
+        /// same rule as <see cref="SaveModel"/>: only a project model these commands created or opened in this editor session,
+        /// else the changes may be the user's.</summary>
+        private static object DiscardModel(string name)
+        {
+            var scene = SceneManager.GetActiveScene();
+            string path = scene.path;
+            var m = SimuLeanModels.ModelOfScene(path)
+                    ?? throw new InvalidOperationException($"discard: the open scene ({(string.IsNullOrEmpty(path) ? "untitled" : path)}) is not one of the project's models: nothing was discarded.");
+            if (!string.IsNullOrWhiteSpace(name) && SimuLeanModels.Find(name)?.ScenePath != path)
+                throw new ArgumentException($"discard: '{name}' is not the open model ({m.Name}): nothing was discarded.");
+            if (!scene.isDirty) return new { discarded = false, scene = path, model = m.Name, note = "No unsaved changes." };
+            if (!AgentScenes.Contains(path))
+                throw new InvalidOperationException($"discard: model '{m.Name}' was not created or opened through simulean_models in this editor session, so " +
+                                                    "its changes may be someone else's: nothing was discarded.");
+            if (SceneManager.sceneCount > 1)
+                throw new InvalidOperationException("discard: other scenes are open beside the model: nothing was discarded.");
+            var kept = SavedAtOnce.Since(path);
+            EditorSceneManager.OpenScene(path, OpenSceneMode.Single);   // from a script it asks nothing: the scene is read from its file
+            return new
+            {
+                discarded = true, scene = path, model = m.Name, note = "The scene is as it was last saved. The model's other files (tables, card, the roads of a map) keep their changes.",
+                warnings = kept.Select(k => $"Not brought back: {k} was replaced after the scene was last saved, and the scene uses it as it is now.").ToList(),
+            };
+        }
+
         private static void RefuseUnsaved(string action)
         {
-            var dirty = SimuLeanTestRunner.ModifiedScenes();
+            var dirty = SimuLeanTestRunner.ScenesWithUnsavedWork();
             if (dirty.Count > 0)
-                throw new InvalidOperationException($"{action}: these scenes have unsaved changes: {string.Join(", ", dirty)}. Save the ones you made " +
+                throw new InvalidOperationException($"{action}: these scenes have unsaved changes: {string.Join(", ", dirty)}. Save the ones you made (or undo them: action=discard) " +
                                                     "(never save or discard someone else's), then call again; or pass open=false.");
         }
     }

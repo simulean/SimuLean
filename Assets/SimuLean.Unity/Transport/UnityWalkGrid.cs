@@ -61,6 +61,8 @@ namespace SimuLean.Unity
         public List<string> rows = new List<string>();
         [Tooltip("The Exclude / Include lists the rows were baked with (a run bakes again when they changed).")]
         [HideInInspector] public string bakedWith = "";
+        [Tooltip("What the rows were baked from (WalkGridModels.Fingerprint; empty = baked before it was kept).")]
+        [HideInInspector] public string bakedFrom = "";
 
         [Tooltip("Draw the grid area and its blocked cells in the Scene view when the object is selected (default on).")]
         public bool showGrid = true;
@@ -83,7 +85,15 @@ namespace SimuLean.Unity
             try { BakeRows(); }
             finally { foreach (var c in off) c.enabled = true; }
             bakedWith = ListsKey();
+            bakedFrom = WalkGridModels.Fingerprint(this);
         }
+
+        /// <summary>True when what stands on the floor is no longer what the rows were baked from (an obstacle, a work place or
+        /// a node moved, added or removed). A run keeps the rows as they are: baking again is the user's, or a layout's,
+        /// decision. False when unknown: rows never baked, baked from the NavMesh, or before the fingerprint was kept. Reads
+        /// the scene: for a check, not for every frame.</summary>
+        public bool OlderThanScene()
+            => rows != null && rows.Count > 0 && !string.IsNullOrEmpty(bakedFrom) && bakedFrom != WalkGridModels.Fingerprint(this);
 
         /// <summary>The Exclude / Include lists as text (empty when both are): rows baked with other lists are stale.</summary>
         public string ListsKey()
@@ -142,8 +152,8 @@ namespace SimuLean.Unity
             Vector3 o = Origin;
             return new SimuLean.Serialization.WalkGridConfig
             {
-                Id = id, OriginX = o.x, OriginZ = o.z, Y = o.y, CellSize = cellSize, Rows = new List<string>(rows),
-                FootfallCellSize = footfallCellSize,
+                Id = id, OriginX = o.x, OriginZ = o.z, Y = o.y, CellSize = cellSize.AsTyped(), Rows = new List<string>(rows),
+                FootfallCellSize = footfallCellSize.AsTyped(),
             };
         }
 
@@ -210,19 +220,10 @@ namespace SimuLean.Unity
 
             // the solids: the renderers that may stand in the way, grouped by what they belong to
             var groups = new Dictionary<GameObject, List<Renderer>>();
-            var excluded = new HashSet<GameObject>();
-            var included = new HashSet<GameObject>();
-            if (g.exclude != null) foreach (var x in g.exclude) if (UnityWalkGrid.InScene(x)) excluded.Add(x);
-            if (g.include != null) foreach (var x in g.include) if (UnityWalkGrid.InScene(x)) included.Add(x);
-            foreach (var r in UnityCompat.FindAll<Renderer>())
+            var excluded = SceneObjects(g.exclude);
+            var included = SceneObjects(g.include);
+            foreach (var r in Blocking(g, excluded, included, lo, hi, area))
             {
-                if (Listed(r.transform, excluded) || Listed(r.transform, included)) continue;
-                if (!MayBlock(r, scene, g.obstacleMask) || UnderCollider(r.transform, g.obstacleMask)) continue;
-                if (LibraryPassages.Passable(r)) continue;
-                Bounds b = r.bounds;
-                if (b.max.y < lo || b.min.y > hi || b.max.x < area.xMin || b.min.x > area.xMax
-                    || b.max.z < area.yMin || b.min.z > area.yMax)
-                    continue;
                 var root = GroupOf(r.transform);
                 if (!groups.TryGetValue(root, out var list)) groups[root] = list = new List<Renderer>();
                 list.Add(r);
@@ -250,9 +251,128 @@ namespace SimuLean.Unity
                 if (strip.gameObject.scene == scene && !Listed(strip.transform, included) && strip.PassableSpan(out float from, out float to))
                     OpenSpan(grid, strip.transform, from, to, g.clearance + g.cellSize);
 
-            foreach (var p in stand) grid.OpenTo(p.x, p.z);
-            foreach (var p in go) grid.OpenTo(p.x, p.z);
+            var places = new List<(double x, double z)>();
+            foreach (var p in stand) places.Add((p.x, p.z));
+            foreach (var p in go) places.Add((p.x, p.z));
+            grid.OpenTo(places);
             return grid.ToRows();
+        }
+
+        private static HashSet<GameObject> SceneObjects(List<GameObject> list)
+        {
+            var set = new HashSet<GameObject>();
+            if (list != null) foreach (var x in list) if (UnityWalkGrid.InScene(x)) set.Add(x);
+            return set;
+        }
+
+        // the renderers that block by their mesh: not listed, not under a collider, in the band and over the area
+        private static IEnumerable<Renderer> Blocking(UnityWalkGrid g, HashSet<GameObject> excluded, HashSet<GameObject> included,
+                                                      float lo, float hi, Rect area)
+        {
+            var scene = g.gameObject.scene;
+            foreach (var r in UnityCompat.FindAll<Renderer>())
+            {
+                if (r.gameObject.scene != scene || !InBand(r.bounds, lo, hi, area)) continue;
+                if (Listed(r.transform, excluded) || Listed(r.transform, included)) continue;
+                if (!MayBlock(r, scene, g.obstacleMask) || UnderCollider(r.transform, g.obstacleMask)) continue;
+                if (LibraryPassages.Passable(r)) continue;
+                yield return r;
+            }
+        }
+
+        private static bool InBand(Bounds b, float lo, float hi, Rect area)
+            => !(b.max.y < lo || b.min.y > hi || b.max.x < area.xMin || b.min.x > area.xMax || b.max.z < area.yMin || b.min.z > area.yMax);
+
+        /// <summary>
+        /// What a bake of <paramref name="g"/> reads, as a short text that is the same whenever a bake would give the same rows:
+        /// the grid's place and settings, the colliders and models in its band (which, where, turned how, to the millimetre)
+        /// and the places it keeps reachable — no object ids and no order of the scene. Empty for a NavMesh grid, whose
+        /// source is not read here.
+        /// </summary>
+        public static string Fingerprint(UnityWalkGrid g)
+        {
+            if (g.source == UnityWalkGrid.BakeSource.NavMesh) return "";
+            Physics.SyncTransforms();   // a collider moved in the editor keeps its old bounds until then
+            Vector3 o = g.Origin;
+            float lo = o.y + Lift, hi = lo + g.obstacleHeight, reach = g.clearance + g.cellSize;
+            var area = new Rect(o.x - reach, o.z - reach, g.Width * g.cellSize + 2f * reach, g.Depth * g.cellSize + 2f * reach);
+            var scene = g.gameObject.scene;
+            var excluded = SceneObjects(g.exclude);
+            var included = SceneObjects(g.include);
+            var parts = new List<ulong>();
+            void Part(string kind, params float[] at)
+            {
+                ulong h = Hash(HashStart, kind);
+                foreach (float v in at) h = Hash(h, System.Math.Round(v * 1000.0));
+                parts.Add(h);
+            }
+            void PartBounds(string kind, Bounds b) => Part(kind, b.center.x, b.center.y, b.center.z, b.extents.x, b.extents.y, b.extents.z);
+            Part("grid " + (int)g.source + " " + g.obstacleMask.value + " " + g.ListsKey(), o.x, o.y, o.z, g.Width, g.Depth, g.cellSize, g.obstacleHeight, g.clearance);
+            foreach (var c in UnityCompat.FindAll<Collider>())
+            {
+                if (!c.enabled || c.isTrigger || c.gameObject.scene != scene || (c.gameObject.hideFlags & HideFlags.DontSave) != 0) continue;
+                if ((g.obstacleMask.value & (1 << c.gameObject.layer)) == 0 || !InBand(c.bounds, lo, hi, area) || Listed(c.transform, excluded)) continue;
+                var t = c.transform;
+                PartBounds("collider " + c.GetType().Name, c.bounds);
+                Part("collider's turn", t.right.x, t.right.z, t.forward.x, t.forward.z);
+            }
+            if (g.source == UnityWalkGrid.BakeSource.CollidersAndModels)
+            {
+                foreach (var r in Blocking(g, excluded, included, lo, hi, area))
+                {
+                    var filter = r.GetComponent<MeshFilter>();
+                    var mesh = filter != null ? filter.sharedMesh : null;
+                    Matrix4x4 m = r.localToWorldMatrix;
+                    // a generated mesh keeps its name when its size changes: its bounds tell
+                    PartBounds(mesh != null ? "mesh " + mesh.name + " " + mesh.vertexCount : "box", r.bounds);
+                    Part("turn", m.m00, m.m01, m.m02, m.m10, m.m11, m.m12, m.m20, m.m21, m.m22);
+                }
+                foreach (var x in included)
+                {
+                    foreach (var r in x.GetComponentsInChildren<Renderer>()) if (r.enabled && !(r is ParticleSystemRenderer)) PartBounds("include", r.bounds);
+                    foreach (var c in x.GetComponentsInChildren<Collider>()) if (c.enabled) PartBounds("include", c.bounds);
+                }
+                foreach (var strip in UnityCompat.FindAll<UnityModularStrip>())
+                    if (strip.gameObject.scene == scene && strip.PassableSpan(out float from, out float to))
+                    {
+                        Vector3 a = strip.transform.TransformPoint(new Vector3(0f, 0f, from)), b = strip.transform.TransformPoint(new Vector3(0f, 0f, to));
+                        if (InBand(new Bounds((a + b) * 0.5f, new Vector3(Mathf.Abs(a.x - b.x), 2f * (hi - lo), Mathf.Abs(a.z - b.z))), lo, hi, area))
+                            Part("door", a.x, a.z, b.x, b.z);
+                    }
+                // the places it keeps reachable, by cell: one that moves inside its cell changes nothing
+                void Place(Vector3 p)
+                {
+                    int ix = Mathf.FloorToInt((p.x - o.x) / g.cellSize), iz = Mathf.FloorToInt((p.z - o.z) / g.cellSize);
+                    if (ix >= 0 && iz >= 0 && ix < g.Width && iz < g.Depth) Part("place", ix, iz);
+                }
+                foreach (var se in UnityCompat.FindAll<SElement>())
+                    if (se.gameObject.scene == scene) Place(StationModel.StaffPosition(se, out _));
+                foreach (var team in UnityCompat.FindAll<UnityResourceTeam>())
+                    if (team.gameObject.scene == scene && team.homeNode == null) Place(team.transform.position);
+                foreach (var n in UnityCompat.FindAll<UnityTransportNode>())
+                    if (n.gameObject.scene == scene) Place(n.transform.position);
+            }
+            parts.Sort();
+            ulong all = HashStart;
+            foreach (ulong p in parts) all = Hash(all, p);
+            return all.ToString("x16");
+        }
+
+        // FNV-1a: the same text in every session (string.GetHashCode is not)
+        private const ulong HashStart = 14695981039346656037UL;
+
+        private static ulong Hash(ulong h, ulong v)
+        {
+            unchecked { for (int i = 0; i < 8; i++) { h = (h ^ (v & 0xff)) * 1099511628211UL; v >>= 8; } }
+            return h;
+        }
+
+        private static ulong Hash(ulong h, double whole) => Hash(h, unchecked((ulong)(long)whole));
+
+        private static ulong Hash(ulong h, string text)
+        {
+            foreach (char c in text) h = Hash(h, c);
+            return h;
         }
 
         // t or one of its parents is in the list

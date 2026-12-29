@@ -105,6 +105,26 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void ASlowDragIsUndoneWholeAndMarksTheScene()
+        {
+            var scene = UnityEditor.SceneManagement.EditorSceneManager.NewScene(UnityEditor.SceneManagement.NewSceneSetup.EmptyScene, UnityEditor.SceneManagement.NewSceneMode.Single);
+            var part = new GameObject("Part").transform;
+            var tool = ScriptableObject.CreateInstance<SimuLeanPlaceTool>();
+            try
+            {
+                Undo.IncrementCurrentGroup();
+                Assume.That(scene.isDirty, Is.False);
+                // the first steps are still on the same point of the grid, then on one axis only
+                tool.DragBy(new[] { part }, new[] { Vector3.zero, Vector3.zero, new Vector3(0.5f, 0, 0), new Vector3(1, 0, 0.5f) }, Undo.FlushUndoRecordObjects);
+                Assert.AreEqual(new Vector3(1, 0, 0.5f), part.position);
+                Assert.IsTrue(scene.isDirty);
+                Undo.PerformUndo();
+                Assert.AreEqual(Vector3.zero, part.position);
+            }
+            finally { Object.DestroyImmediate(tool); }
+        }
+
+        [Test]
         public void APressIsAClickUntilItMovesFourPixels()
         {
             Assert.IsFalse(PlaceToolGeometry.IsDrag(Vector2.zero, new Vector2(3f, 0f)));

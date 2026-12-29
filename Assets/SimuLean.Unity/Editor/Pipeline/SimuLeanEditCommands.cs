@@ -37,21 +37,35 @@ namespace SimuLean.Unity.Editor
                 var net = UnityCompat.FindAll<UnityTransportNetwork>(true).FirstOrDefault(n => n != null && n.edges.Any(Track))
                           ?? throw new ArgumentException($"No track between '{na.name}' and '{nb.name}'.");
                 Undo.RegisterCompleteObjectUndo(net, "Disconnect " + na.name);
-                net.edges.RemoveAll(Track);
+                // a one-way track each way: only the one asked for goes
+                var asked = net.edges.Where(e => e.nodeA == na && e.nodeB == nb).ToList();
+                bool oneOfTwo = asked.Count > 0 && asked.All(e => !e.bidirectional) && net.edges.Any(e => e.nodeA == nb && e.nodeB == na);
+                net.edges.RemoveAll(e => oneOfTwo ? asked.Contains(e) : Track(e));
                 EditorUtility.SetDirty(net);
                 EditorSceneManager.MarkSceneDirty(net.gameObject.scene);
-                return new { network = net.name, removed = na.name + " <-> " + nb.name };
+                return new { network = net.name, removed = na.name + (oneOfTwo ? " -> " : " <-> ") + nb.name };
             }
             var a = fa.GetComponent<SElement>() ?? throw new ArgumentException($"'{from}' is not a SimuLean element.");
             var b = tb.GetComponent<SElement>() ?? throw new ArgumentException($"'{to}' is not a SimuLean element.");
             int i = a.nextElements == null ? -1 : a.nextElements.IndexOf(b);
+            if (i < 0 && a is UnityCrossBeltSorter sorter && sorter.rejectTo == b)
+            {
+                Undo.RegisterCompleteObjectUndo(a, "Disconnect " + a.name);
+                sorter.rejectTo = null;
+                EditorUtility.SetDirty(a);
+                EditorSceneManager.MarkSceneDirty(a.gameObject.scene);
+                return new { from = a.name, next = a.nextElements.Where(e => e != null).Select(e => e.name).ToList(),
+                             warnings = new List<string> { $"The reject chute of '{a.name}' has nowhere to send its items: set rejectTo." } };
+            }
             if (i < 0)
                 throw new ArgumentException($"'{a.name}' does not send to '{b.name}' (its next elements: " +
                                             $"{(a.nextElements == null || a.nextElements.Count == 0 ? "none" : string.Join(", ", a.nextElements.Where(n => n != null).Select(n => n.name)))}).");
             var warnings = new List<string>();
             Undo.RegisterCompleteObjectUndo(a, "Disconnect " + a.name);
-            a.nextElements.RemoveAt(i);
-            if (i < a.nextElements.Count)
+            a.RemoveNextAt(i);
+            if (a.NextElementsArePorts)
+                warnings.Add($"Output {i + 1} of '{a.name}' has nowhere to send its items now; the others stay as they were.");
+            else if (i < a.nextElements.Count)
                 warnings.Add($"The outputs of '{a.name}' after '{b.name}' moved up one index: routing by index (round robin, " +
                              "probability weights, an expression's output number) now reads them one place earlier.");
             EditorUtility.SetDirty(a);
@@ -71,6 +85,9 @@ namespace SimuLean.Unity.Editor
         {
             var go = SimuLeanCommands.FindObject(name);
             var a = go.GetComponent<SElement>() ?? throw new ArgumentException($"'{name}' is not a SimuLean element.");
+            if (a.NextElementsArePorts)
+                throw new ArgumentException($"The place of each Next Element of '{a.name}' is an output of its own (a chute): set them one by one, " +
+                                            "nextElements[0] the first, with simulean_set.");
             var current = (a.nextElements ?? new List<SElement>()).Where(e => e != null).ToList();
             string Now() => current.Count == 0 ? "none" : string.Join(";", current.Select(e => e.name));
             var order = new List<SElement>();
@@ -98,7 +115,7 @@ namespace SimuLean.Unity.Editor
                                        "contains; every reference to it in other objects (Next Elements, processBy.team, pushToList, " +
                                        "dataTable, reaction / downtime targets…) is cleared and listed (a transport node's tracks are " +
                                        "removed with it), and texts that still name it " +
-                                       "are warned. Decoration — a placed library model, a marker, an instance of a project prefab " +
+                                       "are warned. A room or a group of parts placed by a preset is removed whole by the name it was placed with. Decoration — a placed library model, a marker, an instance of a project prefab " +
                                        "(a placeholder), an instance whose prefab is missing (by its plain name) in the active scene — is " +
                                        "removed as it is; never an asset, a part of a prefab instance or an object of another scene. " +
                                        "objects='A;B' removes several; missing=true removes the instances whose prefab is missing (of the " +
@@ -123,11 +140,28 @@ namespace SimuLean.Unity.Editor
                 if (missing) return RemoveMissing(names);
                 if (names.Count == 0) throw new ArgumentException("simulean_remove: give object=, objects='A;B' or missing=true.");
                 if (names.Count == 1) return RemoveOf(names[0]);
+                // every name found before anything goes: 'Post#2' counts the posts of now, not those left after 'Post#1'
+                var targets = names.Select(n => (name: n, go: SimuLeanCommands.FindWhole(n))).ToList();
                 Undo.IncrementCurrentGroup();
                 int group = Undo.GetCurrentGroup();
                 Undo.SetCurrentGroupName("Remove " + names.Count + " objects");
                 var removed = new List<object>();
-                try { foreach (var n in names) removed.Add(RemoveOf(n)); }
+                var before = "";
+                try
+                {
+                    foreach (var (n, go) in targets)
+                    {
+                        before = n;
+                        // inside an object removed before it, or named twice
+                        removed.Add(go == null ? new { removed = n, note = "gone with an object removed before it" } : RemoveOf(go));
+                    }
+                }
+                catch (Exception e)
+                {
+                    TeamMemberPreviews.Revert(group);
+                    if (!(e is ArgumentException)) throw;
+                    throw new ArgumentException($"'{before}': {e.Message} None of the {names.Count} objects was removed.");
+                }
                 finally { Undo.CollapseUndoOperations(group); }
                 return new { count = removed.Count, removed };
             });
@@ -162,9 +196,10 @@ namespace SimuLean.Unity.Editor
             return new { count = removed.Count, removed, warnings };
         }
 
-        internal static object RemoveOf(string name)
+        internal static object RemoveOf(string name, EditSession session = null) => RemoveOf(SimuLeanCommands.FindWhole(name), session);
+
+        private static object RemoveOf(GameObject go, EditSession session = null)
         {
-            var go = SimuLeanCommands.FindObject(name);
             if (!SimuLeanCommands.IsPlacedObject(go) && !go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean)
                 && PrefabUtility.IsPartOfPrefabInstance(go) && PrefabUtility.GetOutermostPrefabInstanceRoot(go) is GameObject root && root != go)
                 throw new ArgumentException($"'{go.name}' is part of the prefab instance '{SimuLeanCommands.PathOf(root.transform)}': nothing was " +
@@ -185,12 +220,14 @@ namespace SimuLean.Unity.Editor
                 EditorSceneManager.MarkSceneDirty(scene);
                 return new { removed = what, path = at, decoration = true, warnings = pointing };
             }
-            if (!go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean))
+            bool preset = PresetGroups.IsGroup(go), room = !preset && SimuLeanCommands.IsRoom(go);   // as its preset placed it: gone as one
+            if (!preset && !room && !go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean))
                 throw new ArgumentException($"'{go.name}' is not a SimuLean object (an organiser group, a camera…): " +
-                                            "simulean_remove deletes elements, teams, lists, tables, tools and decoration (placed library models, project prefabs, markers) only.");
+                                            "simulean_remove deletes elements, teams, lists, tables, tools, rooms and groups placed by a preset and decoration (placed library models, project prefabs, markers) only." +
+                                            PresetGroups.WhyNot(go, "remove them by name (objects='A;B')"));
             var inside = new HashSet<GameObject>(go.GetComponentsInChildren<Transform>(true).Select(t => t.gameObject));
             bool Refers(Object o) => o is GameObject g ? inside.Contains(g) : o is Component c && c != null && inside.Contains(c.gameObject);
-            var contained = inside.Where(g => g != go && g.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean)).Select(g => g.name).ToList();
+            var contained = inside.Where(g => g != go && (preset ? PresetGroups.IsOfModel(g) : g.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean))).Select(g => g.name).ToList();
             string removed = go.name, path = SimuLeanCommands.PathOf(go.transform);
 
             Undo.IncrementCurrentGroup();
@@ -251,7 +288,16 @@ namespace SimuLean.Unity.Editor
                         foreach (var m in UnityCompat.FindAll<UnityNetworkMarkings>())
                             if (m != null && m.isActiveAndEnabled && m.Network == mb) m.Rebuild();
                 }
-                var warnings = Mentions(removed, inside).Select(m => $"{m} still names '{removed}' in a text: change it, or the model refers to nothing.").ToList();
+                // a room is named in the model by its element and its team, a group by all its parts
+                var named = preset ? PresetGroups.NamesOf(go) : room ? SimuLeanCommands.PartsOf(go).Select(p => p.name).Distinct().ToList() : new List<string> { removed };
+                IEnumerable<string> Still(List<string> names, HashSet<GameObject> but)
+                    => Mentions(names, but).Select(m => $"{m.place} still names '{m.name}' in a text: change it, or the model refers to nothing.");
+                var warnings = session != null ? new List<string>() : Still(named, inside).ToList();
+                session?.Later.Add(() =>
+                {
+                    var there = new HashSet<string>(Others(null).Select(mb => mb.gameObject.name));
+                    return Still(named.Where(n => !there.Contains(n)).ToList(), null);
+                });
                 Undo.DestroyObjectImmediate(go);
                 EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene());
                 return new { removed, path, contained, referencesCleared = cleared, warnings };
@@ -264,8 +310,8 @@ namespace SimuLean.Unity.Editor
             finally { Undo.CollapseUndoOperations(group); }
         }
 
-        [CliCommand("simulean_move", "Move an element, a team or a tool on the floor with what it holds (a rack its lanes, a team its " +
-                                     "members — those with a spawn point or a home node stay there), its height and turn kept: to x / z " +
+        [CliCommand("simulean_move", "Move an element, a team, a tool, or a room or a group of parts placed by a preset (by the name it was placed with) on the floor with what it holds (a rack its lanes, a team its " +
+                                     "members — those with a spawn point or a home node stay there), its turn kept, its height too unless y= is given: to x / z " +
                                      "(world, metres), or beside another object (near= side= gap= align=, in that object's own frame). " +
                                      "Answers where it stood and stands, its footprint, the footprints it now overlaps (near=: and the " +
                                      "layout's other problems naming it) and, when its place enters a run, the warning 'travel distances " +
@@ -281,6 +327,7 @@ namespace SimuLean.Unity.Editor
             [CliArg("x", "World X to move it to (m); with z, or near= instead.")] string x = "",
             [CliArg("z", "World Z to move it to (m).")] string z = "",
             [CliArg("near", "Place it beside this object instead of at x / z (name or path): its footprint on side= of the other's, gap= m clear.")] string near = "",
+            [CliArg("y", "World height of its origin (m): alone it goes straight up or down; with x / z or near= it is set too. Empty = kept.")] string y = "",
             [CliArg("rotY", "Turn it to this heading (degrees about the vertical, world): alone it turns in place; with x / z or near= it is turned " +
                             "first (near= then places the turned footprint).")] string rotY = "",
             [CliArg("side", "With near: front, back, left, right, upstream or downstream, in the near object's own frame (front = its −Z, " +
@@ -301,14 +348,14 @@ namespace SimuLean.Unity.Editor
                               "return leg turned 180°). Default false: their turns are kept.")] bool rotate = false,
             [CliArg("preview", "With action=arrange: answer the moves and the problems they would leave, and change nothing.")] bool preview = false,
             [CliArg("detail", "With action=arrange: full = every row of the moves (default: the first 20).")] string detail = "")
-            => AgentReply.Of(() => MoveCommand(@object, x, z, near, side, gap, align, action, style, origin, aisle, objects, keep, rotate, preview, detail, rotY));
+            => AgentReply.Of(() => MoveCommand(@object, x, z, near, side, gap, align, action, style, origin, aisle, objects, keep, rotate, preview, detail, rotY, y));
 
         private static bool Given(string text) => SimuLeanCommands.IsGiven(text);
 
         // which form of the command, its arguments checked together
         internal static object MoveCommand(string name, string x, string z, string near, string side, string gap, string align, string action,
                                           string style, string origin, string aisle, string objects, string keep, bool rotate, bool preview, string detail,
-                                          string rotY = "")
+                                          string rotY = "", string y = "")
         {
             string act = (action ?? "").Trim().ToLowerInvariant();
             if (act.Length > 0 && act != "arrange")
@@ -316,7 +363,7 @@ namespace SimuLean.Unity.Editor
             var nearArgs = new[] { ("side", side), ("gap", gap), ("align", align) }.Where(a => Given(a.Item2)).Select(a => a.Item1).ToList();
             if (act == "arrange")
             {
-                var single = new[] { ("object", name), ("x", x), ("z", z), ("near", near), ("rotY", rotY) }.Where(a => Given(a.Item2)).Select(a => a.Item1).Concat(nearArgs).ToList();
+                var single = new[] { ("object", name), ("x", x), ("z", z), ("near", near), ("rotY", rotY), ("y", y) }.Where(a => Given(a.Item2)).Select(a => a.Item1).Concat(nearArgs).ToList();
                 if (single.Count > 0)
                     throw new ArgumentException($"action=arrange lays out the model (objects= a part of it, keep= what stays): it takes no {string.Join(" / ", single)} — " +
                                                 "move one object without action.");
@@ -333,32 +380,43 @@ namespace SimuLean.Unity.Editor
                                             "one object moves with object= and x / z or near=.");
             if (!Given(name)) throw new ArgumentException("Name the object to move (object=…), or lay out the whole model with action=arrange.");
             float? turn = Given(rotY) ? LayoutArrange.Number(rotY, "rotY") : (float?)null;
+            float? height = Given(y) ? LayoutArrange.Number(y, "y") : (float?)null;
+            // the turn and the move are one step to undo
+            string left = null;
+            if (turn.HasValue) Undo.IncrementCurrentGroup();
+            int step = Undo.GetCurrentGroup();
+            Dictionary<string, object> Told(Dictionary<string, object> answer)
+            {
+                if (turn.HasValue) Undo.CollapseUndoOperations(step);
+                if (left != null) ((List<string>)answer["warnings"]).Add(left);
+                return answer;
+            }
             if (Given(near))
             {
                 if (Given(x) || Given(z)) throw new ArgumentException("x / z or near=, not both: near= places it beside another object.");
-                if (turn.HasValue) TurnOf(name, turn.Value);
-                return MoveNearOf(name, near, side, gap, align);
+                if (turn.HasValue) left = TurnOf(name, turn.Value);
+                return Told(MoveNearOf(name, near, side, gap, align, height));
             }
-            if (turn.HasValue && !Given(x) && !Given(z) && nearArgs.Count == 0)
+            if ((turn.HasValue || height.HasValue) && !Given(x) && !Given(z) && nearArgs.Count == 0)
             {
-                var g = SimuLeanCommands.FindObject(name);
-                TurnOf(name, turn.Value);
-                return MoveOf(name, g.transform.position.x, g.transform.position.z);
+                var g = SimuLeanCommands.FindWhole(name);
+                if (turn.HasValue) left = TurnOf(name, turn.Value);
+                return Told(MoveOf(name, g.transform.position.x, g.transform.position.z, height));
             }
-            if (turn.HasValue) TurnOf(name, turn.Value);
+            if (turn.HasValue) left = TurnOf(name, turn.Value);
             if (nearArgs.Count > 0)
                 throw new ArgumentException($"{string.Join(" / ", nearArgs)} place it beside another object: give near=<object> too (or x and z).");
             if (!Given(x) || !Given(z)) throw new ArgumentException("Give x and z (world metres), or near=<object> side=… to place it beside another object.");
-            return MoveOf(name, LayoutArrange.Number(x, "x"), LayoutArrange.Number(z, "z"));
+            return Told(MoveOf(name, LayoutArrange.Number(x, "x"), LayoutArrange.Number(z, "z"), height));
         }
 
         /// <summary>Moves <paramref name="name"/> beside <paramref name="near"/> (<see cref="LayoutArrange.Beside"/>; also
         /// <c>simulean_apply</c>'s <c>move</c> with <c>near</c>): the answer of <see cref="MoveOf"/>, where it went in words, and the
         /// layout's other problems naming it.</summary>
-        internal static Dictionary<string, object> MoveNearOf(string name, string near, string side, string gap, string align)
+        internal static Dictionary<string, object> MoveNearOf(string name, string near, string side, string gap, string align, float? y = null)
         {
-            var go = SimuLeanCommands.FindObject(name);
-            var other = SimuLeanCommands.FindObject(near);
+            var go = SimuLeanCommands.FindWhole(name);
+            var other = SimuLeanCommands.FindWhole(near);
             if (other == go) throw new ArgumentException($"near: '{near}' is the object moved itself.");
             if (other.transform.IsChildOf(go.transform)) throw new ArgumentException($"near: '{other.name}' is inside '{go.name}' and would move with it.");
             var s = LayoutArrange.ParseSide(side);
@@ -366,7 +424,7 @@ namespace SimuLean.Unity.Editor
             float g = Given(gap) ? LayoutArrange.Number(gap, "gap") : LayoutArrange.DefaultGap;
             TeamMemberPreviews.EnsureAll();
             var at = LayoutArrange.Beside(go, other, s, g, al);
-            var moved = MoveOf(SimuLeanCommands.PathOf(go.transform), at.x, at.y);
+            var moved = MoveOf(SimuLeanCommands.PathOf(go.transform), at.x, at.y, y);
             // where it went, in words, beside the coordinates
             var answer = new Dictionary<string, object>();
             foreach (var kv in moved)
@@ -374,32 +432,61 @@ namespace SimuLean.Unity.Editor
                 answer[kv.Key] = kv.Value;
                 if (kv.Key == "at") answer["near"] = LayoutArrange.Said(s, g, al, other.name);
             }
-            var problems = LayoutArrange.ProblemsOf(go.scene, new[] { go.name }, LayoutCheck.DefaultAisle, LayoutCheck.ProblemKind.Overlap);
+            bool group = PresetGroups.IsGroup(go);
+            var problems = LayoutArrange.ProblemsOf(go.scene, group ? SimuLeanCommands.PartsOf(go).Select(p => p.name).ToArray() : new[] { go.name }, group ? go : null,
+                                                    LayoutCheck.DefaultAisle, LayoutCheck.ProblemKind.Overlap);
             if (problems.Count > 0) answer["problems"] = problems;
             return answer;
         }
 
-        // turns an object to a world heading about Y, its tilt kept (its own undo step, the move's follows)
-        private static void TurnOf(string name, float yaw)
+        // turns an object to a world heading about Y, its tilt kept; what of a group does not turn
+        // with it, or null
+        private static string TurnOf(string name, float yaw)
         {
-            var go = SimuLeanCommands.FindObject(name);
-            if (!go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean) && !SimuLeanCommands.IsPlacedObject(go))
-                throw new ArgumentException($"'{go.name}' is not a SimuLean object nor decoration: simulean_move turns elements, teams, tools and decoration only.");
+            var go = SimuLeanCommands.FindWhole(name);
+            bool group = PresetGroups.IsGroup(go);
+            if (!group && !SimuLeanCommands.IsRoom(go) && !go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean) && !SimuLeanCommands.IsPlacedObject(go))
+                throw new ArgumentException($"'{go.name}' is not a SimuLean object nor decoration: simulean_move turns elements, teams, tools, rooms and groups placed by a preset and decoration only." +
+                                            PresetGroups.WhyNot(go, "turn them by name"));
             if (float.IsNaN(yaw) || float.IsInfinity(yaw)) throw new ArgumentException($"rotY: {yaw} is not a heading in degrees.");
             Undo.RecordObject(go.transform, "Turn " + go.name);
             var e = go.transform.eulerAngles;
             go.transform.rotation = Quaternion.Euler(e.x, yaw, e.z);
             EditorSceneManager.MarkSceneDirty(go.scene);
+            float turned = Mathf.Abs(Mathf.DeltaAngle(e.y, yaw));
+            if (!group || turned < 0.1f) return null;
+            // a rail and the speeds of an axes team are along the axes of the world, whatever the turn of what stands along them
+            var teams = go.GetComponentsInChildren<UnityResourceTeam>(true);
+            var told = new List<string>();
+            var rails = teams.Where(t => t.useRail).Select(t => t.name).ToList();
+            if (rails.Count > 0)
+                told.Add($"The rail of {TravelEffects.Names(rails)} runs along an axis of the world and does not turn with the group: set rail.axis, rail.from and rail.to to where it stands now.");
+            var axes = teams.Where(t => t.travel == TeamTravel.Axes).ToList();
+            if (Mathf.Abs(turned - 90f) < 0.1f)
+                foreach (var t in axes)
+                {
+                    var swap = new[] { ("axisSpeed", t.axisSpeed), ("axisAccel", t.axisAccel) }.Where(a => !Mathf.Approximately(a.Item2.x, a.Item2.z))
+                        .Select(a => FormattableString.Invariant($"{a.Item1} from {a.Item2.x},{a.Item2.y},{a.Item2.z} to {a.Item2.z},{a.Item2.y},{a.Item2.x}")).ToList();
+                    if (swap.Count > 0)
+                        told.Add($"'{t.name}' moves with a speed for each axis of the world, which does not turn with the group: its travel times change. Swap x and z: {string.Join(", ", swap)}.");
+                }
+            else if (turned < 179.9f && axes.Any(t => t.axisSpeed.x != 0f || t.axisSpeed.z != 0f))
+                told.Add($"{TravelEffects.Names(axes.Where(t => t.axisSpeed.x != 0f || t.axisSpeed.z != 0f).Select(t => t.name))}: axes teams move along the x and z of the world, and the group no longer stands along them: " +
+                         "their travel times change. Turn the group by a multiple of 90 degrees.");
+            return told.Count == 0 ? null : string.Join(" ", told);
         }
 
-        internal static Dictionary<string, object> MoveOf(string name, float x, float z)
+        internal static Dictionary<string, object> MoveOf(string name, float x, float z, float? y = null)
         {
-            var go = SimuLeanCommands.FindObject(name);
-            if (!go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean) && !SimuLeanCommands.IsPlacedObject(go))
+            var go = SimuLeanCommands.FindWhole(name);
+            bool group = PresetGroups.IsGroup(go), room = !group && SimuLeanCommands.IsRoom(go);
+            if (!group && !room && !go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean) && !SimuLeanCommands.IsPlacedObject(go))
                 throw new ArgumentException($"'{go.name}' is not a SimuLean object (an organiser group, a camera…): " +
-                                            "simulean_move moves elements, teams, tools and decoration (placed library models, project prefabs, markers) only.");
+                                            "simulean_move moves elements, teams, tools, rooms and groups placed by a preset and decoration (placed library models, project prefabs, markers) only." +
+                                            PresetGroups.WhyNot(go, "move them by name, together in one simulean_apply"));
             if (float.IsNaN(x) || float.IsInfinity(x) || float.IsNaN(z) || float.IsInfinity(z))
                 throw new ArgumentException($"x / z: {x} / {z} — give a place on the floor in metres.");
+            if (y is float up && (float.IsNaN(up) || float.IsInfinity(up))) throw new ArgumentException($"y: {up} is not a height in metres.");
             // the track lengths as they were, to say how much they change
             var nodes = new HashSet<UnityTransportNode>(go.GetComponentsInChildren<UnityTransportNode>(true));
             var before = TravelEffects.TrackLengths(only: nodes);
@@ -407,12 +494,16 @@ namespace SimuLean.Unity.Editor
             Undo.IncrementCurrentGroup();                       // its own undo step (a simulean_apply collapses its steps)
             Undo.SetCurrentGroupName("Move " + go.name);
             Undo.RecordObject(go.transform, "Move " + go.name);
-            go.transform.position = new Vector3(x, from.y, z);
+            go.transform.position = new Vector3(x, y ?? from.y, z);
             EditorSceneManager.MarkSceneDirty(go.scene);
-            var overlaps = ModelLayout.Overlaps(null, new[] { go.name }, go.scene);
+            // a room is in the layout, and in what people walk, by its element and its team
+            var moved = room ? SimuLeanCommands.PartsOf(go).Select(p => p.gameObject).ToArray() : new[] { go };
+            // a group by all its parts, which stand to one another as they did
+            var overlaps = ModelLayout.Overlaps(null, group ? SimuLeanCommands.PartsOf(go).Select(p => p.name).ToArray() : moved.Select(m => m.name).ToArray(), go.scene,
+                                                group ? new[] { go } : null);
             var warnings = new List<string>();
             var notes = new List<string>();
-            TravelEffects.Describe(new[] { go }, before, TravelEffects.TrackLengths(only: nodes), warnings, notes, one: true);
+            TravelEffects.Describe(moved, before, TravelEffects.TrackLengths(only: nodes), warnings, notes, one: true);
             var answer = new Dictionary<string, object>
             {
                 ["moved"] = go.name,
@@ -422,48 +513,136 @@ namespace SimuLean.Unity.Editor
                 ["size"] = ModelLayout.SizeOf(go),
                 ["overlaps"] = overlaps,
             };
+            if (y.HasValue) answer["y"] = new[] { (float)Math.Round(from.y, 2), (float)Math.Round(y.Value, 2) };   // from, to
             if (notes.Count > 0) answer["note"] = string.Join(" ", notes);
             answer["warnings"] = warnings;
             return answer;
         }
 
         [CliCommand("simulean_rename","Rename a SimuLean object (its GameObject name, and the team / list / table name it carries): the " +
-                                       "new name must be free; texts that name the old one (expressions, queries, specs) are warned, not " +
-                                       "changed. Undoable.", Tags = new[] { Tag })]
+                                       "new name must be free. A group of parts placed by a preset gives it to those that carry its name ('L1 Machine' → 'L9 Machine'; " +
+                                       "parts lists them, and the others keep theirs), in its own texts too. A function of an expression that reads it (get('Queue', 'x')) follows the new " +
+                                       "name (renamedInTexts lists them); other texts that name the old one are warned, not changed. What draws random numbers draws others " +
+                                       "under another name, as with another seed: warned. Undoable.", Tags = new[] { Tag })]
         public static object Rename(
             [CliArg("object", "The object (name or path).", Required = true)] string @object,
             [CliArg("newName", "The new name.", Required = true)] string newName)
             => AgentReply.Of(() => RenameOf(@object, newName));
 
-        internal static object RenameOf(string target, string name)
+        internal static object RenameOf(string target, string name, EditSession session = null)
         {
-            var go = SimuLeanCommands.FindObject(target);
-            bool decoration = SimuLeanCommands.IsPlacedObject(go);
-            if (!go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean) && !decoration)
-                throw new ArgumentException($"'{go.name}' is not a SimuLean object nor decoration (a placed library model or project prefab, a marker).");
+            var go = SimuLeanCommands.FindWhole(target);
+            bool decoration = SimuLeanCommands.IsPlacedObject(go), group = PresetGroups.IsGroup(go);
+            if (!group && !go.GetComponents<MonoBehaviour>().Any(SimuLeanCommands.IsSimuLean) && !decoration)
+                throw new ArgumentException($"'{go.name}' is not a SimuLean object nor decoration (a placed library model or project prefab, a marker), nor a group placed by a preset." +
+                                            PresetGroups.WhyNot(go, "rename them one by one"));
             name = (name ?? "").Trim();
-            if (name == go.name) throw new ArgumentException($"'{go.name}' already has that name.");
+            // a group renamed by hand: the same name again gives it to its parts
+            if (name == go.name && !(group && go.GetComponent<PresetGroup>().partsName != name)) throw new ArgumentException($"'{go.name}' already has that name.");
             if (!decoration) SimuLeanCommands.EnsureFreeName(name, go);
             else if (string.IsNullOrEmpty(name) || name.Contains('/')) throw new ArgumentException($"'{name}': a name, without '/'.");
             string old = go.name;
+            var plan = group ? NamePlan.WithParts(go, new[] { old, go.GetComponent<PresetGroup>().partsName }, name) : NamePlan.One(go, name);
+            if (group) plan.EnsureFree();
+            var places = plan.Objects.Select(o => o.go.GetComponent<UnityTransportNode>()).Where(n => n != null).Select(n => (node: n, id: n.NodeId)).ToList();
             var warnings = new List<string>();
+            var drew = new Dictionary<GameObject, HashSet<string>>();
+            if (!decoration) foreach (var o in plan.Objects) if (session == null || !session.Renamed.ContainsKey(o.go)) drew[o.go] = DrawnBy(o.go);
+            string undo = "Rename " + old;
             Undo.IncrementCurrentGroup();
-            int group = Undo.GetCurrentGroup();
-            Undo.RegisterCompleteObjectUndo(go, "Rename " + old);
-            go.name = name;
-            // a name of its own that differs from the GameObject's would keep the old one in the model
-            if (go.GetComponent<UnityResourceTeam>() is UnityResourceTeam team)
+            int step = Undo.GetCurrentGroup();
+            plan.Apply(undo);
+            if (!group)
             {
-                if (!string.IsNullOrEmpty(team.teamName)) { Undo.RegisterCompleteObjectUndo(team, "Rename " + old); team.teamName = name; }
-                if (team.members.Count > 0)
-                    warnings.Add($"Its members keep their names ({string.Join(", ", team.members.Take(3).Select(m => m.name))}{(team.members.Count > 3 ? ", …" : "")}).");
+                // a name of its own that differs from the GameObject's would keep the old one in the model
+                if (go.GetComponent<UnityResourceTeam>() is UnityResourceTeam team)
+                {
+                    if (!string.IsNullOrEmpty(team.teamName)) { Undo.RegisterCompleteObjectUndo(team, undo); team.teamName = name; }
+                    if (team.members.Count > 0)
+                        warnings.Add($"Its members keep their names ({string.Join(", ", team.members.Take(3).Select(m => m.name))}{(team.members.Count > 3 ? ", …" : "")}).");
+                }
+                if (go.GetComponent<UnitySimList>() is UnitySimList list && !string.IsNullOrEmpty(list.listName)) { Undo.RegisterCompleteObjectUndo(list, undo); list.listName = name; }
+                if (go.GetComponent<UnityDataTable>() is UnityDataTable table && !string.IsNullOrWhiteSpace(table.tableName)) { Undo.RegisterCompleteObjectUndo(table, undo); table.tableName = name; }
             }
-            if (go.GetComponent<UnitySimList>() is UnitySimList list && !string.IsNullOrEmpty(list.listName)) { Undo.RegisterCompleteObjectUndo(list, "Rename " + old); list.listName = name; }
-            if (go.GetComponent<UnityDataTable>() is UnityDataTable table && !string.IsNullOrWhiteSpace(table.tableName)) { Undo.RegisterCompleteObjectUndo(table, "Rename " + old); table.tableName = name; }
-            warnings.AddRange(Mentions(old, null).Select(m => $"{m} still names '{old}' in a text: change it to '{name}'."));
-            Undo.CollapseUndoOperations(group);
+            else if (plan.Kept.Count > 0)
+                warnings.Add($"These parts of the group keep their names, which do not start with the group's: {TravelEffects.Names(plan.Kept)}. simulean_rename renames each.");
+            // the expressions that read it by name follow, as a repeat's copies do, and so do a group's own texts; what may be just a
+            // word is told below
+            var renamedInTexts = new List<string>();
+            var taken = group ? SimuLeanCommands.NamesTaken(new HashSet<GameObject>(plan.Objects.Select(o => o.go))) : null;
+            if (!decoration)
+            {
+                var outside = plan.Outside(taken?.Keys);
+                var inside = group ? plan.Inside(taken.Keys) : outside;
+                foreach (var mb in Others(null))
+                    SimuLeanCommands.RenameInTexts(mb, mb.transform.IsChildOf(go.transform) ? inside : outside, renamedInTexts, new List<string>(), undo);
+            }
+            var now = new HashSet<string>(plan.Names.Values);
+            var were = plan.Names.Where(n => !now.Contains(n.Key) && !(taken?.ContainsKey(n.Key) ?? false)).ToDictionary(n => n.Key, n => n.Value);
+            warnings.AddRange(Mentions(were.Keys, null).Select(m => $"{m.place} still names '{m.name}' in a text: change it to '{were[m.name]}'."));
+            if (session != null) session.Later.Add(() => places.SelectMany(p => RoadsLost(p.node, p.id)));
+            else warnings.AddRange(places.SelectMany(p => RoadsLost(p.node, p.id)));
+            if (session != null) foreach (var d in drew) session.Renamed[d.Key] = d.Value;
+            else if (OtherNumbers(drew) is string numbers) warnings.Add(numbers);
+            Undo.CollapseUndoOperations(step);
             EditorSceneManager.MarkSceneDirty(go.scene);
-            return new { from = old, to = name, path = SimuLeanCommands.PathOf(go.transform), warnings };
+            var parts = group ? plan.Objects.Where(o => o.go != go).Select(o => $"{o.was} → {o.now}").ToList() : null;
+            return new { from = old, to = name, path = SimuLeanCommands.PathOf(go.transform), parts, renamedInTexts, warnings };
+        }
+
+        /// <summary>Gives <paramref name="name"/> to what a Library entry placed: the parts carry it in place of the entry's own
+        /// (<paramref name="entry"/>), in their texts too. On a name that another object has, nothing stays placed.</summary>
+        internal static void NamePlaced(GameObject go, string entry, string name)
+        {
+            var inside = new HashSet<GameObject>(go.GetComponentsInChildren<Transform>(true).Select(t => t.gameObject));
+            if (!PresetGroups.IsGroup(go) && go.GetComponent<UnityResourceTeam>() == null && !inside.Any(g => g != go && PresetGroups.IsNamed(g))) return;
+            var mark = go.GetComponent<PresetGroup>();
+            var taken = SimuLeanCommands.NamesTaken(inside).Keys;
+            // in a group a part without the preset's name gets the group's before its own: two of them are then told apart
+            var plan = NamePlan.WithParts(go, new[] { go.name, entry, mark != null ? mark.partsName : "" }, name, mark != null ? n => $"{name} {n}" : (Func<string, string>)null, taken);
+            try { plan.EnsureFree(); }
+            catch (ArgumentException e)
+            {
+                Undo.DestroyObjectImmediate(go);
+                throw new ArgumentException(e.Message + " Nothing was placed.");
+            }
+            string undo = "Rename " + name;
+            plan.Apply(undo);
+            var follow = plan.Inside(taken);
+            foreach (var mb in go.GetComponentsInChildren<MonoBehaviour>(true)) SimuLeanCommands.RenameInTexts(mb, follow, new List<string>(), new List<string>(), undo);
+        }
+
+        // the imported roads reach a place of the scene by its id only: what to say of one that had the id was and has another now
+        private static IEnumerable<string> RoadsLost(UnityTransportNode place, string was)
+        {
+            if (place == null || place.NodeId == was) yield break;
+            foreach (var network in UnityCompat.FindAll<UnityTransportNetwork>().Where(n => n.roads != null && n.SceneNodes().Contains(place)))
+            {
+                int tracks = network.roads.tracks.Count(t => t.from == was || t.to == was);
+                if (tracks == 0 || network.SceneNodes().Any(n => n != null && n.NodeId == was) || network.roads.nodes.Any(n => n.id == was)) continue;
+                yield return $"The roads of '{network.name}' reach this place by its id, which was '{was}' and is '{place.NodeId}' now: {tracks} of their tracks {(tracks == 1 ? "is" : "are")} left out, and " +
+                             $"nobody gets there by them. Keep the id: simulean_set object={SimuLeanCommands.PathOf(place.transform)} key=nodeId value={was}.";
+            }
+        }
+
+        /// <summary>What to say of the objects <paramref name="renamed"/> (each with the names it drew random numbers by before) that draw
+        /// others now; null when none does. One that draws only since, or no longer, was changed by another edit.</summary>
+        internal static string OtherNumbers(IEnumerable<KeyValuePair<GameObject, HashSet<string>>> renamed)
+        {
+            var names = renamed.Where(r => r.Key != null && r.Value.Count > 0 && DrawnBy(r.Key) is var now && now.Count > 0 && !now.SetEquals(r.Value)).Select(r => r.Key.name).ToList();
+            if (names.Count == 0) return null;
+            string its = names.Count == 1 ? "its" : "their";
+            return $"{TravelEffects.Names(names)} {(names.Count == 1 ? $"draws {its} random numbers by its name" : $"draw {its} random numbers by their names")}: {its} random numbers change, as with another seed, " +
+                   "and so do the results of a seeded run. It is chance, not an effect of the model: compare with several replications.";
+        }
+
+        // the names this object draws random numbers by; what it lacks to be built is for its check to say, not here
+        private static HashSet<string> DrawnBy(GameObject go)
+        {
+            using (var apart = new AgentReply.LogCapture())
+            using (apart.Enter(detached: true))
+                try { return SimuLean.Serialization.RandomUse.Owners(SceneExtractor.ExtractObject(go)); }
+                catch (Exception) { return new HashSet<string>(); }
         }
 
         // the SimuLean components of the open scenes outside the removed object
@@ -486,21 +665,23 @@ namespace SimuLean.Unity.Editor
             => UnityCompat.FindAll<MonoBehaviour>(true).Where(mb => mb != null && SimuLeanCommands.IsSimuLean(mb) && mb.gameObject.scene.IsValid()
                                                                     && !EditorUtility.IsPersistent(mb) && (inside == null || !inside.Contains(mb.gameObject)));
 
-        /// <summary>The text fields (expressions, queries, specs) that name <paramref name="name"/> as a word: "Object.field".</summary>
-        private static List<string> Mentions(string name, HashSet<GameObject> inside)
+        /// <summary>The text fields (expressions, queries, specs) that name one of <paramref name="names"/> as a word: "Object.field" and the name.</summary>
+        private static List<(string place, string name)> Mentions(ICollection<string> names, HashSet<GameObject> inside)
         {
-            var word = new Regex(@"(?<![\w])" + Regex.Escape(name) + @"(?![\w])");
-            var found = new List<string>();
+            var found = new List<(string, string)>();
+            var asked = new HashSet<string>(names, StringComparer.Ordinal);
+            if (!(Renames.Words(asked) is Regex any)) return found;
+            // a longer name that holds one ("Desk 2" for "Desk") is another object's, not a mention of it
+            var words = Renames.Words(asked.Concat(Others(null).Select(mb => mb.gameObject.name).Distinct().Where(n => any.IsMatch(n))));
             foreach (var mb in Others(inside))
             {
                 var p = new SerializedObject(mb).GetIterator();
                 while (p.Next(true))
-                    if (p.propertyType == SerializedPropertyType.String && !string.IsNullOrEmpty(p.stringValue) && word.IsMatch(p.stringValue)
-                        && !(p.propertyPath == "m_Name"))
-                        found.Add($"{mb.gameObject.name}.{SimuLeanCommands.Friendly(p.propertyPath)}");
+                    if (p.propertyType == SerializedPropertyType.String && !string.IsNullOrEmpty(p.stringValue) && p.propertyPath != "m_Name" && any.IsMatch(p.stringValue))
+                        foreach (Match m in words.Matches(p.stringValue))
+                            if (asked.Contains(m.Value)) found.Add(($"{mb.gameObject.name}.{SimuLeanCommands.Friendly(p.propertyPath)}", m.Value));
             }
             return found.Distinct().ToList();
         }
-
     }
 }

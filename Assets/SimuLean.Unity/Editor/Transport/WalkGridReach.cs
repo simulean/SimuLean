@@ -104,15 +104,48 @@ namespace SimuLean.Unity.Editor
                 var teams = TeamsOn(g);
                 if (teams.Count == 0 || g.NeedsBake) continue;   // unbaked or stale rows: the run bakes them first
                 var served = ServedBy(teams, scene);
-                foreach (var s in Unreachable(g))
+                var closed = Unreachable(g).Where(s => s.Element != null && served.ContainsKey(s.Element)
+                                                       && (root == null || s.Element.transform.IsChildOf(root.transform))).ToList();
+                if (closed.Count == 0) continue;
+                var (finer, left) = Finer(g, closed);
+                foreach (var s in closed)
+                    yield return $"Walk grid '{g.name}': {s} cannot be reached by {string.Join(", ", served[s.Element])}, which travel(s) on " +
+                                 "this grid: " + (finer > 0f && !left.Contains(s)
+                                     ? string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                                                     "its cells of {0:0.##} m are too coarse for the way there, cells of {1:0.##} m reach it — simulean_set " +
+                                                     "object='{2}' key=cellSize value={1:0.##}, and bake again (simulean_invoke object='{2}' action=Bake).",
+                                                     g.cellSize, finer, g.name)
+                                     : "a wall without a passable door or an obstacle closes it — open it, or add the obstacle " +
+                                       "to the grid's Exclude list, and bake again.");
+            }
+        }
+
+        // the finer cells tried for a place that is closed, and how many a check bakes at most
+        private static readonly float[] FinerCells = { 0.2f, 0.1f };
+        private const int MostCells = 400000;
+
+        // the cell size that opens most of the places closed (0 = none does) and those it leaves closed. The grid is baked with
+        // it and put back as it was: nothing is changed.
+        private static (float cell, HashSet<Spot> left) Finer(UnityWalkGrid g, List<Spot> closed)
+        {
+            float best = 0f;
+            var left = new HashSet<Spot>(closed);
+            if (g.source == UnityWalkGrid.BakeSource.NavMesh) return (best, left);
+            var (cell, rows, with, from) = (g.cellSize, g.rows, g.bakedWith, g.bakedFrom);
+            try
+            {
+                foreach (float c in FinerCells)
                 {
-                    if (s.Element == null || !served.TryGetValue(s.Element, out var names)) continue;
-                    if (root != null && !s.Element.transform.IsChildOf(root.transform)) continue;
-                    yield return $"Walk grid '{g.name}': {s} cannot be reached by {string.Join(", ", names)}, which travel(s) on " +
-                                 "this grid: a wall without a passable door or an obstacle closes it — open it, or add the obstacle " +
-                                 "to the grid's Exclude list, and bake again.";
+                    if (left.Count == 0 || c > cell * 0.99f || g.size.x / c * (g.size.y / c) > MostCells) continue;
+                    g.cellSize = c;
+                    g.Bake();
+                    var still = Unreachable(g);
+                    var closedStill = new HashSet<Spot>(closed.Where(s => still.Exists(o => o.Element == s.Element && o.What == s.What && o.At == s.At)));
+                    if (closedStill.Count < left.Count) (best, left) = (c, closedStill);
                 }
             }
+            finally { (g.cellSize, g.rows, g.bakedWith, g.bakedFrom) = (cell, rows, with, from); }
+            return (best, left);
         }
 
         // the places people go: each element's work place, staff places and ways in / out; the transport nodes

@@ -15,7 +15,7 @@ namespace SimuLean.Optimization
     /// </summary>
     public sealed class ParameterSchema : SimuLean.Serialization.ISettingsSchema
     {
-        internal enum Rule { Structural, Choice, NumberList, Properties, File, Expression }
+        internal enum Rule { Structural, Choice, NumberList, Properties, File, Expression, MachineName, Order }
 
         internal sealed class Entry
         {
@@ -56,7 +56,7 @@ namespace SimuLean.Optimization
         }
 
         /// <summary>A text that names one of the alternatives listed in another key of the same config: the
-        /// records of <paramref name="optionsKey"/> are <c>name=definition</c> (e.g. a milk run's named request orders,
+        /// records of <paramref name="optionsKey"/> are <c>name=definition</c> (e.g. a team's named request orders,
         /// <c>R2=|distance</c>), and the options are their names. A value that is not one of the names (a definition
         /// written in place) is not offered, as for <see cref="Choice(string, string[])"/>.</summary>
         public ParameterSchema ChoiceFrom(string key, string optionsKey)
@@ -65,7 +65,7 @@ namespace SimuLean.Optimization
             return this;
         }
 
-        /// <summary>The names of records: typed records with a <c>name</c> setting (a milk run's <c>namedOrders</c>), or
+        /// <summary>The names of records: typed records with a <c>name</c> setting (a team's <c>namedOrders</c>), or
         /// <c>name=definition</c> texts (a list, or one text with records separated by new lines / <c>;</c>); in order,
         /// without duplicates.</summary>
         public static string[] RecordNames(object records)
@@ -122,6 +122,22 @@ namespace SimuLean.Optimization
             return this;
         }
 
+        /// <summary>The name of something the machine that runs the model has (a planner): varied by the texts a study or an
+        /// optimiser is given, never by a list of its own — what this machine has says nothing of the one that runs it.</summary>
+        public ParameterSchema MachineName(string key)
+        {
+            entries[key] = new Entry { Rule = Rule.MachineName };
+            return this;
+        }
+
+        /// <summary>The owner's records by name, in an order: varied by the orders given, or a search looks for the best one
+        /// (<see cref="TaskOrderParameter"/>).</summary>
+        public ParameterSchema Order(string key)
+        {
+            entries[key] = new Entry { Rule = Rule.Order };
+            return this;
+        }
+
         /// <summary>User properties (<see cref="SimuLean.Serialization.PropertySettings"/> records): each number / number
         /// array is a parameter <c>key.name</c>; texts and references are not.</summary>
         public ParameterSchema Properties(string key)
@@ -168,6 +184,8 @@ namespace SimuLean.Optimization
                             s.Choice(path, SimuLean.Rules.ChoiceRules.Names(a.RuleKind != null ? SimuLean.Rules.ChoiceRules.SiteOfKey(a.RuleKind)
                                                                                                 : SimuLean.Rules.ChoiceRules.SiteOf(a.Logic)));
                             break;
+                        case SimuLean.Serialization.SettingRole.MachineName: s.MachineName(path); break;
+                        case SimuLean.Serialization.SettingRole.Order: s.Order(path); break;
                         default: if (u.IsEnum) s.Choice(path, Enum.GetNames(u)); break;
                     }
                     if (a != null && (a.Label != null || !double.IsNaN(a.Min) || !double.IsNaN(a.Max)))
@@ -324,15 +342,18 @@ namespace SimuLean.Optimization
 
         /// <summary>The parameters of the transport network (<see cref="SimuLean.Serialization.NetworkConfig"/>, the
         /// <c>network:</c> scope): the network's track and node capacities, a node's capacity, a track's capacity, length,
-        /// direction and type; a node's coordinates are the layout (structural: moved in the scene).</summary>
+        /// direction, type and speed limit, a class of tracks' limit and factor; a node's coordinates are the layout and a
+        /// track's class what it is (structural: changed in the scene).</summary>
         public static ParameterSchema Network
             => network ?? (network = new ParameterSchema()
-                   .Structural("x", "y", "z", "nodes")
+                   .Structural("x", "y", "z", "nodes", "profile")
                    .Choice<SimuLean.Transport.TrackType>("type")
                    .Describe("segmentCapacity", "Vehicles a track holds at once (traffic)", min: 1)
                    .Describe("nodeCapacity", "Vehicles on a node at once (traffic; 0 = nodes not reserved)", min: 0)
                    .Describe("trafficPatience", "How long a vehicle standing with no end in sight is waited for (traffic, avoiding teams; 0 = for good)", min: 0)
                    .Describe("capacity", "Vehicles at once (traffic; 0 = the network's)", min: 0)
-                   .Describe("length", "Track length (< 0 = the straight distance)"));
+                   .Describe("length", "Track length (< 0 = the straight distance)")
+                   .Describe("maxSpeed", "The highest speed on the track, or on the tracks of the class (m/s; 0 = a track: its class's; a class: no limit)", min: 0)
+                   .Describe("speedFactor", "Multiplies the speed limits of the tracks of the class (0.8 = a fifth slower)", min: 0));
     }
 }

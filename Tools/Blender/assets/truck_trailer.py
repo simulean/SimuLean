@@ -5,11 +5,11 @@ brands or marks.  One atlas / material (TruckTrailer.mat).
 
 Run (headless):
     blender -b --factory-startup -P Tools/Blender/assets/truck_trailer.py --
-            [--bake 4096] [--save 2048] [--quick] [--cpu] [--no-render] [--look | --baked] [--out DIR]
+            [--bake 4096] [--save 2048] [--quick] [--cpu] [--no-render] [--look | --baked | --flatbed] [--out DIR]
 
 Outputs
-    Assets/SimuLean.Unity/Art/Models/TruckTrailer/{SemiTrailer,SemiTrailer_DoorsOpen,TractorUnit}.fbx
-        + TruckTrailer_*.png
+    Assets/SimuLean.Unity/Art/Models/TruckTrailer/{SemiTrailer,SemiTrailer_DoorsOpen,FlatbedTrailer,
+        TractorUnit}.fbx + TruckTrailer_*.png
     Tools/Blender/build/TruckTrailer.blend, Tools/Blender/previews/truck_*.png
 
 Frame (kit rules): authored +X = Unity +X, authored +Y = Unity +Z (FORWARD), authored +Z = Unity +Y.
@@ -30,6 +30,12 @@ SemiTrailer_DoorsOpen   the same trailer parked at a dock: both rear doors swung
               (the doors split out of the TR_Ends copy and turned), so it shares their atlas islands; the added parts
               are pinned to existing texels (no texels of its own).  Same nodes and sockets as the SemiTrailer;
               sizes, sockets and budget: specs/SemiTrailer_DoorsOpen.json.
+FlatbedTrailer   the same trailer without its body, so a crane can lift loads off it from above: chassis, wheels, king
+              pin, deck and bottom rails as the SemiTrailer; no curtains, roof, top rails, rear doors or posts.  A
+              1.20 m headboard (the SemiTrailer's, cut down, with a capping rail and two ribs), a low kerb rail along
+              each side and a sill across each end of the frame (the rear one carries the lamps).  Built after the
+              bake as SemiTrailer_DoorsOpen, sharing the SemiTrailer's islands.  Same nodes and sockets as the
+              SemiTrailer; specs/FlatbedTrailer.json.
 TractorUnit   5.97 L x 2.49 W (2.96 over the mirrors) x 3.90 H: generic European cab-over 4x2 with a sleeper cab
               (roof 3.31), roof deflector and side fairings; white cab, graphite valance, grille and corner
               deflectors.  Wheelbase 3.70 m, front overhang 1.43 m, 315/70 R22.5 (r 0.506): front singles, rear
@@ -42,9 +48,13 @@ TractorUnit   5.97 L x 2.49 W (2.96 over the mirrors) x 3.90 H: generic European
 LOD2 of each <= 2 k triangles, one renderer (wheels merged into the body).
 
     --look        no bake: LODs with the source materials, the spec check (specs/TractorUnit.json,
-                  specs/SemiTrailer_DoorsOpen.json; exit code 1 on a miss), one contact sheet of the tractor (the
-                  trailer coupled in one tile) and one of the doors-open trailer (simulean_look)
+                  specs/SemiTrailer_DoorsOpen.json, specs/FlatbedTrailer.json; exit code 1 on a miss), one contact
+                  sheet of the tractor (the trailer coupled in one tile), one of the doors-open trailer and one of
+                  the flatbed (simulean_look)
     --baked       after a bake: the baked textures per LOD at 5 m and 25 m, one sheet per piece
+    --flatbed     no bake: only FlatbedTrailer.fbx, from the shipped atlas (the trailer is rebuilt and takes its UVs
+                  from SemiTrailer.fbx), after its spec check; renders previews/flatbed_*.png with the baked textures.
+                  Writes no texture and no other FBX
     --out DIR     every output (maps, FBX, .blend, sheets) into DIR: a test bake that touches nothing in the repository
 """
 
@@ -63,6 +73,7 @@ from simulean_library import library_dir, library_roots  # noqa: E402,F401
 import bpy                                  # noqa: E402
 import bmesh                                # noqa: E402
 from mathutils import Matrix                # noqa: E402
+from mathutils.kdtree import KDTree         # noqa: E402
 import simulean_kit as K                    # noqa: E402
 import simulean_materials as M              # noqa: E402
 import simulean_modular as KM               # noqa: E402
@@ -314,16 +325,12 @@ HINGE_Z = (1.45, 2.10, 2.80, 3.45)               # knuckle centres
 LEAF = (0.044, 0.086)                            # opened leaf: outer (bar) and inner face, x outboard of the hinge
 
 
-def _door_islands(ob):
-    """Face indices of the two rear-door leaves and their locking bars in a copy of TR_Ends: {+1: [...], -1: [...]}.
-    The doors are islands of their own in TR_Ends (boxes and tubes that touch nothing), between the rear posts
-    (|x| <= 1.16) and below the rear header."""
-    y0 = -TL / 2
-    me = ob.data
+def _islands(ob):
+    """The separate pieces of a part's mesh (boxes, tubes): [(face indices, lowest corner, highest corner)]."""
     bm = bmesh.new()
-    bm.from_mesh(me)
+    bm.from_mesh(ob.data)
     bm.faces.ensure_lookup_table()
-    seen, out = set(), {1: [], -1: []}
+    seen, out = set(), []
     for f0 in bm.faces:
         if f0.index in seen:
             continue
@@ -338,12 +345,22 @@ def _door_islands(ob):
                         seen.add(g.index)
                         stack.append(g)
         cs = [v.co for f in isl for v in f.verts]
-        lo = [min(c[i] for c in cs) for i in range(3)]
-        hi = [max(c[i] for c in cs) for i in range(3)]
+        out.append(([f.index for f in isl], [min(c[i] for c in cs) for i in range(3)],
+                    [max(c[i] for c in cs) for i in range(3)]))
+    bm.free()
+    return out
+
+
+def _door_islands(ob):
+    """Face indices of the two rear-door leaves and their locking bars in a copy of TR_Ends: {+1: [...], -1: [...]}.
+    The doors are islands of their own in TR_Ends (boxes and tubes that touch nothing), between the rear posts
+    (|x| <= 1.16) and below the rear header."""
+    y0 = -TL / 2
+    out = {1: [], -1: []}
+    for faces, lo, hi in _islands(ob):
         if (max(abs(lo[0]), abs(hi[0])) <= 1.161 and lo[2] >= DECK + 0.015 and hi[2] <= ROOF - 0.315
                 and lo[1] >= y0 - 0.05 and hi[1] <= y0 + 0.045):
-            out[1 if lo[0] + hi[0] > 0 else -1] += [f.index for f in isl]
-    bm.free()
+            out[1 if lo[0] + hi[0] > 0 else -1] += faces
     return out
 
 
@@ -431,6 +448,28 @@ def _pin_uvs(ob, uvname, fn, mat):
         p.material_index = 0
 
 
+def _copy_parts(trailer, tag, skip=()):
+    """Copies of the built SemiTrailer's parts for a variant, `tag` in place of the TR of their names, without the
+    parts named in `skip`: ({node: [copies]}, {name: copy}, their decimation plan)."""
+    nodes, copies, plan = {}, {}, {}
+    for node, parts in trailer.piece.nodes.items():
+        nodes[node] = []
+        for p in parts:
+            if p.name in skip:
+                continue
+            c = p.copy()
+            c.data = p.data.copy()
+            for coll in p.users_collection:
+                coll.objects.link(c)
+            c.name = c.data.name = tag + p.name[2:]
+            WEIGHTS[c.name] = WEIGHTS.get(p.name, 1.0)
+            copies[c.name] = c
+            nodes[node].append(c)
+            if p.name in trailer.plan:
+                plan[c.name] = trailer.plan[p.name]
+    return nodes, copies, plan
+
+
 def doors_open(trailer, baked=False):
     """SemiTrailer_DoorsOpen: a copy of the built SemiTrailer `trailer` with both rear doors swung 270 deg about
     their vertical hinges, back against the sides, plus the hinges, bar brackets and hold-back hooks that hold them
@@ -438,21 +477,7 @@ def doors_open(trailer, baked=False):
     atlas and its LODs stay as they are); the copy of TR_Ends is split into the frame and the two door leaves.
     Built after the bake (`baked`): the copies keep the SemiTrailer's atlas UVs and runtime material, and the added
     parts are pinned to existing texels - the hardware to the rear post's aluminium, the lining to the deck wood."""
-    rename, nodes, copies = {}, {}, {}
-    for node, parts in trailer.piece.nodes.items():
-        cs = []
-        for p in parts:
-            c = p.copy()
-            c.data = p.data.copy()
-            for coll in p.users_collection:
-                coll.objects.link(c)
-            c.name = c.data.name = 'TO' + p.name[2:]
-            rename[p.name] = c.name
-            WEIGHTS[c.name] = WEIGHTS.get(p.name, 1.0)
-            copies[c.name] = c
-            cs.append(c)
-        nodes[node] = cs
-    plan = {rename[k]: v for k, v in trailer.plan.items() if k in rename}
+    nodes, copies, plan = _copy_parts(trailer, 'TO')
     ends = copies['TO_Ends']
     body = nodes[None]
     if baked:
@@ -485,6 +510,140 @@ def doors_open(trailer, baked=False):
     nodes[None] = body + added
     return TT.Vehicle('SemiTrailer_DoorsOpen', nodes, dict(trailer.piece.pivots), {}, dict(trailer.auth_sockets),
                       plan, trailer.merge)
+
+
+HEADBOARD = 1.20                             # flatbed: headboard top above the deck
+CAP = 0.05                                   # height of its capping rail
+
+
+def flatbed_frame(p):
+    """What the flatbed has in place of the body: the headboard's capping rail and ribs, a kerb rail along each side
+    and a sill across each end of the frame; and the landing legs' inner tubes."""
+    y0, y1, xw = -TL / 2, TL / 2, TW / 2
+    top = DECK + HEADBOARD
+    bx(p, -xw, xw, y1 - 0.14, y1, top - CAP, top, 'Alu')
+    for s in (1, -1):
+        bx(p, s * 0.36, s * 0.44, y1 - 0.12, y1 - 0.06, DECK, top - CAP, 'Alu')
+        # outside the 2.48 m loading width, so a load as wide as the deck still stands flat between the kerbs
+        bx(p, s * 1.242, s * xw, y0, y1 - 0.14, DECK + 0.01, DECK + 0.09, 'Alu')
+        # the landing leg's inner tube: the SemiTrailer leaves its feet 9 cm clear of the legs
+        bx(p, s * 0.645, s * 0.715, 4.375, 4.445, 0.02, 0.14, 'Alu')
+    bx(p, -1.22, 1.22, y0 - 0.06, y0 + 0.08, 1.0, DECK, 'Alu')          # behind the lamps, which the doors hid
+    bx(p, -1.22, 1.22, y1 - 0.06, y1, 1.10, DECK, 'Alu')
+
+
+def _cut_above(ob, z):
+    """Cut `ob` at height z and drop what is above; the cut faces keep their atlas UVs."""
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bmesh.ops.bisect_plane(bm, geom=list(bm.verts) + list(bm.edges) + list(bm.faces), dist=1e-5,
+                           plane_co=(0.0, 0.0, z), plane_no=(0.0, 0.0, 1.0), clear_outer=True)
+    bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+    bm.to_mesh(ob.data)
+    bm.free()
+    ob.data.update()
+
+
+def flatbed(trailer, baked=False):
+    """FlatbedTrailer: a copy of the built SemiTrailer `trailer` without its body: no curtains, roof, top rails, rear
+    doors, header or rear posts, and the headboard with its two corner posts cut down to HEADBOARD.
+    Built after the bake (`baked`) as doors_open: the copies keep the SemiTrailer's atlas UVs and runtime material,
+    and the added parts are pinned to the rear post's aluminium."""
+    y1 = TL / 2
+    nodes, copies, plan = _copy_parts(trailer, 'TF', skip=('TR_Curtain', 'TR_Bunched'))
+    ends, rails = copies['TF_Ends'], copies['TF_Rails']
+    if baked:
+        uvname, mat, texel = ends.data.uv_layers.active.name, ends.data.materials[0], _post_texel(ends)
+    # the marker lamps apart from the bottom rails: no curtain covers the rails here, so they must hold at LOD2, and
+    # the lamps' triangles, dropped there, pay for it
+    lamps = rails.copy()
+    lamps.data = rails.data.copy()
+    for coll in rails.users_collection:
+        coll.objects.link(lamps)
+    lamps.name = lamps.data.name = 'TF_Lamps'
+    WEIGHTS[lamps.name] = WEIGHTS.get(rails.name, 1.0)
+    low = [(faces, hi[1] - lo[1] < 0.2) for faces, lo, hi in _islands(rails) if hi[2] < DECK + 0.1]
+    _keep_faces(rails, [i for faces, lamp in low if not lamp for i in faces])
+    _keep_faces(lamps, [i for faces, lamp in low if lamp for i in faces])
+    _keep_faces(ends, [i for faces, lo, hi in _islands(ends) if hi[2] < DECK or lo[1] > y1 - 0.2 for i in faces])
+    # the cut ends where the capping rail's 4 mm bevel does, so the rail closes it all round
+    _cut_above(ends, DECK + HEADBOARD - CAP + 0.004)
+    whole = ends
+    ends = K.make_lod(whole, 1.0, 'TF_EndsCut', sharp=40)                # normals rebuilt on the cut shape
+    bpy.data.objects.remove(whole, do_unlink=True)
+    ends.name = ends.data.name = 'TF_Ends'
+    frame = mk('TF_Frame', flatbed_frame, 0.004, 1, weight=0.3)
+    if baked:
+        _pin_uvs(frame, uvname, lambda co: texel, mat)
+    nodes[None] = [copies[n] for n in ('TF_Chassis', 'TF_Deck', 'TF_Rails')] + [lamps, ends, frame]
+    # the headboard whole at every level: a collapse tears its large open-topped sheet
+    plan['TF_Ends'], plan['TF_Frame'] = (1.0, 1.0), (0.5, 0.33)
+    plan['TF_Rails'], plan['TF_Lamps'] = (0.6, 0.6), (0.3, None)
+    return TT.Vehicle('FlatbedTrailer', nodes, dict(trailer.piece.pivots), {}, dict(trailer.auth_sockets), plan,
+                      trailer.merge)
+
+
+def shipped_atlas(trailer):
+    """Give a freshly built SemiTrailer the atlas UVs of the shipped SemiTrailer.fbx and the runtime material on the
+    shipped maps, as if it had just been baked: a variant that only shares its islands then needs no bake.  The
+    parts are triangulated before the unwrap, so every triangle has its twin in the FBX; stops when some do not (the
+    trailer's shape changed: that needs a bake)."""
+    folder = library_dir('TruckTrailer')
+    before = {k: set(getattr(bpy.data, k)) for k in ('objects', 'meshes', 'materials')}
+    bpy.ops.import_scene.fbx(filepath=os.path.join(folder, 'SemiTrailer.fbx'))
+    bpy.context.view_layer.update()
+    new = [o for o in bpy.data.objects if o not in before['objects']]
+    tris = []
+    for o in new:
+        if o.type != 'MESH' or not o.name.split('.')[0].endswith('_LOD0'):
+            continue
+        W = KM.R180.inverted() @ o.matrix_world                          # the export turn undone
+        co = [W @ v.co for v in o.data.vertices]
+        uv = o.data.uv_layers.active.data
+        tris += [[(co[o.data.loops[i].vertex_index], uv[i].uv.copy()) for i in p.loop_indices]
+                 for p in o.data.polygons]
+    tree = KDTree(len(tris))
+    for i, t in enumerate(tris):
+        tree.insert(sum((c for c, _ in t), V((0, 0, 0))) / 3, i)
+    tree.balance()
+    lost = total = 0.0
+    for p in trailer.parts:
+        me = p.data
+        lay = me.uv_layers.active or me.uv_layers.new(name='UVMap')
+        for f in me.polygons:
+            cs = [p.location + me.vertices[me.loops[i].vertex_index].co for i in f.loop_indices]
+            best, err = None, 1e9
+            for _, i, _ in tree.find_n(p.location + f.center, 8):
+                t = tris[i]
+                # a thin sheet's two sides lie millimetres apart and wind opposite ways
+                n = (t[1][0] - t[0][0]).cross(t[2][0] - t[0][0])
+                e = max(min((c - q).length for q, _ in t) for c in cs) + (1.0 if n.dot(f.normal) < 0 else 0.0)
+                if e < err:
+                    best, err = t, e
+            total += f.area
+            lost += f.area if err > 2e-4 else 0.0
+            for i, c in zip(f.loop_indices, cs):
+                lay.data[i].uv = min(best, key=lambda q: (c - q[0]).length)[1]
+    print(f'[truck] shipped atlas: {len(tris)} triangles read, {lost:.5f} of {total:.1f} m2 without a twin')
+    if lost > 1e-3:
+        sys.exit('[truck] the rebuilt trailer is not the shipped SemiTrailer.fbx: this needs a bake')
+    for kind in ('objects', 'meshes', 'materials'):
+        for b in [b for b in getattr(bpy.data, kind) if b not in before[kind]]:
+            getattr(bpy.data, kind).remove(b)
+    maps = {'albedo': 'Albedo', 'metallic': 'MetallicSmoothness', 'normal': 'Normal', 'occlusion': 'Occlusion',
+            'emission': 'Emission'}
+    mat = K.make_runtime_material(PREFIX, {k: os.path.join(folder, f'{PREFIX}_{v}.png') for k, v in maps.items()})
+    K.assign_single_material(trailer.parts, mat)
+
+
+def check_flatbed(u):
+    """The spec check of a FlatbedTrailer whose LODs are built (authored frame)."""
+    lv = _levels(u)
+    lo, hi = L.bounds(lv[0])
+    deck = u.auth_sockets['Deck'][2]
+    return L.check('FlatbedTrailer', {'FlatbedTrailer': lv}, u.auth_sockets,
+                   {'deck_height': float(deck), 'headboard_above_deck': float(hi[2] - deck),
+                    'length': float(hi[1] - lo[1])})
 
 
 # =============================================================================
@@ -975,6 +1134,48 @@ def preview_renders(units, quick):
         c.hide_render = True
 
 
+def flatbed_renders(u, quick):
+    """previews/flatbed_*.png: the exported FlatbedTrailer with the baked textures (authored frame, front on +Y)."""
+    scene = bpy.context.scene
+    for o in u.piece.root.children_recursive:
+        o.hide_render = True
+    KM.studio(scene, k=4.0, floor=200)
+    # Unity culls back faces, Cycles does not: an open mesh shows as a hole here too
+    mat = u.piece.meshes[None][0].data.materials[0]
+    nt = mat.node_tree
+    out_node = next(n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL')
+    shaded = out_node.inputs['Surface'].links[0].from_socket
+    mix, clear, geo = (nt.nodes.new(t) for t in ('ShaderNodeMixShader', 'ShaderNodeBsdfTransparent',
+                                                 'ShaderNodeNewGeometry'))
+    nt.links.new(geo.outputs['Backfacing'], mix.inputs[0])
+    nt.links.new(shaded, mix.inputs[1])
+    nt.links.new(clear.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out_node.inputs['Surface'])
+    colls = []
+    for lvl in range(3):
+        coll = K.collection(f'PreviewFlatbed_LOD{lvl}')
+        KM.place(u.piece, Matrix.Identity(4), coll, lvl)
+        coll.hide_render = lvl > 0
+        colls.append(coll)
+    KM.scale_figure(colls[0], (2.6, -3.0, 0), 2.0)
+    spp, res = (32, (1000, 625)) if quick else (96, (1600, 1000))
+    hero = ((10.0, -11.5, 5.0), (0.0, 0.0, 1.0), 30)
+    views = [('hero', *hero), ('side', (30.0, 0.0, 1.4), (0.0, 0.0, 1.4), 35, 15.5),
+             ('top', (0.01, 0.0, 30.0), (0.0, 0.0, 0.0), 35, 15.5),
+             ('headboard_back', (2.6, 2.2, 3.4), (0.0, 6.8, 1.7), 28),
+             ('headboard_front', (-3.6, 11.0, 2.6), (0.0, 6.6, 1.5), 32),
+             ('rear', (-3.4, -11.2, 2.4), (0.0, -6.6, 1.0), 32),
+             ('underside', (3.2, 9.6, 0.25), (0.0, 5.6, 1.2), 28)]
+    for name, *view in views:
+        TT._render(scene, KM.camera(scene, f'Cam_{name}', *view), os.path.join(PREVIEW_DIR, f'flatbed_{name}.png'),
+                   res, spp)
+    for lvl in (1, 2):
+        colls[lvl - 1].hide_render, colls[lvl].hide_render = True, False
+        for tag, view in (('', hero), ('_front', ((-7.0, 13.5, 3.6), (0.0, 3.0, 1.0), 32))):
+            TT._render(scene, KM.camera(scene, f'Cam_LOD{lvl}{tag}', *view),
+                       os.path.join(PREVIEW_DIR, f'flatbed_lod{lvl}{tag}.png'), (1000, 625), spp)
+
+
 def _levels(u):
     """[[LOD0 meshes], [LOD1], [LOD2]] of a unit after TT.build_lods."""
     ms = u.piece.meshes
@@ -982,16 +1183,16 @@ def _levels(u):
 
 
 def look(args):
-    """--look: LODs with the source materials, the spec check (specs/TractorUnit.json, specs/SemiTrailer_DoorsOpen.json)
-    and two contact sheets: the tractor unit, with the trailer coupled in one tile, and the doors-open trailer; no
-    bake."""
+    """--look: LODs with the source materials, the spec check (specs/TractorUnit.json, specs/SemiTrailer_DoorsOpen.json,
+    specs/FlatbedTrailer.json) and three contact sheets: the tractor unit, with the trailer coupled in one tile, the
+    doors-open trailer and the flatbed; no bake."""
     tr, tu = build_trailer(), build_tractor()
-    to = doors_open(tr)
+    to, tf = doors_open(tr), flatbed(tr)
     bpy.context.view_layer.update()
     cab = next(p for p in tu.parts if p.name == 'TU_Cab')
     clo, chi = L.bounds([cab])
     info = ['LOD0 triangles per part: ' + ', '.join(f'{p.name[3:]} {K.tri_count(p)}' for p in tu.parts)]
-    TT.build_lods([tr, tu, to])
+    TT.build_lods([tr, tu, to, tf])
     bpy.context.view_layer.update()
     lv, lt, lo_ = _levels(tu), _levels(tr), _levels(to)
     lo, hi = L.bounds(lv[0])
@@ -1009,6 +1210,7 @@ def look(args):
     ok &= L.check('SemiTrailer_DoorsOpen', {'SemiTrailer_DoorsOpen': lo_}, to.auth_sockets,
                   {'deck_height': float(to.auth_sockets['Deck'][2]), 'width_over_doors': float(dhi[0] - dlo[0]),
                    'length': float(dhi[1] - dlo[1])})
+    ok &= check_flatbed(tf)
     if args.no_render:
         return ok
     # the trailer coupled (its KingPin on the tractor's FifthWheel); the contact sheet looks at the front from
@@ -1044,6 +1246,17 @@ def look(args):
     ]
     L.contact_sheet('SemiTrailer_DoorsOpen', lo_[0], os.path.join(args.out, 'semi_trailer_doors_open') if args.out
                     else '', lods=lo_[1:], extras=extras, quick=args.quick)
+    _clear_preview()
+    lf = _levels(tf)
+    for o in [m for lvl in lf for m in lvl]:
+        o.matrix_world = R @ o.matrix_world
+    bpy.context.view_layer.update()
+    extras = [
+        dict(name='headboard, from the deck', loc=(2.6, -2.2, 3.4), target=(0.0, -6.8, 1.7), lens=28),
+        dict(name='rear: sill and lamps', loc=(3.4, 11.2, 2.4), target=(0.0, 6.6, 1.0), lens=32),
+    ]
+    L.contact_sheet('FlatbedTrailer', lf[0], os.path.join(args.out, 'flatbed_trailer') if args.out else '',
+                    lods=lf[1:], extras=extras, quick=args.quick)
     return ok
 
 
@@ -1056,15 +1269,36 @@ def _clear_preview():
                 bpy.data.objects.remove(o, do_unlink=True)
 
 
+def export_flatbed(args):
+    """--flatbed: FlatbedTrailer.fbx from the shipped atlas, no bake; False (nothing written) on a spec miss."""
+    trailer = build_trailer()
+    shipped_atlas(trailer)
+    u = flatbed(trailer, baked=True)
+    for p in trailer.parts:                          # the source of the copies: it would stand in the previews
+        bpy.data.objects.remove(p, do_unlink=True)
+    TT.build_lods([u])
+    bpy.context.view_layer.update()
+    if not check_flatbed(u):
+        return False
+    KM.rotate_to_export([u.piece])
+    TT.OUT_DIR = OUT_DIR
+    TT.export([u])
+    if not args.no_render:
+        os.makedirs(PREVIEW_DIR, exist_ok=True)
+        flatbed_renders(u, args.quick)
+    return True
+
+
 def main():
     global OUT_DIR, BUILD_DIR, PREVIEW_DIR
     ap = argparse.ArgumentParser()
     ap.add_argument('--bake', type=int, default=4096)
     ap.add_argument('--save', type=int, default=2048)
+    ap.add_argument('--flatbed', action='store_true', help='only FlatbedTrailer.fbx, from the shipped atlas: no bake')
     args = L.parse(L.add_args(ap))
     if args.baked:
         blend = os.path.join(args.out or BUILD_DIR, f'{PREFIX}.blend')
-        for piece in ('TractorUnit', 'SemiTrailer', 'SemiTrailer_DoorsOpen'):
+        for piece in ('TractorUnit', 'SemiTrailer', 'SemiTrailer_DoorsOpen', 'FlatbedTrailer'):
             d = os.path.join(args.out, L.snake(piece)) if args.out else ''
             L.baked_sheet(piece, blend, d, piece=piece, quick=args.quick)
         return
@@ -1086,13 +1320,19 @@ def main():
         if not ok:
             sys.exit(1)
         return
+    if args.flatbed:
+        ok = export_flatbed(args)
+        print(f'[truck] flatbed done in {time.time() - t0:.1f}s')
+        if not ok:
+            sys.exit(1)
+        return
     units = [build_trailer(), build_tractor()]
     TT.OUT_DIR, TT.PREFIX, TT.SPACING = OUT_DIR, PREFIX, 20.0
     # Island gap 0.001 (4 px at a 4096 bake, 2 px in the 2048 maps) instead of the tugger kit's 0.0025: the kit has
     # ~3 900 small islands, and the wider gap left three quarters of the atlas empty (tractor 54 -> 78 texels/m).
     TT.GAP = ATLAS_GAP
     TT.bake(units, args.bake, args.save)
-    units.append(doors_open(units[0], baked=True))    # after the bake: it shares the SemiTrailer's islands
+    units += [doors_open(units[0], baked=True), flatbed(units[0], baked=True)]    # they share its islands
     TT.build_lods(units)
     pieces = [u.piece for u in units]
     KM.report(pieces)

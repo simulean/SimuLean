@@ -10,5 +10,6 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="..\..\Tools\Runner\RunnerCli.cs" />
+    <Compile Include="..\..\Tools\Runner\ModelSession.cs" />
   </ItemGroup>
 </Project>

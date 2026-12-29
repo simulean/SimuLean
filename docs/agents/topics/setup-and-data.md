@@ -70,6 +70,10 @@ and `Q` are case-sensitive (`time` is a label column: the answer's `notes` say s
 taken (arrivals, the first and last time, the labels). A study varies the file with `Src.table` or a query with
 `Src.tableSource`.
 
+**On lorries**: with `carrierColumn = lorry` (a label column of the table) the items of consecutive rows with the same time and the same value come inside one item, called `lorry`; a row without a value brings its items loose.
+A Separator (`mode = Unpack`) takes them out and lets the empty one go by its `emptiesDestination`; give it `transportBy` and each load waits for the forklift or the crane that lifts it, and the lorry with them.
+`carrierPrefab` is the look of the lorry, `carrierFloor` its deck (`2.44, 13.4`).
+
 ## A storage's stock at time 0
 
 `simulean_load_table object=Storage file=stock.csv` gives a Storage System (a rack, a yard block, a ship's bays) its
@@ -87,10 +91,12 @@ a data table of the model selects it), or the table's own file with `data:<Stora
 
 ## A database and fitting
 
-- `simulean_query import=file.csv` loads a file into the project database; `simulean_query sql=…` reads it.
+- `simulean_query import=file.csv` loads a file into the project database; `simulean_query sql=…` reads it. Any column name is kept (a
+  SimuLean export too): one with spaces or signs goes between double quotes in SQL (`"CI 95% low"`).
 - `simulean_fit values=… into=Srv.delayStrategy` ranks distributions for the data and writes the best into the field.
 
 ## Data tables read by expressions
 
-A Data Table tool (`simulean_load_table` creates one) is read by expressions (`Assets/Docs/Expressions.md`: the table
+A Data Table (add it with `simulean_add_element type="Data Table" name=Jobs`, then `simulean_load_table object=Jobs file=jobs.csv`: any
+columns; the answer gives them) is read by expressions (`Assets/Docs/Expressions.md`: the table
 functions) and varied as `data:Name.file`.

@@ -19,6 +19,7 @@ namespace SimuLean.Unity.Editor
 
         public override void OnInspectorGUI()
         {
+            using var rows = SimuLeanGUI.RoomyRows.Begin();
             serializedObject.Update();
             var r = (UnityReaction)target;
             var bound = Application.isPlaying ? r.Bound : null;

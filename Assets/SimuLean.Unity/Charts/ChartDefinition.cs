@@ -59,12 +59,7 @@ namespace SimuLean.Unity
 
         private string Title => string.IsNullOrWhiteSpace(spec.Title) ? name : spec.Title;
 
-        public static Dictionary<string, ResultTable> Tables(ResultSet set)
-        {
-            var map = new Dictionary<string, ResultTable>();
-            foreach (var t in set.Tables()) map[t.Name] = t;
-            return map;
-        }
+        public static IReadOnlyDictionary<string, ResultTable> Tables(ResultSet set) => set.TablesOnDemand();
     }
 
     /// <summary>A <see cref="ChartImage"/> as a Unity texture (rows flipped: Unity's origin is bottom-left), and the charts' fonts.</summary>

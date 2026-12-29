@@ -181,7 +181,7 @@ namespace SimuLean
             else
             {
                 DueTime = clock.GetSimulationTime() + delay;
-                handle = clock.ScheduleEvent(this, delay);
+                Schedule(clock, delay);
             }
         }
 
@@ -216,8 +216,26 @@ namespace SimuLean
             if (!IsPaused || IsDone || IsCancelled || ownerPaused || holds > 0) return;
             IsPaused = false;
             DueTime = clock.GetSimulationTime() + RemainingWhenPaused;
-            handle = clock.ScheduleEvent(this, RemainingWhenPaused);
+            Schedule(clock, RemainingWhenPaused);
         }
+
+        private void Schedule(SimClock clock, double delay)
+        {
+            handle = clock.ScheduleEvent(this, delay);
+            if (background) TellClock();
+        }
+
+        private bool background;
+
+        /// <summary><see cref="EventHandle.SetBackground"/> of this work, also after a pause. A stop of its element that waits
+        /// for the work in hand waits for it too: it counts until the stop takes effect, whose own end comes only then.</summary>
+        internal void SetBackground(bool on)
+        {
+            background = on;
+            TellClock();
+        }
+
+        internal void TellClock() => handle?.SetBackground(background && (owner == null || !owner.HasStopNotEffective()));
 
         /// <summary>True while the work itself is held (<see cref="Hold"/>), whatever its owner's stops.</summary>
         public bool IsHeld => holds > 0;
@@ -372,6 +390,9 @@ namespace SimuLean
         /// on a flow signal of an element that never raises it fails the build.</summary>
         public virtual bool RaisesFlowSignal(SimuLean.Signals.SignalKind kind) => false;
 
+        /// <summary>The names its <c>LevelReached</c> signals carry (a tank's level thresholds).</summary>
+        public virtual IEnumerable<string> LevelThresholdNames => Array.Empty<string>();
+
         /// <summary>The port elements whose entries are this element's own (a Combiner's component inputs: a case entering a
         /// palletizer enters its input port). The reactions' <c>ItemEntered</c> on this element listens to them too, and a
         /// view counts an item inside them as inside the element. Empty for most elements.</summary>
@@ -404,34 +425,6 @@ namespace SimuLean
             return ValidateInput(theItem, origin) && !RoomReservedForOthers(theItem);
         }
 
-        /// <summary>True when the element secures resources before it takes an item (a Multi-Server's
-        /// <c>processBy.acquireBeforeEntry</c>): a link that cannot hand it an item tells it (<see cref="PrepareForEntry"/>).</summary>
-        public virtual bool PreparesForEntry => false;
-
-        /// <summary>Step 1 of entry preparation: a link could not hand <paramref name="theItem"/> over to this element.
-        /// An element that prepares for entry and admits the item — its admission first — asks for its resources now and
-        /// returns true; the item is offered again when they are there. Never called from a state check: <see cref="CanAccept"/>,
-        /// <c>CheckAvailability</c> and <see cref="GeneralLink.CouldTake"/> have no side effects.</summary>
-        public virtual bool PrepareForEntry(Item theItem, Element origin) => false;
-
-        /// <summary>A link could not hand <paramref name="theItem"/> over to any of <paramref name="destinations"/>: the one its
-        /// routing rule names (a rule routing), else the first in order that prepares for entry and admits it, is told
-        /// (<see cref="PrepareForEntry"/>) — one station per attempt, so an item has resources secured at one station only.</summary>
-        internal static void OfferForEntry(List<Element> destinations, Item theItem, Element origin, IOutputStrategy routing)
-        {
-            bool any = false;
-            for (int i = 0; i < destinations.Count && !any; i++) any = destinations[i].PreparesForEntry;
-            if (!any) return;
-            if (routing is IRuleRouting rule)
-            {
-                int r = rule.Route(destinations, theItem, origin);
-                if (r >= 0 && r < destinations.Count) destinations[r].PrepareForEntry(theItem, origin);
-                return;
-            }
-            foreach (var d in destinations)
-                if (d.PreparesForEntry && d.PrepareForEntry(theItem, origin)) return;
-        }
-
         // ── stop / resume ─────────────────────────────────────────────────────
 
         /// <summary>
@@ -461,6 +454,7 @@ namespace SimuLean
             // an AfterCurrent stop of an element with no work in hand takes effect at once (after the stop's own
             // notifications, as an Immediate one is effective when they run)
             MarkEffectiveStops();
+            if (!token.IsEffective) TellClockOfWork();
             return token;
         }
 
@@ -477,6 +471,7 @@ namespace SimuLean
             if (token.BlocksOutput) _outputBlocks--;
             if (token.Mode == StopMode.Immediate && --_immediateStops == 0)
                 ResumeAllWork();
+            if (!token.IsEffective) TellClockOfWork();
 
             RefreshDownState();
             OnResumed(token);
@@ -582,7 +577,13 @@ namespace SimuLean
             if (IsDown && (!_downShown || HasStopNotEffective())) RefreshDownState();
         }
 
-        private bool HasStopNotEffective()
+        // whether a stop waits for the work in hand has changed (WorkHandle.SetBackground)
+        private void TellClockOfWork()
+        {
+            for (var w = _workFirst; w != null; w = w.Next) w.TellClock();
+        }
+
+        internal bool HasStopNotEffective()
         {
             if (_stops != null) foreach (var t in _stops) if (!t.IsEffective) return true;
             return false;
@@ -693,10 +694,48 @@ namespace SimuLean
 
         // ── link-layer notifications ─────────────────────────────────────────
 
-        internal void RaiseItemEntered(Item item) => ItemEntered?.Invoke(this, item);
-        internal void RaiseItemExited(Item item)  => ItemExited?.Invoke(this, item);
-        protected void RaiseProcessEnded(Item item) => ProcessEnded?.Invoke(this, item);
-        protected void RaiseProcessStarted(Item item, double duration) => ItemProcessStarted?.Invoke(this, item, duration);
+        // the generators of its stops in this run
+        private List<SimuLean.Downtime.DowntimeGenerator> stopsBy;
+        internal void PlannedBy(SimuLean.Downtime.DowntimeGenerator g)
+        {
+            if (stopsBy == null) stopsBy = new List<SimuLean.Downtime.DowntimeGenerator>(1);
+            if (!stopsBy.Contains(g)) stopsBy.Add(g);
+        }
+
+        /// <summary>The planned stop it is in, or else its next one (<see cref="SimuLean.Downtime.DowntimeGenerator.NextPlanned"/>): the first of all its
+        /// generators.</summary>
+        internal bool NextPlannedStop(out double from, out double until, out bool finishesFirst)
+        {
+            from = until = double.NaN;
+            finishesFirst = false;
+            if (stopsBy != null)
+                foreach (var g in stopsBy)
+                    if (g.NextPlanned(out double f, out double u) && !(f >= from)) { from = f; until = u; finishesFirst = g.Mode == StopMode.AfterCurrent; }
+            return !double.IsNaN(from);
+        }
+
+        internal void RaiseItemEntered(Item item)
+        {
+            simClock.Context.Moves++;
+            ItemEntered?.Invoke(this, item);
+            if (this is ItemsQueue) AnnounceReady(item);
+        }
+        internal void RaiseItemExited(Item item)
+        {
+            simClock.Context.Moves++;
+            ItemExited?.Invoke(this, item);
+            if (output is SimuLean.Resources.ResourceTransportLink link) link.Left(item);
+        }
+        protected void RaiseProcessEnded(Item item)
+        {
+            ProcessEnded?.Invoke(this, item);
+            AnnounceReady(item);
+        }
+        protected void RaiseProcessStarted(Item item, double duration)
+        {
+            ItemProcessStarted?.Invoke(this, item, duration);
+            if (AnnouncesOutput) AnnounceWork(item);
+        }
         protected void RaiseItemReady(Item item) => ItemReady?.Invoke(this, item);
         protected void RaiseItemBlocked(Item item) => ItemBlocked?.Invoke(this, item);
         protected void RaiseItemIndexed(Item item, int pitch, double takt) => ItemIndexed?.Invoke(this, item, pitch, takt);

@@ -1,0 +1,222 @@
+{
+ "name": "BerthKit",
+ "description": "A shipyard's berths, a slipway and a building dock, in pieces that tile, one shared atlas (BerthKit.mat). Unity axes: segments tile along Z over [0, segment] (gate pieces and staging: their own period), X across, Y up. WallPanel, Coping and GatePanel face -X with the face at x 0 and hang from y 0; Staging's outer side is +X.",
+ "turn": 180,
+ "values": {
+  "keel": 1.4,
+  "segment": 6.0,
+  "panel_height": 2.0,
+  "gate_segment": 3.0,
+  "staging_bay": 2.4
+ },
+ "pieces": {
+  "Slab": {
+   "size": [
+    6.0,
+    0.4,
+    6.0
+   ],
+   "base": -0.4,
+   "budget": {
+    "tris": [
+     30
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "WallPanel": {
+   "size": [
+    0.58,
+    2.0,
+    6.0
+   ],
+   "base": -2.0,
+   "budget": {
+    "tris": [
+     70
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "Coping": {
+   "size": [
+    0.731,
+    1.484,
+    6.0
+   ],
+   "base": -0.22,
+   "budget": {
+    "tris": [
+     270
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "KeelBlock": {
+   "size": [
+    1.3,
+    1.4,
+    0.911
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     800
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "BilgeBlock": {
+   "size": [
+    1.1,
+    1.4,
+    0.86
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     870
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "GroundWay": {
+   "size": [
+    1.711,
+    0.88,
+    6.0
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     280
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "CraneRail": {
+   "size": [
+    1.1,
+    0.33,
+    6.0
+   ],
+   "base": -0.29,
+   "budget": {
+    "tris": [
+     200
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "GatePanel": {
+   "size": [
+    1.11,
+    2.0,
+    3.0
+   ],
+   "base": -2.0,
+   "budget": {
+    "tris": [
+     220
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "GateCap": {
+   "size": [
+    1.52,
+    1.604,
+    3.0
+   ],
+   "base": -0.41,
+   "budget": {
+    "tris": [
+     360
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "Staging": {
+   "size": [
+    1.16,
+    2.135,
+    2.442
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     350
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "StagingRail": {
+   "size": [
+    0.06,
+    1.12,
+    2.43
+   ],
+   "base": 0.0,
+   "budget": {
+    "tris": [
+     100
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "StagingEnd": {
+   "size": [
+    1.16,
+    2.0,
+    0.06
+   ],
+   "base": 0,
+   "budget": {
+    "tris": [
+     200
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  },
+  "Water": {
+   "size": [
+    6,
+    0.04,
+    6
+   ],
+   "base": -0.04,
+   "budget": {
+    "tris": [
+     12
+    ],
+    "renderers": [
+     1
+    ]
+   }
+  }
+ }
+}

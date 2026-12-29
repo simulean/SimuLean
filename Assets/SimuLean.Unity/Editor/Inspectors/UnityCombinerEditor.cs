@@ -23,6 +23,24 @@ namespace SimuLean.Unity.Editor
             "componentLayout", "componentEntries", "animateAssembly", "serverAnimator",
         };
 
+        protected override string[] MoreFields => new[] { "updateRequirements", "updateLabels", "reserveExit", "slotLabel", "heightLabel", "partsPerLayer", "copyComponentLabels", "stockFromComponents", "stockSkuLabel", "stockUnitsLabel", "stockLabelPrefix" };
+        protected override string[] VisualFields => new[] { "visualMode", "drawMainItem", "separation", "assemblySpacing", "componentLayout", "componentEntries", "animateAssembly" };
+        protected override string LabelOf(string field)
+        {
+            switch (field)
+            {
+                case "requirements": return "Components per input";
+                case "capacity": return "Assemblies";
+                case "delayStrategy": return "Process time";
+                case "batchMode": return "Keep components";
+                case "updateRequirements": return "Components from labels";
+                case "pullModeType": return "Component admission";
+                case "stockFromComponents": return "Components as stock";
+                default: return null;
+            }
+        }
+
+
         protected override void DrawParameters()
         {
             EditorGUILayout.PropertyField(Prop("requirements"),
@@ -31,14 +49,6 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.PropertyField(Prop("delayStrategy"), new GUIContent("Process time", "Time to assemble one main item."));
             EditorGUILayout.PropertyField(Prop("batchMode"),
                 new GUIContent("Keep components", "On: the components travel on inside the main item (batch). Off: they are consumed."));
-            var update = Prop("updateRequirements");
-            EditorGUILayout.PropertyField(update, new GUIContent("Components from labels", "Read the requirements from labels of the main item."));
-            if (update.boolValue)
-            {
-                EditorGUI.indentLevel++;
-                EditorGUILayout.PropertyField(Prop("updateLabels"), new GUIContent("Labels", "One label per component input."), true);
-                EditorGUI.indentLevel--;
-            }
             var pull = Prop("pullModeType");
             EditorGUILayout.PropertyField(pull, new GUIContent("Component admission", "Which component items it accepts."));
             EditorGUI.indentLevel++;
@@ -53,6 +63,18 @@ namespace SimuLean.Unity.Editor
                     break;
             }
             EditorGUI.indentLevel--;
+        }
+
+        protected override void DrawMore()
+        {
+            var update = Prop("updateRequirements");
+            EditorGUILayout.PropertyField(update, new GUIContent("Components from labels", "Read the requirements from labels of the main item."));
+            if (update.boolValue)
+            {
+                EditorGUI.indentLevel++;
+                EditorGUILayout.PropertyField(Prop("updateLabels"), new GUIContent("Labels", "One label per component input."), true);
+                EditorGUI.indentLevel--;
+            }
             EditorGUILayout.PropertyField(Prop("reserveExit"), new GUIContent("Reserve Exit", Prop("reserveExit").tooltip));
             EditorGUILayout.PropertyField(Prop("slotLabel"), new GUIContent("Slot label", Prop("slotLabel").tooltip));
             EditorGUILayout.PropertyField(Prop("heightLabel"), new GUIContent("Height label", Prop("heightLabel").tooltip));

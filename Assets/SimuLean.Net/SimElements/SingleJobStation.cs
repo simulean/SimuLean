@@ -156,6 +156,9 @@ namespace SimuLean
             else BeginProcess(slot);
         }
 
+        internal override double ExpectedWorkTime(Item item)
+            => item != null && process.GetItem() == item ? process.ExpectedLeft() : double.NaN;
+
         void IWorkStation.StartProcessing(ServerProcess p)
         {
             p.SetState(ElementState.PROCESSING);

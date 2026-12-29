@@ -40,6 +40,8 @@ static class Program
         Run("Published stock delivered through the output: a pulled load leaves by its out-buffer with its caller's name, counted under way until it enters", TestPublishedThroughOutput);
         Run("A call through the output; a lane's pulls under way (pullsInTransit) wait for a place at the exit, never over-call", TestCallsThroughOutput);
         Run("A published load: an output straight to its puller is its promised place; a call matched while the storage is stopped starts when it resumes", TestPublishedEdgeCases);
+        Run("A storage that publishes to a list without a team hands every load to the station that pulls it", TestPublishedWithoutATeam);
+        Run("A load that comes back to the storage is released by its own dwell, not by its earlier one", TestDwellOfALoadThatComesBack);
         Run("A picking station calls its source tote: delivered through the storage's output and the spur to its approach cell, returned to the storage", TestStationCallThroughOutput);
         Run("Errors: a condition on a field no member has, a lane label that is no lane field, a level grid without {y}", TestErrors);
         Run("Start-up timing: the build and start of a model with an AS/RS's initial stock name every factory phase, the storages' starts by type", TestStartupTimingNamesEveryPhase);
@@ -396,6 +398,20 @@ static class Program
             Check(p.Factory.GetElement("out").GetStatsInputCount() == 3, "all three through, one place at a time");
             Check(ob1.RoomReserved == 0, "nothing left reserved");
 
+            // a load taken out before its dwell is over leaves nothing that a run that ends when nothing is left waits for
+            var tune = Tune; var model = TuneModel;
+            Tune = ss => { tune(ss); ss.MinimumDwellTime = 5000; };
+            TuneModel = c => { model(c); c.StopWhenEmpty = true; };
+            var early = Build(2, 3, 2, "level == lane.level", "lane.level == item.level", null, (0.0, "A", 1));
+            bool taken = false;
+            Schedule(early.Clock, 100, () => taken = early.Storage.RequestRetrieval(Code("A"), null));
+            early.Clock.AdvanceClock(10000);
+            Check(taken && early.Storage.StoredItems.Count == 0 && early.Clock.GetSimulationTime() < 200, $"the run ends with it ({taken}, {early.Clock.GetSimulationTime()})");
+            var dwells = Build(2, 3, 2, "level == lane.level", "lane.level == item.level", null, (0.0, "A", 1));
+            dwells.Clock.AdvanceClock(10000);
+            Check(dwells.Factory.GetElement("out").GetStatsInputCount() == 1 && dwells.Clock.GetSimulationTime() > 5000, $"one left to its dwell is waited for ({dwells.Clock.GetSimulationTime()})");
+            Tune = tune; TuneModel = model;
+
             // a level-1 and a level-2 load due together are released together: each level's shuttle works its own
             var q = Build(2, 3, 2, "level == lane.level", "lane.level == item.level", null, (0.0, "A", 1), (0.0, "D", 2));
             var started = new Dictionary<string, double>();
@@ -514,6 +530,131 @@ static class Program
             Check(leg.RoomPromised == 2, $"two places promised at the lane ({leg.RoomPromised})");
         }
         finally { TuneModel = null; }
+    }
+
+    // a storage that publishes to a list, with no team: every move takes no time
+    static void TestPublishedWithoutATeam()
+    {
+        try
+        {
+            foreach (int stations in new[] { 1, 3 })
+            foreach (bool late in new[] { false, true })   // the stations wait for the loads, or the loads for the stations
+            {
+                TuneModel = c =>
+                {
+                    c.ResourceTeams.Clear();
+                    var wh = c.Elements.First(e => e.Id == "wh");
+                    wh.Set("transportBy.team", ""); wh.Set("putAwayByTransport", false); wh.Set("lanePoints", false); wh.Set("location", "");
+                    wh.SettingsAs<StorageSystemSettings>().PublishTo = "Stock";
+                    c.Lists.Add(new ListConfig { Id = "Stock", Name = "Stock" });
+                    c.Elements.Add(Buffer("hall", 100));
+                    c.Connections.Add(new ConnectionConfig("wh", "hall", "General"));
+                    for (int k = 1; k <= stations; k++)
+                    {
+                        var s = new ElementConfig("st" + k, "MultiServer", "st" + k);
+                        s.Set("capacity", 1);
+                        s.Set("delayStrategy.strategyType", "Constant"); s.Set("delayStrategy.constantValue", 10.0);
+                        c.Elements.Add(s);
+                        c.Elements.Add(new ElementConfig("out" + k, "Sink", "out" + k));
+                        c.Connections.Add(new ConnectionConfig("hall", "st" + k, "General"));
+                        c.Connections.Add(new ConnectionConfig("st" + k, "out" + k, "General"));
+                        c.Connections.Add(new ConnectionConfig("Stock", "st" + k, "PullFromList") { Query = $"code == '{k}'" });
+                    }
+                    wh.Set("callerLabel", "dest");
+                    var hall = c.Elements.First(e => e.Id == "hall");
+                    hall.Set("outputStrategy.strategyType", "Expression"); hall.Set("outputStrategy.routingExpression", "item.code - 1");
+                };
+                var arrivals = new List<(double, string, int)>();
+                for (int n = 0; n < 6; n++) arrivals.Add((0, (n % stations + 1).ToString(), 1));
+                var m = Build(1, 6, 2, null, null, null, arrivals.ToArray());
+                if (late)
+                    for (int k = 1; k <= stations; k++)
+                    {
+                        var st = m.Factory.GetElement("st" + k);
+                        var stop = st.Stop(new StopRequest(ElementState.BREAKDOWN));
+                        Schedule(m.Clock, 100, () => st.Resume(stop));
+                    }
+                m.Clock.AdvanceClock(1000);
+                for (int k = 1; k <= stations; k++)
+                    Check(m.Factory.GetElement("out" + k).GetStatsInputCount() == 6 / stations, $"{stations} stations, {(late ? "stopped at first" : "waiting")}: {k} got the {6 / stations} loads it pulls ({m.Factory.GetElement("out" + k).GetStatsInputCount()})");
+                Check(m.Storage.StoredItems.Count == 0 && m.Storage.WaitingPullCount == 0, "nothing left stored or waiting");
+            }
+
+            // routed by the caller's name as if it were a number: refused, whichever caller it is; the routing by name builds
+            foreach (string how in new[] { "Expression", "TowardDestination" })
+            {
+                var tuned = TuneModel;
+                TuneModel = c =>
+                {
+                    tuned(c);
+                    var hall = c.Elements.First(e => e.Id == "hall");
+                    hall.Set("outputStrategy.strategyType", how); hall.Set("outputStrategy.routingExpression", "item.dest");
+                };
+                string error = null;
+                try { Build(1, 6, 2, null, null, null, (0, "1", 1), (0, "2", 1)); }
+                catch (FormatException e) { error = e.Message; }
+                Check(how == "Expression" ? error != null && error.Contains("'hall' (routing)") && error.Contains("'wh' (callerLabel)") && error.Contains("TowardDestination") : error == null,
+                      $"{how} on the caller's label: {error ?? "builds"}");
+                TuneModel = tuned;
+            }
+
+            // a load that comes straight back and is pulled again, all within the start of its first pull
+            TuneModel = c =>
+            {
+                c.ResourceTeams.Clear();
+                var wh = c.Elements.First(e => e.Id == "wh");
+                wh.Set("transportBy.team", ""); wh.Set("putAwayByTransport", false); wh.Set("lanePoints", false); wh.Set("location", "");
+                c.Lists.Add(new ListConfig { Id = "Stock", Name = "Stock" });
+                c.Connections.Add(new ConnectionConfig("wh", "Stock", "PushToList"));
+                c.Elements.Add(Buffer("turn", 1));
+                c.Elements.Add(Buffer("last", 10));
+                c.Connections.Add(new ConnectionConfig("Stock", "turn", "PullFromList") { Query = "" });
+                c.Connections.Add(new ConnectionConfig("turn", "wh", "General"));
+                c.Connections.Add(new ConnectionConfig("Stock", "last", "PullFromList") { Query = "" });
+            };
+            var t = Build(1, 3, 1, null, null, null, (5.0, "A", 1));
+            t.Clock.AdvanceClock(100);
+            Check(t.Factory.GetElement("turn").GetStatsInputCount() == 1 && t.Factory.GetElement("last").GetStatsInputCount() == 1 && t.Storage.StoredItems.Count == 0,
+                  $"the second pull gets it too ({t.Factory.GetElement("last").GetStatsInputCount()}; turn {t.Factory.GetElement("turn").GetStatsInputCount()} in, {t.Factory.GetElement("turn").GetStatsOutputCount()} out; stored {t.Storage.StoredItems.Count}, waiting {t.Storage.WaitingPullCount}, listed {t.Factory.ListLinks["Stock"].List.Count})");
+        }
+        finally { TuneModel = null; }
+    }
+
+    // a load that comes back starts a dwell of its own, whatever was left of the earlier one
+    static void TestDwellOfALoadThatComesBack()
+    {
+        var tune = Tune;
+        try
+        {
+            foreach (double dwell in new[] { 60.0, 130, 131, 132, 133, 1000 })   // over while it is away, as it is stored again, long after
+            {
+                Tune = ss => { ss.ReleaseAfterDwell = true; ss.MinimumDwellTime = dwell; };
+                TuneModel = c =>
+                {
+                    // out before 50 it is worked for 100 and goes back; after that it leaves
+                    var w = new ElementConfig("work", "MultiServer", "work");
+                    w.Set("capacity", 1);
+                    w.Set("delayStrategy.strategyType", "Constant"); w.Set("delayStrategy.constantValue", 100.0);
+                    c.Elements.Add(w);
+                    var end = new ElementConfig("out", "Sink", "out");
+                    c.Elements.Add(end);
+                    w.Set("location", "io"); end.Set("location", "io");
+                    c.Connections.Add(new ConnectionConfig("wh", "work", "General"));
+                    c.Connections.Add(new ConnectionConfig("wh", "out", "General"));
+                    c.Connections.Add(new ConnectionConfig("work", "wh", "General"));
+                    var wh = c.Elements.First(e => e.Id == "wh");
+                    wh.Set("outputStrategy.strategyType", "Expression"); wh.Set("outputStrategy.routingExpression", "now() < 50 ? 0 : 1");
+                };
+                var m = Build(1, 3, 1, null, null, null, (0.0, "A", 1));
+                double back = -1, left = -1;
+                m.Factory.GetElement("work").ItemExited += (e, i) => back = m.Clock.GetSimulationTime();
+                m.Factory.GetElement("out").ItemEntered += (e, i) => left = m.Clock.GetSimulationTime();
+                Schedule(m.Clock, 25, () => m.Storage.RequestRetrieval(Code("A"), null));
+                m.Clock.AdvanceClock(5000);
+                Check(back > 120 && left - back >= dwell && left - back < dwell + 20, $"dwell {dwell}: back at {back}, out at {left}");
+            }
+        }
+        finally { Tune = tune; TuneModel = null; }
     }
 
     static void TestPublishedEdgeCases()
@@ -660,25 +801,16 @@ static class Program
         finally { TuneModel = null; }
     }
 
-    // A dynamic milk run serving one I/O stop and two level stops (1 per level apart), double load, fill then deliver.
-    static ElementConfig Lift(string id, string team, string io, List<MilkRunPickupSettings> pickups, List<MilkRunFlowSettings> flows, bool oneStop)
+    // A lift: a team of one that moves only up and down (1 m/s) and carries two loads that wait at one place.
+    static ResourceTeamConfig Lift(string id, bool oneDrop)
     {
-        var mr = new ElementConfig(id, "MilkRun", id);
-        mr.Set("transportBy.team", team);
-        mr.Set("tourMode", "Dynamic");
-        mr.Set("capacity", 2);
-        mr.Set("policy", "FillThenDeliver");
-        mr.Set("fillTimeout", 0.0);
-        mr.Set("originAccess", "Any");
-        mr.Set("oneStopPerTrip", oneStop);
-        mr.Set("depotName", io);
-        mr.Set("stops", new List<MilkRunStopSettings> { MilkRunStopSettings.Of("L1", "", null), MilkRunStopSettings.Of("L2", "", null) });
-        mr.Set("pickups", pickups);
-        mr.Set("flows", flows);
-        mr.Set("symmetricLegs", true);
-        mr.Set("legs", new List<MilkRunLegSettings>
-            { MilkRunLegSettings.Of(io, "L1", SamplerSettings.Constant(1)), MilkRunLegSettings.Of(io, "L2", SamplerSettings.Constant(2)), MilkRunLegSettings.Of("L1", "L2", SamplerSettings.Constant(1)) });
-        return mr;
+        var t = new ResourceTeamConfig
+        {
+            Id = id, Name = id, Travel = TravelKind.Axes, HomeNode = "liftIO", AxisSpeed = new double[] { 0, 1, 0 },
+            Capacity = 2, Rounds = RoundRule.SamePickUp, OneDrop = oneDrop,
+        };
+        t.Members.Add(new ResourceMemberConfig { Name = id + "1", LoadTime = 1, UnloadTime = 1 });
+        return t;
     }
 
     static ElementConfig Buffer(string id, int capacity, string location = null)
@@ -692,16 +824,15 @@ static class Program
     /// <summary>One aisle of two levels: totes on the in-spur go up the in-lift to their level's in-buffer (ib1 / ib2, the
     /// level's I/O node), the level's shuttle puts them away and, after a dwell of 20, carries each to its level's out-buffer
     /// (ob1 / ob2, reserved by the storage's routing), and the out-lift brings them down to the out-spur and a sink.</summary>
-    // set by a test: the in-lift's flows carry no filters, the in-spur routes by rule (item.level - 1)
-    static bool AisleRule;
-
-    static (SimClock clock, HeadlessModelFactory f, List<string> inBuffers) BuildAisle(bool oneStop, params (double time, string code, int level)[] arrivals)
+    static (SimClock clock, HeadlessModelFactory f, List<string> inBuffers) BuildAisle(bool oneDrop, params (double time, string code, int level)[] arrivals)
     {
         var c = new SimulationConfig { UseFixedSeed = true, Seed = 1, MaxSimulationTime = 2000 };
         c.Network = new NetworkConfig();
         c.Network.Nodes.Add(NetworkNodeConfig.Of("io", 0, 0, 0));
+        c.Network.Nodes.Add(NetworkNodeConfig.Of("liftIO", 0, -1, 2));
         for (int k = 1; k <= 2; k++)
         {
+            c.Network.Nodes.Add(NetworkNodeConfig.Of("lift" + k, 0, k - 1, 2));
             c.Network.Nodes.Add(NetworkNodeConfig.Of("in" + k, 0, k - 1, 1));
             c.Network.Nodes.Add(NetworkNodeConfig.Of("out" + k, 0, k - 1, -1));
         }
@@ -709,34 +840,28 @@ static class Program
         for (int k = 1; k <= 2; k++)
             shuttles.Members.Add(new ResourceMemberConfig { Name = "S" + k, LoadTime = 1, UnloadTime = 1, HomeNode = "in" + k, Properties = new List<string> { "level = " + k } });
         c.ResourceTeams.Add(shuttles);
-        foreach (string lift in new[] { "InLift", "OutLift" })
-        {
-            var t = new ResourceTeamConfig { Id = lift, Name = lift };
-            t.Members.Add(new ResourceMemberConfig { Name = lift + "1", LoadTime = 1, UnloadTime = 1 });
-            c.ResourceTeams.Add(t);
-        }
+        c.ResourceTeams.Add(Lift("InLift", oneDrop));
+        c.ResourceTeams.Add(Lift("OutLift", oneDrop));
 
         c.Elements.Add(Arrivals("src", arrivals));
-        c.Elements.Add(Buffer("spurIn", 10));
+        var spur = Buffer("spurIn", 10, "liftIO");
+        spur.Set("transportBy.team", "InLift");
+        spur.Set("outputStrategy.strategyType", "Expression");
+        spur.Set("outputStrategy.routingExpression", "item.level - 1");
+        c.Elements.Add(spur);
         c.Connections.Add(new ConnectionConfig("src", "spurIn", "General"));
-        c.Elements.Add(Lift("inLift", "InLift", "IO", new List<MilkRunPickupSettings> { MilkRunPickupSettings.Of("IO", "spurIn") },
-            new List<MilkRunFlowSettings>
-            {
-                MilkRunFlowSettings.Of("up1", "spurIn", "L1", "ib1", 0, null, null, AisleRule ? null : "item.level == 1"),
-                MilkRunFlowSettings.Of("up2", "spurIn", "L2", "ib2", 0, null, null, AisleRule ? null : "item.level == 2"),
-            }, oneStop));
-        if (AisleRule)
-        {
-            var spur = c.Elements.First(e => e.Id == "spurIn");
-            spur.Set("outputStrategy.strategyType", "Expression");
-            spur.Set("outputStrategy.routingExpression", "item.level - 1");
-        }
         for (int k = 1; k <= 2; k++)
         {
-            c.Elements.Add(Buffer("ib" + k, 2, "in" + k));
+            // a buffer is short: the shuttle at one end of it, the lift at the other
+            c.Elements.Add(Buffer("ib" + k, 2, "lift" + k));
+            c.Connections.Add(new ConnectionConfig("spurIn", "ib" + k, "General"));
             c.Connections.Add(new ConnectionConfig("ib" + k, "wh", "General"));
-            c.Elements.Add(Buffer("ob" + k, 2, "out" + k));
+            var ob = Buffer("ob" + k, 2, "out" + k);
+            ob.Set("pickupLocation", "lift" + k);
+            ob.Set("transportBy.team", "OutLift");
+            c.Elements.Add(ob);
             c.Connections.Add(new ConnectionConfig("wh", "ob" + k, "General"));
+            c.Connections.Add(new ConnectionConfig("ob" + k, "spurOut", "General"));
         }
 
         var s = new ElementConfig("wh", "StorageSystem", "wh");
@@ -763,11 +888,7 @@ static class Program
         s.Set("outputStrategy.routingExpression", "item.level - 1");
         c.Elements.Add(s);
 
-        c.Elements.Add(Lift("outLift", "OutLift", "OUT",
-            new List<MilkRunPickupSettings> { MilkRunPickupSettings.Of("L1", "ob1"), MilkRunPickupSettings.Of("L2", "ob2") },
-            new List<MilkRunFlowSettings> { MilkRunFlowSettings.Of("down1", "ob1", "OUT", "spurOut"), MilkRunFlowSettings.Of("down2", "ob2", "OUT", "spurOut") },
-            oneStop));
-        c.Elements.Add(Buffer("spurOut", 10));
+        c.Elements.Add(Buffer("spurOut", 10, "liftIO"));
         c.Elements.Add(new ElementConfig("done", "Sink", "done"));
         c.Connections.Add(new ConnectionConfig("spurOut", "done", "General"));
 
@@ -797,25 +918,11 @@ static class Program
         foreach (var member in f.Teams["Shuttle"].Members)
             Check(member.TasksDone == 4, $"{member.Name} put away and retrieved its level's two loads ({member.TasksDone})");
 
-        // without one stop per trip the lift's first trip takes A and B, for two levels
+        // without one drop per round the lift's first trip takes A and B, for two levels
         var (clock2, f2, log2) = BuildAisle(false, arrivals);
         clock2.AdvanceClock(2000);
-        Check(f2.GetElement("done").GetStatsInputCount() == 4, "all through without the switch too");
+        Check(f2.GetElement("done").GetStatsInputCount() == 4, "all through without it too");
         Check(string.Join(" ", log2.Take(2)) == "ib1:A ib2:B", "without it the first trip serves two levels: " + string.Join(" ", log2));
-
-        // the in-spur routes by an index (item.level - 1) over unfiltered flows: with one stop per trip each load still goes
-        // to its level, the rule never read over only the flows the trip leaves
-        AisleRule = true;
-        try
-        {
-            var (clock3, f3, log3) = BuildAisle(true, arrivals);
-            clock3.AdvanceClock(2000);
-            Check(f3.GetElement("done").GetStatsInputCount() == 4, "all through with a routing rule");
-            Check(log3.Count == 4 && log3.All(e => e == "ib1:A" || e == "ib1:C" || e == "ib2:B" || e == "ib2:D"),
-                  "each load to its own level's in-buffer: " + string.Join(" ", log3));
-            Check(string.Join(" ", log3.Take(2)) == "ib1:A ib1:C", "one level a trip: " + string.Join(" ", log3));
-        }
-        finally { AisleRule = false; }
     }
 
     static void TestErrors()

@@ -10,10 +10,13 @@ namespace SimuLean.Serialization
     public static class TransportStorageConfigCodec
     {
         /// <summary>
-        /// Rebuilds a <see cref="TransportNetwork"/> from <paramref name="config"/>; null when it has no nodes.
+        /// Rebuilds a <see cref="TransportNetwork"/> from <paramref name="config"/>; null when it has no nodes. Its speed limits,
+        /// in m/s, become distance per unit of model time (<paramref name="secondsPerUnit"/>).
         /// </summary>
-        public static TransportNetwork BuildNetwork(NetworkConfig config)
+        public static TransportNetwork BuildNetwork(NetworkConfig config, double secondsPerUnit = 1)
         {
+            double Speed(double v, string of)
+                => v >= 0 && !double.IsInfinity(v) ? v * secondsPerUnit : throw new FormatException($"Network: the max speed of {of} is {v.ToString(CultureInfo.InvariantCulture)}; it must be 0 (no limit) or more.");
             if (config?.Nodes == null || config.Nodes.Count == 0) return null;   // the model has no network
             var network = new TransportNetwork();
             foreach (var n in config.Nodes)
@@ -21,8 +24,28 @@ namespace SimuLean.Serialization
                 if (n == null || string.IsNullOrEmpty(n.Id)) throw new FormatException("Network: a node without an id.");
                 network.AddNode(n.Id, n.X, n.Y, n.Z).Capacity = Math.Max(0, n.Capacity);
             }
+            var profiles = new Dictionary<string, TrackProfile>(StringComparer.Ordinal);
+            foreach (var p in config.Profiles ?? new List<NetworkProfileConfig>())
+            {
+                if (p == null) continue;
+                string id = p.Id?.Trim();
+                if (string.IsNullOrEmpty(id) || id.IndexOf('.') >= 0 || id.IndexOf(':') >= 0)
+                    throw new FormatException($"Network: track profile '{p.Id}' needs an id without '.' or ':' (its factors are network:<id>.<key>).");
+                if (profiles.ContainsKey(id)) throw new FormatException($"Network: two track profiles '{id}'.");
+                if (!(p.SpeedFactor > 0) || double.IsInfinity(p.SpeedFactor)) throw new FormatException($"Network: the speed factor of the track profile '{id}' must be > 0.");
+                if (id == "network" || network.GetNode(id) != null || (config.Tracks?.Exists(t => t != null && t.From + "-" + t.To == id) ?? false))
+                    throw new FormatException($"Network: the track profile '{id}' has the name of a node, a track or the network itself; give it a name of its own.");
+                profiles[id] = new TrackProfile(id, Speed(p.MaxSpeed, $"the track profile '{id}'")) { SpeedFactor = p.SpeedFactor };
+            }
             foreach (var t in config.Tracks ?? new List<NetworkTrackConfig>())
-                if (t != null) network.AddTrack(t.From, t.To, t.Length, t.Bidirectional, t.Type).Capacity = Math.Max(0, t.Capacity);
+            {
+                if (t == null) continue;
+                TrackProfile profile = null;
+                if (!string.IsNullOrWhiteSpace(t.Profile) && !profiles.TryGetValue(t.Profile.Trim(), out profile))
+                    throw new FormatException($"Network: the track {t.From}-{t.To} is of the profile '{t.Profile}', which the network does not have."
+                                              + NameSuggestions.DidYouMean(t.Profile, new List<string>(profiles.Keys)));
+                network.AddTrack(t.From, t.To, t.Length, t.Bidirectional, t.Type, profile, Speed(t.MaxSpeed, $"the track {t.From}-{t.To}")).Capacity = Math.Max(0, t.Capacity);
+            }
             return network;
         }
     }

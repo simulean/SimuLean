@@ -1,6 +1,6 @@
 # Traffic zones
 
-A **traffic zone** is a group of nodes of a transport network that holds at most a number of working vehicles at once: a
+A **traffic zone** is a group of nodes of a transport network that holds at most a number of vehicles at once: a
 one-lane bridge or aisle used both ways, a station's loop, a narrow aisle one vehicle picks in at a time, an AMR
 crossing. It applies to teams under traffic control (*Traffic* on, *Network* travel) on a network whose nodes are
 reserved (*Node Capacity* 1).
@@ -11,12 +11,12 @@ On the *Transport Network*, under **Zones**, add an entry:
 
 - **Id** — its name (unique, not a node's or a track's; no `.` or `:`).
 - **Nodes** — the network's nodes it covers.
-- **Capacity** — the working vehicles in it at once (1 or more).
+- **Capacity** — the vehicles in it at once (1 or more), an idle one too while another in it works.
 
 A vehicle enters a zone only when there is room, and a vehicle with a length and a gap only with its whole body inside
 or nothing left behind on the way in. Without room it waits at the zone's edge in the state **TRAFFIC_ZONE_WAIT**
 (busy); the oldest waiting vehicle goes first. It holds the zone until its tail has left the last of its nodes. A vehicle
-standing idle in a zone is driven past, as on a node. Deadlock avoidance (*Traffic Deadlocks* = *Avoid*) takes each zone
+standing idle in a zone is driven past, as on a node, when all those in it are idle. Deadlock avoidance (*Traffic Deadlocks* = *Avoid*) takes each zone
 as one resource.
 
 From an agent: `simulean_set object=Net key=zones[0].id value=Bridge`, then `zones[0].nodes value=B0,B1,B2,B3` and

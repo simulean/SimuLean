@@ -92,12 +92,28 @@ namespace SimuLean.Unity
         {
             Publish(set, projectRoot);
             if (formats == ResultFormats.None) return new List<string>();
+            ResultSet.EngineVersion = EngineVersion(projectRoot);
             string folder = Folder(projectRoot);
             Directory.CreateDirectory(folder);
             string ignore = Path.Combine(folder, ".gitignore");
             if (!File.Exists(ignore)) File.WriteAllText(ignore, "*\n!.gitignore\n");
             ProjectDatabase db = (formats & ResultFormats.Sqlite) != 0 ? ProjectDatabaseRegistry.GetOrOpen(DatabasePath(projectRoot)) : null;
-            return ResultExport.Write(set, folder, formats, db);
+            var written = ResultExport.Write(set, folder, formats, db);
+            Exported?.Invoke(set, formats, written);
+            return written;
+        }
+
+        /// <summary>Raised when a set was exported, with what was written, on the thread that exported it.</summary>
+        public static event Action<ResultSet, ResultFormats, List<string>> Exported;
+
+        /// <summary>The version the exports name (thread-safe): the release's, and the fingerprint of an engine, or of choice rules
+        /// of the project (they are built with it), that are not the release's own; in a player there are no sources to tell, and it is the release alone.</summary>
+        public static string EngineVersion(string projectRoot)
+        {
+            string engine;
+            try { engine = ExternalRunner.Fingerprint(projectRoot); }
+            catch (IOException) { return RunnerRelease.Version; }
+            return engine == RunnerRelease.EngineFingerprint ? RunnerRelease.Version : $"{RunnerRelease.Version}, engine or choice rules differ from the release's ({engine})";
         }
 
         /// <summary>The results store of the project database (thread-safe given <paramref name="projectRoot"/>).</summary>
@@ -137,10 +153,12 @@ namespace SimuLean.Unity
         }
 
         /// <summary>A single run as a result set (source <c>run</c>, one scenario <c>run</c>, one replication).</summary>
-        public static ResultSet SingleRun(RunResults results, string model, DateTime when, double elapsedSeconds = 0)
+        /// <param name="layout">The layout its scene showed (<see cref="OpenLayout"/>), or null.</param>
+        public static ResultSet SingleRun(RunResults results, string model, DateTime when, double elapsedSeconds = 0, string layout = null)
         {
             var set = new ResultSet { Name = $"Run_{(string.IsNullOrEmpty(model) ? "model" : model)}_{when:yyyyMMdd_HHmmss}", Source = "run", Model = model ?? "", Created = when };
             set.Scenarios.Add(new ResultScenario { Name = "run" });
+            if (layout != null) set.Metadata.Add(new KeyValuePair<string, string>(SimuLean.Optimization.Study.LayoutKey + layout, ""));
             set.Runs.Add(new ResultRun { Scenario = "run", Replication = 1, Seed = results?.Info.Seed ?? 0, ElapsedSeconds = elapsedSeconds, Results = results });
             return set;
         }

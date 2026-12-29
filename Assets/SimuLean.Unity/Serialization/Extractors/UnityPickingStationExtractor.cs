@@ -29,8 +29,8 @@ namespace SimuLean.Serialization
                 config.Set("faceLabel", ps.faceLabel ?? "");
                 config.Set("faceLabelPrefix", ps.faceLabelPrefix ?? "");
                 config.Set("faces", Mathf.Max(1, ps.faces));
-                config.Set("faceTurnTime", (double)Mathf.Max(0f, ps.faceTurnTime));
-                config.Set("faceTurnBaseTime", (double)Mathf.Max(0f, ps.faceTurnBaseTime));
+                config.Set("faceTurnTime", Mathf.Max(0f, ps.faceTurnTime).AsTyped());
+                config.Set("faceTurnBaseTime", Mathf.Max(0f, ps.faceTurnBaseTime).AsTyped());
                 if (ps.lineTime != null) ExtractorHelpers.ExtractRandomProcessConfig(ps.lineTime, config, "lineTime");
                 if (!ps.transportOrders) config.Set("transportOrders", false);
                 if (ps.openOrders != 1)

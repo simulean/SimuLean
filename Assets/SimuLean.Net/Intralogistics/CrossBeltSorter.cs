@@ -8,7 +8,7 @@ namespace SimuLean.Intralogistics
     /// <summary>
     /// A cross-belt (or tilt-tray) sorter as a composition of existing elements: a loop of carriers moving at one speed,
     /// cut into conveying lanes (<see cref="LengthLimitedQueue"/> with an entry pitch) between the points where items get
-    /// on (the induction, at ring position 0) or off (the outlets: chutes and the reject chute). Every lane of the ring
+    /// on (the induction, at ring position 0) or off (the outlets, each with a chute or straight into the next element). Every lane of the ring
     /// has the carriers' pitch and the phase of the first plus its travel, so an item rides one carrier all the way
     /// round; the lane that starts at the induction serves the ring first (merge priority), so the induction loads only
     /// the carriers the ring leaves free. At the end of each lane an item goes into the outlet(s) at that point that admit
@@ -16,10 +16,14 @@ namespace SimuLean.Intralogistics
     /// lane — round again when its chute is full. The induction lane counts the rounds on the item (an entry label); the
     /// reject chute takes the items that made <see cref="CrossBeltSorterSpec.MaxRounds"/> rounds or have no destination.
     /// It adds elements and connections to a model config (one build path): connect the induction to
-    /// <see cref="CrossBeltSorterLayout.Induction"/> and the chutes on to what they feed.
+    /// <see cref="CrossBeltSorterLayout.Induction"/> and each outlet on to what it feeds (<see cref="CrossBeltSorterLayout.Connect"/>).
     /// </summary>
     public static class CrossBeltSorter
     {
+        /// <summary>The item label a ring lane writes when an outlet at its end has no chute: the element the item is to leave
+        /// into there (empty = none, it stays on the ring). The lane's destination routing reads it.</summary>
+        public const string OutletLabel = "sorterOutlet";
+
         /// <summary>Adds the sorter of <paramref name="spec"/> to <paramref name="config"/>: the ring's lanes, the chutes and the
         /// reject chute, connected. Throws <see cref="FormatException"/> naming the sorter for a spec that cannot be built.</summary>
         public static CrossBeltSorterLayout AddTo(SimulationConfig config, CrossBeltSorterSpec spec)
@@ -29,26 +33,28 @@ namespace SimuLean.Intralogistics
             string n = spec.Name;
 
             // the points where items leave the ring, by position (several outlets may share one: both sides of the ring)
-            var points = new SortedDictionary<double, List<(string name, string condition)>>();
-            void AddOutlet(double at, string name, string condition)
+            var points = new SortedDictionary<double, List<SorterExit>>();
+            var layout = new CrossBeltSorterLayout { Name = n };
+            void AddOutlet(double at, string name, string admits, string condition, double length)
             {
                 double key = at;
                 foreach (double p in points.Keys) if (Math.Abs(p - at) <= 1e-9) { key = p; break; }
-                if (!points.TryGetValue(key, out var list)) points[key] = list = new List<(string, string)>();
-                list.Add((name, condition));
+                if (!points.TryGetValue(key, out var list)) points[key] = list = new List<SorterExit>();
+                var exit = new SorterExit { Name = name, Order = layout.Exits.Count, Admits = admits, Condition = condition, Length = length, Chute = length > 0 ? name : null };
+                list.Add(exit);
+                layout.Exits.Add(exit);
             }
-            var layout = new CrossBeltSorterLayout();
             for (int k = 0; k < spec.Chutes.Count; k++)
             {
                 var c = spec.Chutes[k];
                 string name = string.IsNullOrWhiteSpace(c.Name) ? $"{n}_Chute{k + 1:00}" : c.Name.Trim();
                 string route = string.IsNullOrWhiteSpace(c.Route) ? (k + 1).ToString(CultureInfo.InvariantCulture) : c.Route.Trim();
-                AddOutlet(c.Position, name, $"item.{spec.RouteLabel} == {Literal(route)}");
-                layout.Chutes.Add(name);
+                // an item without a destination is the reject chute's, whatever its route says
+                string admits = $"item.{spec.RouteLabel} == {Literal(route)} && (item.{spec.NoDestinationLabel} ?? 0) != 1";
+                AddOutlet(c.Position, name, admits, string.IsNullOrWhiteSpace(c.Condition) ? admits : $"{admits} && ({c.Condition.Trim()})", c.Length ?? spec.ChuteLength);
             }
-            layout.RejectChute = string.IsNullOrWhiteSpace(spec.RejectName) ? $"{n}_Reject" : spec.RejectName.Trim();
-            AddOutlet(spec.RejectPosition, layout.RejectChute,
-                      $"(item.{spec.RoundsLabel} ?? 0) >= {spec.MaxRounds} || item.{spec.NoDestinationLabel} == 1");
+            string rejected = $"(item.{spec.RoundsLabel} ?? 0) >= {spec.MaxRounds} || (item.{spec.NoDestinationLabel} ?? 0) == 1";
+            AddOutlet(spec.RejectPosition, string.IsNullOrWhiteSpace(spec.RejectName) ? $"{n}_Reject" : spec.RejectName.Trim(), rejected, rejected, spec.RejectLength);
 
             // the ring's lanes: from the induction (0) to the first point, point to point, the last one back to 0
             var starts = new List<double> { 0 };
@@ -73,15 +79,19 @@ namespace SimuLean.Intralogistics
                 config.Elements.Add(lane);
             }
 
-            foreach (var kv in points)
-                foreach (var (name, condition) in kv.Value)
+            foreach (var at in points.Values)
+                foreach (var exit in at)
                 {
-                    var chute = new ElementConfig(name, "Delay", name);
-                    chute.Set("delayStrategy.strategyType", "Constant");
-                    chute.Set("delayStrategy.constantValue", name == layout.RejectChute ? spec.RejectTime : spec.ChuteTime);
-                    chute.Set("capacity", name == layout.RejectChute ? spec.RejectCapacity : spec.ChuteCapacity);
+                    if (exit.Chute == null) continue;
+                    // a slide: as many items as fit in its length, standing at its foot until what it feeds takes them
+                    var chute = new ElementConfig(exit.Chute, "LengthLimitedQueue", exit.Chute);
+                    chute.Set("laneLengths", new[] { exit.Length });
+                    chute.Set("speed", spec.ChuteSpeed);
+                    chute.Set("gap", spec.ChuteGap);
+                    chute.Set("defaultItemLength", spec.ItemLength);
+                    chute.Set("lengthLabel", spec.LengthLabel);
                     chute.Set("inputStrategy.strategyType", "Condition");
-                    chute.Set("inputStrategy.condition", condition);
+                    chute.Set("inputStrategy.condition", exit.Condition);
                     config.Elements.Add(chute);
                 }
 
@@ -90,8 +100,11 @@ namespace SimuLean.Intralogistics
             {
                 string lane = layout.Ring[i], next = layout.Ring[(i + 1) % starts.Count];
                 if (i + 1 < starts.Count)
-                    foreach (var (name, _) in points[starts[i + 1]])
-                        config.Connections.Add(new ConnectionConfig(lane, name));
+                    foreach (var exit in points[starts[i + 1]])
+                    {
+                        exit.Lane = lane;
+                        if (exit.Chute != null) config.Connections.Add(new ConnectionConfig(lane, exit.Chute));
+                    }
                 config.Connections.Add(new ConnectionConfig(lane, next));
             }
             return layout;
@@ -108,17 +121,34 @@ namespace SimuLean.Intralogistics
             if (!(spec.RingLength > spec.CarrierPitch)) Fail($"the ring length {spec.RingLength} must be longer than a carrier pitch.");
             if (double.IsNaN(spec.Phase) || double.IsInfinity(spec.Phase)) Fail("the phase must be a finite time.");
             if (spec.MaxRounds < 1) Fail($"the rounds before the reject chute ({spec.MaxRounds}) must be ≥ 1.");
-            if (spec.ChuteCapacity < 0 || spec.RejectCapacity < 0) Fail("a chute's capacity must be ≥ 0 (0 = no limit).");
-            if (spec.ChuteTime < 0 || spec.RejectTime < 0) Fail("a chute's time must be ≥ 0.");
+            bool Length(double x) => x >= 0 && !double.IsInfinity(x);
+            if (!Length(spec.ChuteLength) || !Length(spec.RejectLength)) Fail($"the chutes' length ({spec.ChuteLength}) and the reject chute's ({spec.RejectLength}) must be ≥ 0 (0 = no chute).");
+            if (!(spec.ChuteSpeed > 0)) Fail($"the chutes' speed {spec.ChuteSpeed} must be > 0.");
+            if (!(spec.ChuteGap >= 0)) Fail($"the gap between items on a chute ({spec.ChuteGap}) must be ≥ 0.");
+            if (!(spec.ItemLength > 0)) Fail($"the item length {spec.ItemLength} must be > 0.");
+            if (!IsIdentifier(spec.LengthLabel)) Fail($"the label name '{spec.LengthLabel}' must be a word of letters, digits and _.");
             foreach (string label in new[] { spec.RouteLabel, spec.RoundsLabel, spec.NoDestinationLabel })
                 if (!IsIdentifier(label)) Fail($"the label name '{label}' must be a word of letters, digits and _.");
+                else if (label == OutletLabel) Fail($"the label name '{label}' is the one its ring lanes write.");
             if (spec.Chutes == null || spec.Chutes.Count == 0) Fail("it needs at least one chute.");
             void InRing(double at, string what)
             {
                 if (!(at > 0 && at < spec.RingLength))
                     Fail($"{what} at {at} must lie on the ring, after the induction (0) and before its length {spec.RingLength}.");
             }
-            for (int k = 0; k < spec.Chutes.Count; k++) InRing(spec.Chutes[k].Position, $"chute {k + 1}");
+            for (int k = 0; k < spec.Chutes.Count; k++)
+            {
+                InRing(spec.Chutes[k].Position, $"chute {k + 1}");
+                if (spec.Chutes[k].Length is double own && !Length(own)) Fail($"the length of chute {k + 1} ({own}) must be ≥ 0 (0 = no chute).");
+                if ((spec.Chutes[k].Length ?? spec.ChuteLength) > 0 || string.IsNullOrWhiteSpace(spec.Chutes[k].Condition)) continue;
+                // read at the ring for want of a chute: what an admission condition reads of its own element would be another's
+                List<string> reads = null;
+                try { reads = Expressions.Expression.Parse(spec.Chutes[k].Condition, Expressions.ExpressionContext.Admission).Reads(); }
+                catch (FormatException e) { Fail($"the condition of outlet {k + 1}: {e.Message}"); }
+                string other = reads.Find(r => r == "random" || r.StartsWith("element.", StringComparison.Ordinal) || r.StartsWith("origin.", StringComparison.Ordinal));
+                if (other != null)
+                    Fail($"the condition of outlet {k + 1} reads {other}, but the outlet has no chute (length 0): read the item, or name an element (get('Name', 'content')).");
+            }
             InRing(spec.RejectPosition, "the reject chute");
             // every element's name once: the chutes', the reject chute's and the ring lanes' (generated)
             var names = new HashSet<string>();
@@ -173,12 +203,13 @@ namespace SimuLean.Intralogistics
         public int MaxRounds = 3;
         /// <summary>The item labels read: the chute it goes to, the rounds made (written at the induction), no destination (1).</summary>
         public string RouteLabel = "route", RoundsLabel = "rounds", NoDestinationLabel = "nodest";
-        /// <summary>A chute's items at once (0 = no limit) and the time an item takes down it.</summary>
-        public int ChuteCapacity = 3;
-        public double ChuteTime = 2.5;
-        /// <summary>The reject chute's items at once (0 = no limit) and its time.</summary>
-        public int RejectCapacity = 3;
-        public double RejectTime = 2.5;
+        /// <summary>The chutes are slides: an item takes length ÷ speed down one, as many stand on it as fit in its length, the
+        /// first at its foot. The length of a chute and of the reject chute (0 = no chute: the items go from the carrier straight
+        /// into the next element), the items' speed down them and the gap between two standing items.</summary>
+        public double ChuteLength = 3, RejectLength = 3, ChuteSpeed = 1.2, ChuteGap = 0.05;
+        /// <summary>The item label with its length, and the length of one without it.</summary>
+        public string LengthLabel = "length";
+        public double ItemLength = 0.6;
     }
 
     /// <summary>A chute of a <see cref="CrossBeltSorterSpec"/>.</summary>
@@ -188,22 +219,122 @@ namespace SimuLean.Intralogistics
         public string Name;
         /// <summary>Where its carriers discharge, along the ring from the induction point.</summary>
         public double Position;
+        /// <summary>Its length (null = the spec's <see cref="CrossBeltSorterSpec.ChuteLength"/>; 0 = no chute: its items go from
+        /// the carrier straight into the next element).</summary>
+        public double? Length;
         /// <summary>The route label value of its items (a number or a text; empty = its number in the list, from 1).</summary>
         public string Route;
+        /// <summary>What else an item must meet to go down it (an admission condition; empty = nothing).</summary>
+        public string Condition;
 
         public SorterOutlet() { }
         public SorterOutlet(double position, string name = null, string route = null) { Position = position; Name = name; Route = route; }
     }
 
+    /// <summary>A way out of a sorter built by <see cref="CrossBeltSorter.AddTo"/>.</summary>
+    public sealed class SorterExit
+    {
+        /// <summary>Its name: its chute's, when it has one.</summary>
+        public string Name { get; internal set; }
+        /// <summary>The element of its chute; null when its items go from the carrier straight into the next element.</summary>
+        public string Chute { get; internal set; }
+        /// <summary>The ring lane that ends at it.</summary>
+        public string Lane { get; internal set; }
+        /// <summary>What an item must meet to leave by it.</summary>
+        public string Condition { get; internal set; }
+        /// <summary>The length of its chute (0 = none).</summary>
+        public double Length { get; internal set; }
+        /// <summary>The element its items leave the sorter from.</summary>
+        public string From => Chute ?? Lane;
+        internal int Order;
+        // the condition without what its chute alone can judge (the chute's own admission condition)
+        internal string Admits;
+    }
+
     /// <summary>The element names of a sorter built by <see cref="CrossBeltSorter.AddTo"/>.</summary>
     public sealed class CrossBeltSorterLayout
     {
+        internal string Name;
         /// <summary>The ring's lanes in the direction of travel, the first one starting at the induction.</summary>
         public readonly List<string> Ring = new List<string>();
         /// <summary>The lane to connect the induction to (the first of <see cref="Ring"/>).</summary>
         public string Induction;
-        /// <summary>The chutes, in the order of the spec.</summary>
-        public readonly List<string> Chutes = new List<string>();
-        public string RejectChute;
+        /// <summary>The ways out: the outlets in the order of the spec, the reject one last.</summary>
+        public readonly List<SorterExit> Exits = new List<SorterExit>();
+        /// <summary>The way out of the items that made their rounds or have no destination.</summary>
+        public SorterExit Reject => Exits[Exits.Count - 1];
+
+        // the outlets without a chute connected so far, and the name of the element each leads to
+        private readonly Dictionary<SorterExit, (string id, string name)> direct = new Dictionary<SorterExit, (string, string)>();
+
+        /// <summary>Connects the way out <paramref name="exit"/> to the element <paramref name="target"/> (its id, in
+        /// <paramref name="config"/> already). Without a chute the ring lane itself is connected and routes by destination
+        /// (<see cref="TowardDestinationStrategy"/>): on entering it an item gets the element it is to leave into as its
+        /// destination, and it leaves its carrier when that element can take it, else it goes on round the ring.</summary>
+        public void Connect(SimulationConfig config, SorterExit exit, string target)
+        {
+            if (exit.Chute != null) { config.Connections.Add(new ConnectionConfig(exit.Chute, target)); return; }
+            string name = config.Elements.Find(e => e?.Id == target)?.Name;
+            if (string.IsNullOrEmpty(name)) name = target;
+            void Fail(string why) => throw new FormatException($"Cross-belt sorter '{Name}': its outlet '{exit.Name}' has no chute and leads to '{name}', {why}");
+            if (string.IsNullOrEmpty(name)) Fail("no element.");
+            if (name.IndexOf('\'') >= 0) Fail("whose name may not hold a quote.");
+            // a destination is known by its name, and the routing takes the first element of it
+            if (config.Elements.FindAll(e => e?.Name == name).Count > 1) Fail("a name that several elements have: rename them apart.");
+            // with its own element full, an item would take the way through the neighbour's, if there is one
+            foreach (var other in direct)
+                if (other.Key != exit && other.Key.Lane == exit.Lane && other.Value.id != target
+                    && (LeadsTo(config, target, other.Value.id) || LeadsTo(config, other.Value.id, target)))
+                    Fail($"at the place of '{other.Key.Name}' (to '{other.Value.name}'), and one of the two leads on to the other: set them apart, or give one a chute.");
+            direct[exit] = (target, name);
+
+            // the lane's connections: what follows its outlets in their order, chute or not, then the next lane
+            var here = Exits.FindAll(e => e.Lane == exit.Lane && (e.Chute != null || direct.ContainsKey(e)));
+            string next = Ring[(Ring.IndexOf(exit.Lane) + 1) % Ring.Count];
+            var targets = new List<string>();
+            foreach (var e in here)
+            {
+                string to = e.Chute ?? direct[e].id;
+                if (!targets.Contains(to)) targets.Add(to);   // two outlets into one element (both sides of the ring) share it
+            }
+            targets.Add(next);
+            int at = config.Connections.FindIndex(k => k.SourceId == exit.Lane);
+            config.Connections.RemoveAll(k => k.SourceId == exit.Lane);
+            config.Connections.InsertRange(at, targets.ConvertAll(to => new ConnectionConfig(exit.Lane, to)));
+
+            // the reject outlet first: an outlet at the same place, full every round, would keep its items for ever
+            string outlet = "''";
+            for (int i = here.Count - 1; i >= 0; i--) if (here[i] != Reject) outlet = Choice(here[i], outlet);
+            if (here.Contains(Reject)) outlet = Choice(Reject, outlet);
+            var lane = config.Elements.Find(e => e.Id == exit.Lane);
+            var labels = lane.Get<List<string>>("entryLabels") ?? new List<string>();
+            labels.RemoveAll(r => r.StartsWith(CrossBeltSorter.OutletLabel + " =", StringComparison.Ordinal));
+            labels.Add($"{CrossBeltSorter.OutletLabel} = {outlet}");   // after the rounds, which it reads
+            lane.Set("entryLabels", labels);
+            lane.Set("outputStrategy.strategyType", "TowardDestination");
+            lane.Set("outputStrategy.destinationLabel", CrossBeltSorter.OutletLabel);
+            lane.Set("outputStrategy.requireRoom", true);
+            lane.Set("outputStrategy.fallbackOutput", targets.Count - 1);
+        }
+
+        private static bool LeadsTo(SimulationConfig config, string from, string to)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal) { from };
+            var open = new Queue<string>(seen);
+            while (open.Count > 0)
+            {
+                string at = open.Dequeue();
+                foreach (var k in config.Connections)
+                {
+                    if (k?.SourceId != at || k.TargetId == null || !seen.Add(k.TargetId)) continue;
+                    if (k.TargetId == to) return true;
+                    open.Enqueue(k.TargetId);
+                }
+            }
+            return false;
+        }
+
+        private string Choice(SorterExit e, string otherwise)
+            => e.Chute != null ? $"({e.Admits}) ? '{e.Chute}' : {otherwise}" : $"({e.Condition}) ? '{direct[e].name}' : {otherwise}";
     }
 }

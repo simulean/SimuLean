@@ -1,0 +1,40 @@
+{
+  "name": "BlockWorkspace_Panel",
+  "description": "The bay where panels, webs and block parts lie while they are welded: a floor pad with markings and five cross-trestles (beam and timber on two posts). Footprint of the largest part, 14.4 x 6 m along Unity X; BlockSocket at the trestles' top.",
+  "turn": 180,
+  "size": [
+    16.0,
+    1.2,
+    9.0
+  ],
+  "size_tolerance": 0.01,
+  "base": 0.0,
+  "sockets": {
+    "BlockSocket": [
+      0.0,
+      1.2,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      3500,
+      2000,
+      1200
+    ],
+    "renderers": [
+      1,
+      1,
+      1
+    ]
+  },
+  "values": {
+    "pad_length": 16.0,
+    "pad_breadth": 9.0,
+    "support_top": 1.2,
+    "footprint_length": 14.4,
+    "footprint_breadth": 6.0,
+    "trestle_pitch": 2.8
+  }
+}

@@ -70,9 +70,25 @@ namespace SimuLean.Unity.Editor
                 r.height = EditorGUI.GetPropertyHeight(ps, true);
                 EditorGUI.PropertyField(r, ps, new GUIContent("Rule parameters", ps.tooltip), true);
             }
+            else if (type == OutputStrategyType.TowardDestination)
+            {
+                r.height = Line;
+                foreach (var (field, text) in DestinationFields)
+                {
+                    var p = property.FindPropertyRelative(field);
+                    r.y += Line + Gap;
+                    EditorGUI.PropertyField(r, p, new GUIContent(text, p.tooltip));
+                }
+            }
             EditorGUI.indentLevel--;
             EditorGUI.EndProperty();
         }
+
+        private static readonly (string field, string text)[] DestinationFields =
+        {
+            ("destinationLabel", "Destination label"), ("loadWeight", "Load weight (m per item)"),
+            ("requireRoom", "Only with room now"), ("fallbackOutput", "Fallback output"),
+        };
 
         public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
         {
@@ -90,6 +106,7 @@ namespace SimuLean.Unity.Editor
                 h += 2 * (Line + Gap) + Gap + EditorGUI.GetPropertyHeight(property.FindPropertyRelative("ruleParameters"), true);
             if (type == OutputStrategyType.BestScore)
                 h += Gap + EditorGUI.GetPropertyHeight(property.FindPropertyRelative("scoreExpression"), new GUIContent("Score")) + Gap + Line;
+            if (type == OutputStrategyType.TowardDestination) h += DestinationFields.Length * (Line + Gap);
             return h;
         }
 
@@ -108,6 +125,7 @@ namespace SimuLean.Unity.Editor
                 case OutputStrategyType.Probability: return "Each item to a next element drawn by its weight (a percentage); a busy choice is waited for.";
                 case OutputStrategyType.BestScore: return "The next element with the highest score (an expression per next element); ties to the first in order.";
                 case OutputStrategyType.Rule: return "A choice rule (C#, Assets/SimuLean.UserLogic) scores each next element; the highest wins, ties to the first in order.";
+                case OutputStrategyType.TowardDestination: return "The next element on the shortest route to the element named by the item's label.";
                 default: return "";
             }
         }

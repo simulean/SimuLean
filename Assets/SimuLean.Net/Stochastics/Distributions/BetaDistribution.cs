@@ -67,7 +67,7 @@ namespace SimuLean.Stochastics.Distributions
         /// <summary>
         /// Mean of the Beta distribution.
         /// </summary>
-        public double Mean => alpha / (alpha + beta);
+        public override double Mean => alpha / (alpha + beta);
 
         /// <summary>
         /// Variance of the Beta distribution.

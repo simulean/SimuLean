@@ -18,9 +18,9 @@ namespace SimuLean.Serialization
             config.Set("maxRun", bank.maxRun);
             config.Set("sequenceLabel", bank.sequenceLabel ?? "seq");
             config.Set("groupLabel", bank.groupLabel ?? "");
-            config.Set("firstSequence", (double)bank.firstSequence);
-            config.Set("maxWait", (double)bank.maxWait);
-            config.Set("laneTravelTime", (double)bank.laneTravelTime);
+            config.Set("firstSequence", bank.firstSequence.AsTyped());
+            config.Set("maxWait", bank.maxWait.AsTyped());
+            config.Set("laneTravelTime", bank.laneTravelTime.AsTyped());
             config.Set("minStock", bank.minStock);
             config.Set("spreadEmptyLanes", bank.spreadEmptyLanes);
             // carried in and out by a stacker crane travelling between points: each slot is a point (SceneExtractor adds them)

@@ -1,0 +1,13 @@
+{"type": "plan", "run": 1, "seq": 1, "now": 100, "period": 0, "last": null, "closed": [],
+ "members": [
+  {"id": "V1", "class": "van", "state": "free", "freeAt": 100, "freePlace": "Depot", "inHand": [], "capacity": 6},
+  {"id": "V2", "class": "van", "state": "busy", "freeAt": 130, "freePlace": "B", "inHand": ["T0"], "capacity": 6}],
+ "tasks": [
+  {"id": "T1", "kind": "Transport", "pickup": "Depot", "drop": "A", "askedAt": 90, "priority": 0, "eligible": ["V1", "V2"], "size": 2, "due": 200},
+  {"id": "T2", "kind": "Transport", "pickup": "Depot", "drop": "B", "askedAt": 92, "priority": 0, "eligible": ["V1", "V2"], "size": 3},
+  {"id": "T3", "kind": "Transport", "pickup": "A", "drop": "Depot", "askedAt": 95, "priority": 0, "eligible": ["V1", "V2"], "size": 4},
+  {"id": "T4", "kind": "Transport", "pickup": "Depot", "drop": "C", "askedAt": 99, "priority": 0, "eligible": ["V1", "V2"], "size": 1, "notBefore": 600}],
+ "times": {"van": {"places": ["Depot", "A", "B", "C"], "load": 5, "unload": 10,
+  "distance": [[0, 300, 500, 400], [300, 0, 250, 600], [500, 250, 0, 700], [400, 600, 700, 0]],
+  "empty":  [[0, 30, 50, 40], [30, 0, 25, 60], [50, 25, 0, 70], [40, 60, 70, 0]],
+  "loaded": [[0, 40, 65, 55], [40, 0, 35, 80], [65, 35, 0, 90], [55, 80, 90, 0]]}}}

@@ -18,7 +18,7 @@ namespace SimuLean.Serialization
 
         // The table of a schedule / rate-table source: its rows as given, read from its table source, data table or file
         // (null when it has none).
-        private static Dictionary<string, List<string>> TableOf(ElementConfig config, SimClock clock)
+        internal static Dictionary<string, List<string>> TableOf(ElementConfig config, SimuLean.Data.ModelData data)
         {
             var s = config.SettingsAs<SourceSettings>();
             var arrivalsTable = s.ArrivalsTable;
@@ -43,9 +43,9 @@ namespace SimuLean.Serialization
             if ((arrivalsTable == null || arrivalsTable.Count == 0) && !string.IsNullOrWhiteSpace(tableName))
             {
                 // a data table of the model: its snapshot, taken at the run's start; a study varies it as data:<table>
-                if (!clock.Context.Data.TryGet(tableName, out var table))
+                if (!data.TryGet(tableName, out var table))
                     throw new System.FormatException($"Source '{config.Name}': no data table '{tableName}' in the model " +
-                                                     $"(tables: {(clock.Context.Data.Count == 0 ? "none" : string.Join(", ", clock.Context.Data.Names))}).");
+                                                     $"(tables: {(data.Count == 0 ? "none" : string.Join(", ", data.Names))}).");
                 arrivalsTable = table.ToColumns();
             }
             if ((arrivalsTable == null || arrivalsTable.Count == 0) && !string.IsNullOrWhiteSpace(file))
@@ -62,7 +62,7 @@ namespace SimuLean.Serialization
 
         private static Element BuildSchedule(ElementConfig config, SimClock clock, IVElement vElement)
         {
-            var arrivalsTable = TableOf(config, clock);
+            var arrivalsTable = TableOf(config, clock.Context.Data);
 
             if (arrivalsTable == null || arrivalsTable.Count == 0)
                 // both ways to give it one (an agent cannot use the inspector)
@@ -74,6 +74,15 @@ namespace SimuLean.Serialization
             source.ModelSize = ModelSize(config);
             source.DemandFactor = DemandFactor(config);
             source.ArrivalsOnStop = config.SettingsAs<SourceSettings>().ArrivalsOnStop;   // what the arrivals do while the source is stopped
+            string carrier = config.SettingsAs<SourceSettings>().CarrierColumn?.Trim();
+            if (!string.IsNullOrEmpty(carrier))
+            {
+                if (carrier == "Time" || carrier == "Name" || carrier == "Q" || !arrivalsTable.ContainsKey(carrier))
+                    throw new System.FormatException($"Source '{config.Name}': its carrier column '{carrier}' is not a label column of its table " +
+                                                     $"(columns: {string.Join(", ", arrivalsTable.Keys)}).");
+                source.CarrierColumn = carrier;
+                source.CarrierModelSize = ReplenishmentBuilders.DecodeModelSize(config, ReplenishmentBuilders.CarrierSizePrefix);
+            }
             return source;
         }
 
@@ -82,7 +91,7 @@ namespace SimuLean.Serialization
         {
             double f = config.SettingsAs<SourceSettings>().DemandFactor;
             if (!(f > 0) || double.IsInfinity(f))
-                throw new System.FormatException($"Source '{config.Name}': demand factor {f} must be > 0.");
+                throw new System.FormatException($"Source '{config.Name}': demand factor {f} must be > 0 (a very small one, as 0.000001, leaves the source without arrivals).");
             return f;
         }
 
@@ -98,7 +107,7 @@ namespace SimuLean.Serialization
             var s = config.SettingsAs<SourceSettings>();
             var periods = new List<RatePeriod>();
             var inline = s.RatePeriods ?? new List<RatePeriodSettings>();
-            var table = TableOf(config, clock);
+            var table = TableOf(config, clock.Context.Data);
             bool hasTable = table != null && table.Count > 0;
             if (inline.Count > 0 && hasTable)
                 throw new System.FormatException($"Source '{config.Name}': a rate table both inline (ratePeriods) and from a table; keep one.");

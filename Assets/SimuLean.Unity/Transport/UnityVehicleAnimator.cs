@@ -39,7 +39,8 @@ namespace SimuLean.Unity
     /// there, ahead of the person, turned by the socket's yaw (<see cref="PushesLoad"/>). Joints turn RELATIVE to their rest rotation about the model's lateral axis, so skinned rigs
     /// (bones with rest rotations) and rigid node models (identity rest rotations) animate alike. Nodes are looked up
     /// among the active objects first (a prefab may hold several looks, <see cref="OperatorAppearance"/>).
-    /// Without them the carried items ride at <c>carriedItemOffset</c>. <b>A person walking the vehicle</b> (its child with
+    /// A vehicle with two or more places for loads (<c>CargoSlot_0</c>…, <c>Place_1</c>…, a transfer car's lanes) carries each on
+    /// its own; with one, the loads of a round are stacked. Without them the carried items ride at <c>carriedItemOffset</c>. <b>A person walking the vehicle</b> (its child with
     /// an <see cref="OperatorAppearance"/>, <see cref="walker"/> set): while it drives its other end first he walks at the
     /// end that keeps him facing the motion. Nothing here feeds back into the simulation.</para>
     /// </summary>
@@ -110,6 +111,7 @@ namespace SimuLean.Unity
         private static readonly List<UnityVehicleAnimator> active = new List<UnityVehicleAnimator>();
         private void OnEnable() { if (!active.Contains(this)) active.Add(this); }
         private void OnDisable() => active.Remove(this);
+        private void OnDestroy() { if (executor != null) executor.TravelStarted -= MoveStarted; }
 
         private TaskExecutor executor;
         private TransportNetwork network;
@@ -128,6 +130,7 @@ namespace SimuLean.Unity
         private Vector3[] routePoints;
         private float[] cumulativeLengths;
         private float totalLength;
+        private int routeStart = -1;   // the route's first node in routePoints (-1: not every node of it has a place)
 
         public TaskExecutor Executor => executor;
 
@@ -138,7 +141,13 @@ namespace SimuLean.Unity
         /// <summary>Binds this view to its executor and the network its locations are points of.</summary>
         public void Bind(TaskExecutor executor, TransportNetwork network, Vector3 carriedItemOffset)
         {
+            if (this.executor != null) this.executor.TravelStarted -= MoveStarted;
             this.executor = executor;
+            executor.TravelStarted += MoveStarted;
+            moves.Clear();
+            if (executor.CurrentLeg != null) moves.Add(executor.CurrentLeg);
+            headingLeg = null;
+            trackHeading = null;
             this.network = network;
             this.carriedItemOffset = carriedItemOffset;
             // bound views are listed even where OnEnable does not run (a model stepped in edit mode)
@@ -150,6 +159,10 @@ namespace SimuLean.Unity
             pushSocket = deck == null ? FindDeep(transform, "PushSocket") : null;
             loadSocket = deck ?? pushSocket ?? FindDeep(transform, "CarrySocket");
             hasDeck = deck != null;
+            places = MilkRunTrainView.CargoPlaces(transform);
+            if (places.Count < 2) places.Clear();   // one place is its load socket's business
+            placeOf.Clear();
+            takeStep = null;
             DropEmptyCarrier();
             escortCarrier = null;
             PushesCarrier = false;
@@ -180,7 +193,13 @@ namespace SimuLean.Unity
             reachItem = null;
             reachOffset = Vector3.zero;
             BindWalker();
+            trailers?.Straighten();
+            trailers = KeepsHeading ? null : TrailerChain.Of(transform, yawOffset);
         }
+
+        // the carts of a member that is a whole train (null: none)
+        private TrailerChain trailers;
+        private readonly List<GameObject> onTrailers = new List<GameObject>();
 
         // A person who pushes his load (a PushSocket node: the cage pusher): the socket's place and yaw in the member's frame,
         // read once from the prefab's pose (the clips sway the bone under it; the load stays steady on the floor)
@@ -408,10 +427,29 @@ namespace SimuLean.Unity
             var station = IsPerson ? StationAt(nodeId) : null;
             if (station == null || !TryNode(nodeId, out Vector3 node)) return false;
             throughDoor = ServicePlaces.Of(station).WayIn != null;
-            p = ServiceRule.StaffPosition(station, this, out _);
-            p.y = node.y;
+            p = ServiceRule.StaffPosition(station, this, out _, ServedAt(station));
+            p.y = FloorOf(station, p, node.y);
             return true;
         }
+
+        // where the item this member works on stands, at a station with several slots: it takes the staff place by it, and
+        // leaves the one it had when it goes from one item to the next of the same station
+        private Vector3? ServedAt(SElement station)
+        {
+            if (!(station is IServesByItem server) || server.ServiceSlots <= 1 || !(server.ItemServedBy(executor) is Item item)
+                || !(item.vItem is GameObject go) || go == null) return null;
+            if (!ReferenceEquals(served, item))
+            {
+                served = item;
+                ServiceRule.ReleaseStaff(this);
+            }
+            return go.transform.position;
+        }
+        private Item served;
+
+        // the height of the floor a person stands on at the station: the station's own (IWorkFloor), else the ground
+        private static float FloorOf(SElement station, Vector3 at, float ground) =>
+            station != null && station.TryGetComponent(out IWorkFloor own) && own.FloorAt(at, out float height) ? height : ground;
 
         private Vector3 WorkOffset(TravelLeg leg, Vector3 at)
         {
@@ -430,6 +468,7 @@ namespace SimuLean.Unity
                 var wn = WorkNodeStation(executor.Location);
                 if (wn.node != null) { station = wn.element; near = wn.node.position; }
             }
+            near ??= ServedAt(station);
             workOffset = Vector3.zero;
             // idle (no task, nothing carried): it waits at a free staff place near its node (a staff base, a nurses' station),
             // else in a spaced block — never on one spot with the others waiting there
@@ -437,7 +476,7 @@ namespace SimuLean.Unity
             {
                 ServiceRule.ReleaseWork(this);
                 Vector3 rest = ServiceRule.RestPosition(this, executor.Location, at, station, out Vector3? restFace);
-                workOffset = rest - at; workOffset.y = 0f;
+                workOffset = rest - at; workOffset.y = FloorOf(station, rest, at.y) - at.y;
                 if (restFace.HasValue)
                 {
                     Vector3 l = restFace.Value - rest; l.y = 0f;
@@ -448,7 +487,7 @@ namespace SimuLean.Unity
             ServiceRule.ReleaseRest(this);
             if (station == null) { ServiceRule.ReleaseStaff(this); return workOffset; }
             Vector3 spot = ServiceRule.StaffPosition(station, this, out Vector3 face, near);
-            workOffset = spot - at; workOffset.y = 0f;   // the walk ended there
+            workOffset = spot - at; workOffset.y = FloorOf(station, spot, at.y) - at.y;   // the walk ended there
             Vector3 look = face - spot; look.y = 0f;
             if (look.sqrMagnitude > 1e-4f) transform.rotation = Quaternion.LookRotation(look.normalized, Vector3.up);
             return workOffset;
@@ -470,6 +509,8 @@ namespace SimuLean.Unity
             Vector3 position = transform.position;
             float reach = 0f;   // a raised location's height above the floor, reached by the forks
             bool reversed = false;   // driving its other end first (a bidirectional traffic track)
+            trailers?.Straighten();   // the member and its load are placed as one straight body, then bent along its way
+            EndMoves(leg);
             if (leg == null)
             {
                 if (TryNode(executor.Location, out Vector3 at))
@@ -478,9 +519,9 @@ namespace SimuLean.Unity
                     if (executor.TravelModel is GridTravel grid) { reach = Mathf.Max(0f, at.y - (float)grid.Grid.Y); at.y = (float)grid.Grid.Y; }
                     position = at;
                 }
-                // arrived: the turn of the last segment it drove is over, even when no frame was drawn while it drove it (a
-                // fast clock): it stands square on its track, as the engine has it, and so does what it hands over
-                if (segmentHeading.HasValue) { transform.rotation = segmentHeading.Value; segmentHeading = null; }
+                // arrived: the turn of the last track it drove is over, even when no frame was drawn while it drove it (a
+                // fast clock): it stands square on that track, as the engine has it, and so does what it hands over
+                if (trackHeading.HasValue) { transform.rotation = trackHeading.Value; trackHeading = null; }
             }
             else if (leg.IsOpenEnded && leg.SegmentIndex >= 0 && leg.Route != null && leg.SegmentIndex + 1 < leg.Route.Count)
             {
@@ -491,40 +532,46 @@ namespace SimuLean.Unity
                 if (!executor.IsWorkPaused) segFraction = d > 0 ? Mathf.Clamp01((float)((now - leg.SegmentStartTime) / d)) : 1f;
                 position = Vector3.Lerp(a, b, segFraction);
                 Vector3 dir = b - a; dir.y = 0;
-                // a new segment: the heading it turns from is the one it has now
-                if (!ReferenceEquals(leg, turnLeg) || leg.SegmentIndex != turnSegment)
+                // a new segment: the heading it turns from is the one the track before it left
+                if (!KeepsHeading && (!ReferenceEquals(leg, headingLeg) || leg.SegmentIndex != headingSegment))
                 {
-                    turnLeg = leg; turnSegment = leg.SegmentIndex; turnFrom = transform.rotation;
+                    PassNodes(leg, leg.SegmentIndex);
+                    turnFrom = HeadingAfter(leg, leg.SegmentIndex - 1);
+                    trackHeading = SegmentHeading(leg, leg.SegmentIndex, turnFrom);
+                    headingLeg = leg; headingSegment = leg.SegmentIndex;
                 }
                 if (!KeepsHeading && dir.sqrMagnitude > 1e-6f)
                 {
-                    // a vehicle that drives either end first leads with the end nearer the track's direction (backs out of
-                    // a dead end), as the engine times its turn
-                    Vector3 motion = dir;
-                    bool bidirectional = executor.TravelModel is TrafficNetworkTravel tnt && tnt.Bidirectional;
-                    if (bidirectional && Vector3.Dot(turnFrom * Quaternion.Euler(0, -yawOffset, 0) * Vector3.forward, dir) < 0f)
-                        dir = -dir;
-                    var heading = Quaternion.LookRotation(dir.normalized, Vector3.up) * Quaternion.Euler(0, yawOffset, 0);
-                    segmentHeading = heading;
+                    var heading = trackHeading ?? transform.rotation;
                     // turning on the spot at the node takes the engine's turn time: it rotates, not snaps
                     transform.rotation = executor.IsWorkPaused && leg.SegmentTurnTime > 0 && now < leg.SegmentStartTime
                         ? transform.rotation
                         : LoadHeading.TurnPose(turnFrom, heading, leg.SegmentStartTime, leg.SegmentTurnTime, now);
                     // its other end first by the heading it shows now (part-way through a turn too)
-                    reversed = bidirectional && Vector3.Dot(transform.rotation * Quaternion.Euler(0, -yawOffset, 0) * Vector3.forward, motion) < 0f;
+                    reversed = LeadsWithEitherEnd && Vector3.Dot(transform.rotation * Quaternion.Euler(0, -yawOffset, 0) * Vector3.forward, dir) < 0f;
                 }
             }
             else
             {
                 if (!ReferenceEquals(leg, cachedLeg)) CacheRoute(leg);
+                if (trackHeading.HasValue) { transform.rotation = trackHeading.Value; trackHeading = null; }
                 float t = (float)leg.Fraction(now);
                 // kinematic travel (axes with acceleration): the position follows the axis profiles, not the time fraction
                 if (executor.TravelModel is AxisTravel && routePoints.Length == 2 && leg.Path == null)
                     position = AxisLegPath.Along(executor.TravelModel, leg, routePoints[0], routePoints[1], now);
                 else position = PointAlongRoute(t);
                 Vector3 dir = PointAlongRoute(Mathf.Min(1f, t + 0.01f)) - PointAlongRoute(t);
+                // held back by the speed limit of some tracks: where it is by when it passes each node, not at an even pace
+                if (routeStart >= 0 && leg.StepAt(now, out int onStep, out double stepDone))
+                {
+                    Vector3 from = routePoints[routeStart + onStep], to = routePoints[routeStart + onStep + 1];
+                    position = Vector3.Lerp(from, to, (float)stepDone);
+                    dir = to - from;
+                }
                 dir.y = 0;
-                if (!KeepsHeading && dir.sqrMagnitude > 1e-6f)
+                // (under traffic it still waits for its first track: it stands as it is, and turns when that track begins)
+                bool waiting = leg.IsOpenEnded && executor.TravelModel is TrafficNetworkTravel;
+                if (!KeepsHeading && !waiting && dir.sqrMagnitude > 1e-6f)
                     transform.rotation = Quaternion.LookRotation(dir.normalized, Vector3.up) * Quaternion.Euler(0, yawOffset, 0);
             }
             PlaceWalker(reversed);
@@ -570,6 +617,9 @@ namespace SimuLean.Unity
                 // the engine hands it to the place — a load the member still carries is drawn by it (Draws), no one else
                 lift = u < 0.6f ? Mathf.Lerp(carryLift, low, u / 0.6f) : low;
             }
+            // up on the loads it already has while it is lifted, down from them while it is put down
+            stacking = riding ?? (step != null && step.Kind == StepKind.Unload && !float.IsNaN(u) ? step.Item : null);
+            stacked = riding != null ? (u - 0.5f) * 2f : 1f - Mathf.Clamp01(u / 0.6f);
             FacePickUp(step, u, leg, riding);
             Reach(step, u, leg, pointLateral);
             bool onFloor = PlaceDrawsHeld(out _);   // the place draws the load (the one rule, Draws)
@@ -577,19 +627,30 @@ namespace SimuLean.Unity
             Lift(lift);
             Walk(executor.Carried.Count > 0 || riding != null);
 
-            if (executor.Carried.Count == 0 && riding == null) { pivotAboveBottomOf.Clear(); carrySocketOf.Clear(); deckLiftOf.Clear(); }
+            if (executor.Carried.Count == 0 && riding == null) { pivotAboveBottomOf.Clear(); carrySocketOf.Clear(); deckLiftOf.Clear(); sizeOf.Clear(); }
             // the carriers pushed are few and kept from frame to frame (a crew pushes its patient's while it carries nothing)
             if (driverPointOf.Count > 32) driverPointOf.Clear();
             PushesCarrier = false;
+            FreePlaces(riding);
+            KeepTakePose(step, riding);
             foreach (Item carried in executor.Carried)
                 if (!(onFloor && ReferenceEquals(carried.vItem, heldLoad))) Ride(carried, position, now);
             if (riding != null && !Contains(executor.Carried, riding)) Ride(riding, position, now);
             GlidePickUp(step, u, riding);
+            GlideAcross(step, u, riding);
             KeepOnRestPlace(step, u, riding);
             bool loaded = executor.Carried.Count > 0 || riding != null;
             if (!loaded && leg == null) Escort();
             else escortCarrier = null;
             WalkBackEmpty(leg, loaded);
+            if (trailers != null)
+            {
+                onTrailers.Clear();
+                foreach (Item it in executor.Carried)
+                    if (it.vItem is GameObject go && go != null && !(onFloor && go == heldLoad)) onTrailers.Add(go);
+                if (riding?.vItem is GameObject taken && taken != null && !onTrailers.Contains(taken)) onTrailers.Add(taken);
+                trailers.Bend(onTrailers);
+            }
         }
 
         // ── pushed carriers (a bed, a stretcher: ItemCarrier with a DriverSocket) ────────────────────
@@ -897,12 +958,94 @@ namespace SimuLean.Unity
             return p;
         }
 
-        // the turn of the segment being driven (traffic): the leg and segment it was taken for, and the heading it starts from
-        private TravelLeg turnLeg;
-        private int turnSegment = -1;
+        // the turn of the segment being driven (traffic): the heading it starts from
         private Quaternion turnFrom = Quaternion.identity;
-        // the heading of the traffic segment being driven (null once it stands at a node with it)
-        private Quaternion? segmentHeading;
+        // the heading of the last track followed (null once it is shown: the member's own is it), and up to which segment of
+        // which move that is
+        private Quaternion? trackHeading;
+        private TravelLeg headingLeg;
+        private int headingSegment = -1;
+
+        // the moves begun and not yet ended here, oldest first: a fast clock ends some, or their last tracks, between two
+        // frames, and the member must still stand with the heading they left. Past the limit the oldest go (a view that is
+        // not drawn): the heading comes from the last ones.
+        private readonly List<TravelLeg> moves = new List<TravelLeg>();
+        private const int MovesKept = 16;
+
+        private void MoveStarted(TaskExecutor member, TravelLeg leg)
+        {
+            if (moves.Count >= MovesKept) moves.RemoveAt(0);
+            moves.Add(leg);
+        }
+
+        // the moves ended since the last frame leave their heading
+        private void EndMoves(TravelLeg current)
+        {
+            while (moves.Count > 0 && !ReferenceEquals(moves[0], current))
+            {
+                var leg = moves[0];
+                moves.RemoveAt(0);
+                if (KeepsHeading) continue;
+                PassNodes(leg, leg.IsOpenEnded || leg.Route == null ? leg.SegmentIndex : leg.Route.Count - 1);
+                if (leg.IsOpenEnded) trackHeading = HeadingAfter(leg, leg.SegmentIndex);
+                // a timed move cut short did not reach its last track
+                else if (moves.Count > 0 || leg.To == executor.Location) trackHeading = HeadingAtEnd(leg);
+                headingLeg = null;
+            }
+        }
+
+        // the nodes a move drove through since the last known, up to `last`: the trailers follow round them too
+        private void PassNodes(TravelLeg leg, int last)
+        {
+            if (trailers == null || leg.Route == null) return;
+            for (int i = ReferenceEquals(leg, headingLeg) ? headingSegment + 1 : 0; i <= last && i < leg.Route.Count; i++)
+                if (TryNode(leg.Route[i], out Vector3 at)) trailers.Passed(at);
+        }
+
+        // a vehicle that drives either end first (its team's option)
+        private bool LeadsWithEitherEnd => executor.TravelModel is TrafficNetworkTravel t && t.Bidirectional;
+
+        // the heading with which a traffic move leaves segment `last`, through every one it drove since the last known
+        private Quaternion HeadingAfter(TravelLeg leg, int last)
+        {
+            Quaternion h = trackHeading ?? transform.rotation;
+            if (leg.Route == null) return h;
+            for (int i = ReferenceEquals(leg, headingLeg) ? headingSegment + 1 : 0; i <= last; i++) h = SegmentHeading(leg, i, h);
+            return h;
+        }
+
+        // the heading on a segment, coming from `from`: along the track; a vehicle that drives either end first leads with the
+        // end nearer the track's direction (backs out of a dead end), as the engine times its turn
+        private Quaternion SegmentHeading(TravelLeg leg, int segment, Quaternion from)
+        {
+            if (segment < 0 || segment + 1 >= leg.Route.Count
+                || !TryNode(leg.Route[segment], out Vector3 a) || !TryNode(leg.Route[segment + 1], out Vector3 b)) return from;
+            Vector3 dir = b - a; dir.y = 0f;
+            if (dir.sqrMagnitude <= 1e-6f) return from;
+            if (LeadsWithEitherEnd && Vector3.Dot(from * Quaternion.Euler(0f, -yawOffset, 0f) * Vector3.forward, dir) < 0f) dir = -dir;
+            return Quaternion.LookRotation(dir.normalized, Vector3.up) * Quaternion.Euler(0f, yawOffset, 0f);
+        }
+
+        // the heading with which a timed move ends: along the last stretch of its way that is not straight up or down
+        private Quaternion HeadingAtEnd(TravelLeg leg)
+        {
+            // (the nodes themselves, not the drawn way: that one takes a staff place at its ends, for a move already over)
+            int points = leg.Path?.Count ?? leg.Route?.Count ?? 2;
+            for (int i = points - 1; i > 0; i--)
+            {
+                if (!PointOf(leg, i - 1, out Vector3 a) || !PointOf(leg, i, out Vector3 b)) continue;
+                Vector3 dir = b - a; dir.y = 0f;
+                if (dir.sqrMagnitude > 1e-6f) return Quaternion.LookRotation(dir.normalized, Vector3.up) * Quaternion.Euler(0f, yawOffset, 0f);
+            }
+            return trackHeading ?? transform.rotation;
+        }
+
+        private bool PointOf(TravelLeg leg, int i, out Vector3 p)
+        {
+            if (leg.Path == null) return TryNode(leg.Route != null ? leg.Route[i] : i == 0 ? leg.From : leg.To, out p);
+            p = new Vector3((float)leg.Path[i].X, (float)leg.Path[i].Y, (float)leg.Path[i].Z);
+            return true;
+        }
 
         private readonly Dictionary<GameObject, Transform> carrySocketOf = new Dictionary<GameObject, Transform>();
 
@@ -937,6 +1080,12 @@ namespace SimuLean.Unity
                 PushCarrier(go, carrier, LeadOfMove(item));
                 return;
             }
+            if (PlaceOf(item) is Transform place)
+            {
+                go.transform.rotation = loadKeepsHeading ? LoadRotation(item, go, now) : place.rotation;
+                go.transform.position = OnPlace(place, go);
+                return;
+            }
             if (pushSocket != null)
             {
                 // pushed on the floor ahead of the person, never lifted to his hands
@@ -952,15 +1101,123 @@ namespace SimuLean.Unity
                 if (socket != null) LoadHeading.PlaceBySocket(go.transform, socket, loadSocket.position, rotation);
                 else
                 {
-                    if (!pivotAboveBottomOf.TryGetValue(go, out float pivotAboveBottom))
-                        pivotAboveBottomOf[go] = pivotAboveBottom = go.transform.position.y - Bottom(go);
-                    go.transform.position = loadSocket.position + Vector3.up * pivotAboveBottom;
+                    go.transform.position = loadSocket.position + Vector3.up * PivotAboveBottom(go);
                     go.transform.rotation = rotation;
                 }
             }
             else go.transform.position = position + carriedItemOffset;
+            go.transform.position += OnTheStack(item, go);
             if (ReferenceEquals(item, reachItem)) go.transform.position += reachOffset;   // out on the arms (reachFromTrack)
         }
+
+        private float PivotAboveBottom(GameObject go)
+        {
+            if (!pivotAboveBottomOf.TryGetValue(go, out float h)) pivotAboveBottomOf[go] = h = go.transform.position.y - Bottom(go);
+            return h;
+        }
+
+        // ── places side by side (a lift's carriage, a transfer car) ──────────
+        // each load keeps the first place that was free when it came, until it leaves; more loads than places stand on the others
+        private List<Transform> places = new List<Transform>();
+        private readonly Dictionary<Item, int> placeOf = new Dictionary<Item, int>();
+        private readonly List<Item> left = new List<Item>();
+
+        private void FreePlaces(Item riding)
+        {
+            if (placeOf.Count == 0) return;
+            left.Clear();
+            foreach (var kv in placeOf) if (kv.Key != riding && !Contains(executor.Carried, kv.Key)) left.Add(kv.Key);
+            foreach (var item in left) placeOf.Remove(item);
+        }
+
+        private Transform PlaceOf(Item item)
+        {
+            if (places.Count == 0) return null;
+            if (!placeOf.TryGetValue(item, out int k))
+            {
+                int fewest = int.MaxValue;
+                for (int i = 0; i < places.Count; i++)
+                {
+                    int on = 0;
+                    foreach (var kv in placeOf) if (kv.Value == i) on++;
+                    if (on < fewest) { fewest = on; k = i; }
+                }
+                placeOf[item] = k;
+            }
+            return places[k];
+        }
+
+        // on its place, above what already stands there
+        private Vector3 OnPlace(Transform place, GameObject load) => place.position + Vector3.up * (PivotAboveBottom(load) + StackedUnder(load, place));
+
+        // a load goes straight across between the place it waits at and its own on the vehicle: over the second half of the
+        // load time, and over the first 60 % of the unload time
+        private TaskStep takeStep;
+        private Vector3 takeFrom;
+        private Quaternion takeFromRotation;
+
+        private void KeepTakePose(TaskStep step, Item riding)
+        {
+            if (places.Count == 0 || riding == null || ReferenceEquals(step, takeStep) || !(riding.vItem is GameObject go) || go == null) return;
+            takeStep = step;
+            takeFrom = go.transform.position;
+            takeFromRotation = go.transform.rotation;
+        }
+
+        private void GlideAcross(TaskStep step, float u, Item riding)
+        {
+            if (places.Count == 0 || step == null || float.IsNaN(u) || step.Item == null || !placeOf.ContainsKey(step.Item)
+                || !(step.Item.vItem is GameObject go) || go == null) return;
+            var t = go.transform;
+            if (ReferenceEquals(step.Item, riding) && ReferenceEquals(step, takeStep))
+            {
+                float across = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((u - 0.5f) * 2f));
+                t.SetPositionAndRotation(Vector3.Lerp(takeFrom, t.position, across), Quaternion.Slerp(takeFromRotation, t.rotation, across));
+            }
+            else if (step.Kind == StepKind.Unload && RestOfStep(step, step.Item, out Vector3 rest))
+                t.position = Vector3.Lerp(t.position, rest, Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(u / 0.6f)));
+        }
+
+        // the loads of a round stand on one another in the order they were taken: the height of those under this one (0 with one load)
+        private float StackedUnder(GameObject load, Transform place = null)
+        {
+            float h = 0f;
+            foreach (Item c in executor.Carried)
+            {
+                if (ReferenceEquals(c.vItem, load)) break;
+                if (!(c.vItem is GameObject under) || under == null || (placeOf.TryGetValue(c, out int k) ? places[k] : null) != place) continue;
+                h += SizeOf(under).y;
+            }
+            return h;
+        }
+
+        // Its place on the loads under it. One being lifted goes up beside them and then in over them (put down: the same, back),
+        // so that it does not pass through them.
+        private Vector3 OnTheStack(Item item, GameObject go)
+        {
+            float h = StackedUnder(go);
+            if (h <= 0f || !ReferenceEquals(item, stacking)) return Vector3.up * h;
+            float aside = 0f;
+            foreach (Item c in executor.Carried)
+                if (c.vItem is GameObject other && other != null) aside = Mathf.Max(aside, SizeOf(other).x);
+            return Vector3.up * (h * Mathf.Clamp01(stacked / 0.7f)) + transform.right * (aside * (1f - Mathf.Clamp01((stacked - 0.7f) / 0.3f)));
+        }
+
+        // a load's widest side on the floor, whatever its turn (x), and its height (y)
+        private Vector2 SizeOf(GameObject load)
+        {
+            if (sizeOf.TryGetValue(load, out Vector2 size)) return size;
+            float wide = 0f;
+            foreach (var r in load.GetComponentsInChildren<Renderer>())
+                wide = Mathf.Max(wide, new Vector2(r.bounds.size.x, r.bounds.size.z).magnitude);
+            return sizeOf[load] = new Vector2(wide, Mathf.Max(0f, Top(load) - Bottom(load)));
+        }
+
+        private Item stacking;   // the load being lifted or put down, and how much of its height in the stack it has
+        private float stacked;
+
+        // each carried load's size, measured once
+        private readonly Dictionary<GameObject, Vector2> sizeOf = new Dictionary<GameObject, Vector2>();
 
         /// <summary>Where a load stands on this member's deck now (its carry socket on the member's <c>LoadSocket</c>, else its
         /// bottom there; without a load socket at the carried-item offset), turned as the member would carry it — without
@@ -972,25 +1229,32 @@ namespace SimuLean.Unity
             if (executor == null || load == null) return false;
             var lt = load.transform;
             if (loadKeepsHeading) rotation = Quaternion.Euler(0f, lt.eulerAngles.y, 0f);
+            foreach (var kv in placeOf)
+                if (ReferenceEquals(kv.Key.vItem, load))
+                {
+                    if (!loadKeepsHeading) rotation = places[kv.Value].rotation;
+                    position = OnPlace(places[kv.Value], load);
+                    return true;
+                }
             if (pushSocket != null)
             {
                 if (!loadKeepsHeading) rotation = PushHeading;
-                position = PushPivot(load, deckLiftOf);
+                position = PushPivot(load, deckLiftOf) + Vector3.up * StackedUnder(load);
                 return true;
             }
-            if (loadSocket == null) { position = transform.position + carriedItemOffset; return true; }
+            if (loadSocket == null) { position = transform.position + carriedItemOffset + Vector3.up * StackedUnder(load); return true; }
             if (!carrySocketOf.TryGetValue(load, out var socket))
                 carrySocketOf[load] = socket = LoadHeading.FindSocket(lt, carrySocketName);
             if (socket != null)
             {
                 // the socket's offset from the pivot in the load's frame, turned to the deck's heading
                 Vector3 local = Quaternion.Inverse(lt.rotation) * (socket.position - lt.position);
-                position = loadSocket.position - rotation * local;
+                position = loadSocket.position - rotation * local + Vector3.up * StackedUnder(load);
                 return true;
             }
             if (!deckLiftOf.TryGetValue(load, out float pivotAboveBottom))
                 deckLiftOf[load] = pivotAboveBottom = lt.position.y - Bottom(load);
-            position = loadSocket.position + Vector3.up * pivotAboveBottom;
+            position = loadSocket.position + Vector3.up * (pivotAboveBottom + StackedUnder(load));
             return true;
         }
 
@@ -1128,6 +1392,13 @@ namespace SimuLean.Unity
             return min;
         }
 
+        private static float Top(GameObject go)
+        {
+            float max = float.MinValue;
+            foreach (var r in go.GetComponentsInChildren<Renderer>()) max = Mathf.Max(max, r.bounds.max.y);
+            return max == float.MinValue ? go.transform.position.y : max;
+        }
+
         // the first active match (a prefab may hold several looks), else any
         private static Transform FindDeep(Transform root, string n) => FindDeep(root, n, true) ?? FindDeep(root, n, false);
 
@@ -1159,6 +1430,7 @@ namespace SimuLean.Unity
         {
             cachedLeg = leg;
             var points = new List<Vector3>();
+            routeStart = -1;
             if (leg.Path != null)
             {
                 foreach (var w in leg.Path) points.Add(new Vector3((float)w.X, (float)w.Y, (float)w.Z));
@@ -1166,6 +1438,7 @@ namespace SimuLean.Unity
             else if (leg.Route != null)
             {
                 foreach (string id in leg.Route) if (TryNode(id, out Vector3 p)) points.Add(p);
+                if (points.Count == leg.Route.Count) routeStart = 0;
             }
             else
             {
@@ -1176,7 +1449,7 @@ namespace SimuLean.Unity
             // a person's walk to / from a machine starts and ends at its entry, not inside it (a view)
             if (leg.Path == null && points.Count >= 2)
             {
-                if (Entry(leg.From, out Vector3 start, out bool doorOut)) { if (doorOut) points.Insert(0, start); else points[0] = start; }
+                if (Entry(leg.From, out Vector3 start, out bool doorOut)) { if (doorOut) { points.Insert(0, start); if (routeStart == 0) routeStart = 1; } else points[0] = start; }
                 if (Entry(leg.To, out Vector3 end, out bool doorIn)) { if (doorIn) points.Add(end); else points[points.Count - 1] = end; }
             }
             routePoints = points.ToArray();

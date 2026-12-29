@@ -16,6 +16,8 @@ namespace SimuLean.Unity
         public bool OneWay;
         public TrackType Type;
         public int Capacity;
+        /// <summary>Its class: the place of its profile in the network's list (-1 = none).</summary>
+        public int Profile;
 
         /// <summary>The traffic statistics' key of the track: its two node ids in ordinal order (a track counts both
         /// directions, as <c>TrafficControl</c> does).</summary>
@@ -40,6 +42,9 @@ namespace SimuLean.Unity
             var at = new Dictionary<string, Vector3>();
             foreach (var n in network.Nodes)
                 if (n != null && n.Id != null) at[n.Id] = new Vector3((float)n.X, (float)n.Y, (float)n.Z);
+            var classes = new Dictionary<string, int>();
+            for (int i = 0; i < network.Profiles.Count; i++)
+                if (network.Profiles[i]?.Id != null) classes[network.Profiles[i].Id] = i;
             foreach (var t in network.Tracks)
             {
                 if (t == null || t.From == null || t.To == null || t.From == t.To) continue;
@@ -48,6 +53,7 @@ namespace SimuLean.Unity
                 {
                     From = t.From, To = t.To, A = a, B = b, OneWay = !t.Bidirectional, Type = t.Type,
                     Capacity = t.Capacity > 0 ? t.Capacity : Math.Max(1, network.SegmentCapacity),
+                    Profile = t.Profile != null && classes.TryGetValue(t.Profile, out int c) ? c : -1,
                 });
             }
             return list;

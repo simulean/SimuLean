@@ -343,7 +343,7 @@ namespace SimuLean.Testing
             c.Downtimes.Add(lineFail);
 
             // the model's KPIs: arithmetic over the statistics (observed from the warm-up)
-            c.Kpis.Add("_observed = now() - 3600");
+            c.Kpis.Add("_observed = observed()");
             c.Kpis.Add("jobs_per_hour = stat('shipping', 'input') / _observed * 3600");
             c.Kpis.Add("availability = 1 - stat('line', 'state:BREAKDOWN') - stat('line', 'state:WAITING_FOR_REPAIR')");
             // the takt read from the line itself: a study varying it keeps the KPI right

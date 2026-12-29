@@ -13,6 +13,8 @@ namespace SimuLean.Experimentation.Editor
     {
         public string Name = "";
         public int Replications = 1;
+        /// <summary>The layout it runs (empty = the base).</summary>
+        public string Layout = "";
         public List<string> Values = new List<string>();
 
         public ScenarioRow() { }
@@ -27,6 +29,7 @@ namespace SimuLean.Experimentation.Editor
     {
         public string Name = "";
         public int? Replications;
+        public string Layout;
         public string[] Values = Array.Empty<string>();
     }
 
@@ -66,7 +69,7 @@ namespace SimuLean.Experimentation.Editor
     /// </summary>
     public static class ExperimentTable
     {
-        public const string NameHeader = "Scenario", RepsHeader = "Replications";
+        public const string NameHeader = "Scenario", RepsHeader = "Replications", LayoutHeader = "Layout";
         private const int MaxListedErrors = 12;
 
         // ── counts ───────────────────────────────────────────────────────────
@@ -181,19 +184,57 @@ namespace SimuLean.Experimentation.Editor
                                : $"'{v}' has {parts.Length} values, the parameter takes {length}";
         }
 
+        /// <summary>A number as a comma-decimal spreadsheet writes it, with the decimal point, where the parameter takes one number: "1,5" is 1.5. "1,500" is
+        /// left as it is, as it may be a thousand and a half.</summary>
+        public static string DecimalPoint(ParameterInfo info, string value)
+            => info != null && !info.IsText && !info.IsList && info.Kind == VariableKind.Real && info.Length <= 1 && value != null
+               && System.Text.RegularExpressions.Regex.IsMatch(value.Trim(), @"^[-+]?\d+,(\d{1,2}|\d{4,})$") ? value.Trim().Replace(',', '.') : value;
+
         // ── TSV (Excel's clipboard format) ───────────────────────────────────
 
-        /// <summary>The scenarios as tab-separated text: a header (Scenario, Replications, then each parameter's name) and a
-        /// row per scenario. A cell with a tab, a line break or a quote is quoted, as Excel does.</summary>
+        /// <summary>A text file of scenarios (separated by commas, semicolons or tabs, found by itself) as <see cref="ParsePaste"/> reads it.</summary>
+        public static string FromFile(string path)
+        {
+            // Excel keeps the file it shows open for itself
+            using var stream = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite);
+            using var bytes = new System.IO.MemoryStream();
+            stream.CopyTo(bytes);
+            return FromCsv(TextOf(bytes.ToArray()));
+        }
+
+        /// <summary>The text of a file in UTF-8 or, when it is not, in the Western code page Excel's plain CSV is written with.</summary>
+        internal static string TextOf(byte[] file)
+        {
+            try
+            {
+                bool utf16 = file.Length > 1 && (file[0] == 0xFF && file[1] == 0xFE || file[0] == 0xFE && file[1] == 0xFF);
+                if (!utf16) new UTF8Encoding(false, true).GetCharCount(file);   // the reader does not refuse a letter cut at the very end
+                using var reader = new System.IO.StreamReader(new System.IO.MemoryStream(file), new UTF8Encoding(false, true));
+                return reader.ReadToEnd();
+            }
+            catch (DecoderFallbackException) { return Encoding.GetEncoding("iso-8859-1").GetString(file); }
+        }
+
+        public static string FromCsv(string text)
+            => string.Join("\r\n", SimuLean.Data.TableReader.ParseCsv(text ?? "").Select(row => string.Join("\t", row.Select(Cell))));
+
+
+        /// <summary>The scenarios as tab-separated text: a header (Scenario, Replications, Layout when a scenario has one, then
+        /// each parameter's name) and a row per scenario. A cell with a tab, a line break or a quote is quoted, as Excel does.</summary>
         public static string ToTsv(IReadOnlyList<string> parameterNames, IEnumerable<ScenarioRow> rows)
         {
             var sb = new StringBuilder();
+            var all = rows.ToList();
+            // a parameter of that name keeps the column: a paste could not tell them apart
+            bool laid = all.Any(r => !string.IsNullOrWhiteSpace(r.Layout)) && !parameterNames.Any(p => Eq((p ?? "").Trim(), LayoutHeader));
             var header = new List<string> { NameHeader, RepsHeader };
+            if (laid) header.Add(LayoutHeader);
             header.AddRange(parameterNames);
             sb.Append(string.Join("\t", header.Select(Cell))).Append("\r\n");
-            foreach (var r in rows)
+            foreach (var r in all)
             {
                 var cells = new List<string> { r.Name, Math.Max(1, r.Replications).ToString(CultureInfo.InvariantCulture) };
+                if (laid) cells.Add(string.IsNullOrWhiteSpace(r.Layout) ? Study.BaseLayout : r.Layout.Trim());
                 for (int p = 0; p < parameterNames.Count; p++) cells.Add(p < r.Values.Count ? r.Values[p] ?? "" : "");
                 sb.Append(string.Join("\t", cells.Select(Cell))).Append("\r\n");
             }
@@ -250,19 +291,20 @@ namespace SimuLean.Experimentation.Editor
         }
 
         /// <summary>
-        /// Reads a pasted table: the header names the columns (Scenario — or Name —, Replications — or Reps —, and
+        /// Reads a pasted table: the header names the columns (Scenario — or Name —, Replications — or Reps —, Layout, and
         /// parameters by name, any case, in any order; a column of another name is skipped and reported), then a scenario
         /// per row. Names must be present and unique, replications whole numbers ≥ 1, and each value fit its parameter
-        /// (<paramref name="check"/>: parameter index and value → the problem, or null).
+        /// (<paramref name="check"/>: parameter index and value → the problem, or null); a layout must be one of
+        /// <paramref name="layouts"/>, the base's name or empty.
         /// </summary>
-        public static PasteResult ParsePaste(string text, IReadOnlyList<string> parameterNames, Func<int, string, string> check = null)
+        public static PasteResult ParsePaste(string text, IReadOnlyList<string> parameterNames, Func<int, string, string> check = null, IReadOnlyList<string> layouts = null)
         {
             var result = new PasteResult();
             var rows = ParseCells(text);
             if (rows.Count == 0) { result.Errors.Add("The clipboard holds no table."); return result; }
 
             var header = rows[0];
-            int nameCol = -1, repsCol = -1;
+            int nameCol = -1, repsCol = -1, layoutCol = -1;
             var paramOfCol = new int[header.Count];
             var taken = new HashSet<int>();
             for (int c = 0; c < header.Count; c++)
@@ -275,11 +317,12 @@ namespace SimuLean.Experimentation.Editor
                 for (int k = 0; k < parameterNames.Count; k++)
                     if (!taken.Contains(k) && Eq(h, (parameterNames[k] ?? "").Trim())) { p = k; break; }
                 if (p >= 0) { paramOfCol[c] = p; taken.Add(p); result.PastedParameters.Add(p); }
+                else if (layoutCol < 0 && Eq(h, LayoutHeader)) layoutCol = c;
                 else if (h.Length > 0) result.IgnoredColumns.Add(h);
             }
             if (nameCol < 0)
             {
-                result.Errors.Add($"The first row must be the header: {NameHeader}, {RepsHeader}, then the parameters' names (Copy as TSV writes one).");
+                result.Errors.Add($"The first row must be the header: {NameHeader}, {RepsHeader}, then the parameters' names (Copy writes one).");
                 return result;
             }
 
@@ -296,6 +339,13 @@ namespace SimuLean.Experimentation.Editor
                     string reps = Get(cells, repsCol).Trim();
                     if (int.TryParse(reps, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n >= 1) s.Replications = n;
                     else result.Errors.Add($"Row {line} ('{s.Name}'): replications '{reps}' is not a whole number ≥ 1.");
+                }
+                if (layoutCol >= 0)
+                {
+                    string layout = Get(cells, layoutCol).Trim();
+                    s.Layout = layout.Length == 0 || Eq(layout, Study.BaseLayout) ? "" : layouts?.FirstOrDefault(l => Eq(l, layout));
+                    if (s.Layout == null)
+                        result.Errors.Add($"Row {line} ('{s.Name}'): the scene has no layout '{layout}' (layouts: {string.Join(", ", new[] { Study.BaseLayout }.Concat(layouts ?? Array.Empty<string>()))}).");
                 }
                 for (int c = cells.Count; c-- > header.Count;)
                     if (cells[c].Trim().Length > 0) { result.Errors.Add($"Row {line} ('{s.Name}'): more cells than the header has columns."); break; }
@@ -335,7 +385,7 @@ namespace SimuLean.Experimentation.Editor
             {
                 bool existing = byName.TryGetValue(s.Name, out var old);
                 var from = existing ? old : baseRow;
-                var row = new ScenarioRow { Name = s.Name, Replications = s.Replications ?? (existing ? Math.Max(1, old.Replications) : 1) };
+                var row = new ScenarioRow { Name = s.Name, Replications = s.Replications ?? (existing ? Math.Max(1, old.Replications) : 1), Layout = s.Layout ?? from?.Layout ?? "" };
                 for (int p = 0; p < parameterCount; p++)
                     row.Values.Add(p < s.Values.Length && s.Values[p] != null ? s.Values[p]
                                  : from != null && p < from.Values.Count ? from.Values[p] ?? "" : "");

@@ -34,14 +34,18 @@ namespace SimuLean.Unity
             var elements = c.Clock != null ? c.Clock.Context.Elements : null;
             var carrier = CarrierOf(item, elements, c.Owner);
             var stored = StoredIn(item, elements, out StoredItem record);
-            Element at = carrier == null && stored == null ? PlaceOf(c.Owner) : null;
+            // the engine's record first: an item that waits to be loaded is in its element still, wherever its visual hangs
+            Element at = carrier == null && stored == null ? HolderOf(item, elements) ?? PlaceOf(c.Owner) : null;
 
+            string place = at != null ? ElementInspectorReport.NameOf(at) : null;
+
+            string visual = c.Owner != null ? ElementInspectorReport.SceneName(c.Owner) : null;
             string state = carrier != null ? "Carried" : stored != null ? (record.LaneId != null ? "Stored" : "On its way to a lane")
-                         : at != null ? "In " + at.Name : "Moving";
+                         : at != null ? "In " + place : "Moving";
             var v = new InspectorView
             {
                 Title = Title(item),
-                Subtitle = "Item" + (c.Owner != null && c.Owner.name != item.Name ? " · " + c.Owner.name : ""),
+                Subtitle = "Item" + (visual != null && visual != item.Name && visual != "Item" ? " · " + visual : ""),
                 StateText = state,
                 StateColor = carrier != null ? InspectorPalette.Travel : stored != null ? InspectorPalette.Idle : InspectorPalette.Content,
             };
@@ -52,8 +56,16 @@ namespace SimuLean.Unity
                 k.Add(new InspectorRow("Where", stored.Name, record.LaneId != null
                     ? "lane " + record.LaneId + (record.DepthIndex > 0 ? " · depth " + record.DepthIndex : "") + " · since " + c.Instant(record.StoredTime)
                     : "on its way to a lane"));
-            else if (at != null) k.Add(new InspectorRow("Where", at.Name));
-            if (carrier != null) k.Add(new InspectorRow("Carried by", carrier.Name, ((object)carrier).GetType().Name));
+            else if (at != null) k.Add(new InspectorRow("Where", place));
+            if (carrier != null) k.Add(new InspectorRow("Carried by", carrier.Name, ElementInspectorReport.TypeName(carrier, c)));
+            // an order that its team's planner keeps waits for that and not for room; when its destination opens is told beside it
+            if (carrier == null)
+                foreach (var w in RequestWait.OfPlannedTeams(c.Clock?.Context, r => ReferenceEquals(r.Item, item)))
+                {
+                    if (TeamInspectorReport.KeptRow(w.Key, w.Value) is InspectorRow kept) { k.Add(kept); v.StateText += " · " + kept.Label.ToLowerInvariant(); }
+                    if (TeamInspectorReport.OpensRow(w.Value, c) is InspectorRow opens) k.Add(opens);
+                    break;
+                }
             k.Add(new InspectorRow("Age", c.Duration(c.Now - item.GetCreationTime()), "created " + c.Instant(item.GetCreationTime())));
 
             if (item.HasProperties && item.Labels.Count > 0) LabelRows(item.Labels, StockPrefixes(elements), k);
@@ -69,7 +81,7 @@ namespace SimuLean.Unity
             d.Add(new InspectorRow("Priority", item.priority.ToString(CultureInfo.InvariantCulture)));
             var parts = item.GetSubItems();
             if (parts != null && parts.Count > 0) d.Add(new InspectorRow("Parts", parts.Count.ToString(CultureInfo.InvariantCulture)));
-            if (c.Owner != null) d.Add(new InspectorRow("Scene object", c.Owner.name));
+            if (c.Owner != null) d.Add(new InspectorRow("Scene object", visual));
             return v;
         }
 
@@ -98,6 +110,25 @@ namespace SimuLean.Unity
                     foreach (var r in s.StoredItems)
                         if (ReferenceEquals(r.Item, item)) { record = r; return s; }
             return null;
+        }
+
+        /// <summary>The element that has <paramref name="item"/> in it by the engine's record of entries and exits, or null
+        /// (it is on its way). Of several, the one it entered last: a Combiner's input keeps the record of a part that has
+        /// gone on. An element's port is that element.</summary>
+        public static Element HolderOf(Item item, IEnumerable<Element> elements)
+        {
+            if (elements == null) return null;
+            Element holder = null;
+            double since = double.NegativeInfinity;
+            foreach (var e in elements)
+            {
+                if (e is Resource || e.StatsCollector == null || !e.StatsCollector.EnteredAt(item, out double entered)) continue;
+                if (entered < since || entered == since && holder.PortOf == null) continue;   // of one instant, the port was before
+                holder = e;
+                since = entered;
+            }
+            while (holder?.PortOf != null) holder = holder.PortOf;
+            return holder;
         }
 
         // the element whose view the item's visual is under (a station, a conveyor), if any

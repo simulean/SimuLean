@@ -57,7 +57,7 @@ namespace SimuLean.Testing
         public static Result Run(string name, SimulationConfig config)
         {
             var clock = new SimClock(config.UseFixedSeed ? (int?)config.Seed : null);
-            var factory = new HeadlessModelFactory(clock, enableLogging: false);
+            using var factory = new HeadlessModelFactory(clock, enableLogging: false);
             Dictionary<string, Element> elements = factory.BuildModel(config);
             factory.StartModel();
             clock.AdvanceClock(config.MaxSimulationTime);

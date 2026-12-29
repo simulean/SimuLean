@@ -27,7 +27,11 @@ namespace SimuLean.Serialization
             storage.Release = config.Settings?.TransportBy?.Release ?? SimuLean.Resources.TransportRelease.AtDelivery;
             // a lane without a node uses the storage's location: its moves take the travel to the rack and the
             // load / unload times — none at all without a location, or with no load / unload time either
-            if (storage.Transport != null) StorageMoveWarning(storage);
+            if (storage.Transport != null)
+            {
+                StorageMoveWarning(storage);
+                ResourceBuild.WarnUnusedByOwnMoves(storage, config, "a storage's own moves, which go one load at a time", clock);
+            }
             if (storage.HasWorkSequence) CheckWorkSequence(storage);
             return true;
         }

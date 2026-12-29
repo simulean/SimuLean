@@ -133,6 +133,16 @@ static class Program
             }
         }
 
+        // a label an element writes and does not declare is taken by the build check as written by the model's records alone
+        Console.WriteLine("- own-labels: an element that writes item labels declares them (Element.OwnLabels)");
+        var writesLabel = new Regex(@"\.SetLabel(Value|Text)\s*\(");
+        var isElement = new Regex(@"class\s+\w+\s*:\s*(Element|FlowElement|SingleJobStation)\b");
+        Check(writesLabel.IsMatch("item.SetLabelValue(\"a\", 1);") && isElement.IsMatch("class Agenda : Element, IX"), "self-test: 'own-labels' sees a write and an element");
+        foreach (var (path, text, _) in sources.Where(s => s.path.StartsWith("Assets/SimuLean.Net/") || s.path.StartsWith("Assets/SimuLean.Continuous/")))
+            if (writesLabel.IsMatch(text) && isElement.IsMatch(text))
+                Check(text.Contains("override IEnumerable<string> OwnLabels") || text.Contains("override IEnumerable<(string label, string value, string origin)> TableLabelWrites"),
+                      $"{path}: an element writes an item label and does not say which — override OwnLabels (the build would refuse a right model that gives the label a text elsewhere).");
+
         // comments say why, not when (CLAUDE.md): no dates, review / battery / round ids, phase names or tracker ids
         Console.WriteLine($"- {HistoryRuleId}: {HistoryWhat} only where allow-listed");
         Check(HistoryTag.IsMatch(Comments("int a = 1; // fixed in review #3 (2026-10-07)")), $"self-test: '{HistoryRuleId}' catches a dated review id");

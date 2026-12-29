@@ -129,7 +129,7 @@ namespace SimuLean.Unity
         {
             var feeders = new List<SElement>();
             foreach (SElement se in UnityCompat.FindAll<SElement>(true))
-                if (se != null && se != this && se.nextElements != null && se.nextElements.Contains(this)) feeders.Add(se);
+                if (se != null && se != this && se.SendsTo(this)) feeders.Add(se);
             return InputPorts(feeders);
         }
 

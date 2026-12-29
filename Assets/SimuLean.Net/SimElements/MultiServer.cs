@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace SimuLean
 {
@@ -242,7 +243,10 @@ namespace SimuLean
                 foreach (var p in new List<ServerProcess>(completed))
                 {
                     if (OfferScan > 0 && offered++ >= OfferScan) break;
-                    if (SendHeldItem(p.theItem)) return true;
+                    if (!SendHeldItem(p.theItem)) continue;
+                    if (OfferScan > 0) OfferNext(completed.ElementAtOrDefault(OfferScan - 1)?.theItem);   // one more is within the scan
+                    if (OutputGivesTurns) OfferNext(completed.FirstOrDefault()?.theItem);
+                    return true;
                 }
                 return started;   // still BLOCKED (a job waiting for its exit may have taken the place)
             }
@@ -253,6 +257,8 @@ namespace SimuLean
 
             completed.Dequeue();
             AfterBlockedSend(theProcess);
+            PrepareLine();   // another item is first now
+            OfferNext(completed.Count > 0 ? completed.Peek().theItem : null);
             return true;
         }
 
@@ -331,6 +337,8 @@ namespace SimuLean
 
             vElement.LoadItem(theItem);
             theProcess.job = Resources?.TakeForEntry(theItem);   // its resources secured before it came in, or null
+            // a place still free that nothing is asked for: the next item is offered now, not when one leaves
+            if (theProcess.job != null && Resources.EntryAsks < GetFreeCapacity()) NotifyInputLater();
             if (theProcess.Turning)
             {
                 AddAwaiting(theProcess);   // held while the turn ends (TurnEnded starts its job)
@@ -445,6 +453,7 @@ namespace SimuLean
         {
             if (keptResources) ((IWorkStation)this).StartProcessing(slot);   // the setup's resources stay for the process
             else BeginProcess(slot);
+            if (PreparesForEntry && CrewSharesTeam && currentItems < capacity) NotifyInputLater();   // the next part
         }
 
         private SimuLean.Resources.ResourceJob AcquireFor(ServerProcess theProcess, Item theItem)
@@ -475,6 +484,7 @@ namespace SimuLean
                 completed.Enqueue(theProcess);
                 SetSlot(theProcess, ElementState.BLOCKED);
                 RaiseItemBlocked(theItem);
+                PrepareLine();   // behind others: not offered yet
             }
         }
 
@@ -487,8 +497,8 @@ namespace SimuLean
                 return false;
             // the part comes in only once the process resources are there (with an exit reservation: once an exit place could be
             // reserved too). A state, no side effects: the request is placed by PrepareForEntry.
-            if (PreparesForEntry)
-                return Resources.ReadyForEntry && (!ReserveExit || CouldReserveExit(theItem));
+            if (PreparesForEntry && !ChoosingByPlace)
+                return Resources.ReadyForEntry(this, theItem) && (!ReserveExit || CouldReserveExit(theItem));
 
             return true;   // admission: the input strategy, checked by the link (CanAccept)
         }
@@ -497,15 +507,66 @@ namespace SimuLean
         public override bool PreparesForEntry => Resources != null && Resources.AcquireBeforeEntry;
 
         /// <summary>Step 1 of entry preparation: a link could not hand <paramref name="theItem"/> over. Its admission first — not input-blocked,
-        /// its input strategy, no place promised to others, a free slot, with an exit reservation an exit place it could reserve — then one
-        /// job's resources are asked (<see cref="SimuLean.Resources.StationResources.RequestAhead"/>).</summary>
-        public override bool PrepareForEntry(Item theItem, Element origin)
+        /// its input strategy, no place promised to others, a free slot, with an exit reservation an exit place it could reserve that
+        /// no other item it asked for counts on — then its job's resources are asked
+        /// (<see cref="SimuLean.Resources.StationResources.RequestAhead"/>).</summary>
+        public override bool PrepareForEntry(Item theItem, Element origin, bool further = false)
         {
             if (!PreparesForEntry || currentItems + TurnsHeld() >= capacity || IsInputBlocked || !ValidateInput(theItem, origin)
-                || RoomReservedForOthers(theItem) || (ReserveExit && !CouldReserveExit(theItem)))
+                || RoomReservedForOthers(theItem))
                 return false;
-            Resources.RequestAhead(this, theItem, GetFreeCapacity());
-            return true;
+            Element exit = null;
+            if (ReserveExit && !CouldReserveExit(theItem, d => ExitFreeBeyondAsks(d, theItem), out exit)) return false;
+            if (CrewSharesTeam && !IsPreparingFor(theItem) && (Resources.EntryAsks > 0 || SettingUp())) return false;
+            return Resources.RequestAhead(this, theItem, origin, GetFreeCapacity(), exit, further);
+        }
+
+        public override bool IsPreparingFor(Item item) => Resources != null && Resources.IsAskedFor(item);
+        internal override int EntryAsks => Resources?.EntryAsks ?? 0;
+        internal override int EntryAsksFrom(Element origin) => Resources?.EntryAsksFrom(origin) ?? 0;
+        internal override void KeepEntryAsks(Element origin, HashSet<Item> usable) => Resources?.KeepEntryAsks(this, origin, usable);
+        internal override void DropEntryAsk(Item item) => Resources?.DropAsk(this, item);
+
+        protected override void OnStopped(StopToken token)
+        {
+            base.OnStopped(token);
+            if (IsInputBlocked && PreparesForEntry) Resources.GiveBackFurther(this);   // nobody waits here for a station that takes nothing
+        }
+
+        // The exit has a place for this item besides those the items asked for before it will reserve (people secured for an item
+        // that cannot come in would wait here, and the exit may need them to get free).
+        private bool ExitFreeBeyondAsks(Element exit, Item item)
+        {
+            int before = Resources.AsksCountingOn(exit, item);
+            if (before == 0) return true;
+            if (exit.RoomByItem) return false;   // its room depends on the items: one at a time
+            int free = exit.FreeCapacityBeyondPromises();
+            return free < 0 || free > before;
+        }
+
+        // The setup's own crew is of a team the process takes from too: the people secured for the parts could be all of them, each
+        // waiting for a crew. One part at a time then, until its setup is over.
+        private bool CrewSharesTeam
+        {
+            get
+            {
+                if (Setup == null || !Setup.IsActive || Setup.KeepForProcess || Setup.Resources == null) return false;
+                foreach (var t in Setup.Resources.Teams) foreach (var u in Resources.Teams) if (t == u) return true;
+                return false;
+            }
+        }
+
+        private bool SettingUp()
+        {
+            foreach (var slot in slots) if (slot.theItem != null && slot.job != null && slot.job.BeforeEntry && !slot.job.ProcessBegun) return true;
+            return false;
+        }
+
+        protected override IEnumerable<Item> LineToOffer() => OfferOrder == OfferOrder.FIFO ? Finished() : null;   // else each is offered
+
+        private IEnumerable<Item> Finished()
+        {
+            foreach (var p in completed) if (!AwaitsCarrier(p.theItem)) yield return p.theItem;
         }
 
         /// <summary>Every item the station holds: waiting for its resources or setting up, in process, finished and blocked.</summary>
@@ -539,6 +600,12 @@ namespace SimuLean
                 if (sp.GetState() == ElementState.SETUP) sp.SetupStart += PauseShiftFor(sp.SetupStart);
             foreach (ServerProcess sp in turning)   // a turn without an item is not in awaitingResource
                 if (sp.WaitIndex < 0 && sp.GetState() == ElementState.SETUP) sp.SetupStart += PauseShiftFor(sp.SetupStart);
+        }
+
+        internal override double ExpectedWorkTime(Item item)
+        {
+            foreach (var slot in slots) if (slot.theItem == item && item != null) return slot.ExpectedLeft();
+            return double.NaN;
         }
 
         void IWorkStation.StartProcessing(ServerProcess theProcess)

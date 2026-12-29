@@ -291,6 +291,11 @@ namespace SimuLean.Signals
             Count++;
         }
 
+        /// <summary>Whether a subscriber would act on <paramref name="kind"/> of <paramref name="publisher"/> now: not a reaction that
+        /// is off, nor one that only draws. Null: nothing subscribed here.</summary>
+        internal bool? Hears(Element publisher, SignalKind kind)
+            => channels.TryGetValue((publisher, kind), out var channel) ? channel.IsHeard : (bool?)null;
+
         // the view-only subscriptions that need a view (visual cues): hooked only while a view sink is attached
         private readonly List<(Element publisher, SignalKind kind, ISignalSink sink, SignalDelivery delivery)> viewSubscriptions
             = new List<(Element, SignalKind, ISignalSink, SignalDelivery)>();
@@ -494,6 +499,8 @@ namespace SimuLean.Signals
             }
 
             public void Add(ISignalSink sink, SignalDelivery delivery, bool viewOnly) => subscribers.Add((sink, delivery, viewOnly));
+
+            public bool IsHeard => subscribers.Exists(x => !x.viewOnly && !(x.sink is Reaction r && !r.Enabled));
 
             public bool Remove(ISignalSink sink)
             {

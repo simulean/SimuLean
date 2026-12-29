@@ -68,6 +68,12 @@ namespace SimuLean.Unity.Editor
             rows.Add((p.FindPropertyRelative("priority"), new GUIContent("Priority",
                 repair ? "Priority of the repair requests: an expression over the element (empty = 1; larger = more important), e.g. 5: served first when the team's Request Order sorts by priority, and with a preemption mode it takes the crew from lower work."
                        : "Request priority: an expression over the item and the element (empty = 1; larger = more important).")));
+            var due = p.FindPropertyRelative("dueTime");
+            if (due != null) rows.Add((due, new GUIContent("Due Time", due.tooltip)));
+            var size = p.FindPropertyRelative("loadSize");
+            if (size != null) rows.Add((size, new GUIContent("Load Size", size.tooltip)));
+            var opens = p.FindPropertyRelative("notBefore");
+            if (opens != null) rows.Add((opens, new GUIContent("Not Before", opens.tooltip)));
             rows.Add((p.FindPropertyRelative("preemption"), new GUIContent("Preemption",
                 "When no member is free: wait (None), or take one from work of strictly lower priority (Resume / Restart the " +
                 "interrupted work; Abort only work without an item).")));

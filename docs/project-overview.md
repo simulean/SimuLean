@@ -11,7 +11,7 @@ kept in sync with the code. For type-level lookup, open the generated [API refer
 **SimuLean** is a C# **discrete-event simulation (DES) engine** for
 manufacturing/logistics systems. **UnitySimuLean** integrates it with Unity so a
 model can be built visually in a scene and animated in 3D. An **optimisation** module (pluggable algorithms:
-random search, a genetic algorithm, any `IOptimizationAlgorithm`) tunes model parameters by running the simulation
+random search, a genetic algorithm, simulated annealing, tabu search, differential evolution, Bayesian optimisation, every combination, any `IOptimizationAlgorithm`) tunes model parameters by running the simulation
 headlessly (no GameObjects) many times on background threads.
 
 ## Repository layout
@@ -42,6 +42,7 @@ Assets/
     Visuals/           Parametric visuals: roller conveyor (RollerConveyorMesh, LOD0/LOD1); Building/ =
                        walls, columns, overhead crane (§4.7.1); FloorPlanUnderlay (§4.7.2);
                        SimVisualDetail + GantryStackerView (Auto/Detailed/Fast machine animation, §4.10)
+  SimuLean.Gis/            Networks from a map file: roads and places (architecture §3.28)
   SimuLean.Optimization/   Optimizer component (algorithms in the engine, pluggable)
   SimuLean.Experimentation/ Batch design-of-experiments runner
   Scenes/              Example scenes (Tutorials/ 01_MM1 … 05_Workshop, sector Packs/, Showcases/)
@@ -49,6 +50,8 @@ Assets/
                        optional runtime tools)
 docs/                  ← this documentation folder (architecture.md, this file, guide/, agents/, api/)
 Tools/Blender/         Headless Blender scripts that generate Art/Models (see its README)
+Tools/Python/          Python module that evaluates a model from a program outside (see its README)
+Tools/Planner/         Python package and examples for planners of resource teams (see its README)
 StandaloneTests/       dotnet harness for the engine outside Unity (Engine.props + stackertests)
 Tools/FloorPlan/       CAD drawing (DWG/DXF) -> floor-plan texture for FloorPlanUnderlay (see its README)
 ```
@@ -136,14 +139,14 @@ Tools/FloorPlan/       CAD drawing (DWG/DXF) -> floor-plan texture for FloorPlan
 - **Batch experiments:** add an `Experimenter` (library: Experiments): parameters and metrics as in the Optimizer,
   one row of values per scenario, replications; headless (background) or in the scene; Excel report.
 - **Optimization:** add an `Optimizer` (library: Experiments), choose parameters and metrics from the catalog
-  pop-ups, write the fitness, pick the algorithm and press *Optimise* (Edit or Play mode).
+  pop-ups, write the fitness, pick the algorithm and press *Run Optimization* (Edit or Play mode).
 
 ## Further reading
 
 - [architecture.md](architecture.md) — full architecture, diagrams, caveats.
 - Feature guides: `Assets/Docs/Headless_And_Experiments.md`, `Assets/Docs/Downtime_And_Calendar.md`,
   `Assets/Docs/Signals_And_Reactions.md` (reactions: "when an element signals, if…, do…"),
-  `Assets/Docs/Expressions.md`, `Assets/Docs/Choice_Rules.md` (one decision in C#: routing, release and dispatch rules), `Assets/Docs/Optional_Runtime_Tools.md`.
+  `Assets/Docs/Expressions.md`, `Assets/Docs/Choice_Rules.md` (one decision in C#: routing, release and dispatch rules), `Assets/Docs/Planners.md` (a team's work decided by a program of the user's; rounds of several loads), `Assets/Docs/Road_Networks.md` (roads of a real map), `Assets/Docs/Optional_Runtime_Tools.md`.
 - The modelling guide [guide/](guide/README.md) and the agents' documentation [agents/](agents/workflow.md) (a short core,
   then topic modules read on demand: `agents/topics/`).
 - `Tools/Blender/README.md` (3D asset pipeline), `Tools/FloorPlan/README.md` (floor plans).

@@ -19,6 +19,10 @@ namespace SimuLean.Unity.Editor.Tests
         private static List<SimuLeanWindow.Entry> Shown() => SimuLeanWindow.CollectEntries().Where(e => !e.Hidden).ToList();
 
         [Test]
+        public void EveryTabOfTheWindowIsInOneSection()
+            => CollectionAssert.AreEqual(SimuLeanWindow.AllTabs, SimuLeanWindow.TabsInSections);
+
+        [Test]
         public void EveryEntryHasAPackAndARole()
         {
             var entries = SimuLeanWindow.CollectEntries();
@@ -214,5 +218,6 @@ namespace SimuLean.Unity.Editor.Tests
                 Assert.GreaterOrEqual(visible.Count, 3, $"the {pack} pack shows tiles of its own under Elements");
             }
         }
+
     }
 }

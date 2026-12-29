@@ -1,0 +1,36 @@
+{
+  "name": "PlasmaCuttingTable",
+  "description": "CNC plasma cutting table for plates up to 12 x 3 m: the bed is empty, the plate is the item on PlatePoint. Portal: the moving gantry, parked at the -X end clear of the bed; it travels along local +X.",
+  "turn": 180,
+  "size": [
+    13.6,
+    3.0,
+    5.65
+  ],
+  "size_tolerance": 0.02,
+  "base": 0.0,
+  "sockets": {
+    "PlatePoint": [
+      0.0,
+      0.7,
+      0.0
+    ],
+    "Portal": [
+      -6.4,
+      0.0,
+      0.0
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      3000
+    ]
+  },
+  "values": {
+    "bed_length": 12.6,
+    "rail_breadth": 4.0,
+    "bed_top": 0.7,
+    "travel": 12.8
+  }
+}

@@ -45,7 +45,7 @@ namespace SimuLean
         private readonly List<ItemWalk> walks = new List<ItemWalk>();
         // the walks waiting at each door, in arrival order (a destination with room takes the first; not a scan of every
         // walk on each notification)
-        private readonly Dictionary<Element, Queue<ItemWalk>> waitingAt = new Dictionary<Element, Queue<ItemWalk>>();
+        private readonly Dictionary<Element, LinkedList<ItemWalk>> waitingAt = new Dictionary<Element, LinkedList<ItemWalk>>();
         private readonly List<Element> candidates = new List<Element>();
         private readonly OutputStrategyContext context = new OutputStrategyContext();
 
@@ -139,6 +139,7 @@ namespace SimuLean
                 (source.GetOutputStrategy() as IRoutingMemory)?.Forget(theItem);   // a per-item choice is spent
                 source.StatsCollector.OnExit(theItem);
                 dest.StatsCollector.OnEntry(theItem);
+                if (reserved != null) dest.OfferRoomLeft(source);
                 return true;
             }
 
@@ -150,6 +151,7 @@ namespace SimuLean
             ItemHandOver.Exit(source, theItem);
             source.StatsCollector.OnExit(theItem);
             dest.PromiseRoom(theItem);                       // its place there, over every link into it
+            if (reserved == null) dest.SetsOffFor(theItem);
             source.ExitHandedOver(theItem);                  // a reserved place is the walk's promise now
             double now = source.GetSimClock().GetSimulationTime();
             var walk = new ItemWalk
@@ -171,14 +173,6 @@ namespace SimuLean
         /// for it, counting the items on their way.</summary>
         public bool WaitAtDoor { get; set; }
 
-        // Room at a destination now, counting the items already on their way to it (by any link); a place promised to this
-        // very item (a list pull that matched it) is its own.
-        private bool HasRoom(Element d, Item item, Element source)
-        {
-            if (d.IsInputBlocked || !d.CheckAvailability(item) || !d.ValidateInput(item, source)) return false;
-            return d.IsRoomPromised(item) || d.HasRoomBeyondPromises(this);
-        }
-
         private Element ChooseDestination(Item item, Element source)
         {
             var strategy = source.GetOutputStrategy();
@@ -190,11 +184,11 @@ namespace SimuLean
                 if (r < 0) return null;
                 Element d = destinations[r];
                 if (WaitAtDoor) return d.ValidateInput(item, source) ? d : null;   // it sets off and waits at the door
-                return HasRoom(d, item, source) ? d : null;
+                return d.HasRoomFor(item, source, this) ? d : null;
             }
             candidates.Clear();
             foreach (var d in destinations)
-                if (WaitAtDoor ? d.ValidateInput(item, source) : HasRoom(d, item, source)) candidates.Add(d);
+                if (WaitAtDoor ? d.ValidateInput(item, source) : d.HasRoomFor(item, source, this)) candidates.Add(d);
             if (candidates.Count == 0) return null;
             if (candidates.Count == 1) return candidates[0];
             int i = strategy.SelectOutput(candidates, item, source, context.Set(source, candidates));
@@ -210,8 +204,8 @@ namespace SimuLean
             if (walk.Leg?.Path != null && Travel is GridTravel grid) grid.Walked(walk.Leg.Path, walk.Leg.EndTime - walk.Leg.StartTime);
             if (Deliver(walk)) return;
             walk.Waiting = true;                             // at the door until the destination has room
-            if (!waitingAt.TryGetValue(walk.To, out var q)) waitingAt[walk.To] = q = new Queue<ItemWalk>();
-            q.Enqueue(walk);
+            if (!waitingAt.TryGetValue(walk.To, out var q)) waitingAt[walk.To] = q = new LinkedList<ItemWalk>();
+            q.AddLast(walk);
         }
 
         private bool Deliver(ItemWalk walk)
@@ -240,8 +234,15 @@ namespace SimuLean
             // the first to arrive at that door enters first
             if (waitingAt.TryGetValue(source, out var q) && q.Count > 0)
             {
-                if (!Deliver(q.Peek())) return false;
-                q.Dequeue();
+                // away from the door first: one that goes straight on through the destination opens it again while it enters
+                ItemWalk first = q.First.Value;
+                q.RemoveFirst();
+                if (!Deliver(first))
+                {
+                    q.AddFirst(first);
+                    foreach (var w in q) if (!source.PrepareForEntry(w.Item, origin)) break;   // for those behind it too
+                    return false;
+                }
                 return true;
             }
             if (origin.IsOutputBlocked) return false;

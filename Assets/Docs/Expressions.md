@@ -11,6 +11,9 @@ is and which **function families** it may call. The same value has one name ever
 |---|---|---|---|---|---|---|
 | a time (`time`) | process / cycle / transport / setup / hold / delay / split / inter-arrival times: sampler type *Expression* | `item`, `element` (the element whose time it is) | item label | ✓ | ✓ | ✓ |
 | a request priority (`priority`) | Resources ▸ Process / Transport *Priority*, assembly tasks | `item`, `element` (the requesting station) | item label | ✓ | ✓ | ✓ |
+| a due time (`dueTime`) | Resources ▸ Process / Transport *Due Time*: absolute model time (`now() + 600`); a missing label = none | `item`, `element` (the requesting station) | item label | — | ✓ | ✓ |
+| a load size (`loadSize`) | Resources ▸ Transport *Load Size*: how much of its carrier's *Capacity* the item takes; a missing label = 1 | `item`, `element` (the requesting element) | item label | — | ✓ | ✓ |
+| a delivery's earliest time (`notBefore`) | Resources ▸ Transport *Not Before*: absolute model time; a missing label = at any time | `item`, `element` (the requesting element) | item label | — | ✓ | ✓ |
 | a job's crew (`crew`) | Resources ▸ Process *Crew* (`processBy.crew`): the members' names, separated by `;` | `item`, `element` (the requesting station) | item label | ✓ | ✓ | ✓ |
 | a routing expression (`routing`) | output strategy *Expression* | `item`, `element` (the router) | item label | ✓ | ✓ | ✓ |
 | a routing score (`score`) | output strategy *BestScore* (`scoreExpression`): one value per next element, the highest wins | `item`, `element` (the router), `out` (the next element scored) | item label | — | ✓ | ✓ |
@@ -26,12 +29,13 @@ is and which **function families** it may call. The same value has one name ever
 | a milk run's filter (`milkRunFilter`) | flow filter, empties filter | `item` (the carrier), `element` (the milk run), `origin` (the carrier's origin) | item label | ✓ | ✓ | ✓ |
 | a resource member's property (`memberProperty`) | team member *Properties* (`name = expression`, evaluated once at build) | `element` (the member) | the member's property | ✓ | ✓ | ✓ |
 | a list's calculated field (`listField`) | list *Fields*, kind *Expression* | `item` (the entry's item), `origin` (where it comes from), `entry` | the entry's field | ✓ | ✓ | ✓ |
-| a milk run's request field (`requestField`) | milk run *Request fields* (`name = formula`) | `item` (the carrier), `origin`, `destination`, `entry` (the request) | the request's field | ✓ | ✓ | ✓ |
+| a team's request order (`requestOrder`) | *Request Order*, a named order's query: each order key | `item` (the load), `origin` (the element that asks), `destination` (where the load goes), `lane` (a storage's move), `entry` | the request's field | ✓ | ✓ | ✓ |
 | a reaction, item signal (`reaction`) | condition, action values, *only if* | `item`, `element` (the signalling element), `signal` | item label | ✓ | ✓ | ✓ |
 | a reaction, element signal (`reactionElement`) | as above, on StateChanged, stops… | `element`, `signal` | — | ✓ | ✓ | ✓ |
 | a reaction, time signal (`reactionTime`) | as above, on Every / AtTime / AtTimes / RunStarted | `signal` | — | ✓ | ✓ | ✓ |
 | a fitness (`fitness`) | optimiser *Fitness* | — | a metric or numeric parameter | — | — | — |
 | a study formula (`study`) | study `where`, `derived` | — | a factor / a metric | — | — | — |
+| a template's hole (`template`) | `simulean_apply`, the holes `${…}`, `let` and `when` of an `each`: filled before the model runs | — | a column of the row, or a name of `let` (a number never equals a word: `gate == 'A'` is false for 0) | — | — | — |
 
 A root or a function the context does not serve is refused when the text is parsed — in the inspector as you type, by
 `simulean_set` / `simulean_apply`, and when the model is built (`'origin.' is not available in a time (roots here:
@@ -50,6 +54,9 @@ reproducible for a model seed.
   `true` / `false`: 0 and a missing value are false, any other number true. **A text is not a condition** — compare it
   (`item.color == 'red'`) or test it with `has(item.color)`. A constant text where a condition goes (`'yes' ? 1 : 0`) fails
   when the text is parsed; a text read at run time (`item.color ? 1 : 0`) stops the run.
+- **A text is not an output.** A routing expression gives the number of an output, from 0 in connection order; a text that reads as a number (`'1'`) counts
+  as it. Any other text (`item.dest` holding an element's name) fails when the model is built, where every write of the label is known then, and else stops the
+  run. To send an item to the element its label names, use the routing *Toward Destination*.
 - **Names are case-sensitive.** Functions and roots are lower-case: `max(…)`, `item.x`; `MAX(1, 2)` or `Item.x` fail when
   parsed, with "did you mean 'max'".
 - **Roots** — one meaning each:
@@ -66,7 +73,7 @@ reproducible for a model seed.
     `reserved`, `x` / `y` / `z`, `level` (its level in a multi-level rack), its properties (`lane.aisle`), `distance` (from the point of the move: the load's I/O node for a put-away, where a
     retrieval delivers; along the network when both are nodes) and `lane['to:NODE']` (the distance to a named node);
     `top.x` — the load at the lane's face (its labels and built-ins; missing for an empty lane);
-  - `entry.x` — a list entry's field (the bare name in list and request fields);
+  - `entry.x` — a list entry's field (the bare name in list fields);
   - `signal.x` — what a reaction's signal carries: `time`, and a timeout's `kind`, `waited`, `action`.
 
   `root['any name']` reads a name with spaces. A **bare name** is the context's default root (see the table).
@@ -77,6 +84,11 @@ reproducible for a model seed.
 - **Texts** compare exactly (case-sensitive, ordinal): `item.color == 'red'`, `element.state == 'IDLE'`; two texts order
   as texts with `< <= > >=` (`'abc' < 'abd'`); a text that reads as a number compares as a number with a number
   (`'007' == 7`); a missing value equals the empty text `''`.
+- **A text where a number goes** (a time, a priority, a due time, a load size, a score, a max wait, a probability, an item statistic,
+  a list's formula, a KPI, a study's formula): a formula that always gives one (`'long'`) is refused; one read in the run (`item.t` holding
+  `long`) counts as 0 — an item statistic leaves it out — and the run warns once per formula, with how many items it happened to. A text that reads
+  as a number (`'7'`) is that number. Where 0 is itself a choice (an output, a stack's position, how many to release, a rate) the run stops instead;
+  a queue's `offerSort` ranks a text as 0 and says nothing. A list's or a team's order warns, also when its key is a plain field (`item.p desc`).
 - **Missing values** count as 0 (or as no text). Say so when it is expected: `has(x)` tests any value — `has(item.x)`,
   `has(get('M1', 'speed'))`, `has(table('times', item.kind, 'time'))` — and `item.x ?? 5` gives a default. A label record
   that counts is `reps = (reps ?? 0) + 1`.
@@ -85,7 +97,7 @@ reproducible for a model seed.
 
 | Family | Functions |
 |---|---|
-| math | `min(a, b, …)` `max(…)` `abs` `floor` `ceil` `round` (half away from zero) `sqrt` `pow(x, y)` `ln(x)` (x > 0) `exp(x)` `clamp(x, lo, hi)` (lo ≤ hi) `if(c, a, b)` `has(x)` (x not missing) `now()` `worktime(a, b)` (the element's working time from a to b, from its shifts; `b - a` without one) |
+| math | `min(a, b, …)` `max(…)` `abs` `floor` `ceil` `round` (half away from zero) `sqrt` `pow(x, y)` `ln(x)` (x > 0) `exp(x)` `clamp(x, lo, hi)` (lo ≤ hi) `if(c, a, b)` `has(x)` (x not missing) `now()` `observed()` (model KPIs only: the time the statistics cover — since the start, or since the warm-up once it is over) `worktime(a, b)` (the element's working time from a to b, from its shifts; `b - a` without one) |
 | random | `rand()` (0–1), `uniform(min, max)` (min ≤ max), `exponential(rate)` (rate > 0; mean 1 / rate, the Exponential sampler's parameter), `normal(mean, sd)` (sd ≥ 0), `triangular(min, mode, max)` (min ≤ mode ≤ max, the Triangular sampler's), `lognormal(mu, sigma)` (sigma ≥ 0; mu and sigma of ln x, the LogNormal sampler's: mean e^(mu + sigma²/2)), `pick(w1, v1, w2, v2, …)` (`v1` with weight `w1`…; weights ≥ 0, all 0 = missing) |
 | model | `content('X')`, `free('X')` (items held / room left), `get('X', 'p')` (a property or built-in of element X), `stat('X', 'statistic')`, `param('X', 'key')` (a parameter of element X as the run was built), `team('T', 'value')`, `list('L', 'value')`, `count('X', 'field', value)` |
 | tables | `table('t', key, 'col'[, 'keyCol'])`, `cell('t', row, 'col')`, `rows('t'[, 'col', value])`, `sum('t', 'col'[, 'keyCol', key])` |
@@ -101,11 +113,12 @@ reproducible for a model seed.
 - **`param('Line', 'takt.constantValue')`** reads a parameter of an element as the run was built — the catalog key a
   study varies (`simulean_params` lists them under `catalog`): a number, or a text for a choice. A study's scenario is
   built with its own levels, so a model KPI such as `performance = stat('Line', 'index_count') * param('Line',
-  'takt.constantValue') / now()` stays right when the takt is varied. An unknown element or key fails when the model is
+  'takt.constantValue') / observed()` stays right when the takt is varied. An unknown element or key fails when the model is
   built, naming the closest key; a key holding several values (a vector) is refused, and so is a field of a distribution the
   element does not use (`takt.constantValue` while the takt is Triangular).
 - **`team('Welders', …)`**: `free` (members free now), `busy` (on a task), `waiting` (requests waiting), and the team's
-  results `members`, `utilization`, `served`, `tasks`, `request_wait_avg`, `request_wait_std`, `requests_waiting_avg`.
+  results `members`, `utilization`, `served`, `tasks`, `request_wait_avg`, `request_wait_std`, `requests_waiting_avg`,
+  `state:X` (its members' mean share of time in a state). A member is read by its name: `stat('Ana', 'utilization')`.
 - **`list('Orders', …)`**: `content` (entries now), `pending` (pulls waiting), `pushed`, `pulled`, `content_avg`,
   `content_max`, `wait_avg`, `wait_std`, `pending_pulls_avg`, `field:F:push_avg` of a monitored field.
 - **`count('M1', 'type', 'A')`**: the items element M1 holds whose label or built-in equals the value; with a list's
@@ -153,7 +166,7 @@ is outside its bounds, a `clamp` whose lower bound is above the upper — a cons
 
 ## List queries and orders
 
-Pull queries, a list's default order, team request / member orders, requirement queries and milk-run orders are
+Pull queries, a list's default order, team request / member orders and requirement queries are
 `field op value; … | order` texts over the entries' fields, with the expression's quoting and names:
 
 - `kind == 'pickup'` (quotes as in an expression; unquoted works too), operators with or without spaces (`prio>=2`,
@@ -161,20 +174,25 @@ Pull queries, a list's default order, team request / member orders, requirement 
 - fields: the entry's own (a list's `age`, `pushTime`, its defined fields), `item.x` (the entry's item — `item.type`,
   `item.priority`, a label) and `origin.x` (where it comes from — `origin.name`, `origin.content`); in a list of items a
   bare name may also be one of the item's labels;
-- team requests: `priority`, `requestTime`, `count`, `oldestItemTime`, `location`, `taskType`, `skill`, `origin.x`,
+- team requests: `priority`, `turn` (an assembly station's task: 1 = first, 0 = none), `age`, `requestTime`, `count`, `oldestItemTime`, `dueTime`, `location`, `taskType`, `skill`, `origin.x`,
   `item.x`, `destination.x` and, for a storage's move, `lane.x` (the lane it works at); a requirement's query may compare
   a member's field with one of these, unquoted (`level == lane.level`);
-- team members: `idleTime`, `utilization`, `tasks`, `capacity`, `distance`, `name`, `location` and their properties;
-- milk-run requests: `distance`, `onBoard`, `originFill`, `kind`, `stop`, its request fields, `item.x`, `origin.x`,
-  `destination.x`.
+- team members: `idleTime`, `utilization`, `tasks`, `capacity`, `distance`, `name`, `location` and their properties.
 
 A field these entries cannot have fails the build with the closest names; in a list of items, an order or query that
-reads a label an entry lacks warns once per list and field.
+reads a label an entry lacks warns once per list and field, and so does a team's request order that reads a label its load lacks
+(`item.p`). A condition `p > 5` on a label that holds the text `'10'` compares letter by letter, and warns when that changes the
+answer: `(p > 5)`, in brackets, is an expression and reads it as a number (not in a team's request order, whose conditions take no
+expression: give the label a number). `p > '5'`, quoted, compares texts on purpose and does not warn.
 
-**Expressions in queries and orders** (lists of items): a condition that is not `field op value` is an expression over
+**Expressions in queries and orders** (lists of items; of a team's request order, its keys): a condition that is not `field op value` is an expression over
 the entry, true when not 0 — `prio * 2 > 3`, `has(item.code)` — and an order key that is not a field name is an
 expression — `| item.prio * 10 + age desc`, `| max(prio, 1)`. Their commas, `;` and `|` inside parentheses or quotes do not
-split them (`||` is the "or"). Team request / member orders and milk-run orders take field names only.
+split them (`||` is the "or"). A team's member order and the
+requirement queries take field names only. In a request order the bare names are the request's fields and nothing else:
+`| priority * 10 + age desc`, `| max(0, dueTime - now())`, `| (origin.content > 5 ? 0 : 1), distance`.
+No due time, or a place out of reach, reads as a very large number (1e12): last, as with the plain field. `distance` may be 0:
+divide by `max(1, distance)`.
 
 **A Queue's offer order** (`offerSort`) uses the same order grammar: `priority desc, due`, `item.prio * 10 + age desc`;
 each key reads the held item (a bare name: its label, else `id`, `type`, `priority`, `created`, `age`, `content`) and the queue

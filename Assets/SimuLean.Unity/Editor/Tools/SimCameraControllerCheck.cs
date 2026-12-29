@@ -18,7 +18,7 @@ namespace SimuLean.Unity.Editor
         private static readonly StringBuilder sb = new StringBuilder();
         private static int failures;
 
-        [MenuItem("Tools/SimuLean/Checks/Camera Controller Check")]
+        [MenuItem(SimuLeanMenu.Checks + "Camera Controller Check", priority = SimuLeanMenu.Maintenance + 2)]
         public static void RunInEditor() { Execute(); }
 
         public static void Run()

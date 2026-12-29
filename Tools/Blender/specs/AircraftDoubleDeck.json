@@ -1,0 +1,96 @@
+{
+  "name": "AircraftDoubleDeck",
+  "description": "Generic four-engined airliner with two full-length passenger decks, parked. Vehicle frame: nose on Unity +Z, origin on the floor under the centre of the overall length. Static dressing: nothing moves. HoldDoor_* lie on the body skin at the middle of the hold-door sill, right-hand side (Unity +X); NoseGear is on the floor under the nose axle. The outer engines' ground clearance (2.33 m) follows the front-view drawing; the published table gives 1.90 m at maximum ramp weight, with the wings bent down by the fuel.",
+  "turn": 0,
+  "size": [
+    79.75,
+    24.12,
+    72.73
+  ],
+  "size_tolerance": 0.005,
+  "base": 0.0,
+  "sockets": {
+    "HoldDoor_Front": [
+      2.341,
+      3.08,
+      24.635
+    ],
+    "HoldDoor_Rear": [
+      2.153,
+      3.1,
+      -11.705
+    ],
+    "NoseGear": [
+      0,
+      0,
+      31.395
+    ]
+  },
+  "socket_tolerance": 0.005,
+  "budget": {
+    "tris": [
+      40000,
+      11000,
+      2500
+    ],
+    "renderers": [
+      3,
+      3,
+      3
+    ]
+  },
+  "values": {
+    "body_width": [
+      7.14,
+      0.03
+    ],
+    "tail_height": [
+      24.12,
+      0.05
+    ],
+    "nose_wheel_station": [
+      4.97,
+      0.01
+    ],
+    "wheelbase": [
+      28.61,
+      0.01
+    ],
+    "main_gear_track": [
+      12.46,
+      0.01
+    ],
+    "wheels": [
+      22,
+      0
+    ],
+    "front_hold_sill": [
+      3.08,
+      0.02
+    ],
+    "rear_hold_sill": [
+      3.1,
+      0.02
+    ],
+    "engine_clearance": [
+      1.08,
+      0.05
+    ],
+    "outer_engine_clearance": [
+      2.3,
+      0.05
+    ],
+    "inner_engine_x": [
+      14.8,
+      0.01
+    ],
+    "outer_engine_x": [
+      25.7,
+      0.01
+    ],
+    "tailplane_span": [
+      30.37,
+      0.02
+    ]
+  }
+}

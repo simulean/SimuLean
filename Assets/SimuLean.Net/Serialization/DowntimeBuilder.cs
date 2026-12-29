@@ -121,7 +121,7 @@ namespace SimuLean.Serialization
         }
 
         // a member's list field that changes during the run (every built-in one but its name)
-        private static bool IsLive(string field)
+        internal static bool IsLive(string field)
             => field != "name" && System.Linq.Enumerable.Contains(SimuLean.Collections.ListFields.Member, field);
 
         private static DowntimeGenerator BuildOne(DowntimeConfig cfg, string targetId, Element target, SimClock clock,
@@ -297,6 +297,15 @@ namespace SimuLean.Serialization
 
         private static ShiftDowntime BuildShift(DowntimeConfig cfg, Element target, SimClock clock)
         {
+            var pattern = PatternOf(cfg, clock.Context.Holidays);
+            if (pattern.Windows.Count == 0 && pattern.ExtraWindows.Count == 0)
+                clock.Context.Warn($"Downtime '{cfg.Id}': its shift has no working hours, so what it applies to never works. Give shiftPattern, e.g. 'Mon-Fri 06:00-14:00'.");
+            return new ShiftDowntime(target, pattern, clock);
+        }
+
+        /// <summary>The working windows of a shift, off on its holidays and on <paramref name="modelHolidays"/> (the model's working calendar).</summary>
+        internal static WeeklyShiftPattern PatternOf(DowntimeConfig cfg, IEnumerable<DateTime> modelHolidays)
+        {
             var pattern = WeeklyShiftPattern.Parse(cfg.Settings?.ShiftPattern ?? "");
             var holidays = cfg.Settings?.Holidays;
             if (holidays != null)
@@ -307,7 +316,7 @@ namespace SimuLean.Serialization
                         throw new FormatException($"Downtime '{cfg.Id}': holiday '{h}' is not a date.");
                     pattern.AddHoliday(d);
                 }
-            foreach (var d in clock.Context.Holidays) pattern.AddHoliday(d);   // the model's working calendar
+            foreach (var d in modelHolidays) pattern.AddHoliday(d);
             var extra = cfg.Settings?.ExtraWindows;
             if (extra != null)
                 foreach (var w in extra)
@@ -316,7 +325,7 @@ namespace SimuLean.Serialization
                     try { var (s, e) = WeeklyShiftPattern.ParseExtraWindow(w); pattern.AddWindow(s, e); }
                     catch (FormatException ex) { throw new FormatException($"Downtime '{cfg.Id}': {ex.Message}", ex); }
                 }
-            return new ShiftDowntime(target, pattern, clock);
+            return pattern;
         }
 
         // ── interval flat-list codec ──────────────────────────────────────────
