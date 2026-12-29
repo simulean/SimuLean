@@ -76,9 +76,8 @@ static partial class Program
                     if (how == "long") Thread.Sleep(3000);
                     if (how == "closes")
                     {
-                        // both: on Windows closing the console's stream leaves the handle open, elsewhere the stream writes to a copy of it
-                        raw.Dispose();
-                        new Microsoft.Win32.SafeHandles.SafeFileHandle(OperatingSystem.IsWindows() ? GetStdHandle(-11) : (IntPtr)1, true).Dispose();
+                        // (closing the console's stream leaves the handle open)
+                        new Microsoft.Win32.SafeHandles.SafeFileHandle(GetStdHandle(-11), true).Dispose();
                         Thread.Sleep(Timeout.Infinite);
                     }
                     if (how == "hang") Thread.Sleep(Timeout.Infinite);
@@ -183,6 +182,8 @@ static partial class Program
             ("closes", "it closed its standard output instead of answering"), ("deep", "Nested more than"), ("otherTeam", "the answer is for the run"), ("crashWithChild", "exit code 3"),
         })
         {
+            // elsewhere the runtime of .NET keeps a copy of the output that no program closes: TestPython has one that can
+            if (how == "closes" && !OperatingSystem.IsWindows()) continue;
             var program = Other(how);
             if (how == "hang") program.AnswerSeconds = 1;
             if (how == "silent") program.StartSeconds = 1;
@@ -499,6 +500,26 @@ def loud(state):
     return {{state.members[0]: [state.tasks[1], 'T3'], 'V2': ['T1']}}
 serve(loud, parameters={{'fails': 2}}, version='7')
 ");
+            string closes = Path.Combine(folder, "closes.py");
+            File.WriteAllText(closes, $@"
+import json, os, sys, time
+for line in iter(sys.stdin.readline, ''):
+    asked = json.loads(line)
+    if asked['type'] == 'plan':
+        os.close(1)
+        time.sleep(600)
+    os.write(1, (json.dumps({{'type': 'hello', 'version': {PlanJson.Version}, 'name': 'closes', 'plannerVersion': '1'}} if asked['type'] == 'hello'
+                            else {{'type': 'ready', 'run': asked['run']}}) + '\n').encode())
+");
+            var closing = new ExternalPlanner(Script(closes));
+            closing.StartRun(NewRun());
+            var waited = Stopwatch.StartNew();
+            var shut = Fails<InvalidOperationException>(() => closing.Plan(PlannerRegistry.Example()), "a program that closes its output");
+            Check(shut != null && shut.Message.Contains("it closed its standard output instead of answering"), shut?.Message);
+            Check(waited.Elapsed.TotalSeconds < 20, $"it does not wait for ever ({waited.Elapsed.TotalSeconds:0.0} s)");
+            EndAll();
+            Check(PlannerProcesses.Count == 0, $"no process is left ({PlannerProcesses.Count})");
+
             // the order of a set of texts is another at each start of Python, unless it is told
             string sets = Path.Combine(folder, "sets.py");
             File.WriteAllText(sets, $@"
