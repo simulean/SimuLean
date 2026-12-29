@@ -76,7 +76,8 @@ static partial class Program
                     if (how == "long") Thread.Sleep(3000);
                     if (how == "closes")
                     {
-                        // (closing the console's stream leaves the handle open)
+                        // both: on Windows closing the console's stream leaves the handle open, elsewhere the stream writes to a copy of it
+                        raw.Dispose();
                         new Microsoft.Win32.SafeHandles.SafeFileHandle(OperatingSystem.IsWindows() ? GetStdHandle(-11) : (IntPtr)1, true).Dispose();
                         Thread.Sleep(Timeout.Infinite);
                     }
