@@ -5,25 +5,50 @@ habits goes wrong. **Key** = the catalog key a study varies (`Owner.key`); the s
 stated. Shared mechanics (links, routing, labels, stops, resources) are in [mechanics.md](mechanics.md); what each
 statistic means in [results-and-data.md](results-and-data.md). ⚠ marks behaviour that often surprises.
 
+The names are those of the Library. An entry that you do not find here by its name is probably a preset: one of these elements with a look and
+usual values ([which one](#presets-which-element-each-one-is)).
+
+**General**
+
 | Element | In one line |
 |---|---|
-| [Source](#source) | Creates items: by inter-arrival time, or from a table of arrivals |
+| [Source](#source) | Creates items: by inter-arrival time, by a rate that changes during the day, or from a table of arrivals |
 | [Sink](#sink) | Takes items out of the model (optionally keeps them) |
 | [Queue](#queue) | A buffer of N items, oldest first |
-| [Length-Limited Lane / Conveyor](#length-limited-lane-and-conveyor) | Lanes whose capacity is a length |
+| [Conveyor](#length-limited-lane-and-conveyor) | A lane with a length and a speed |
+| [Accumulation Lane](#length-limited-lane-and-conveyor) | A lane whose capacity is its length, with no travel time |
+| [Transfer](#transfer) | A conveyor junction: several inputs and outputs, one item at a time |
 | [Multi-Server](#multi-server) | N parallel processing slots, no queue in front |
-| [Delay](#delay) | Unlimited capacity: every item waits its own time |
+| [Delay](#delay) | Every item waits its own time, all at once; no limit unless `capacity` is set |
 | [Combiner](#combiner) | A main item + N components → one assembled item |
+| [Separator](#separator) | A container → its contents, or an item → N copies |
 | [Assembly Station](#assembly-station) | A job through a network of tasks that draw materials by SKU |
 | [Picking Station](#picking-station) | An order container filled from stock by a pick list |
 | [Stacker](#stacker) | Builds stacks at N positions, released as one compound item |
-| [Storage System / Rack](#storage-system-and-storage-rack) | Lanes of stored units (selective, drive-in, push-back, floor…) |
-| [Agenda](#agenda-healthcare) | Healthcare: books every arrival into a slot and releases it then |
-| [Erection Dock](#erection-dock-shipbuilding) | Shipbuilding: erects blocks in order on a hull that stays |
+| [Storage System / Storage Rack](#storage-system-and-storage-rack) | Lanes of stored units (pallet rack, drive-in, push-back, floor…) |
+
+**By pack**
+
+| Element | Pack | In one line |
+|---|---|---|
+| [Paced Line](#paced-line-manufacturing) | Manufacturing | An indexing assembly line, with its takt and its stations |
+| [Resequencing Bank](#resequencing-bank-manufacturing) | Manufacturing | Parallel lanes that restore a planned sequence or form colour blocks |
+| [Sequencing Station](#sequencing-station-manufacturing) | Manufacturing | Fills carriers with one piece per call-off order, in sequence |
+| [Line-Side Unpacker](#line-side-unpacker-intralogistics) | Intralogistics | Empties carriers at the line, piece by piece |
+| [Call-Off Point](#call-off-point-intralogistics) | Intralogistics | Orders the parts of each vehicle that passes |
+| [Pick Face](#pick-face-intralogistics) | Intralogistics | The picking location of one SKU, with its replenishment |
+| [Base-Stock Replenisher](#base-stock-replenisher-intralogistics) | Intralogistics | Truckloads that replace what has been consumed |
+| [Milk Run](#milk-run-intralogistics) | Intralogistics | A vehicle with several carriers on fixed tours |
+| [Cross-Belt Sorter](#cross-belt-sorter-intralogistics) | Intralogistics | A loop of carriers that takes each item to its chute |
+| [Agenda](#agenda-healthcare) | Healthcare | Books every arrival into a slot and releases it then |
+| [Erection Dock](#erection-dock-shipbuilding) | Shipbuilding | Erects blocks in order on a hull that stays |
+| [Flow Source, Tank, Flow Station…](#flow-elements-continuous) | Continuous | Nine elements for material that flows: liquids, bulk |
+
+**What is not in the flow** — the teams of people and vehicles, the networks they move on, lists, downtimes, reactions, data tables, experiments: [Tools](#tools).
 
 ## Source
 
-Two modes (`mode`): **InterArrival** and **Schedule** (the scene default).
+Three modes (`mode`): **InterArrival**, **RateTable** and **Schedule** (the scene default).
 
 **InterArrival** — `itemsPerArrival` items per arrival (default 1: a batch, such as a truck of 4 pallets, comes at
 once and its items leave one after another); gaps from `interArrival*` (the scene default is Exponential, mean 5),
@@ -34,6 +59,11 @@ divided by `demandFactor`.
   the item leaves. This models a blocked supply, not lost demand: to keep every order, put an unlimited
   [Queue](#queue) (or a list) right after the source and read its content.
 - There is no maximum number of items: it creates until the run ends.
+
+**RateTable** — arrivals at random whose rate changes by period: the peaks of a shop, the hours of an emergency department. The periods are `ratePeriods` (`start`, and `rate` in arrivals
+per model time unit) or a table with the columns `Start` and `Rate`; `demandFactor` multiplies the rates.
+- The rate is 0 before the first period. ⚠ The last one holds until the end of the run: finish with a period of rate 0 to close the door.
+- One item per arrival. When the next element refuses, it behaves as InterArrival: it keeps that item and draws the next arrival once it has left.
 
 **Schedule** — one event per table row: columns `Time` (absolute), `Name` (the item type), `Q` (quantity, default 1);
 **every other column becomes a label** of the items. The table comes from a data table, a file or an SQL query
@@ -47,15 +77,15 @@ divided by `demandFactor`.
   value come inside one item, called as the column; a Separator takes them out and lets the empty lorry go. *Carrier Prefab* is its look, *Carrier
   Floor* the deck where the load is packed.
 
-**Both modes** — `createLabels` sets labels on every item as it is created, `name = expression` records like every
+**All modes** — `createLabels` sets labels on every item as it is created, `name = expression` records like every
 label (`prio = 5`, `sku = 'A-07'` — text in quotes, `mix = pick(0.7, 'std', 0.3, 'rush')`, `due = now() + 480`,
 `serial = id`); a Schedule table's column of the same name overrides them. **Item size**: with `sizeFromModel` (default on) the items get the size
 of the `itemPrefab` (labels `width`, `height`, `length`, metres) where their labels or table columns set none — a
 label always wins; headless the size travels as `modelWidth` / `modelHeight` / `modelLength`. **A stopped source** (a downtime on it,
-`arrivalsOnStop`): **Hold** (the default) — it cannot hand items over, so InterArrival keeps the items that came
-and stops its clock, and Schedule keeps its timetable and fills its backlog (the rows leave together when the stop ends);
+`arrivalsOnStop`): **Hold** (the default) — it cannot hand items over, so InterArrival and RateTable keep the item that came
+and stop their clock, and Schedule keeps its timetable and fills its backlog (the rows leave together when the stop ends);
 **Pause** — no arrivals during the stop, the time to the next one (and a Schedule's whole remaining timetable) is shifted
-by the stop: nothing piles up (a supplier that does not work); **Lose** — the arrivals come and are dropped, counted in
+by the stop, except the periods of a RateTable, which stay at their hours: nothing piles up (a supplier that does not work); **Lose** — the arrivals come and are dropped, counted in
 `lost_arrivals` (customers who find the door closed). A source holds no content and has no stay time.
 
 ## Sink
@@ -64,7 +94,7 @@ Takes every item (never full). `keepItems` keeps them (a finished-goods area): t
 not count them as waiting, and the makespan includes them.
 - ⚠ Its `content` is the **cumulative count received** (it never decreases) and its "utilisation" is the share of time
   since the first item arrived. Read `input` (or the metric `Sink.input`) for throughput.
-- No stay times are recorded at a sink.
+- No stay times are recorded at a sink; it records the **time in the system** of each item instead (`tis_avg`, `tis_p90`…).
 
 ## Queue
 
@@ -79,6 +109,11 @@ receiver's input strategy with the queue's release mode — and the queue choose
   `count('Kits', 'order', item.order) desc`): the best is offered first, ties oldest first. With `FIFO` only the best is
   offered (a new best arrival is offered at once); with `AnyAccepted` they are offered best first. Keys are read live.
 - New arrivals are accepted up to capacity while the head is blocked.
+- **Items that do not wait for ever** (*Max Wait*, `maxWait`: a time or an expression; empty = no limit). When it is over, *On Timeout* (`onTimeout`) says what happens: *Keep Waiting* (the default:
+  it is only counted), or *Reroute* / *Give Up*, which send the item to *Timeout Target*, for example a Sink for the customers who leave
+  ([the rules](../../Assets/Docs/Resource_Primitives.md#4-a-limit-on-any-wait-max-wait)).
+- **Fewer setups** (*Group By Setup*, `groupBySetup`, off): it offers first the items that the next station is already set up for; *Group Limit* (`groupLimit`, 0 = none) is the most that may go ahead
+  of the oldest. An order that no formula gives can be a rule of your own (`offerRule`, [Choice_Rules.md](../../Assets/Docs/Choice_Rules.md)).
 - Its state: IDLE when empty; **BLOCKED** while it holds items none of which can leave now (no destination could take
   the head — any of the first items with `AnyAccepted`); PROCESSING otherwise. Items waiting in a list for a puller are
   not blocked. Its "utilisation" is the share of time **not empty** (PROCESSING + BLOCKED), as 100 % − empty in a
@@ -118,12 +153,14 @@ In the Library it is placed through two presets: **Conveyor** — one lane with 
 follows the lane's length — and **Accumulation Lane** — one lane without speed (trucks at a gate, blocks on a quay,
 pallets of several lengths), its outline painted on the floor.
 - An item goes to the first lane (lowest index) where it fits; no balancing between lanes. An item longer than every
-  lane is accepted only by an empty lane, and only with `acceptOversize` (default on) — otherwise it is never accepted.
+  lane is accepted only by an empty lane, and only with `acceptOversizeOnEmptyLane` (default on) — otherwise it is never accepted.
 - Items leave in global arrival order (FIFO across lanes); a refused head blocks the whole element.
 - **`speed`** (length per time unit; default 0): with 0 an item is at the exit as soon as it enters (an accumulation
   buffer); with a speed it is a **conveyor** — each item takes its lane's length ÷ speed to reach the end, then leaves
   from the front of its lane (items accumulate behind a refused front; lanes leave in order of arrival at their end; no
-  item passes straight through). A stop pauses the conveying. Set it on the Conveyor preset for a moving conveyor.
+  item passes straight through). A stop pauses the conveying. The Conveyor preset comes with 6 m at 0.3 m/s, the Accumulation Lane with 8 m and no speed.
+  ⚠ An item enters only when the one before has moved clear of the entry, so a conveyor takes at most speed ÷ (item length + `gap`) items per time unit.
+  *Move Up At Speed* (`moveUpAtSpeed`, off): the items that wait at the front roll up at the speed when one leaves; off, they are in their new place at once.
 - **Carriers** (`entryPitch`, `entryPhase`; with a speed): the lane is a chain of carriers passing its entry every
   `entryPitch ÷ speed`, one of them at the time `entryPhase` — a sorter's trays, a chain conveyor's carriers. An item
   enters only as a free carrier passes, one item per carrier, and waits upstream in between; the lane holds one item
@@ -165,7 +202,8 @@ plain flow connections (no carried, walking or list links).
 - **Setups** (`setup`, keys `setup.when` / `setup.label` / `setup.setupFirst` / `setup.time` / `setup.setupBy.team`… / `setup.keepForProcess`): before
   each item (Each Item) or when the item's label changes **at that slot** (Label Change; the slot's first item too by
   default); any time distribution; by the machine alone, a team of its own, or the process's operators kept for the
-  process (see Mechanics ▸ Resources). The slot is SETUP meanwhile; the Combiner and the Picking Station set up the same way.
+  process (see Mechanics ▸ Resources). The slot is SETUP meanwhile. A table can give the time from each product to each other (`setup.matrix`), and `setup.after` does it once the item has left, as a
+  cleaning ([Setups_And_Changeovers.md](../../Assets/Docs/Setups_And_Changeovers.md)). The Combiner, the Picking Station, the Assembly Station, the Stacker and the Erection Dock have setups too.
 - A finished item that cannot leave stays in its slot (BLOCKED), so the free capacity shrinks. Finished items leave in
   the order they finished (`offerOrder` `AnyAccepted` lets any of them go first to a receiver that accepts it).
   ⚠ Connected to itself (a repeat loop) a full station deadlocks: the item keeps its slot while offered back — send it to
@@ -175,7 +213,9 @@ plain flow connections (no carried, walking or list links).
 - **Resources** (`processBy`): the item enters the slot first, the slot requests the team (WAITING_FOR_RESOURCE) and
   processing starts when all of them have arrived; they are released at the end of the process (default), when the
   item leaves (`ItemLeaves`, kept while blocked) or when it enters another element (`AtElement`); `HoldFor` lets them
-  go after their own time.
+  go after their own time. *Before The Part* (`processBy.acquireBeforeEntry`, off; only this element has it): the team comes first and the part waits upstream.
+- **Reserve the exit** (`reserveExit`, off): a job starts only once a place is promised at the next element, so a finished item never waits in its slot
+  ([how](../../Assets/Docs/Resource_Primitives.md#2-reserve-room-downstream-before-a-job)). The Combiner, the Picking Station, the Delay and the Storage have it too.
 - `utilization` is the mean over the slots (one busy slot of three = 1/3); the element's state shows PROCESSING while
   any slot processes.
 
@@ -214,7 +254,8 @@ drawn time → the main item leaves (`capacity` = assemblies in parallel).
 - `updateRequirements` reads each requirement from a label of the main item; a main item without the label needs the
   configured number. The default `requirements` is `{2}` (scene and config).
 - **Output**: the same main item (same id and labels). Components are consumed (`batchMode` off) or travel on as
-  sub-items (`batchMode` on); their labels are not merged.
+  sub-items (*Keep components*, `batchMode`, on): a Separator downstream finds something to unpack only with it on. Their labels are not merged unless *Copy Component Labels* (`copyComponentLabels`, off) is on: then
+  the main item takes those it lacks, from the first component that has each.
 - **Load height** (`heightLabel`, default `height`; empty = off): the main item leaves with its own height plus the
   layers of components on it, each layer as high as its highest part — `partsPerLayer` parts a layer in arrival order,
   or (0) laid out on the main item's `length` × `width` as the view packs them. Set only when every component has a
@@ -243,7 +284,7 @@ drawn time → the main item leaves (`capacity` = assemblies in parallel).
 
 ## Assembly Station
 
-One job at a time through a **network of tasks** (`tasks`: `id|predecessors|sku:qty,…|priority|duration`) run
+One job at a time through a **network of tasks** (`tasks`: each with its id, the tasks it follows, its materials, its duration and its priority) run
 by up to `workerCount` at once. A task starts when its predecessors are done **and** its materials are in stock;
 materials come by SKU (the item's type) from a shared stock (`stockCapacity`, −1 = unlimited) fed by `StockInput`
 connections. The job leaves with all materials as sub-items.
@@ -315,7 +356,7 @@ point, one cycle at a time (`cycleTime`, or a crane team).
 - To sort items by type into separate buffers without making stacks, route them to queues instead (no Stacker).
 - Position choice (`selectionRule`): FirstNotFull, RoundRobin, ByLabelIndex, ByKey (one open stack per key).
 - A stack is released when full (`capacity`), when the next item would exceed `maxHeight`, when forced, or when the
-  waiting item cannot be placed (the blocking or oldest open stack closes, possibly partial).
+  waiting item cannot be placed (the blocking or oldest open stack closes, possibly partial; not with *Release Partial When Blocked* off).
 - A timed release: a reaction's *Release* action on the Stacker closes every open stack (or the one on a position) even
   if partial — at the carrier cut-offs with the clock signal *At Times*, or on any signal. Without one, open stacks stay
   at the end of a run.
@@ -324,7 +365,7 @@ point, one cycle at a time (`cycleTime`, or a crane team).
 
 ## Separator
 
-The inverse of the Combiner. Holds `capacity` items; after `processTime` (optional) each one
+The inverse of the Combiner. Holds `capacity` items (default 1) and works on them **one at a time**, in order of arrival; after `processTime` (optional) each one
 leaves:
 - **Unpack** — as its contents: a container (a pallet, a tote, what a Combiner in batch mode made) whose contents are
   its sub-items. They leave together in `unpackOrder` (FIFO = the order they were put in, LIFO = the top of a stack),
@@ -337,7 +378,7 @@ leaves:
 - View: during the process time the contents travel off the container to `piecesPosition`.
 - ⚠ It never pushes to a full element: BLOCKED while ready pieces wait.
 
-## Line-Side Unpacker (Manufacturing pack)
+## Line-Side Unpacker (Intralogistics)
 
 The point at an assembly line where carriers (wagons, totes) are emptied — a Separator that unpacks piece by piece as
 the line takes them. Holds `capacity` carriers; each piece after `pieceTime` (optional), `changeTime` (optional)
@@ -350,7 +391,7 @@ before each new carrier — not before the run's first one unless `changeTimeFir
   the diagnosis shows `carriers` and `pieces` apart.
 - ⚠ Pull-driven: BLOCKED while a ready piece waits.
 
-## Call-Off Point (Manufacturing)
+## Call-Off Point (Intralogistics)
 
 A reporting point on an assembly line's feed: each passing vehicle gets its sequence number and, for every **call-off
 family** (e.g. one per part to supply in sequence), an order goes out of the family's port to where the part is prepared
@@ -410,13 +451,14 @@ counted; the full carrier leaves with its pieces as sub-items (a Line-Side Unpac
 ## Storage System and Storage Rack
 
 Lanes of stored units with an access rule (`Direct`, `Lifo`, `Fifo`) and a SKU rule (`SingleSku`, `Mixed`); the rack
-presets (conventional, drive-in, push-back, floor) set them. The location policy picks the lane of each load.
+presets (*Pallet Rack*, *Carton Flow Rack*, *Floor Storage*, *Drive-In Rack*, *Push-Back Rack*) set them. The *Location Policy* picks the lane of each load: *First Available* (the default), *Closest
+Spot* (the nearest to where the load comes in), *Random*, *Dedicated By Sku* or *Score* (below); *Relocation Policy* does it for the loads moved out of the way.
 - **The rack's layout** (*Bays*, *Slots Per Bay*, *Levels*, *Depth*, the pitches) generates its lanes, named
   `B{bay}_S{slot}_L{level}`: *Levels* counts every load level, the ground one included (level 0 on the floor with
   *Ground Level*). After changing it in the inspector, press *Rebuild Storage Locations* (a run warns when the lanes do
   not match the layout); the agent commands rebuild at once. A lane's own transport node is kept by its id.
 - **Put-away by the transport team** (*Put-Away By Transport*, on by default): with a transport team, each load waits
-  at the storage's location (*Inbound Capacity* of them; the next one stays upstream) until a member carries it to its
+  at the storage's location (*Inbound Capacity* of them, 1 by default; the next one stays upstream) until a member carries it to its
   lane; it is in stock — retrievable, listed — once placed. Off, or without a team: put-away is instant. The initial
   stock of a base-stock replenisher is placed at once.
 - **Physical dimensions** (*Physical Dimensions*, off by default): a load goes only where it fits —
@@ -463,7 +505,7 @@ presets (conventional, drive-in, push-back, floor) set them. The location policy
   lane — one lane of capacity 1 on its own node per cell models shelf pods on an AMR floor.
 - Moves are timed by the storage's transport team when lanes have nodes (its *override load times* set the load /
   unload of each move); with a team travelling straight (the default) every lane without a node gets one at its own
-  position. ⚠ One move at a time per retrieval.
+  position. *Lane Access Offset* (0) says how far in front of the lane a person or a forklift stands. ⚠ One move at a time per retrieval.
 - **AS/RS**: a rack whose transport team is the *Stacker Cranes* preset, the crane placed in the aisle along the rack
   face (its +Z along the aisle): the mast runs along the aisle, the carriage rises to each slot, the forks reach in.
 - **Shuttle AS/RS (a shuttle per level)**: a lane grid stacks `countY` levels `pitchY` apart and gives its lanes named
@@ -515,7 +557,7 @@ A source of unit loads that replaces what has been consumed, by the truckload.
   `consumed`, `backlog`.
 - ⚠ A base-stock policy only: no reorder point on the warehouse total, no forecast, no supplier capacity.
 
-## Milk Run
+## Milk Run (Intralogistics)
 
 A vehicle that carries **several carriers per trip on fixed tours** — a tugger train with wagons — driven by the
 members of its transport team (each member is one train: *Trains* runs that many at once, the team needs as many
@@ -531,12 +573,40 @@ it is the output of the origins it serves and the input of the destinations, so 
   tour, optional flows, a maximum wait), every N minutes or a timetable, or a combination. At each stop it unloads, then
   collects empties; back at the depot it unloads the empties.
 - **On demand** — a shuttle or a lift that goes where something waits, with no fixed tour — is not a Milk Run: give a resource team a
-  *Capacity* and *Rounds* (`Assets/Docs/Resource_Primitives.md`).
+  *Capacity* and *Rounds* ([Resource_Primitives.md](../../Assets/Docs/Resource_Primitives.md)).
 - Leg times per leg, or the team's travel model (network, matrix, axes); load / unload times per flow or the team's.
 - Results: `tours` (and per type), `tour_time_avg` / `max`, the four stages, `departure_wait_*`, `delivered` (and per
   flow), `empties_returned`; distances are its team's.
 - ⚠ A queue that feeds it holds its carriers (PROCESSING) while they wait for the train: waiting for a puller is not
   blocked.
+
+## Cross-Belt Sorter (Intralogistics)
+
+A loop of carriers at one speed that takes each item to the chute of its label. The preset *Cross-Belt Sorter* places it with the belt that feeds it. It is given by its size, and its look follows:
+the straights and the curves of the loop, the distance between carriers (`carrierPitch`), `speed`, where items get on (`inductionPosition`) and the chutes.
+- An item gets on only when a free carrier passes, and leaves at the chute whose number is in its label `route`. The first of its *Next Elements* is chute 1, the second chute 2…
+- A full chute does not stop the loop: the item goes round again. After `maxRounds` rounds, or with the label `nodest = 1`, it goes to the reject chute (*Reject To*).
+- A chute holds what fits in its length. With no length (`chuteLength = 0`) the items go from the carrier straight into the next element.
+- ⚠ Nobody takes items from a sorter: put a Queue or a Stacker after each chute, and let the team work there.
+- Its results are those of its parts: `Sorter_Chute07.input`, `Sorter_Reject.input`.
+
+## Flow elements (Continuous)
+
+For what flows — milk, pulp, a slurry, grain — in place of items. They have rates and levels, not queues, and they live with the rest of the model in one run. Three of them join both worlds.
+
+| Element | In one line |
+|---|---|
+| **Flow Source** | Supplies material at up to its rate; with a quantity, until it is empty |
+| **Flow Sink** | Takes material at up to its rate |
+| **Tank** | Holds material: it fills and empties, and its levels raise signals |
+| **Flow Station** | A continuous unit (a pasteuriser, a washer): a maximum rate, what it holds inside, a yield |
+| **Flow Split** | One stream into several, by fractions or by priority |
+| **Flow Merge** | Several streams into one: freely, by a recipe or by priority |
+| **Flow Discharge** | Items become flow: a tanker is poured, and goes on empty |
+| **Flow Batcher** | Flow becomes items: a batch is collected and leaves as an item |
+| **Flow Filler** | Flow fills items: each container up to its capacity |
+
+Their settings, how to connect them and what they measure: [Continuous_Processes.md](../../Assets/Docs/Continuous_Processes.md).
 
 ## Agenda (healthcare)
 
@@ -561,3 +631,73 @@ precedence (`erect_after`); when `expectedBlocks` are erected a new `Ship` item 
   and draw it as a line chart. With *Record Timeline* the *jobs* timeline has a row per block, named by its number (`Block 7`): filter
   its items with `Block *`. The example `Block_Process` has both charts on its Dashboard.
 - In the Results tab the wheel zooms the *Timeline* in time, a drag or the *Times* slider moves it and a double click goes back to the whole run.
+
+## Tools
+
+What has no place in the flow of items. In the Library, the teams, the networks and the grids are in *Resources & paths*; lists, downtimes, reactions, data tables and dashboards under *Tools*. The clock comes with the scene, the
+experiments have a tab of their own in the SimuLean window, and what is only seen is in *Settings ▸ Run-time views*.
+
+| Tool | What it is for | Read |
+|---|---|---|
+| **Resource Team** | People, vehicles, robots or cranes that the elements ask for, to process (*Process By*) or to carry (*Transport By*). They travel in a straight line (the default), on a network, by a matrix, on a grid round obstacles, by axes (a crane) or with no travel time | [mechanics.md](mechanics.md#resources), [Resource_Primitives.md](../../Assets/Docs/Resource_Primitives.md) |
+| **Transport Network** and its nodes | The tracks where vehicles drive, with their traffic | [Road_Networks.md](../../Assets/Docs/Road_Networks.md), [Traffic_Zones.md](../../Assets/Docs/Traffic_Zones.md) |
+| **Travel Matrix** | The distance between each two places, for a team that travels by it | |
+| **Walk Grid** | The floor where people walk round what is in the way | |
+| **Runtime NavMesh**, **Travel Calibration** | Members moved by Unity's physics, and their measured times made into a model for runs without a scene | |
+| **List** | Items that wait for whoever chooses them, with an order and a query | [mechanics.md](mechanics.md#lists) |
+| **Downtime** | Failures, maintenance, shifts and timetables | [Downtime_And_Calendar.md](../../Assets/Docs/Downtime_And_Calendar.md) |
+| **Reaction** | When this happens, do that: a signal, a condition and some actions | [Signals_And_Reactions.md](../../Assets/Docs/Signals_And_Reactions.md) |
+| **Data Table** | Data of the model: rows, a CSV or Excel file, or a query | [results-and-data.md](results-and-data.md) |
+| **Block Breakdown** | Shipbuilding: the blocks of a ship and their order | |
+| **Simulation Clock** | The clock of the run: its time unit, its length, its seed | [Optional_Runtime_Tools.md](../../Assets/Docs/Optional_Runtime_Tools.md) |
+| **Experimenter**, **Optimizer** | Compare scenarios, or search for the best values | [Headless_And_Experiments.md](../../Assets/Docs/Headless_And_Experiments.md) |
+| **Dashboard** | Charts that are drawn while the model runs | [results-and-data.md](results-and-data.md#making-a-chart) |
+| HUD, recorder, signs, labels, floor zones, traffic and footfall maps | What is seen; they do not change a result | [Optional_Runtime_Tools.md](../../Assets/Docs/Optional_Runtime_Tools.md) |
+
+A new **Resource Team** has no member until you add one. Its members walk at `speed` (1) and take one load a trip; with a *Capacity* and *Rounds* they take several. A team chosen by its kind has its look and a real speed:
+
+| Kind | Presets |
+|---|---|
+| People | *Operators*, *Bed Porters*, *Stretcher Porters*, *Wheelchair Porters* |
+| Vehicles | *AGV Fleet*, *Forklifts*, *Pallet Trucks*, *Mobile Robot Fleet*, *Lorries*, *Map Lorries*, *Baggage Tractors*, *Baggage Trains*, *SPMT Transporters* |
+| Cranes | *Hall Cranes*, *Stacker Cranes*, *Goliath Cranes*, *Level-Luffing Cranes* |
+| Robots | *Gripper Robots*, *Vacuum Robots*, *Welding Robots*, *Welding Gantries* |
+| What is only counted | *Token Pool*, *Equipment Pool* |
+
+## Presets: which element each one is
+
+A preset is one of the elements above with a 3D model and usual values. It behaves, and is measured, as its element. The *Templates* place several at once: open their group in the Hierarchy to see them.
+
+| Preset | Element |
+|---|---|
+| **General** | |
+| *Conveyor*, *Accumulation Lane* | Length-Limited Lane |
+| *Transfer Conveyor* | Delay |
+| *Stacker with Gantry* | Stacker |
+| *Operator Workstation*, *Inspection Bench* | Multi-Server with its operator |
+| **Manufacturing** | |
+| *CNC Machine*, *Paint Booth*, *Inspection Station*, *Weld Positioner* | Multi-Server |
+| *Assembly Bench*, *Palletizer*, *Tote Packer* | Combiner |
+| **Intralogistics** | |
+| *Tugger Train* | Milk Run |
+| *Line-Side Rack* | Separator that splits each bin into kits |
+| *Shelf Pods*, *Pod Storage Field*, *Pod Picking Station*, *Pod Approach Cell*, *Pod Replenishment Station* | Source, Storage System, Picking Station, Queue, Multi-Server |
+| **Healthcare** | |
+| *Patient Arrivals*, *Clinic Agenda*, *Discharge* | Source, Agenda, Sink |
+| *Home Waiting List*, *Waiting Room*, *Waiting Line* | Queue |
+| *Consultation Room*, *Triage*, *Diagnostic Test Room*, *Remote Report* | Multi-Server |
+| *Home Test*, *Treatment at Home* | Delay |
+| The furnished rooms, bays and wards (*Small Waiting Room*, *Majors Bay Row*, *Ward Bed Row*…) | Queue (the waiting rooms) or Multi-Server, with its staff |
+| **Shipbuilding** | |
+| *Steel Stockyard*, *Profile Rack* | Storage Rack |
+| *Plate Cutting*, *Sub-Assembly Cell*, *Turning Station*, *Outfitting Station*, *Blasting & Painting Hall* | Multi-Server |
+| *Sub-Block Welding*, *Block Assembly Bay* | Combiner |
+| *Sub-Block Yard*, *Block Yard* | Queue |
+| *Slipway*, *Building Dock* | Erection Dock |
+| *Launch* | Sink that keeps its items |
+| **Roads** | |
+| *Road Network*, *Road Deliveries* | [Road_Networks.md](../../Assets/Docs/Road_Networks.md) |
+| **Continuous** | |
+| *Process Tank*, *Process Silo*, *Pasteuriser*, *Rotary Filler*, *Splitting Tee*, *Joining Tee* | Tank, Tank, Flow Station, Flow Filler, Flow Split, Flow Merge |
+
+The presets of the *Automotive*, *Ports* and *Airport* packs and the modules of the AMR warehouse are in the [recipes](recipes.md#warehouse-and-line-supply).

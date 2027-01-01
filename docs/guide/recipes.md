@@ -15,7 +15,13 @@ A Schedule source keeps its own backlog, but a queue still makes it visible.
 elements — the queue and a "Lost" sink — and `outputStrategy.strategyType = Expression`, `outputStrategy.routingExpression =
 content('Queue') >= 10 ? 1 : 0`. Lost demand = `Lost.input`.
 
-**Arrivals from a table** (orders, a production plan, appointments): `simulean_load_table object=Src file=orders.csv`.
+**Customers who give up after waiting**: on the Queue, *Max wait* (a time, or `uniform(5, 10)` for a patience of each one), *On timeout* = *Reroute* and, as *Timeout target*, a Sink "Given up". Lost demand = its `input`, or `timeouts` of the
+queue ([the rules](../../Assets/Docs/Resource_Primitives.md#4-a-limit-on-any-wait-max-wait)).
+
+**Peaks during the day** (a shop, an emergency department): a Source in the mode *Rate Table*, with a period for each stretch: its start and its rate, in arrivals per time unit. In minutes from 8:00: `0 → 0.2`, `120 → 0.6`, `240 → 0.3`, `600 → 0`. The
+last rate holds to the end, so finish with 0 to close the door.
+
+**Arrivals from a table** (orders, a production plan, appointments): `simulean_load_table object=Src file=orders.csv`; by hand, [your data from Excel](results-and-data.md#your-data-from-excel).
 Columns `Time`, `Name` (the item type), `Q` (quantity); every other column becomes a label (`due`, `priority`, `job`).
 
 **More or less demand in a study**: vary `Src.demandFactor` (1.2 = 20 % more arrivals or quantities).
@@ -51,9 +57,8 @@ refused head does not block the rest.
 
 **Open a gate by a reaction** (an admission condition over a property a reaction sets, `element.open == 1` or
 `get('Gate', 'open') == 1`): the reaction's *Set Element Property* is enough — writing a property an admission reads offers
-the items it refused again at once (the wake-up). A condition that reads something else (`content('Buffer')
-< 5`, `now() >= 480`, a table) needs a **Retry** action of the receiver in a reaction on what changes it (the buffer's *Item
-Exited*, a clock signal). A Queue released on command and its **Release** action remain the gate that counts items. A max
+the items it refused again at once, and so does a change in what an element or a list holds (`content('Buffer') < 5`). A condition that
+reads something that changes with no event (`now() >= 480`, a table, a team's state) needs a **Retry** action of the receiver in a reaction on a clock signal. A Queue released on command and its **Release** action remain the gate that counts items. A max
 wait is **not** a gate: it only gives up or reroutes at its limit.
 
 **Repeat a test** (an invalid result sends the item back, maybe several times): count the attempts with a label
@@ -120,7 +125,7 @@ receiving doors and four dispatch trailers, about 560 orders an hour.
 **Goods to person with shelf-lifting robots**: the Intralogistics pack's presets — a *Pod Storage Field* (cells of one
 pod, each on its own node, placed under the transport network), *Shelf Pods* connected to it (the pods of the start,
 their stock on labels `stock_<SKU>`), a *Pod Picking Station* (its stock input takes the pods, its main
-input the order totes), a *Pod Replenishment Station* for pods running low, *Robot Chargers* under the network and a
+input the order totes), a *Pod Replenishment Station* for pods running low, a *Robot Charger* for each place under the network and a
 *Mobile Robot Fleet* carrying the pods (its chargers in *Energy ▸ Chargers*, its parking nodes). Give the network a
 node capacity of 1 so the fleet's deadlock avoidance has nodes to look at, and keep the robot under its pod through
 the bay with *Transport By ▸ Release* = *When Item Leaves*. Watch the station's lines per presentation
@@ -129,6 +134,15 @@ pods (`callAhead`, `callOrdersAhead`) and hold several orders on a put wall (`op
 [elements.md](elements.md#picking-station). The example `Assets/SimuLean.Packs/Showcases/Scenes/AMR_Warehouse.unity` (reference
 model `amr_warehouse`) is built this way: 36 robots, 120 pods, six stations with eight open orders each, chargers and a
 one-way grid with deadlock avoidance.
+
+**Kit supply to the line, with teams**: trucks as a Source (24 bins every 24 min, `part = id % 4`) → a receiving dock Queue
+(24, `transportBy.team` = a forklift team) → an inbound `Pallet Rack` (Storage, carried by the same forklifts) that
+publishes its stock to a list → a supermarket put-away Multi-Server (2 at once, 30 s, `processBy.team` = two pickers)
+pulling from that list → the supermarket, a carton flow rack (a Storage of 10 lanes of 4, FIFO, `releaseAfterDwell`
+on: each bin passes on once put away; `putAwayByTransport`, carried by the pickers) → the `Tugger Train` (Intralogistics:
+team of two tuggers, `capacity` 8, `trains` 2, `departure = Schedule` every 360 s, load and unload 15 s, one stop and
+one flow per station, `filter` `part == k`) → a `Line-Side Rack` (Intralogistics: each bin split into 4 kits) per
+working station, listed as that station's `feeders`.
 
 **Sequenced supply (JIS)**: a Call-Off Point on the line's feed emits an order per vehicle; a Sequencing Station fills
 carriers in that order; the Paced Line fits the parts at its stations and stops when one is missing. See the reference
@@ -232,21 +246,12 @@ Three things to know. **A full loop cannot turn**: every bag waits for the next 
 **A decision taken on the move** needs the bag to be on its belt a little longer than the decision may take. **A bag and its image**
 are told apart by when they were made: `item.created >= item.shown` holds for the copy only.
 
-Kit supply to the line, with teams: trucks as a Source (24 bins every 24 min, `part = id % 4`) → a receiving dock Queue
-(24, `transportBy.team` = a forklift team) → an inbound `Pallet Rack` (Storage, carried by the same forklifts) that
-publishes its stock to a list → a supermarket put-away Multi-Server (2 at once, 30 s, `processBy.team` = two pickers)
-pulling from that list → the supermarket, a carton flow rack (a Storage of 10 lanes of 4, FIFO, `releaseAfterDwell`
-on: each bin passes on once put away; `putAwayByTransport`, carried by the pickers) → the `Tugger Train` (Intralogistics:
-team of two tuggers, `capacity` 8, `trains` 2, `departure = Schedule` every 360 s, load and unload 15 s, one stop and
-one flow per station, `filter` `part == k`) → a `Line-Side Rack` (Manufacturing: each bin split into 4 kits) per
-working station, listed as that station's `feeders`.
-
 ## Time
 
 **A transit, a cure, a wait without capacity**: a Delay (every item its own time, all at once). **A tank or an oven of so many places**: the same Delay with *Capacity* set (finished items keep their place until they leave).
 
-**A conveyor with travel time**: a Conveyor (accumulation limited by length) followed by a Delay with the travel time —
-the Conveyor alone has no transit time.
+**A conveyor**: the *Conveyor* moves its items: length ÷ speed to reach the end (6 m at 0.3 m/s as placed, 20 s), and they wait there one behind another when it is blocked. The *Accumulation Lane* has a length and no travel time: where only the room
+counts. An item takes the entry until it has moved its own length and the gap.
 
 **Times that depend on the item**: an expression in the distribution, e.g. a constant of `2 + 0.1 * item.size`.
 
@@ -273,7 +278,26 @@ checked at one instant and can be exceeded (two items admitted at the same time)
 **AGVs, forklifts, cranes**: a team of carriers and `transportBy` on the sending element; a transport network
 (nodes + tracks) or a travel matrix gives the travel times; elements need a `location` node.
 
+**Several loads per trip** (a lorry, a trolley, a lift): the team's *Capacity* and *Rounds* = *Same Pick Up*, and the *Load Size* of what is sent (`item.kilos`; empty = 1). *Fill Wait* makes it wait for more before it leaves. Compare `round_loads_avg`
+and the waits: a full lorry is also a late one ([all the options](../../Assets/Docs/Resource_Primitives.md#6-who-chooses-task-first-resource-first-or-a-batch-fleet-allocation)).
+
+**Deliveries by road**: a network from a map, with its speed limits, and lorries that take the fastest way: [Road_Networks.md](../../Assets/Docs/Road_Networks.md).
+
+**Which vehicle takes which order, decided by your own method**: a planner, in Python or C#: [Planners.md](../../Assets/Docs/Planners.md), which starts by saying when you do not need one.
+
+## What flows
+
+**A tank, a filling line, a process in litres per hour**: the elements of the *Continuous* pack, together with the others in the same model: [Continuous_Processes.md](../../Assets/Docs/Continuous_Processes.md).
+
 ## Running and measuring
+
+**A fair comparison**, in five steps:
+1. *Does the model start empty?* If the real system never does, give a **warm-up**: the time after which the queues stop growing. Draw the content of the main queue over time (*Series Interval* on the clock) and take it from there, with a margin.
+2. *How long?* Several times the warm-up. A system that closes each day is run one day, from empty, with no warm-up.
+3. *How many replications?* Start with 10. The interval halves with four times as many: stop when it is smaller than the difference that would change your decision.
+4. *The same seeds in every scenario*, which is what the Experimenter does: they meet the same arrivals, and what remains is the effect of the change.
+5. *Compare run by run.* With the same seeds, take the difference in each replication and its interval: if it does not include 0, the difference is real, although the intervals of the two means overlap. The comparison of layouts gives it, and so does *Compare* in the
+   [*Experiment* page](../../Assets/Docs/Headless_And_Experiments.md#let-others-try-the-model-the-experiment-page-in-play) of Play; through an agent it is `compareTo=<scenario>`.
 
 **A warm-up and replications**: `warmup = 480`, `replications = 10` — read `{mean ± halfWidth}`, not one run.
 
@@ -285,7 +309,7 @@ checked at one instant and can be exceeded (two items admitted at the same time)
 
 **A KPI in working days**: `derived = days=span/16` (16 working hours a day), with `span=model.makespan`.
 
-**Why does my model stop moving?** `simulean_diagnose`: what each element holds and waits for, the requests nobody
+**Why does my model stop moving?** See [when a model does not do what you expect](troubleshooting.md). Through an agent, `simulean_diagnose`: what each element holds and waits for, the requests nobody
 serves, the resources and what they do.
 
 **Compare designs**: one call with `factors=Buf.capacity=2|4|8;team:Operators.members=2|3`, a `where` to drop combinations,

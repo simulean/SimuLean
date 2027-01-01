@@ -99,6 +99,7 @@ namespace SimuLean.Experimentation.Editor
             EditorGUILayout.EndHorizontal();
             ExperimenterEditor.LayoutNotice();
             int newTab = SimuLeanGUI.Tabs(tab, SearchTabs);
+            GuidedTour.FrameTabs(GUILayoutUtility.GetLastRect(), SearchTabs, Framed);
             using var rows = SimuLeanGUI.RoomyRows.Begin();
             using var body = new EditorGUILayout.VerticalScope(SimuLeanGUI.Body);
             if (newTab != tab) { tab = newTab; GUIUtility.keyboardControl = 0; }
@@ -131,7 +132,7 @@ namespace SimuLean.Experimentation.Editor
         {
             listScroll = EditorGUILayout.BeginScrollView(listScroll);
             EditorGUILayout.BeginHorizontal();
-            string measured = optimizer.Metrics.Count == 0 ? "none yet: the fitness needs one" : string.Join(", ", optimizer.Metrics.Select(m => m.name));
+            string measured = optimizer.Metrics.Count == 0 ? "none yet: the fitness needs one" : string.Join(", ", optimizer.Metrics.Select(m => StudyOptions.NameOf(m.name ?? "") is string word && word != m.name ? $"{m.name} (in the fitness {word})" : m.name));
             EditorGUILayout.LabelField(new GUIContent("Metrics", "What is measured in each run: the fitness is written with their names."), new GUIContent(measured, measured));
             if (GUILayout.Button(new GUIContent("Edit…", "Opens the Metrics tab."), GUILayout.Width(80))) { tab = MetricsTab; GUIUtility.ExitGUI(); }
             EditorGUILayout.EndHorizontal();
@@ -185,8 +186,11 @@ namespace SimuLean.Experimentation.Editor
             var from = to is Optimizer
                 ? SimuLean.Unity.UnityCompat.FindAll<Experimenter>().FirstOrDefault(e => Lends(e.Parameters.Count, e.Metrics.Count, to))
                 : (Component)SimuLean.Unity.UnityCompat.FindAll<Optimizer>().FirstOrDefault(o => Lends(o.Parameters.Count, o.Metrics.Count, to));
-            if (from == null || !GUILayout.Button(new GUIContent($"Take those of '{from.name}'",
-                "Copies its parameters and its metrics to the lists that are empty here. A copy: changing one does not change the other."))) return;
+            if (from == null) return;
+            bool take = GUILayout.Button(new GUIContent($"Take those of '{from.name}'",
+                "Copies its parameters and its metrics to the lists that are empty here. A copy: changing one does not change the other."));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Take those of");
+            if (!take) return;
             TakeFrom(from, to);
             GUIUtility.ExitGUI();   // the lists drawn are no longer the ones there are
         }
@@ -219,7 +223,7 @@ namespace SimuLean.Experimentation.Editor
             }
             // a search with nothing to look for yet: the first of what the experiment measured, to be read and changed
             if (target.FindProperty("fitness") is SerializedProperty fitness && fitness.stringValue.Length == 0 && target.FindProperty("metrics") is SerializedProperty taken && taken.arraySize > 0)
-                fitness.stringValue = taken.GetArrayElementAtIndex(0).FindPropertyRelative("name").stringValue;
+                fitness.stringValue = taken.GetArrayElementAtIndex(0).FindPropertyRelative("name").stringValue is string first ? StudyOptions.NameOf(first) : "";
             target.ApplyModifiedProperties();
         }
     }

@@ -38,7 +38,7 @@ namespace SimuLean.Data
             if (s.StartsWith("sql:", StringComparison.OrdinalIgnoreCase))
             {
                 if (string.IsNullOrWhiteSpace(databasePath)) throw new ArgumentException($"Table spec '{spec}': no project database given.");
-                var rows = ProjectDatabaseRegistry.GetOrOpen(databasePath).Query(s.Substring(4).Trim());
+                var rows = ProjectDatabaseRegistry.GetOrOpen(databasePath).QueryOfModel(s.Substring(4).Trim());
                 return Columns(rows);
             }
             // naval:<part>[;opts]:<source>

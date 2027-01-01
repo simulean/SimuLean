@@ -12,6 +12,7 @@ namespace SimuLean.Unity.Editor.Tests
     /// processes items and every sink receives some; the numbers of the scene's card (seeded, or exact when every time is
     /// constant) are checked too.
     /// </summary>
+    [Timeout(600000)]   // ms: a scene runs its whole day in some: two minutes, more on a slow or busy computer (Unity's own limit is 180 s)
     public class ExampleResultTests
     {
         private const string Healthcare = "Assets/SimuLean.Packs/Healthcare/Scenes/";

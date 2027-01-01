@@ -104,7 +104,7 @@ namespace SimuLean.Optimization
             string reader = string.IsNullOrWhiteSpace(more) ? "the same command" : more.Trim();
             var ordered = Ordered(scenarios, metric, descending);
             string order = metric == null ? "plan order" : $"{metric} {(descending ? "descending" : "ascending")}";
-            string sortArg = metric == null ? "" : $" sort={(descending ? "-" : "")}{metric}";
+            string sortArg = metric == null ? "" : metric.Contains(" ") ? $" sort='{(descending ? "-" : "")}{metric}'" : $" sort={(descending ? "-" : "")}{metric}";
             var result = answer.Where(kv => kv.Key != "scenarios").ToDictionary(kv => kv.Key, kv => kv.Value);
 
             if (!asked)
@@ -362,8 +362,10 @@ namespace SimuLean.Optimization
             string t = (sort ?? "").Trim();
             if (t.Length == 0) return (null, false);
             bool desc = false;
+            if (metrics.Contains(t)) return (t, false);   // a name may end in " desc" or begin with a sign
             if (t.StartsWith("-", StringComparison.Ordinal)) { desc = true; t = t.Substring(1).Trim(); }
             else if (t.StartsWith("+", StringComparison.Ordinal)) t = t.Substring(1).Trim();
+            if (metrics.Contains(t)) return (t, desc);
             if (t.EndsWith(" desc", StringComparison.OrdinalIgnoreCase)) { desc = true; t = t.Substring(0, t.Length - 5).Trim(); }
             else if (t.EndsWith(" asc", StringComparison.OrdinalIgnoreCase)) t = t.Substring(0, t.Length - 4).Trim();
             if (metrics.Count == 0)

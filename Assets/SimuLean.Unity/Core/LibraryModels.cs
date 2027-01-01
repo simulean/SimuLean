@@ -34,6 +34,15 @@ namespace SimuLean.Unity
         /// <summary>The folder of the core's library prefabs: <c>&lt;CoreHome&gt;Prefabs/…</c>.</summary>
         public const string CoreHome = "Assets/SimuLean.Unity/";
 
+        /// <summary>The end of the name of a library folder that is kept only for the models people made: what a version took out of the
+        /// library stays under its GUIDs for at least a year, since a scene finds it by them and takes places and sizes from it. No list offers it
+        /// (<see cref="IsKept"/>). The prefabs of the same kind are in <c>Prefabs/Kept</c>.</summary>
+        public const string KeptSuffix = "_Kept";
+
+        /// <summary>Whether a model id is of a folder that is only kept for older models.</summary>
+        public static bool IsKept(string id)
+            => id != null && id.IndexOf('/') is int slash && slash > 0 && id.Substring(0, slash).EndsWith(KeptSuffix, StringComparison.Ordinal);
+
         // folder name -> its root ("Assets/…/Art/Models/"); null until first used, dropped when the asset database changes
         static Dictionary<string, string> index;
         static readonly HashSet<string> warned = new HashSet<string>();
@@ -209,6 +218,7 @@ namespace SimuLean.Unity
             foreach (string guid in UnityEditor.AssetDatabase.FindAssets("t:Model", Roots().Select(r => r.TrimEnd('/')).ToArray()))
             {
                 string id = IdOf(UnityEditor.AssetDatabase.GUIDToAssetPath(guid));
+                if (IsKept(id)) continue;
                 string file = System.IO.Path.GetFileNameWithoutExtension(id);
                 if (!byFile.TryGetValue(file, out var ids)) byFile[file] = ids = new List<string>();
                 ids.Add(id.Substring(0, id.Length - System.IO.Path.GetExtension(id).Length));

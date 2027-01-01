@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using SimuLean.Data;
 using SimuLean.Unity;
+using SimuLean.Unity.Editor;
 using UnityEditor;
 using UnityEngine;
 
@@ -23,6 +24,9 @@ namespace SimuLean.Gis.Editor
         private MessageType kind;
         private Vector2 scroll;
         private bool look = true;
+
+        /// <summary>The folder where the choice of a file begins (empty: where the system left it).</summary>
+        internal static string StartIn = "";
 
         public static void Open()
         {
@@ -93,9 +97,11 @@ namespace SimuLean.Gis.Editor
                 }
             using (new EditorGUILayout.HorizontalScope())
             {
-                if (GUILayout.Button("Add a File…"))
+                bool add = GUILayout.Button("Add a File…");
+                GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Add a File…");
+                if (add)
                 {
-                    string f = EditorUtility.OpenFilePanelWithFilters("Roads or places", "", new[] { "Maps", "geojson,json,osm,xml", "All files", "*" });
+                    string f = EditorUtility.OpenFilePanelWithFilters("Roads or places", StartIn, new[] { "Maps", "geojson,json,osm,xml", "All files", "*" });
                     if (!string.IsNullOrEmpty(f) && !files.Contains(f)) { files.Add(f); look = true; }
                 }
                 if (GUILayout.Button(new GUIContent("Download an Area…", "Asks a server of your choice for the roads of an area and adds its file here."))) RoadDownloadWindow.Open();
@@ -110,7 +116,11 @@ namespace SimuLean.Gis.Editor
             int missing = survey?.Questions.Count(q => q.NeedsAnswer) ?? 0;
             string label = missing > 0 ? missing == 1 ? "1 Answer Missing" : $"{missing} Answers Missing" : survey != null && survey.Open.Any() ? "Import with These Assumptions" : "Import";
             using (new EditorGUI.DisabledScope(survey == null || missing > 0 || EditorApplication.isPlayingOrWillChangePlaymode))
-                if (GUILayout.Button(label, GUILayout.Height(28))) Import();
+            {
+                bool import = GUILayout.Button(label, GUILayout.Height(28));
+                GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Import");
+                if (import) Import();
+            }
             if (said.Length > 0) EditorGUILayout.HelpBox(said, kind);
             using (new EditorGUI.DisabledScope(network == null || network.roads == null))
             {

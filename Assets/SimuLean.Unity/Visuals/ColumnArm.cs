@@ -46,7 +46,7 @@ namespace SimuLean.Unity
         public static ColumnArm Find(Component element)
         {
             var sm = element != null ? element.GetComponent<StationModel>() : null;
-            Transform root = sm != null && sm.Instance != null ? sm.Instance : null;
+            Transform root = sm != null ? sm.ModelRoot : null;
             if (root == null) return null;
             Transform slew = Child(root, "Slew"), lift = slew != null ? Child(slew, "Lift") : null,
                       reach = lift != null ? Child(lift, "Reach") : null, load = reach != null ? Child(reach, "LoadSocket") : null,

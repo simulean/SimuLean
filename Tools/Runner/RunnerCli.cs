@@ -13,9 +13,9 @@ namespace SimuLean.Runner
     /// The out-of-editor runner <c>simulean</c>: the engine, the headless factory and the study runner,
     /// no Unity. JSON in (a study file: <see cref="StudySpec.Serialize"/>, or a model file alone) and JSON out (the same
     /// answer as the editor's <c>simulean_run_headless</c>, <see cref="StudySpec.Answer"/>), each carrying the exchange
-    /// format and the engine fingerprint (<see cref="EngineBuild.Fingerprint"/>), so the editor never uses a stale runner.
+    /// format, the version of SimuLean and the engine fingerprint (<see cref="EngineBuild.Fingerprint"/>), so the editor never uses a stale runner.
     /// <list type="bullet">
-    /// <item><c>simulean version</c> — <c>{"format", "kind": "version", "engine", "runtime"}</c>.</item>
+    /// <item><c>simulean version</c> — <c>{"format", "kind": "version", "engine", "simulean", "runtime"}</c>.</item>
     /// <item><c>simulean run FILE [--out RESULTS] [--threads N] [--quiet] [--cancel-file PATH]</c> — runs the study; the answer to RESULTS or
     /// the standard output; progress (<c>runs d/t</c>) on the standard error unless <c>--quiet</c>.</item>
     /// <item><c>simulean validate FILE</c> — builds and checks the study without running it.</item>
@@ -35,7 +35,7 @@ namespace SimuLean.Runner
             "  simulean run FILE [--out RESULTS] [--threads N] [--quiet] [--cancel-file PATH] [--stream]\n" +
             "  simulean validate FILE\n" +
             "  simulean serve          (the editor's session: batches on the standard input, one JSON line each)\n" +
-            "FILE: a study file {\"format\": 1, \"kind\": \"study\", \"model\": {...}, \"study\": {...}} or a model file.";
+            "FILE: a study file {\"format\": 2, \"kind\": \"study\", \"model\": {...}, \"study\": {...}} or a model file.";
 
         public static int Run(string[] args, TextWriter output, TextWriter error, CancellationToken token = default)
             => Run(args, TextReader.Null, output, error, token);
@@ -109,10 +109,7 @@ namespace SimuLean.Runner
                                  CancellationToken token)
         {
             if (command == "run" && MiniJson.Parse(text) is Dictionary<string, object> root && root.TryGetValue("kind", out object k) && (k as string) == "batch")
-                return Batch(StudyBatch.FromEnvelope(root), threads, quiet, stream, outFile, output, error, token);
-            var (model, spec) = StudySpec.Deserialize(text);
-            if (threads.HasValue) spec.Threads = threads.Value;
-
+                return Batch(root, threads, quiet, stream, outFile, output, error, token);
             var logErrors = new List<string>();
             var logWarnings = new List<string>();
             var oldWarning = SimLog.WarningSink;
@@ -122,6 +119,8 @@ namespace SimuLean.Runner
             try
             {
                 var clock = Stopwatch.StartNew();
+                var (model, spec) = StudySpec.Deserialize(text);   // what reading the file warns of goes into the answer too
+                if (threads.HasValue) spec.Threads = threads.Value;
                 var study = spec.Build(model, out var options, out var warnings);
                 if (command == "validate")
                 {
@@ -226,7 +225,7 @@ namespace SimuLean.Runner
                     lock (gate) { current = cancel; currentId = id; }
                     try
                     {
-                        if (kind == "batch") Batch(StudyBatch.FromEnvelope(request), null, false, true, null, output, error, cancel.Token, id);
+                        if (kind == "batch") Batch(request, null, false, true, null, output, error, cancel.Token, id);
                         else if (kind == "load" || kind == "describe" || kind == "evaluate" || kind == "save") Model(session, kind, request, id, output, error, cancel.Token);
                         else throw new ArgumentException($"Unknown request '{kind}' (batch, load, describe, evaluate, save, cancel, release, exit).");
                     }
@@ -282,10 +281,9 @@ namespace SimuLean.Runner
             }
         }
 
-        private static int Batch(StudyBatch batch, int? threads, bool quiet, bool stream, string outFile, TextWriter output, TextWriter error,
+        private static int Batch(Dictionary<string, object> envelope, int? threads, bool quiet, bool stream, string outFile, TextWriter output, TextWriter error,
                                  CancellationToken token, string id = null)
         {
-            if (threads.HasValue) batch.Threads = threads.Value;
             var logErrors = new List<string>();
             var logWarnings = new List<string>();
             var oldWarning = SimLog.WarningSink;
@@ -295,6 +293,8 @@ namespace SimuLean.Runner
             try
             {
                 var clock = Stopwatch.StartNew();
+                var batch = StudyBatch.FromEnvelope(envelope);
+                if (threads.HasValue) batch.Threads = threads.Value;
                 // --stream: each run on its own line as soon as it ends ({"kind": "run", "index", "run"}), the set without its
                 // runs last — the editor reads the runs while the next ones are simulated
                 Action<int, Results.ResultRun> runDone = null;
@@ -354,6 +354,7 @@ namespace SimuLean.Runner
                 ["format"] = Serialization.ConfigJson.FormatVersion,
                 ["kind"] = kind,
                 ["engine"] = EngineBuild.Fingerprint,
+                [Serialization.SimuLeanVersion.Key] = Serialization.SimuLeanVersion.Current,
             };
             foreach (var kv in body) d[kv.Key] = kv.Value;
             return d;

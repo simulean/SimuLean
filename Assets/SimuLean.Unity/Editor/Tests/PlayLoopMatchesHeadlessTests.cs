@@ -84,6 +84,65 @@ namespace SimuLean.Unity.Editor.Tests
             }
         }
 
+        /// <summary>Whoever corrects what the model did not run for, in the same Play, gets the figures of the corrected model: nothing of the failed one is left.</summary>
+        [Test]
+        public void AModelCorrectedAfterItDidNotRunGivesTheResultsOfOneThatWasRight([Values] SeedMode mode)
+        {
+            using (var test = new TestScene("Model", activate: true))
+            {
+                var clock = test.Make<UnitySimClock>("Clock");
+                clock.MaxTime = 500;
+                clock.UseFixedSeed(Seed);
+                clock.EscapeQuits = false;
+                clock.RunAsFastAsPossible = true;
+                var src = test.Make<UnitySource>("Arrivals");
+                src.mode = SourceMode.InterArrival;
+                src.interArrivalDistribution = new RandomProcessConfig { strategyType = RandomProcessType.Exponential, exponentialRate = 1 / 6.0 };
+                var buffer = test.Make<UnityQueue>("Buffer");
+                buffer.capacity = 5;
+                var press = test.Make<UnityMultiServer>("Press");
+                press.delayStrategy = new RandomProcessConfig { strategyType = RandomProcessType.Exponential, exponentialRate = 1 / 7.0 };
+                var sink = test.Make<UnitySink>("Out");
+                sink.tallies = new List<string> { "waiting = item.waiting" };
+                src.nextElements = new List<SElement> { buffer };
+                buffer.nextElements = new List<SElement> { press };
+                press.nextElements = new List<SElement> { sink };
+
+                MethodInfo update = typeof(UnitySimClock).GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic);
+                clock.SeedMode = mode;
+                int told = 0;
+                clock.SimEvents.OnSimFailed += _ => told++;
+                press.exitLabels = new List<string> { "waiting = content('Bufer')" };
+                for (int time = 1; time <= 2; time++)
+                {
+                    UnityEngine.TestTools.LogAssert.Expect(UnityEngine.LogType.Error, new System.Text.RegularExpressions.Regex("cannot be built.*"));
+                    clock.RunSimulation();
+                    update.Invoke(clock, null);
+                    StringAssert.Contains("Bufer", clock.FailedBecause);
+                    Assert.IsFalse(clock.SimOn);
+                    Assert.AreEqual(mode, clock.SeedMode);
+                    Assert.AreEqual(time, told, "whoever listens to the clock goes on hearing it");
+                }
+
+                press.exitLabels = new List<string> { "waiting = content('Buffer')" };
+                clock.RunSimulation();
+                int frames = 0;
+                do { update.Invoke(clock, null); frames++; }
+                while ((clock.Model == null || clock.Model.Clock.GetSimulationTime() < clock.MaxTime) && frames < 100000);
+                Assert.IsNull(clock.FailedBecause);
+                RunResults play = clock.CaptureLive();
+                Assert.Greater(play.Find(ResultScope.Element, "Out")[ResultMetrics.Tally("waiting", ResultMetrics.TallyMax)], 0, "what waits is read from the queue that runs");
+
+                var config = HeadlessSceneRun.Extract();
+                config.MaxSimulationTime = clock.MaxTime;
+                config.UseFixedSeed = true;
+                config.Seed = clock.LastRunSeed;
+                var headless = HeadlessSceneRun.Start(config);
+                Assert.IsTrue(headless.Completion.Wait(System.TimeSpan.FromSeconds(60)), "the headless run ends within 60 s");
+                AssertSameResults(headless.Results, play);
+            }
+        }
+
         [Test]
         public void ASpeedChangeAfterTheClockAdvancedNeitherJumpsNorFreezes()
         {

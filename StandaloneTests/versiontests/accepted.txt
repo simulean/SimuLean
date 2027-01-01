@@ -1,0 +1,14 @@
+# What this version takes away from the last release, or gives otherwise, on purpose: one a line under that release's name,
+# then two spaces, # and the reason, which is also in the CHANGELOG. Read by this suite (figures <model>, refused <model>) and by
+# the comparison of versions that a release runs, whose lines go here up to their " : " or ": ", or with a * at the end for
+# all that begin so. For example:
+#
+# figures basic_line  # why its figures are others now
+#
+# The comparison of scenes (compare_scenes.py) reads here what a model saved by Unity loses, and the EditMode test of the kept scenes
+# (KeptScenesTests) the models with other figures or refused:
+#
+# scene field SimuLean.Unity.UnityQueue.example  # what took its place
+# scene figures Line  # why its figures are others now
+
+[since 1.6.0]

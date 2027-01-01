@@ -19,19 +19,20 @@ namespace SimuLean.Unity.Editor
     /// editor with windows (no <c>-batchmode</c>), opened only for this:
     /// <c>Unity.exe -projectPath &lt;project&gt; -executeMethod SimuLean.Unity.Editor.InterfaceCapture.Run
     /// -scenes "Assets/…/A.unity;Assets/…/B.unity" -out Captures/before</c>, with <c>-only map</c> (or <c>"map;results"</c>) for the pictures whose name has that word, and
+    /// (<c>tour</c>: each card of the tutorials over its model, and the inspector that it speaks of; <c>tour-Vehicles</c>, by its id: of one),
     /// <c>-results set.json</c> for the Results tab with an exported set, whose time to draw goes to the log. It saves no scene, puts the window's tab back
     /// and closes that editor, with 0 when every picture was taken.
     /// </summary>
     public static class InterfaceCapture
     {
         private const double Settle = 1.5;   // seconds a window has to lay itself out and load its icons
-        private const string TabPref = "SimuLean.Window.Tab";
 
         private static readonly Queue<Action> steps = new Queue<Action>();
         private static readonly List<string> failures = new List<string>();
         private static string output, only;
         private static double next;
-        private static int taken, tabBefore;
+        private static int taken;
+        private static string tabBefore;
         private static EditorWindow window;
 
         public static void Run()
@@ -50,9 +51,10 @@ namespace SimuLean.Unity.Editor
             // windows that a capture stopped half-way left in the layout
             foreach (var left in UnityEngine.Resources.FindObjectsOfTypeAll<SimuLeanWindow>()) left.Close();
             foreach (var left in UnityEngine.Resources.FindObjectsOfTypeAll<ModelMapWindow>()) left.Close();
-            tabBefore = EditorPrefs.GetInt(TabPref, 0);
+            tabBefore = SimuLeanWindow.LastTab;
             foreach (string scene in scenes.Split(';').Select(s => s.Trim()).Where(s => s.Length > 0)) Plan(scene);
             PlanNotice();
+            PlanTours();
             string set = PlayerBuild.Argument("-results");
             if (!string.IsNullOrEmpty(set)) PlanResults(set);
             next = EditorApplication.timeSinceStartup + 5;
@@ -63,18 +65,18 @@ namespace SimuLean.Unity.Editor
         {
             string name = Path.GetFileNameWithoutExtension(scene);
             steps.Enqueue(() => EditorSceneManager.OpenScene(scene));
-            foreach (string tab in new[] { "Models", "Library", "Model", "Data", "Fit", "Experiments", "Results", "Settings" })
+            foreach (string tab in new[] { "My models", "Tutorials", "Examples", "Library", "Model", "Data", "Fit", "Experiments", "Results", "Settings" })
             {
                 Shot(name + "/narrow-" + tab, () =>
                 {
-                    EditorPrefs.SetInt(TabPref, SimuLeanWindow.TabIndex(tab));
+                    SimuLeanWindow.LastTab = tab;
                     var w = Floating<SimuLeanWindow>();
                     if (tab == "Fit") w.Fit(Enumerable.Range(1, 60).Select(i => 5 + Math.Sin(i) * 2 + i % 7).ToList(), "sample");
                     return w;
                 }, 330, 1100);
-                Shot(name + "/window-" + tab, () => { EditorPrefs.SetInt(TabPref, SimuLeanWindow.TabIndex(tab)); return Floating<SimuLeanWindow>(); }, 480, 900);
+                Shot(name + "/window-" + tab, () => { SimuLeanWindow.LastTab = tab; return Floating<SimuLeanWindow>(); }, 480, 900);
             }
-            Shot(name + "/window-Models-search", () => { EditorPrefs.SetInt(TabPref, SimuLeanWindow.TabIndex("Models")); var w = Floating<SimuLeanWindow>(); w.SearchModels("a"); return w; }, 480, 1300);
+            Shot(name + "/window-Examples-search", () => { SimuLeanWindow.LastTab = "Examples"; var w = Floating<SimuLeanWindow>(); w.SearchModels("a"); return w; }, 480, 1300);
             Shot(name + "/map-kinds", () => { var map = Map(true); map.Choose(null); return map; }, 1500, 900);
             Shot(name + "/map-one-kind", () => { var map = Map(true); map.OfOneKind("resources"); return map; }, 1500, 900);
             Shot(name + "/map", () => Map(true), 1500, 900);
@@ -108,12 +110,12 @@ namespace SimuLean.Unity.Editor
                 ResultsOutput.Publish(set, ResultsOutput.ProjectRoot);
             });
             foreach (var (file, width) in new[] { ("/results", 520), ("/results-wide", 1100) })
-                Shot(name + file, () => { EditorPrefs.SetInt(TabPref, SimuLeanWindow.TabIndex("Results")); var w = Floating<SimuLeanWindow>(); var shown = ResultsOutput.Last.Scenarios; w.Compare(shown.Last().Name, shown[0].Name); return w; }, width, 1000);
+                Shot(name + file, () => { SimuLeanWindow.LastTab = "Results"; var w = Floating<SimuLeanWindow>(); var shown = ResultsOutput.Last.Scenarios; w.Compare(shown.Last().Name, shown[0].Name); return w; }, width, 1000);
             foreach (var (file, width) in new[] { ("/results-time", 1100), ("/results-time-narrow", 520) })
-                Shot(name + file, () => { EditorPrefs.SetInt(TabPref, SimuLeanWindow.TabIndex("Results")); var w = Floating<SimuLeanWindow>(); var shown = ResultsOutput.Last.Scenarios;
+                Shot(name + file, () => { SimuLeanWindow.LastTab = "Results"; var w = Floating<SimuLeanWindow>(); var shown = ResultsOutput.Last.Scenarios;
                                           w.Compare(shown.Last().Name, shown[0].Name); w.ShowOnly(ResultsView.Figures, ResultsView.Series, ResultsView.Objects); return w; }, width, 1100);
-            Shot(name + "/results-gantt", () => { EditorPrefs.SetInt(TabPref, SimuLeanWindow.TabIndex("Results")); var w = Floating<SimuLeanWindow>(); var shown = ResultsOutput.Last.Scenarios; w.Compare(shown.Last().Name, shown[0].Name); w.ShowOnly(ResultsView.Timeline); return w; }, 1100, 700);
-            Shot(name + "/results-chart", () => { EditorPrefs.SetInt(TabPref, SimuLeanWindow.TabIndex("Results")); var w = Floating<SimuLeanWindow>(); var shown = ResultsOutput.Last.Scenarios;
+            Shot(name + "/results-gantt", () => { SimuLeanWindow.LastTab = "Results"; var w = Floating<SimuLeanWindow>(); var shown = ResultsOutput.Last.Scenarios; w.Compare(shown.Last().Name, shown[0].Name); w.ShowOnly(ResultsView.Timeline); return w; }, 1100, 700);
+            Shot(name + "/results-chart", () => { SimuLeanWindow.LastTab = "Results"; var w = Floating<SimuLeanWindow>(); var shown = ResultsOutput.Last.Scenarios;
                                                   w.Compare(shown.Last().Name, shown[0].Name); w.ShowOnly(ResultsView.Charts); w.EditAChart(); return w; }, 700, 1000);
             Shot(name + "/map-busy", () => { var map = Map(true); map.ShowBusy(); return map; }, 1500, 900);
             Shot(name + "/map-follow", () => { var map = Map(true); map.FollowItem(true); map.StepOn(); map.StepOn(); return map; }, 1500, 900);
@@ -146,7 +148,7 @@ namespace SimuLean.Unity.Editor
                     finally { ExperimenterWindow.StartWithSearch = false; }
                 }, 900, 900);
                 steps.Enqueue(() => waiting = () => SampleSearch().IsRunning);
-                Shot(name + "/algorithms-results", () => { EditorPrefs.SetInt(TabPref, SimuLeanWindow.TabIndex("Results")); return Floating<SimuLeanWindow>(); }, 900, 1100);
+                Shot(name + "/algorithms-results", () => { SimuLeanWindow.LastTab = "Results"; return Floating<SimuLeanWindow>(); }, 900, 1100);
             }
             // the search of the scene, or one that takes its parameters from the experiment
             if (Wanted("search")) steps.Enqueue(() => SampleSearch().StartOptimization());
@@ -196,7 +198,7 @@ namespace SimuLean.Unity.Editor
             foreach (var (picture, width, down) in new[] { ("/top", 520, 0f), ("/wide", 1100, 0f), ("/down", 520, 900f) })
             {
                 string name = "results-" + Path.GetFileNameWithoutExtension(file) + picture;
-                Shot(name, () => { EditorPrefs.SetInt(TabPref, SimuLeanWindow.TabIndex("Results")); var w = Floating<SimuLeanWindow>(); w.ShowFile(file, down); return w; }, width, 1000, w =>
+                Shot(name, () => { SimuLeanWindow.LastTab = "Results"; var w = Floating<SimuLeanWindow>(); w.ShowFile(file, down); return w; }, width, 1000, w =>
                 {
                     const int Times = 10;
                     var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -209,7 +211,159 @@ namespace SimuLean.Unity.Editor
 
         private static void PlanNotice()
         {
-            Shot("notice/window", () => { EditorPrefs.SetInt(TabPref, SimuLeanWindow.TabIndex("Models")); var w = Floating<SimuLeanWindow>(); Notice.Show(w, "Copied 12 lines"); return w; }, 520, 500);
+            Shot("notice/window", () => { SimuLeanWindow.LastTab = "My models"; var w = Floating<SimuLeanWindow>(); Notice.Show(w, "Copied 12 lines"); return w; }, 520, 500);
+        }
+
+        // each tour followed by its own help: before a step is done, its card over the scene, and what it asks to click on in the inspector
+        private static void PlanTours()
+        {
+            // the list with one done and one half-way, whatever the person at this machine has followed
+            string prefs = Tour.Prefs;
+            foreach (var (tab, width) in new[] { ("Tutorials", 560), ("Tutorials", 330), ("Model", 480) })
+                Shot($"tour-list-{tab}-{width}", () =>
+                {
+                    Tour.Prefs = "SimuLean.TourPicture.";
+                    GuidedTour.All[0].Finished = true;
+                    GuidedTour.All[1].At = 3;
+                    GuidedTour.All[1].ScenePath = SimuLeanTestRunner.NeutralScene;
+                    EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
+                    SimuLeanWindow.LastTab = tab;
+                    return Floating<SimuLeanWindow>();
+                }, width, 1100, _ => { foreach (var tour in GuidedTour.All) tour.Forget(); Tour.Prefs = prefs; });
+            // the row that a step asks to click on, and the card where there is little room
+            Shot("tour-row", () =>
+            {
+                SimuLeanSceneSetup.SetUpScene(EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single));
+                var clock = UnityCompat.FindAny<UnitySimClock>().gameObject;
+                GuidedTour.Mark(new[] { GuidedTour.RowOf(clock) });
+                var rows = Floating<global::Unity.Hierarchy.Editor.HierarchyWindow>();
+                rows.Focus();
+                EditorGUIUtility.PingObject(clock);   // opens its group, as a step does
+                return rows;
+            }, 360, 400, _ => GuidedTour.Mark(null));
+            foreach (bool past in new[] { false, true })
+                Shot("tour-card-narrow-" + (past ? "past" : "next"), () =>
+                {
+                    Tour.Prefs = "SimuLean.TourPicture.";
+                    var tour = GuidedTour.All[0];
+                    int at = Array.FindIndex(tour.Steps, s => s.Needs == Tour.Needs.Run);
+                    tour.At = past ? at + 1 : at;
+                    var w = Floating<SimuLeanWindow>();
+                    var small = new TourCard(() => { }, () => { }, () => { }) { Next = () => { }, Back = () => { }, Forward = () => { }, Return = () => { } };
+                    if (past) small.Past(tour, at); else small.Show(tour, at);
+                    w.rootVisualElement.Add(small);
+                    return w;
+                }, 330, 600, _ => { foreach (var tour in GuidedTour.All) tour.Forget(); Tour.Prefs = prefs; });
+            const string Models = "Assets/__TourPictures__";
+            PlanModelsPages(Models);
+            // what a tutorial saves beside its model goes to a folder of the pictures
+            steps.Enqueue(() => SimuLeanModels.ModelsFolderOverride = Models);
+            foreach (var each in GuidedTour.All)
+            {
+                var tour = each;
+                if (!Wanted($"tour-{tour.Id}/")) continue;
+                TourCard card = null;
+                Tour.Step present = null;
+                Action<SceneView> names = _ => { if (tour.Lay != null) GuidedTour.DrawNames(); if (Event.current.type == EventType.Repaint) present?.Draw?.Invoke(); };
+                steps.Enqueue(() =>
+                {
+                    SimuLeanSceneSetup.SetUpScene(EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single));
+                    GuidedTour.LayBase(tour);
+                    SimuLeanModels.EnsureFolder(Models);
+                    EditorSceneManager.SaveScene(UnityEngine.SceneManagement.SceneManager.GetActiveScene(), $"{Models}/{tour.Model ?? tour.Id}.unity");   // as the model of a person is: layouts are kept beside it
+                    SceneView.duringSceneGui += names;
+                });
+                for (int i = 0; i <= tour.Steps.Length + 1; i++)   // the last one is the card over the finished model
+                {
+                    int at = i;
+                    string name = $"tour-{tour.Id}/{at + 1:00}";
+                    Shot(name, () =>
+                    {
+                        var view = EditorWindow.GetWindow<SceneView>();
+                        present = at < tour.Steps.Length ? tour.Steps[at] : null;
+                        if (present != null && present.InLayout) LayoutsTour.LookDown(view); else GuidedTour.LookAtBase(view);
+                        card = new TourCard(() => { }, () => { }, () => { });
+                        if (at < tour.Steps.Length) { GuidedTour.Mark(GuidedTour.MarksOf(tour.Steps[at])); card.Show(tour, at); } else if (at == tour.Steps.Length) card.End(tour, _ => { }); else card.Finished(tour, () => { }, () => { });
+                        view.rootVisualElement.Add(card);
+                        return view;
+                    }, 0, 0, _ => card.RemoveFromHierarchy());
+                    // what is done in a layout, without the card, and where its buttons are
+                    if (at < tour.Steps.Length && tour.Steps[at].InLayout) Shot(name + "-above", () => EditorWindow.GetWindow<SceneView>(), 0, 0);
+                    if (at < tour.Steps.Length && tour.Steps[at].Enter == SimuLeanWindow.ShowLayouts)
+                        Shot(name + "-window", () => { SimuLeanWindow.LastTab = "Model"; var w = Floating<SimuLeanWindow>(); SimuLeanWindow.ShowLayouts(); GuidedTour.Mark(GuidedTour.MarksOf(tour.Steps[at])); return w; }, 480, 500);
+                    // once it has been played, and as it is read later
+                    if (at < tour.Steps.Length && tour.Steps[at].Needs == Tour.Needs.Play)
+                        foreach (string later in new[] { "-seen", "-past" })
+                            Shot(name + later, () =>
+                            {
+                                var view = EditorWindow.GetWindow<SceneView>();
+                                Tour.Prefs = "SimuLean.TourPicture.";   // the progress of the person at this machine stays as it is
+                                TourParts.Began(tour.Id + "." + at);
+                                TourParts.Played = 1000;
+                                GuidedTour.Mark(null);
+                                card = new TourCard(() => { }, () => { }, () => { }) { Next = () => { }, Back = () => { }, Forward = () => { }, Return = () => { } };
+                                if (later == "-seen") card.Show(tour, at); else { tour.At = at + 1; tour.Keep(at, tour.Steps[at].Answer?.Invoke()); card.Past(tour, at); }
+                                view.rootVisualElement.Add(card);
+                                return view;
+                            }, 0, 0, _ => { card.RemoveFromHierarchy(); tour.Forget(); Tour.Prefs = prefs; TourParts.Forget(); });
+                    if (at >= tour.Steps.Length) continue;
+                    steps.Enqueue(() =>
+                    {
+                        if (tour.Steps[at].Needs != Tour.Needs.Nothing) return;
+                        tour.Steps[at].Help();
+                        if (Selection.activeGameObject != null) Try(name + "-inspector", path => InspectorCapture.Capture(Selection.activeGameObject, path, 460, 1000));
+                        GuidedTour.Mark(null);
+                    });
+                }
+                steps.Enqueue(() => SceneView.duringSceneGui -= names);
+            }
+            steps.Enqueue(() => { SimuLeanModels.ModelsFolderOverride = null; AssetDatabase.DeleteAsset(Models); });
+        }
+
+        // the three pages of the Models tab, for a person with a model of their own, a copy of an example and one of a tutorial
+        private static void PlanModelsPages(string folder)
+        {
+            if (!Wanted("models-pages")) return;
+            // as it opens for who has no model and has followed nothing
+            string prefs = Tour.Prefs;
+            steps.Enqueue(() => { SimuLeanModels.ModelsFolderOverride = folder; EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single); });
+            Shot("models-pages/first", () => { Tour.Prefs = "SimuLean.TourPicture."; SimuLeanWindow.LastTab = ""; return Floating<SimuLeanWindow>(); }, 560, 700, _ => Tour.Prefs = prefs);
+            SimuLeanModels.Model copy = null;
+            steps.Enqueue(() =>
+            {
+                SimuLeanModels.ModelsFolderOverride = folder;
+                SimuLeanModels.Create("Lists", description: "Made in the tutorial Lists.", tutorial: "Lists");
+                SimuLeanModels.Create("Workshop", description: "Three machines and a team that looks after them.");
+                copy = SimuLeanModels.CopyExample(SimuLeanModels.Examples().First(e => e.Category == "Packs").ScenePath);
+                EditorPrefs.SetBool("SimuLean.Fold.Models.FromTutorials", true);
+            });
+            foreach (int width in new[] { 560, 330 })
+            {
+                foreach (string page in new[] { "My models", "Tutorials", "Examples" })
+                    Shot($"models-pages/{page}-{width}", () => { SimuLeanWindow.LastTab = page; return Floating<SimuLeanWindow>(); }, width, 1000);
+                Shot($"models-pages/Examples-opened-{width}", () => { SimuLeanWindow.LastTab = "Examples"; var w = Floating<SimuLeanWindow>(); w.SayCopyOpened(copy); return w; }, width, 700);
+                Shot($"models-pages/My models-exported-{width}", () =>
+                {
+                    SimuLeanWindow.LastTab = "My models";
+                    var w = Floating<SimuLeanWindow>();
+                    string file = Path.Combine(Path.GetTempPath(), "Workshop." + ModelFile.Extension);
+                    w.Tell(SimuLeanWindow.ExportedText(ModelFile.Export(SimuLeanModels.Get("Workshop"), file), file), file);
+                    return w;
+                }, width, 700);
+                Shot($"models-pages/My models-arrived-{width}", () =>
+                {
+                    SimuLeanWindow.LastTab = "My models";
+                    var w = Floating<SimuLeanWindow>();
+                    using (var incoming = ModelFile.Read(Path.Combine(Path.GetTempPath(), "Workshop." + ModelFile.Extension)))
+                    {
+                        w.Tell(SimuLeanWindow.ArrivedText(incoming, ModelFile.Bring(incoming, open: false)));
+                    }
+                    File.Delete(Path.Combine(Path.GetTempPath(), "Workshop." + ModelFile.Extension));
+                    return w;
+                }, width, 700);
+                Shot($"models-pages/Examples-search-{width}", () => { SimuLeanWindow.LastTab = "Examples"; var w = Floating<SimuLeanWindow>(); w.SearchModels("shop"); return w; }, width, 700);
+            }
+            steps.Enqueue(() => { EditorPrefs.DeleteKey("SimuLean.Fold.Models.FromTutorials"); EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single); SimuLeanModels.ModelsFolderOverride = null; AssetDatabase.DeleteAsset(folder); });
         }
 
         private static Experimenter SampleExperiment()
@@ -234,7 +388,7 @@ namespace SimuLean.Unity.Editor
             if (sink != null && search.Metrics.Count == 0)
                 search.Metrics.Add(new MetricSpec { name = "throughput", scope = MetricScope.Element, element = sink, statistic = "input" });
             var so = new SerializedObject(search);
-            so.FindProperty("fitness").stringValue = search.Metrics.Count > 0 ? search.Metrics[0].name : "";
+            so.FindProperty("fitness").stringValue = search.Metrics.Count > 0 ? SimuLean.Optimization.StudyOptions.NameOf(search.Metrics[0].name) : "";
             so.ApplyModifiedProperties();
             search.Algorithm = new RandomSearchSettings { samples = 12 };
             return search;
@@ -316,7 +470,7 @@ namespace SimuLean.Unity.Editor
                 return;
             }
             EditorApplication.update -= Step;
-            EditorPrefs.SetInt(TabPref, tabBefore);
+            SimuLeanWindow.LastTab = tabBefore;
             Debug.Log($"[SimuLean] InterfaceCapture: {taken} picture(s) in {output}, {failures.Count} failure(s)" + string.Concat(failures.Select(f => "\n  " + f)));
             EditorApplication.Exit(failures.Count == 0 ? 0 : 1);
         }

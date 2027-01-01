@@ -49,6 +49,7 @@ namespace SimuLean.Runner
                 ["timeUnit"] = StudySpec.Settings(new Study(model))["timeUnit"],
                 // the engine of the editor that wrote the file (null: a file written by hand, or before it was kept)
                 ["writtenBy"] = Text(root, "engine"),
+                ["madeWith"] = SimuLeanVersion.Of(root),
             };
         }
 

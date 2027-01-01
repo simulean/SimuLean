@@ -19,8 +19,10 @@ namespace SimuLean.Unity.Editor
             if (names != null && names.Length > 0 && !look.hasMultipleDifferentValues)
             {
                 int i = System.Array.FindIndex(names, n => string.Equals(n, look.stringValue, System.StringComparison.OrdinalIgnoreCase));
-                int j = EditorGUILayout.Popup(new GUIContent("Look", look.tooltip), Mathf.Max(0, i), names);
-                if (j != i) look.stringValue = names[j];
+                var options = names.Select(n => (value: n, label: n)).ToList();
+                int now = SimuLeanGUI.KeepSaved(options, look.stringValue, i);
+                int j = EditorGUILayout.Popup(new GUIContent("Look", look.tooltip), now, options.Select(o => o.label).ToArray());
+                if (j != now) look.stringValue = options[j].value;
             }
             else EditorGUILayout.PropertyField(look);
             EditorGUILayout.PropertyField(serializedObject.FindProperty("gender"));

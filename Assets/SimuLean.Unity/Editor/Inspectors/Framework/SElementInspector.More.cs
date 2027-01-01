@@ -94,6 +94,7 @@ namespace SimuLean.Unity.Editor
             var r = EditorGUILayout.GetControlRect();
             bool open = SessionState.GetBool(key, false);
             bool now = EditorGUI.Foldout(r, open, "More", true);
+            GuidedTour.Frame(r, Key("More"));
             if (now != open) SessionState.SetBool(key, now);
             // beside the name, over the foldout: what is set in there
             var note = new Rect(r.x + 60 + EditorGUI.indentLevel * 15, r.y, r.width - 60 - EditorGUI.indentLevel * 15, r.height);

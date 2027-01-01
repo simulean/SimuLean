@@ -180,6 +180,23 @@ namespace SimuLean.Unity.Editor.Tests
             finally { foreach (var go in made) Object.DestroyImmediate(go); }
         }
 
+        [Test]
+        public void ASearchThatTakesAMetricWithSpacesLooksForItsWord()
+        {
+            var made = new List<GameObject>();
+            try
+            {
+                var experiment = new GameObject("Experiment"); made.Add(experiment);
+                var search = new GameObject("Search"); made.Add(search);
+                experiment.AddComponent<SimuLean.Experimentation.Controller.Experimenter>().Metrics.Add(new MetricSpec { name = "Mean wait", scope = MetricScope.Model, statistic = "end_time" });
+                var optimizer = search.AddComponent<Optimizer>();
+                SimuLean.Experimentation.Editor.ExperimenterWindow.TakeFrom(experiment.GetComponent<SimuLean.Experimentation.Controller.Experimenter>(), optimizer);
+                Assert.AreEqual("Mean wait", optimizer.Metrics[0].name);
+                Assert.AreEqual("Mean_wait", new SerializedObject(optimizer).FindProperty("fitness").stringValue);
+            }
+            finally { foreach (var go in made) Object.DestroyImmediate(go); }
+        }
+
         /// <summary>A search whose candidates all have the same fitness found nothing, and is told so.</summary>
         [Test]
         public void ASearchThatTellsNothingApartIsKnown()

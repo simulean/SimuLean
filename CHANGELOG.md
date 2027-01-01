@@ -2,10 +2,73 @@
 
 SimuLean follows [semantic versioning](https://semver.org/) for its features; while the project is young, a minor
 version may still change model keys or scene formats — each such change is listed under **Breaking changes**, with what
-to do. Seeded results may change between minor versions when a random stream draws differently.
+to do. Seeded results may change between minor versions when a random stream draws differently. A third number (1.6.1) changes
+neither, except where a fix corrects a wrong figure.
 
 1.1.0 and 1.2.0 were development milestones, not released separately: 1.3.0 is the first release after 1.0.0 and
 contains all three sections below.
+
+## 1.6.1 — 2027-01-01
+
+- **For who moves from 1.6.0: three things that a model could do are now limited**, so that a model of another person cannot start a program, nor write in your database or your files. If yours did one of them:
+  - *Ffmpeg Path* of a recorder starts only a program called ffmpeg, on this computer and outside the models' folder. One with another name has to be renamed, and one on a network copied here, or put on the PATH.
+  - The query of a data table or of a `sql:` source may only read (`SELECT`, `WITH`, `VALUES`). Write in the database apart from the model, with `simulean_query` or a script of your own.
+  - The *Model Extractor* writes in its own folder only.
+- **Files say the version that wrote them**: a model, study or batch file has the version of SimuLean and its random generator. Reading one of a newer version, or of one that drew its random numbers in another way, warns that the figures may differ, and a
+  refusal says which version wrote the file and what to do. The runner says it in its answer, which has its own version too, and so does the Python module. Files of before are read as they were.
+- **Model files with a *Milk Run* of 1.5.1 or earlier open again.** 1.6.0 refused them all (`no setting 'tourMode'`), also those with fixed tours, which its notes said would go on: the settings of the on-demand mode that they carry are left out with a
+  warning, and the results are the same. A `tourMode` that is not `Fixed` is still refused, now with what to use instead.
+- **A scene with an on-demand *Milk Run* of 1.5.1 or earlier says so.** Since 1.6.0 it became a run of fixed tours in silence, with other results. Now it is told when the scene is opened, and Play, *Run Headless* and experiments refuse the model until you
+  replace the milk run by a team with rounds or accept fixed tours (*Use fixed tours*, in its Inspector and in *Model Check*). Saving the scene does not lose it. Milk runs on fixed tours go on as they were.
+- **The pieces of *Shipbuilding* that 1.6.0 took away are back for the models that use them**, out of the Library, until 2027-12-29: `BlockWorkspace`, `ShipBlockFlat`, `ShipBlockCurved`, `MaterialKit` and the five `Stage…` prefabs. People stand at the places of
+  a station's model, so without `BlockWorkspace` the *Block Process* of 1.5.1 took 103 hours instead of 94: it gives its results again.
+- **Looking at an experiment no longer changes it.** The Inspector of an *Experimenter* or an *Optimizer*, and the *Experiments* window, replaced a metric whose statistic is not in their list (`tally:win:mean`, set by a command) by the first one, *input*, just by
+  drawing it, and the next run gave other figures without a warning. What is saved now stays and is shown. The same for an option of a scenario that the element no longer offers, a yes / no
+  written in another way, a built-in field of a list (`item.weight`) and the look of a person. **If you set such metrics with 1.6.0 or before, check them in your scenes.**
+- When Play cannot run a model, the panel over the Game view says *Does not run* and why. Before, the reason was only in the Console.
+- **Fix: a model corrected in Play after it did not run gave wrong figures.** Play, an error in the model, its correction in the Inspector and *Run* again without leaving Play: what the expressions read by name (`content('Buffer')`) was of the model that
+  had failed, always 0, without a warning. Now it gives the results of a model that was right from the start. A model that starts at the first try gives the same as before.
+- *Model Check* and the Inspector no longer ask a milk run for a *Location* node, which it does not use: its places are the depot and the stops.
+- ***Model Check* and `simulean_validate` name the prefabs and 3D models that are not in the project.** The model of a station is told apart, because people and items can stand elsewhere without it and the results change; until now the advice was to remove it.
+- **The model card says the version that last saved the model** (*Saved With*).
+- **The guides are complete again.** [What each element does](docs/guide/elements.md) has the ones that were missing — the cross-belt sorter, the nine of *Continuous*, the third way of making arrivals (a rate that changes during the day) —, an index by pack, the
+  tools, and which element each preset is. New: [when a model does not do what you expect](docs/guide/troubleshooting.md), your data from Excel, how to make a fair comparison, and an [index of the guides by topic](Assets/Docs/README.md). What was
+  out of date is corrected, among it that a *Conveyor* has its travel time, and that a condition on what a queue holds is looked at again by itself.
+- **A page of the wiki about [versions](docs/wiki/Versions.md)**: which to use, what the numbers mean, how to move your models to a new one and how to go back.
+- **Left out of the notes of 1.6.0**, for those who write C# against the engine: `Element.PrepareForEntry` has one more optional parameter, `further` (a class that overrides it needs it to compile); `RunInfo.Warnings` is a list of `RunWarning`, no longer of
+  texts; `SimContext.DeriveStreamSeed` returns a `ulong`.
+- **Tutorials** (*SimuLean ▸ Tutorials*, and *Models ▸ Tutorials* in the SimuLean window): 15, in one list from basic to advanced. A card says what to do in a small model and ticks each step; *See it finished* opens the model that the tutorial ends with, as one of
+  your own. After *First Model*, the guided tour of 1.6.0, come *Simulation against Theory*, *Decisions*, *Design of Experiments*, *Signals and Reactions*, *Lists*, *Shared Resources*, *Setups and Sequencing*, *Layouts*, *Vehicles and Network*, *Input Data*, *Failures and Shifts*, *Roads from a Map* (it
+  needs the *Roads* pack), *Connect a Planner* and *Optimisation*. They take the place of the scenes of *Examples · Tutorials* (`01_MM1` … `05_Workshop`); models copied from those stay as they are. A tutorial left
+  half done in 1.6.0 starts again. A step that asks to look at a result waits for *Next* and says what there was to find; *Back* shows the steps before; *Repeat* follows a tutorial again in a new model. The card is always whole in the view and clear of Unity's axes: a long step scrolls.
+- **The *Models* tab has three pages**: *My models*, *Tutorials* and *Examples*. The models made in a tutorial are apart, at the end of yours. An example that you open says that it is your copy and where it is kept, the search tells what the other pages have, and the examples of a pack are together.
+- **A model as one file**, to send it or hand it in: *Export…* in *My models* (*SimuLean ▸ Export Model…*) writes `<Model>.simulean`, and *Open file…* (*SimuLean ▸ Open Model File…*) brings one in as a model of your own with the name of the file, never over another. The file takes
+  the scene, the card, the layouts, the data files and the choice rules, and says what stays out. Opening asks first when the model brings code, would start or reach something on your computer by itself (it lists what), needs a pack or comes from a later version. For agents, `simulean_models action=export` and `import`.
+- **The drawing of your plant under the model** (*SimuLean ▸ Floor Plan from a Drawing…*): choose a DXF and its layers; drag a rectangle to leave out the title block; measure something that you know, such as a door, and give the plan its right scale if it has another; *Place It*. It needs no other program.
+  It draws lines, polylines, curves, double lines and the outline of filled shapes, inside blocks too; texts, dimensions and hatches are left out and counted.
+  Bringing a new version of the drawing takes the place of the plan, where it stands. The plan is kept with the model and goes with it when it is exported. A DWG has to be saved as DXF in your CAD program.
+- **Education, a new content pack**: practicals for a course of simulation or operations, each with its statement and data and, apart, its solution with the model, the expected figures and a marking guide. The five are *Variability*, *Packing hall*,
+  *Routing rules*, *Push against pull* and *Constant work in progress*, each with the machines it speaks of in 3D: washers, dryers, checkout tills and a self-service one, a crosscut saw. Four begin from a start model. Library ▸ *Pack content* ▸ *Install*, and open `Assets/SimuLean.Packs/Education/README.md`.
+  The statements and the solutions are also in Spanish (`Statement.es.md`, `Solution.es.md`).
+  Each statement has a flow diagram. `SimuLean-Practicals.zip`, among the files of the release, has the statements and the solutions in Word and HTML, for lecturers to change. These texts and diagrams are under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the models stay under the GPL v3.
+- **An introductory wiki** ([`docs/wiki`](docs/wiki/Home.md)), for lecturers, students, researchers and developers: the first steps (install, the first hour, the words, what confuses people at first, how to change the look of a model or put a floor plan under it, how to send a model), working with an AI, teaching (a learning path, course plans, practicals, the class, the computer room), research, and changing SimuLean itself. In English and in Spanish ([`docs/wiki/es`](docs/wiki/es/Inicio.md)).
+- **The moving pictures of the README** (the warehouse of robots and the car plant) are recorded again, larger and sharper.
+- **An AI agent is connected by opening the folder.** The project brings the connection for Claude Code (`.mcp.json`): open it in the project's folder and accept the server. It offers the SimuLean commands and the two of Unity
+  that compile a choice rule, and none that deletes assets, closes the editor or runs code. The other agents are connected with `unity mcp configure`, as before.
+- **The test gate after each edit no longer comes turned on for Claude Code.** It ran the developers' tests on whoever built a model with an agent, and reported failures where .NET was not installed. Who changes SimuLean turns it on as
+  [CONTRIBUTING](CONTRIBUTING.md) says.
+- **The look of a machine in one place**: the *Visual* section of a station's Inspector. *3D model* shows the model that is seen: drop a prefab or a model file there, or choose one, and the machine takes that look; empty it to go back. *Look* offers by name
+  those it comes with, *Turn* turns it, and *More of the look* hides parts of the model, chosen by name, or shows a mark on the floor or nothing. A notice gives the size when the file does not seem to be in metres. It works on several elements at once and
+  is undone in one step. The *Station Model* component goes on holding these settings and is no longer drawn apart in the Inspector. `simulean_set` refuses an element or a team as a model, and warns when the model would be drawn over a body made of objects under the element. A Source, a Queue and a Sink take a
+  model as well, at its own size: before, their thin pad flattened it.
+  The hospital doors of *Emergency Department* and *Surgical Block* stand up and open; they lay flat on the floor.
+- **Metrics of an experiment or a search**: the *Model* scope offers the *Model KPIs* of the clock, and the *Element* scope the item statistics of the element (`tally:NAME:mean`…).
+- **The name of a metric** may have spaces, accents and signs: *Pick 1*, *Mean wait*. The results, charts and files show it as you wrote it. In a formula (the fitness of a search, a `derived` metric) it is written with _ for anything that is not
+  a letter or a digit: `Pick_1`, `Pick_1_p80`. Two names that would be written the same there are refused, with what to do. The names in use stay as they are.
+- **Experiments window**: a decimal comma typed in a scenario is read as a point, as it was when pasting. The help of *Warm-up Time* says that 0 takes the one of the Simulation Clock.
+- **Simulation Clock**: its Inspector shows *Warm-up Time*, which until now only the commands and scripts could set.
+- **Two reactions added to one element with *+ Reaction*** had the same name, and the model did not run: each has its own now. A team with *Straight* or *Grid* travel is no longer said to need a home node.
+
 
 ## 1.6.0 — 2026-12-29
 

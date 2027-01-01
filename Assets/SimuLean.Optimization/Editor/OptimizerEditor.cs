@@ -70,7 +70,8 @@ namespace SimuLean.Optimization.Editor
                                              minimise.boolValue ? 1 : 0, Goals);
             if (EditorGUI.EndChangeCheck()) minimise.boolValue = goal == 1;
             EditorGUILayout.PropertyField(fitness, new GUIContent("Fitness"));
-            EditorGUILayout.LabelField(" ", "the names of the metrics and of the number parameters are its variables", EditorStyles.wordWrappedMiniLabel);
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Fitness");
+            EditorGUILayout.LabelField(" ", "the names of the metrics and of the number parameters are its variables, with _ for what is not a letter or a digit: Pick 1 is Pick_1", EditorStyles.wordWrappedMiniLabel);
             // in words: a goal the wrong way round finds the worst candidate and calls it the best
             if (!string.IsNullOrWhiteSpace(fitness.stringValue))
                 EditorGUILayout.LabelField(" ", $"The best candidate is the one with the {(minimise.boolValue ? "lowest" : "highest")} {fitness.stringValue.Trim()}.", EditorStyles.wordWrappedMiniLabel);
@@ -84,6 +85,7 @@ namespace SimuLean.Optimization.Editor
             if (several)
                 EditorGUILayout.PropertyField(so.FindProperty("searchesOfEach"), new GUIContent("Searches of Each", "How many times each algorithm searches, with other seeds: one search says as much of its luck as of the algorithm."));
             EditorGUILayout.PropertyField(so.FindProperty("maxEvaluations"), new GUIContent("Max Evaluations", "Stop after this many simulated candidates; 0 = when the algorithm ends. Algorithms that are compared have the same limit: this one, or what the shortest of them plans."));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Max Evaluations");
             EditorGUILayout.PropertyField(so.FindProperty("maxSeconds"), new GUIContent("Max Seconds", "Wall-clock time limit of each search; 0 = no limit."));
         }
 
@@ -142,6 +144,7 @@ namespace SimuLean.Optimization.Editor
         internal static void RunFields(SerializedObject so)
         {
             EditorGUILayout.PropertyField(so.FindProperty("replications"));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Replications");
             SpecGUI.RunTime(so.FindProperty("runTime"));
             EditorGUILayout.PropertyField(so.FindProperty("seed"));
             SpecGUI.Threads(so.FindProperty("threads"));
@@ -161,8 +164,10 @@ namespace SimuLean.Optimization.Editor
                 string problem = opt.Validate(notes);
                 validation.Say(opt, problem, notes);
             }
-            if (GUILayout.Button(opt.CompareWith.Count == 0 ? new GUIContent("▶ Run Optimization", "Searches in the background; Stop keeps the best found so far.")
-                                 : new GUIContent($"▶ Compare {opt.CompareWith.Count + 1} Algorithms", "Every algorithm searches, in the background; Stop keeps what has finished and the best found so far."), GUILayout.Height(28)))
+            bool run = GUILayout.Button(opt.CompareWith.Count == 0 ? new GUIContent("▶ Run Optimization", "Searches in the background; Stop keeps the best found so far.")
+                                 : new GUIContent($"▶ Compare {opt.CompareWith.Count + 1} Algorithms", "Every algorithm searches, in the background; Stop keeps what has finished and the best found so far."), GUILayout.Height(28));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Run Optimization");
+            if (run)
             {
                 so.ApplyModifiedProperties();
                 validation.Forget();   // a problem is said in the status

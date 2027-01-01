@@ -995,6 +995,15 @@ static class Program
             System.IO.File.WriteAllText(file, ConfigJson.Serialize(model));
             var (code4, json4, _) = Cli("run", file, "--quiet");
             Check(code4 == 0 && ((List<object>)json4["scenarios"]).Count == 1, "a model file runs as one scenario");
+            Check((string)json4["simulean"] == SimuLeanVersion.Current && ((List<object>)json4["warnings"]).Count == 0, "an answer says the version; nothing to warn of");
+
+            // what reading the file warns of is in the answer, not only on the standard error
+            string Newer(string text) => text.Replace("\"simulean\":\"" + SimuLeanVersion.Current, "\"simulean\":\"99.0.0");
+            bool Told(Dictionary<string, object> answer) => ((List<object>)answer["warnings"]).Any(w => ((string)w).Contains("made with SimuLean 99.0.0"));
+            System.IO.File.WriteAllText(file, Newer(ConfigJson.Serialize(model)));
+            Check(Told(Cli("run", file, "--quiet").json) && Told(Cli("validate", file).json), "a model of a newer version is told by run and validate");
+            System.IO.File.WriteAllText(file, Newer(StudyBatch.Serialize(study.Batch())));
+            Check(Told(Cli("run", file, "--quiet").json), "and a batch");
         }
         finally { System.IO.Directory.Delete(dir, true); }
     }
@@ -1072,6 +1081,8 @@ static class Program
             string file = System.IO.Path.Combine(dir, "bad.json");
             System.IO.File.WriteAllText(file, "{\"format\":9,\"kind\":\"study\",\"model\":{}}");
             Fails("a newer format", "format 9", "run", file);
+            System.IO.File.WriteAllText(file, "{\"format\":9,\"kind\":\"study\",\"simulean\":\"99.0.0\",\"model\":{}}");
+            Fails("a file of a newer version", "made with SimuLean 99.0.0", "run", file);
             var model = ReferenceModels.All().First(m => m.Key == "basic_line").Value;
             System.IO.File.WriteAllText(file, StudySpec.Serialize(model, new StudySpec { Metrics = "x=nowhere.input" }));
             Fails("a study that cannot run", "cannot run", "run", file);

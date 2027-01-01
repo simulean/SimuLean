@@ -67,7 +67,7 @@ namespace SimuLean.Unity.Editor
         [Serializable] sealed class Manifest { public string name = ""; public string version = ""; public string content = ""; }
 
         /// <summary>The packs with content of their own (the classification's: the sectors with art, the module packs,
-        /// the showcases), in the Library's order.</summary>
+        /// the practicals, the showcases), in the Library's order.</summary>
         public static IReadOnlyList<string> Packs()
         {
             var table = PackContents.Read();
@@ -75,7 +75,7 @@ namespace SimuLean.Unity.Editor
             if (Directory.Exists(LibraryModels.PacksRoot))
                 foreach (var d in Directory.GetDirectories(LibraryModels.PacksRoot)) named.Add(Path.GetFileName(d));
             named.Remove(SimuLeanPacks.Core);
-            var order = SimuLeanPacks.Optional.Concat(new[] { SimuLeanPacks.Showcases }).ToList();
+            var order = SimuLeanPacks.Optional.Concat(SimuLeanPacks.ContentOnly).ToList();
             return named.OrderBy(p => order.IndexOf(p) < 0 ? order.Count : order.IndexOf(p)).ThenBy(p => p, StringComparer.Ordinal).ToList();
         }
 

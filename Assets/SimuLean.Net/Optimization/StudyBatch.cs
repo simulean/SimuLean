@@ -172,6 +172,7 @@ namespace SimuLean.Optimization
         {
             var sb = new StringBuilder(8192);
             sb.Append("{\"format\":").Append(ConfigJson.FormatVersion).Append(",\"kind\":\"batch\",");
+            SimuLeanVersion.Write(sb);
             if (id != null) sb.Append("\"id\":\"").Append(id).Append("\",");
             sb.Append("\"batch\":");
             ConfigJson.Write(sb, batch ?? throw new ArgumentNullException(nameof(batch)), typeof(StudyBatch), "batch");
@@ -182,16 +183,19 @@ namespace SimuLean.Optimization
         public static StudyBatch Deserialize(string json)
         {
             if (!(MiniJson.Parse(json ?? throw new ArgumentNullException(nameof(json))) is Dictionary<string, object> root))
-                throw new FormatException("A batch file is a JSON object {\"format\": 1, \"kind\": \"batch\", \"batch\": {…}}.");
+                throw new FormatException("A batch file is a JSON object {\"format\": 2, \"kind\": \"batch\", \"batch\": {…}}.");
             return FromEnvelope(root);
         }
 
         public static StudyBatch FromEnvelope(Dictionary<string, object> root)
         {
-            ConfigJson.CheckEnvelope(root, "batch");
-            if (!(root.TryGetValue("batch", out object b) && b is Dictionary<string, object>))
-                throw new FormatException("The batch file has no \"batch\" object.");
-            return (StudyBatch)ConfigJson.Read(b, typeof(StudyBatch), "batch");
+            return SimuLeanVersion.Reading(root, () =>
+            {
+                ConfigJson.CheckEnvelope(root, "batch");
+                if (!(root.TryGetValue("batch", out object b) && b is Dictionary<string, object>))
+                    throw new FormatException("The batch file has no \"batch\" object.");
+                return (StudyBatch)ConfigJson.Read(b, typeof(StudyBatch), "batch");
+            });
         }
     }
 }

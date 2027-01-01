@@ -99,7 +99,7 @@ namespace SimuLean.Unity.Editor.Tests
         [Test]
         public void EveryQuestionAndValueOfARealModelDrawsSomethingWhateverWasChosenBefore()
         {
-            using (var iso = new IsolatedScene("Assets/Scenes/Tutorials/05_Workshop.unity"))
+            using (var iso = new IsolatedScene(IsolatedScene.FixtureFolder + "/05_Workshop.unity"))
                 foreach (bool full in new[] { true, false })
                 {
                     var study = SceneStudy.Of(iso.Root).WithReplications(full ? 2 : 1).WithSeed(1);

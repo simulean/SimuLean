@@ -128,6 +128,14 @@ static class Program
             badSql.Tables.Add(new DataTableConfig { Name = "q", Source = DataSourceKind.Sql, Sql = "SELECT nope FROM orders" });
             string qerr = Fails(() => Build(badSql));
             Check(qerr != null && qerr.Contains("'q'"), $"a failing query names the table: {qerr}");
+            string aside = Path.Combine(dir, "aside.db");
+            foreach (string sql in new[] { "DELETE FROM orders", "DROP TABLE orders", $"ATTACH DATABASE '{aside}' AS x", "WITH a AS (SELECT 1) DELETE FROM orders", "/* SELECT */ DELETE FROM orders" })
+            {
+                string refused = Fails(() => DataResolver.Read(new DataTableConfig { Name = "w", Source = DataSourceKind.Sql, Sql = sql }, dbPath));
+                Check(refused != null && refused.Contains("only read") && Fails(() => TableSources.Read("sql:" + sql, dbPath)) != null, $"a model's query that does more than read is refused: {sql}");
+            }
+            Check(db.QueryTable("SELECT id FROM orders")["id"].Count == 2 && !File.Exists(aside), "and it changed nothing");
+            Check(DataResolver.Read(new DataTableConfig { Name = "c", Source = DataSourceKind.Sql, Sql = "-- the late ones\nWITH a AS (SELECT id FROM orders) SELECT id FROM a" }, dbPath)["id"].Count == 2, "a query with a remark or WITH reads");
 
             Console.WriteLine("- Import into the project database: types inferred, append or replace, tables listed");
             var plan = Cols(("block", new[] { "B1", "B2", "B3" }), ("start", new[] { "0", "12,5", "" }), ("note", new[] { "a", "1", "c" }));

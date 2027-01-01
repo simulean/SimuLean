@@ -3,11 +3,13 @@
 RuntimeInitializeOnLoadMethod # Unity attribute that CLAUDE.md forbids: absent from the code by design
 run_tests # a tool of the Unity MCP server that CLAUDE.md forbids
 refresh_unity # a tool of the "MCP for Unity" server
+recompile_status # a tool of the Unity MCP server, given to agents with the SimuLean commands
 instantiate_prefab # a tool of the Unity MCP server
 VideoBitrateMode.High # Unity Recorder API, cited for what it gave
 Porter # a child GameObject of the Porter member prefab
 Driver # a child GameObject of the PalletTruckOperator member prefab
 ItemPoint # a child GameObject of Combiner.prefab
-.mcp.json # the MCP configuration each user writes for their own editor (README), not in the repository
+.mcp.json # the MCP server of the published project (Tools/Release/public); in the development repository each user has their own
+.claude/settings.local.json # a contributor's own Claude Code settings, not in the repository
 Temp/simulean_test_results.json # written by the EditMode test runner in the editor's Temp folder, not in the repository
 capture_game_view # a tool of the Unity MCP server (docs/agents/errors.md)

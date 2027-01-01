@@ -6,7 +6,9 @@ are described in [`StandaloneTests/README.md`](../../StandaloneTests/README.md).
 
 ## After every edit (Claude Code hook)
 
-`.claude/settings.json` runs `test-gate.ps1 post` after a tool call: `StandaloneTests/run-all.ps1` if the engine or test
+A contributor turns it on in their own settings: the block is in [`CONTRIBUTING.md`](../../CONTRIBUTING.md), *Tests*.
+
+The hook runs `test-gate.ps1 post` after a tool call: `StandaloneTests/run-all.ps1` if the engine or test
 sources changed, and a compile check of the Unity code **without the editor** (`StandaloneTests/unity-compile-check.ps1`,
 ~10 s) if any C# under `Assets` changed. When it reports a failure, fix it before continuing (don't pile more edits on a
 broken tree). The compile check works while someone else has the editor open.

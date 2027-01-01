@@ -12,12 +12,22 @@
     "PreOpBay": "Healthcare",
     "CraneLoadGear": "Shipbuilding",
     "FlatBlockBays": "Shipbuilding",
+    "BlockWorkspace_Kept": "Shipbuilding",
+    "ShipBlock_Kept": "Shipbuilding",
     "ShipyardPeople": "Shipbuilding",
     "AirportPeople": "Airport",
     "SterileContainer": "Healthcare",
     "Suitcases": "Airport",
     "Theatre": "Healthcare",
-    "XRayRoom": "Healthcare"
+    "XRayRoom": "Healthcare",
+    "WashingMachine": "Education",
+    "TumbleDryer": "Education",
+    "LinenLoadingTable": "Education",
+    "FoldingTable": "Education",
+    "LinenTrolley": "Education",
+    "CheckoutTill": "Education",
+    "SelfCheckout": "Education",
+    "CrosscutSaw": "Education"
   },
   "softReferences": [
     "Assets/SimuLean.Unity/Prefabs/ResourceMembers/PeopleLooks.asset"

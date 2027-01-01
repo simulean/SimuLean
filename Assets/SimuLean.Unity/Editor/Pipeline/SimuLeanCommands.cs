@@ -692,7 +692,7 @@ namespace SimuLean.Unity.Editor
             }
             if (string.IsNullOrWhiteSpace(model))
                 return new { models = AssetDatabase.FindAssets("t:Model", LibraryModels.Roots().Select(r => r.TrimEnd('/')).ToArray())
-                    .Select(AssetDatabase.GUIDToAssetPath).Select(LibraryModels.IdOf).OrderBy(p => p).ToList() };
+                    .Select(AssetDatabase.GUIDToAssetPath).Select(LibraryModels.IdOf).Where(p => !LibraryModels.IsKept(p)).OrderBy(p => p).ToList() };
             // the combinations, before anything is placed
             bool Given(string t) => IsGiven(t);
             string d = (detail ?? "").Trim().ToLowerInvariant();
@@ -1240,6 +1240,7 @@ namespace SimuLean.Unity.Editor
                 var p = path != null ? so.FindProperty(path) : null;
                 if (p == null) continue;
                 Assign(p, value);
+                if (c is StationModel) RefuseWhatIsNoModel(so, path);
                 // (nothing reads a drawing's sizes before it is built with them: an element's settings are checked with the model)
                 if (c is ModularAssetBehaviour || c is RobotCellFence) CheckLimits(go, c.GetType(), p);
                 // a value whose switch is off is used from now on (transportBy.loadTime = 0 set without
@@ -1291,8 +1292,9 @@ namespace SimuLean.Unity.Editor
             if (go.GetComponent<SElement>() != null && go.GetComponent<StationModel>() == null
                 && (StationModel.LookFields.Contains(key.Split('.')[0].Split('[')[0]) || key == nameof(StationModel.look)))
             {
-                Undo.AddComponent<StationModel>(go);
-                return SetField(go, key, value, session);
+                var added = Undo.AddComponent<StationModel>(go);
+                try { return SetField(go, key, value, session); }
+                catch { Undo.DestroyObjectImmediate(added); throw; }   // a value refused changes nothing
             }
             // a placed model (decoration, a placed prefab) hides parts as a station model does: its HiddenModelParts is added.
             // Only the station's own model (its Model child, which a rebuild replaces) takes its parts from the station; a kit
@@ -2216,6 +2218,8 @@ namespace SimuLean.Unity.Editor
             var answer = AgentReply.With(AgentReply.Of(() =>
             {
                 var spec = Spec(horizon, replications, seed, factors, metrics, "", scenarios, where, derived, confidence, warmup, noProgress, compareTo, maxScenarios, maxRuns, design);
+                if (OldModels.Refusal(string.IsNullOrEmpty(root) ? null : FindObject(root), EditorSceneManager.GetActiveScene(), out _) is string refusal)
+                    return (object)new { errors = new List<string> { refusal }, warnings = new List<string>() };
                 var laid = new SceneProblems();
                 Action<SimuLean.Serialization.SimulationConfig> goOn = null;
                 var study = MakeStudy(spec, root, experimenter, out var options, layouts, laid, goOn);

@@ -5,7 +5,7 @@ and continuous units, next to the items SimuLean already moves. Rates are consta
 empties at the exact instant it should: no time step, no tolerance to tune. The design and its rules are in
 `docs/continuous-library-design.md`; this page is how to build such a model in a scene.
 
-## The elements (SimuLean window ▸ Library ▸ the *Continuous* pack)
+## The elements (SimuLean window ▸ Build ▸ Library ▸ the *Continuous* pack)
 
 | Element | What it is | Its settings |
 |---|---|---|

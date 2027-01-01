@@ -89,7 +89,8 @@ namespace SimuLean.Experimentation.Editor
             var headless = so.FindProperty("headlessMode");
             string unit = SimuLeanGUI.TimeUnit;
             SpecGUI.RunTime(so.FindProperty("runTime"));
-            EditorGUILayout.PropertyField(so.FindProperty("warmupTime"), new GUIContent($"Warm-up Time ({unit})", "Statistics start after it; 0 = none."));
+            EditorGUILayout.PropertyField(so.FindProperty("warmupTime"), new GUIContent($"Warm-up Time ({unit})", "The start of each run that the statistics leave out. 0 = the Warm-up Time of the Simulation Clock."));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Warm-up Time");
             EditorGUILayout.PropertyField(headless);
             if (headless.boolValue) SpecGUI.Threads(so.FindProperty("threads"));
             else EditorGUILayout.HelpBox("In the scene: every scenario × replication runs visibly in Play mode, one after another, with the same seeds as the headless runs.", MessageType.Info);
@@ -114,7 +115,9 @@ namespace SimuLean.Experimentation.Editor
             GUI.enabled = !exp.IsRunning && (headless || Application.isPlaying);
             const string NeedsPlay = "This experiment runs in the scene: press Play first, or tick Headless Mode in Runs.";
             bool can = headless || Application.isPlaying;
-            if (GUILayout.Button(new GUIContent($"▶ {(several ? "Run All" : "Run")} ({Runs(runs)})", can ? "Every scenario × its replications." : NeedsPlay), GUILayout.Height(28)))
+            bool all = GUILayout.Button(new GUIContent($"▶ {(several ? "Run All" : "Run")} ({Runs(runs)})", can ? "Every scenario × its replications." : NeedsPlay), GUILayout.Height(28));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Run All");
+            if (all)
             {
                 so.ApplyModifiedProperties();
                 LayoutExperiments.Run(exp);

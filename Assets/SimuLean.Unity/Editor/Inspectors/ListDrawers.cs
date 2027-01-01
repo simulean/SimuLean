@@ -9,6 +9,23 @@ namespace SimuLean.Unity.Editor
     [CustomPropertyDrawer(typeof(ListFieldSpec))]
     public class ListFieldSpecDrawer : PropertyDrawer
     {
+        /// <summary>The built-in fields for their popup, with the saved one: a list also reads item.x and origin.x of any x, which are not listed.</summary>
+        internal static List<(string value, string label)> BuiltIns(string saved, out int selected)
+        {
+            var options = new List<(string value, string label)>();
+            foreach (string field in SimList.BuiltInFields) options.Add((field, field));
+            string text = (saved ?? "").Trim();
+            if (text.Length == 0) { selected = 0; return options; }
+            int found = options.FindIndex(o => o.value == text);
+            if (found < 0 && (text.StartsWith("item.", System.StringComparison.Ordinal) || text.StartsWith("origin.", System.StringComparison.Ordinal)))
+            {
+                options.Add((saved, text));
+                found = options.Count - 1;
+            }
+            selected = SimuLeanGUI.KeepSaved(options, saved, found);
+            return options;
+        }
+
         public override float GetPropertyHeight(SerializedProperty property, GUIContent label) => EditorGUIUtility.singleLineHeight;
 
         public override void OnGUI(Rect r, SerializedProperty property, GUIContent label)
@@ -29,15 +46,18 @@ namespace SimuLean.Unity.Editor
             name.stringValue = EditorGUI.TextField(rName, name.stringValue);
             if (string.IsNullOrEmpty(name.stringValue))
                 EditorGUI.LabelField(rName, "name", EditorStyles.centeredGreyMiniLabel);
+            EditorGUI.BeginChangeCheck();
             EditorGUI.PropertyField(rKind, kind, GUIContent.none);
+            // the label or the formula it was is not a built-in field
+            if (EditorGUI.EndChangeCheck() && (ListFieldKind)kind.enumValueIndex == ListFieldKind.BuiltIn && System.Array.IndexOf(SimList.BuiltInFields, source.stringValue) < 0)
+                source.stringValue = SimList.BuiltInFields[0];
 
             switch ((ListFieldKind)kind.enumValueIndex)
             {
                 case ListFieldKind.BuiltIn:
                 {
-                    int i = System.Array.IndexOf(SimList.BuiltInFields, source.stringValue);
-                    int j = EditorGUI.Popup(rSource, Mathf.Max(0, i), SimList.BuiltInFields);
-                    source.stringValue = SimList.BuiltInFields[j];
+                    var options = BuiltIns(source.stringValue, out int now);
+                    source.stringValue = options[EditorGUI.Popup(rSource, now, options.ConvertAll(o => o.label).ToArray())].value;
                     break;
                 }
                 case ListFieldKind.Expression:

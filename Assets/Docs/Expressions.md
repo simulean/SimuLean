@@ -33,8 +33,10 @@ is and which **function families** it may call. The same value has one name ever
 | a reaction, item signal (`reaction`) | condition, action values, *only if* | `item`, `element` (the signalling element), `signal` | item label | ✓ | ✓ | ✓ |
 | a reaction, element signal (`reactionElement`) | as above, on StateChanged, stops… | `element`, `signal` | — | ✓ | ✓ | ✓ |
 | a reaction, time signal (`reactionTime`) | as above, on Every / AtTime / AtTimes / RunStarted | `signal` | — | ✓ | ✓ | ✓ |
-| a fitness (`fitness`) | optimiser *Fitness* | — | a metric or numeric parameter | — | — | — |
-| a study formula (`study`) | study `where`, `derived` | — | a factor / a metric | — | — | — |
+| a reaction's wait (`reactionWait`) | *Wait For Signal* ▸ *Until* | `item`, `element` (those of the reaction that waits), `signal`, `waited` (the item of the signal waited for) | item label | ✓ | ✓ | ✓ |
+| a model KPI (`kpi`) | the clock's *Model KPIs* (`name = expression`) | — | a KPI defined before it | — | ✓ | ✓ |
+| a fitness (`fitness`) | optimiser *Fitness* | — | a metric or numeric parameter, with _ for what is not a letter or a digit (`Pick_1`) | — | — | — |
+| a study formula (`study`) | study `where`, `derived` | — | a factor / a metric, written the same way | — | — | — |
 | a template's hole (`template`) | `simulean_apply`, the holes `${…}`, `let` and `when` of an `each`: filled before the model runs | — | a column of the row, or a name of `let` (a number never equals a word: `gate == 'A'` is false for 0) | — | — | — |
 
 A root or a function the context does not serve is refused when the text is parsed — in the inspector as you type, by
@@ -74,7 +76,8 @@ reproducible for a model seed.
     retrieval delivers; along the network when both are nodes) and `lane['to:NODE']` (the distance to a named node);
     `top.x` — the load at the lane's face (its labels and built-ins; missing for an empty lane);
   - `entry.x` — a list entry's field (the bare name in list fields);
-  - `signal.x` — what a reaction's signal carries: `time`, and a timeout's `kind`, `waited`, `action`.
+  - `signal.x` — what a reaction's signal carries: `time`, and a timeout's `kind`, `waited`, `action`;
+  - `waited.x` — in a reaction that waits, the item of the signal it waited for.
 
   `root['any name']` reads a name with spaces. A **bare name** is the context's default root (see the table).
 - **Operators:** `+ - * / %` (a division by zero stops the run), comparisons `== != < <= > >=` (true = 1), `&& || !`,
@@ -99,7 +102,7 @@ reproducible for a model seed.
 |---|---|
 | math | `min(a, b, …)` `max(…)` `abs` `floor` `ceil` `round` (half away from zero) `sqrt` `pow(x, y)` `ln(x)` (x > 0) `exp(x)` `clamp(x, lo, hi)` (lo ≤ hi) `if(c, a, b)` `has(x)` (x not missing) `now()` `observed()` (model KPIs only: the time the statistics cover — since the start, or since the warm-up once it is over) `worktime(a, b)` (the element's working time from a to b, from its shifts; `b - a` without one) |
 | random | `rand()` (0–1), `uniform(min, max)` (min ≤ max), `exponential(rate)` (rate > 0; mean 1 / rate, the Exponential sampler's parameter), `normal(mean, sd)` (sd ≥ 0), `triangular(min, mode, max)` (min ≤ mode ≤ max, the Triangular sampler's), `lognormal(mu, sigma)` (sigma ≥ 0; mu and sigma of ln x, the LogNormal sampler's: mean e^(mu + sigma²/2)), `pick(w1, v1, w2, v2, …)` (`v1` with weight `w1`…; weights ≥ 0, all 0 = missing) |
-| model | `content('X')`, `free('X')` (items held / room left), `get('X', 'p')` (a property or built-in of element X), `stat('X', 'statistic')`, `param('X', 'key')` (a parameter of element X as the run was built), `team('T', 'value')`, `list('L', 'value')`, `count('X', 'field', value)` |
+| model | `content('X')`, `free('X')` (items held / room left), `get('X', 'p')` (a property or built-in of element X), `stat('X', 'statistic')`, `param('X', 'key')` (a parameter of element X as the run was built), `team('T', 'value')`, `list('L', 'value')`, `count('X', 'field', value)`, `eye('Lane', 'Eye 1')` (1 while that photo-eye of a lane is blocked) |
 | tables | `table('t', key, 'col'[, 'keyCol'])`, `cell('t', row, 'col')`, `rows('t'[, 'col', value])`, `sum('t', 'col'[, 'keyCol', key])` |
 
 - **`stat('M1', 'output')`** reads an element's statistic, live, by its result name — `input`, `output`, `content`,
@@ -123,7 +126,7 @@ reproducible for a model seed.
   `content_max`, `wait_avg`, `wait_std`, `pending_pulls_avg`, `field:F:push_avg` of a monitored field.
 - **`count('M1', 'type', 'A')`**: the items element M1 holds whose label or built-in equals the value; with a list's
   name, its entries whose field equals the value.
-- **Data tables** (*Data Table* in the scene, Library ▸ Data): `table` finds the first row whose key column (the first
+- **Data tables** (*Data Table* in the scene, *Build ▸ Library ▸ Tools ▸ Data*): `table` finds the first row whose key column (the first
   by default) equals the key (`3` matches `'3.0'`); `cell` by row number from 1; `rows` counts; `sum` adds. A cell that
   reads as a number is a number, else a text; no such row or an empty cell is missing. Tables are read once when the run
   starts.

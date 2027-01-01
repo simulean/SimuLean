@@ -30,6 +30,7 @@ namespace SimuLean.Unity.Editor
             found.Errors.AddRange(WalkGridReach.ProblemsIn(root));
             found.Warnings.AddRange(Mobility.Problems(model));
             found.Warnings.AddRange(SceneIntegrity.Warnings(scene));
+            found.Warnings.AddRange(LostReferences.Warnings(root, scene));
             found.Warnings.AddRange(ConveyorLayout.Warnings(root));
             found.Warnings.AddRange(ItemLookCheck.Warnings(root));
             found.Warnings.AddRange(PinCheck.Warnings(root, model));

@@ -11,10 +11,10 @@ namespace SimuLean.Unity
     public static class RunnerRelease
     {
         /// <summary>The release these runners belong to (the tag is <c>v</c> + it).</summary>
-        public const string Version = "1.6.0";
+        public const string Version = SimuLean.Serialization.SimuLeanVersion.Current;
 
         /// <summary>The engine fingerprint of the release (<see cref="SimuLean.Serialization.EngineFingerprint"/>).</summary>
-        public const string EngineFingerprint = "8dd5aac22e2d5f78";
+        public const string EngineFingerprint = "e9ac055d2b3d021a";
 
         /// <summary>The public repository whose releases carry the runners.</summary>
         public const string Repository = "https://github.com/simulean/SimuLean";

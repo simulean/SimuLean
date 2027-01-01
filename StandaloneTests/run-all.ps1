@@ -12,7 +12,7 @@
 #   Unity.exe -batchmode -runTests -projectPath . -testPlatform EditMode -testResults results.xml
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$suites = @('referencemodels', 'bugfixtests', 'stackertests', 'sourcestatstests', 'listtests', 'seedtests', 'resourcetests', 'propertytests', 'expressiontests', 'optimizationtests', 'experimenttests', 'probabilitytests', 'componenttests', 'fittingtests', 'resultstests', 'tasknetworktests', 'livetests', 'navaltests', 'datatests', 'signaltests', 'warehousetests', 'storagepickingtests', 'worksequencetests', 'asrstests', 'linesupplytests', 'milkruntests', 'sequencingtests', 'setuptests', 'preemptiontests', 'traffictests', 'primitivetests', 'allocationtests', 'planningtests', 'roundtests', 'energytests', 'railtests', 'carriertests', 'choicetests', 'logictests', 'maxwaittests', 'agentinterfacetests', 'runnertests', 'conformancetests', 'moduletests', 'continuoustests', 'gistests', 'extractiontests', 'docsymboltests', 'architecturelint')
+$suites = @('referencemodels', 'bugfixtests', 'stackertests', 'sourcestatstests', 'listtests', 'seedtests', 'resourcetests', 'propertytests', 'expressiontests', 'optimizationtests', 'experimenttests', 'probabilitytests', 'componenttests', 'fittingtests', 'resultstests', 'tasknetworktests', 'livetests', 'navaltests', 'datatests', 'signaltests', 'warehousetests', 'storagepickingtests', 'worksequencetests', 'asrstests', 'linesupplytests', 'milkruntests', 'sequencingtests', 'setuptests', 'preemptiontests', 'traffictests', 'primitivetests', 'allocationtests', 'planningtests', 'roundtests', 'energytests', 'railtests', 'carriertests', 'choicetests', 'logictests', 'maxwaittests', 'agentinterfacetests', 'runnertests', 'versiontests', 'conformancetests', 'moduletests', 'continuoustests', 'gistests', 'drawingtests', 'extractiontests', 'docsymboltests', 'architecturelint')
 # The suites whose verdict depends on a Markdown file's text. A suite that starts reading one must be added here, or
 # the gate's documents-only run would skip it.
 $docSuites = @('agentinterfacetests', 'docsymboltests')
@@ -103,6 +103,13 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
     python (Join-Path $root '../Tools/Docs/command_reference.py') --check   # '/': a separator on every OS
     if ($LASTEXITCODE -ne 0) { $failed += 'commandreference' }
 } else { Write-Host '  skipped: no python on the PATH' }
+# A translated document (the practicals of the Education pack) has the figures, tables, code and screen names of its
+# original: Tools/Docs/translations.py. Needs Python; without the pack there is nothing to compare.
+Write-Host '== translations' -ForegroundColor Cyan
+if (Get-Command python -ErrorAction SilentlyContinue) {
+    python (Join-Path $root '../Tools/Docs/translations.py')
+    if ($LASTEXITCODE -ne 0) { $failed += 'translations' }
+} else { Write-Host '  skipped: no python on the PATH' }
 # The Python module that evaluates models (Tools/Python), against the runner of these sources. Needs Python; skipped without it.
 Write-Host '== python' -ForegroundColor Cyan
 if (Get-Command python -ErrorAction SilentlyContinue) {
@@ -140,6 +147,16 @@ if (Test-Path $export) {
     if (Get-Command python -ErrorAction SilentlyContinue) {
         python $export --gate
         if ($LASTEXITCODE -ne 0) { $failed += 'publicexport' }
+    } else { Write-Host '  skipped: no python on the PATH' }
+}
+# The Word and HTML versions of the practicals (Tools/Education) lose nothing of their Markdown. Only in the development
+# repository; the test skips itself, and says so, without python-docx and markdown.
+$practicals = Join-Path $root '../Tools/Education/test_export_practicals.py'
+if (Test-Path $practicals) {
+    Write-Host '== practicals' -ForegroundColor Cyan
+    if (Get-Command python -ErrorAction SilentlyContinue) {
+        python $practicals
+        if ($LASTEXITCODE -ne 0) { $failed += 'practicals' }
     } else { Write-Host '  skipped: no python on the PATH' }
 }
 if ($failed.Count -gt 0) { Write-Host "FAILED: $($failed -join ', ')" -ForegroundColor Red; exit 1 }

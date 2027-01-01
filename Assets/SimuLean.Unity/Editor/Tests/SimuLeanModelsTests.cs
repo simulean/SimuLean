@@ -217,6 +217,17 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void AModelOfATutorialIsToldApartUntilItIsDuplicated()
+        {
+            var own = SimuLeanModels.Create("Alpha", open: false);
+            var made = SimuLeanModels.Create("Beta", open: false, tutorial: "Lists");
+            Assert.IsFalse(own.FromTutorial);
+            Assert.IsTrue(made.FromTutorial);
+            Assert.IsTrue(SimuLeanModels.Rename(made, "Gamma").FromTutorial);
+            Assert.IsFalse(SimuLeanModels.Duplicate(SimuLeanModels.Find("Gamma")).FromTutorial, "a copy to go on with is the person's own");
+        }
+
+        [Test]
         public void RenameMovesTheFolderSceneAndCard()
         {
             var a = SimuLeanModels.Create("Alpha", open: false);
@@ -290,8 +301,25 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsTrue(File.Exists(exPath), "the example is left as it was");
 
             var examples = SimuLeanModels.Examples();
-            Assert.IsTrue(examples.Any(e => e.ScenePath == "Assets/Scenes/Tutorials/01_MM1.unity"), "the repository's examples are listed");
+            Assert.IsEmpty(examples.Where(e => e.ScenePath.StartsWith(SimuLeanModels.TestScenesFolder)).Select(e => e.Name), "the scenes of the tests are not listed");
             Assert.IsFalse(examples.Any(e => e.ScenePath == SimuLeanTestRunner.NeutralScene), "the neutral scene is not an example");
+        }
+
+        [Test]
+        public void TheExamplesOfAPackStayTogether()
+        {
+            var packs = SimuLeanModels.ExamplesWithNotInstalled().Where(e => e.Category == "Packs").ToList();
+            CollectionAssert.AreEqual(packs.Select(e => e.Field).Distinct().OrderBy(f => f), packs.Select(e => e.Field).Where((f, i) => i == 0 || packs[i - 1].Field != f), "each pack once, in order");
+            foreach (var pack in packs.GroupBy(e => e.Field)) CollectionAssert.AreEqual(pack.Select(e => e.Name).OrderBy(n => n), pack.Select(e => e.Name), pack.Key + " by name");
+        }
+
+        [Test]
+        public void EveryPublishedCardNamesItsAuthors()
+        {
+            var cards = AssetDatabase.FindAssets("t:SimuLeanModelCard", new[] { "Assets/SimuLean.Unity", LibraryModels.PacksRoot.TrimEnd('/') }.Where(AssetDatabase.IsValidFolder).ToArray())
+                .Select(g => AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(AssetDatabase.GUIDToAssetPath(g))).ToList();
+            Assert.IsNotEmpty(cards);
+            Assert.IsEmpty(cards.Where(c => c.author != "Javier Pernas-Álvarez and Diego Crespo-Pereira").Select(c => $"{AssetDatabase.GetAssetPath(c)}: '{c.author}'"));
         }
 
         [Test]
@@ -429,7 +457,7 @@ namespace SimuLean.Unity.Editor.Tests
             AssertKept("Users", "was not made by simulean_models");
             SimuLeanCommands.RecordAgentScene(m.ScenePath);   // opened by the commands, which saves it but does not make it theirs
             AssertKept("Users", "having opened it does not count");
-            StringAssert.Contains("an example is never deleted", Assert.Throws<ArgumentException>(() => SimuLeanCommands.Models("delete", example: "01_MM1")).Message);
+            StringAssert.Contains("an example is never deleted", Assert.Throws<ArgumentException>(() => SimuLeanCommands.Models("delete", example: "Road_Map")).Message);
             Assert.Throws<ArgumentException>(() => SimuLeanCommands.Models("delete"));
             // a title is not a name: two models may have the same
             Command("new", "Own");
@@ -882,12 +910,24 @@ namespace SimuLean.Unity.Editor.Tests
             Assert.IsFalse(AssetDatabase.IsValidFolder(copy.Folder + "/Ex"), "no stale copy of the example's card");
             Assert.AreSame(copy.Card, SimuLeanModels.CardOf(copy.ScenePath));
             Assert.AreEqual("An example", exCard.displayName, "the example's card is left as it was");
+        }
 
-            // the repository's example has its card, shown in the Models tab
-            var workshop = SimuLeanModels.Examples().FirstOrDefault(e => e.ScenePath == "Assets/Scenes/Tutorials/05_Workshop.unity");
-            Assert.IsNotNull(workshop?.Card, "the tutorial workshop has its card");
-            Assert.IsFalse(string.IsNullOrWhiteSpace(workshop.Description));
-            Assert.AreNotEqual(workshop.Name, workshop.DisplayName);
+        [Test, RequiresPack(SimuLeanPacks.Roads)]
+        public void TheExamplesOfTheRepositoryAreListedWithTheirCard()
+        {
+            var roads = SimuLeanModels.Examples().FirstOrDefault(e => e.Name == "Road_Map");
+            Assert.IsNotNull(roads?.Card, "listed, with its card");
+            Assert.IsFalse(string.IsNullOrWhiteSpace(roads.Description));
+            Assert.AreNotEqual(roads.Name, roads.DisplayName);
+        }
+
+        [Test]
+        public void ASceneOfTheTestsIsFoundByItsPathAndByNoName()
+        {
+            string path = SimuLeanModels.TestScenesFolder + "/05_Workshop.unity";
+            Assert.AreEqual(path, SimuLeanCommands.ExampleNamed(path).ScenePath);
+            Assert.Throws<ArgumentException>(() => SimuLeanCommands.ExampleNamed("05_Workshop"));
+            Assert.Throws<ArgumentException>(() => SimuLeanCommands.ExampleNamed(SimuLeanModels.TestScenesFolder + "/None.unity"));
         }
 
         [Test]
@@ -1083,6 +1123,31 @@ namespace SimuLean.Unity.Editor.Tests
                 if (host.IsValid()) SceneManager.SetActiveScene(host);
                 if (ex.IsValid()) EditorSceneManager.CloseScene(ex, true);
                 AssetDatabase.DeleteAsset(exFolder);
+            }
+        }
+
+        [Test]
+        public void ASceneOfTheTestsOpenedByItsMaintainerIsSaved()
+        {
+            string path = SimuLeanModels.TestScenesFolder + "/MaintainTest.unity";
+            var host = SceneManager.GetActiveScene();
+            var opened = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            try
+            {
+                Assert.IsTrue(EditorSceneManager.SaveScene(opened, path));
+                SceneManager.SetActiveScene(opened);
+                EditorSceneManager.MarkSceneDirty(opened);
+                StringAssert.Contains("maintain=true", Assert.Throws<InvalidOperationException>(() => SimuLeanCommands.Models("save")).Message);
+                SimuLeanCommands.RecordMaintainedExample(path);
+                Assert.IsTrue((bool)Newtonsoft.Json.Linq.JObject.FromObject(SimuLeanCommands.Models("save"))["saved"]);
+                Assert.IsFalse(opened.isDirty);
+            }
+            finally
+            {
+                ForgetMaintained(path);
+                if (host.IsValid()) SceneManager.SetActiveScene(host);
+                if (opened.IsValid()) EditorSceneManager.CloseScene(opened, true);
+                AssetDatabase.DeleteAsset(path);
             }
         }
 

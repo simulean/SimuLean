@@ -329,6 +329,9 @@ namespace SimuLean.Unity
         public bool SimPaused  => simStopped;
         public bool SimStarted => simStarted;
 
+        /// <summary>Why the last run did not start or ended before its time; null while nothing failed (a new run forgets it).</summary>
+        public string FailedBecause { get; private set; }
+
         /// <summary>Starts the simulation automatically in Start() when true.</summary>
         public bool AutoStartOnPlay { get => autoStartOnPlay; set => autoStartOnPlay = value; }
 
@@ -512,12 +515,14 @@ namespace SimuLean.Unity
         }
 
         // A run that failed ends here, once, and its results are not published. One that had not started yet leaves its events
-        // on the clock: as after a stop, the next run begins on a new one.
-        private void EndFailedRun(string problem)
+        // on the clock, and one that could not be built the elements it had made, which the next would read by their names: as
+        // after a stop, the next run begins on a new one.
+        private void EndFailedRun(string problem, string because = null)
         {
             simOn = false;
             Model?.Dispose();
             if (!simStarted) StopSimulation();
+            FailedBecause = because ?? problem;
             Debug.LogError("[SimuLean] " + problem);
             simEvents.OnSimFailed?.Invoke(problem);
         }
@@ -572,13 +577,7 @@ namespace SimuLean.Unity
                     var stage = new VisualStage { TimeScale = StageSpeed };
                     ServicePlaces.ForgetScene();
                     try { model = SceneModelBuilder.Build(clock, elements, null, ConfigureRun, stage); }
-                    catch (System.Exception e)
-                    {
-                        simOn = false;
-                        Debug.LogError("[SimuLean] The model cannot be built: " + e.Message);
-                        simEvents.OnSimFailed?.Invoke("The model cannot be built: " + e.Message);
-                        return;
-                    }
+                    catch (System.Exception e) { EndFailedRun("The model cannot be built: " + e.Message, e.Message); return; }
                     Model = model;
                     Stage = stage.Active ? stage : null;
                     if (recordTimeline) SimuLean.Results.JobRecorder.Attach(model);   // the job Gantt
@@ -757,6 +756,7 @@ namespace SimuLean.Unity
             simStarted = false;
             simRestarted = false;
             simStopped = false;
+            FailedBecause = null;
 
             this.maxTime = maxTime;
             timer.OnRestart();
@@ -802,6 +802,7 @@ namespace SimuLean.Unity
                 // Anchor the timer to NOW so the accumulated Unity time before the
                 // Run button was pressed is not counted as simulation time.
                 timer?.OnRestart();
+                FailedBecause = null;
                 simRestarted = false;   // reset after a run that failed before it started
                 simOn = true;
             }
@@ -818,6 +819,7 @@ namespace SimuLean.Unity
             simStopped  = false;
             simStarted  = false;
             simRestarted = false;
+            FailedBecause = null;
             // Destroy all in-scene item GameObjects tracked by simulation elements, and the teams'.
             ClearStage();
             foreach (var team in UnityCompat.FindAll<UnityResourceTeam>()) team.ClearViews();

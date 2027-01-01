@@ -2,22 +2,20 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
-using UnityEditor.SceneManagement;
 using UnityEngine;
-using UnityEngine.SceneManagement;
-using SimuLean.Headless;
 using SimuLean.Serialization;
 using SimuLean.Testing;
 
 namespace SimuLean.Unity.Editor.Tests
 {
     /// <summary>
-    /// EditMode layer of the regression net: what needs Unity.
-    /// (1) the reference models, built by the Unity-compiled engine, match the same baselines as the
-    /// dotnet runner (StandaloneTests/referencemodels/baselines); (2) the sample scenes extract and run
-    /// headless. Batch mode:
+    /// EditMode layer of the regression net: what needs Unity:
+    /// the reference models, built by the Unity-compiled engine, match the same baselines as the
+    /// dotnet runner (StandaloneTests/referencemodels/baselines). The scenes
+    /// of the tutorials are extracted and run in <see cref="GuidedTourTests"/>. Batch mode:
     /// <c>Unity.exe -batchmode -runTests -projectPath . -testPlatform EditMode -testResults results.xml</c>
     /// </summary>
+    [Timeout(600000)]   // ms: the largest models take a minute, more on a slow or busy computer (Unity's own limit is 180 s)
     public class ReferenceModelEditModeTests
     {
         static string BaselineDir =>
@@ -33,31 +31,6 @@ namespace SimuLean.Unity.Editor.Tests
             SimulationConfig cfg = ReferenceModels.All().First(m => m.Key == model).Value;
             var diffs = ReferenceModelRunner.Compare(File.ReadAllText(file), ReferenceModelRunner.Run(model, cfg));
             Assert.IsEmpty(diffs, string.Join("\n", diffs));
-        }
-
-        [TestCase("Assets/Scenes/Tutorials/04_Lists.unity")]
-        public void SampleSceneRunsHeadless(string path)
-        {
-            using (var iso = new IsolatedScene(path))
-            {
-                SimulationConfig cfg = SceneExtractor.Extract(iso.Root).Config;
-
-                var clock = new SimClock(1);
-                var factory = new HeadlessModelFactory(clock);
-                Dictionary<string, Element> elements = factory.BuildModel(cfg);
-                factory.StartModel();
-                clock.AdvanceClock(2000);
-
-                Assert.AreEqual(cfg.Elements.Count, elements.Count, "every extracted element is built");
-                var combiners = elements.Values.OfType<Combiner>().ToList();
-                Assert.IsNotEmpty(combiners, "scene has a combiner");
-                foreach (var c in combiners)
-                    Assert.Greater(c.GetStatsOutputCount(), 0, $"{c.Name} produced units headless");
-                foreach (var s in elements.Values.OfType<Sink>())
-                    Assert.Greater(s.GetStatsInputCount(), 0, $"{s.Name} received items headless");
-                foreach (var l in factory.Lists)
-                    Assert.Greater(l.Value.Pulled, 0, $"list {l.Key} was pulled from");
-            }
         }
     }
 }

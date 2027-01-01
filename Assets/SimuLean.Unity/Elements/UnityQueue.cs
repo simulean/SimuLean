@@ -139,9 +139,10 @@ namespace SimuLean.Unity
                  "footprint still sizes the grid, and the items stand on its base (the floor), not on the hidden pad.")]
         public bool showFootprint = true;
 
-        /// <summary>True when the queue's own pad is hidden by <see cref="showFootprint"/> (no station model owns it): its
+        /// <summary>True when the queue's own pad is hidden by <see cref="showFootprint"/> (no station model owns it; one
+        /// that stands at its own size leaves the pad to its switch): its
         /// footprint sizes the layout, but the items stand on the pad's base, not on its top.</summary>
-        public bool PadHidden => !showFootprint && GetComponent<StationModel>() == null;
+        public bool PadHidden => !showFootprint && (GetComponent<StationModel>() is StationModel sm && sm != null ? sm.AtItsSize : true);
 
         private void OnValidate()
         {

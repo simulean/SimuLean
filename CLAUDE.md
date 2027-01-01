@@ -130,6 +130,11 @@ no third-party numerics); everything else compiles into Unity's `Assembly-CSharp
   `<Folder>_Albedo.png`; keep hand-made models in folders without such a file.
 - **Comments say why, not when.** No dates, review / battery / round ids or phase names in code comments or test names
   (the history lives in git); name tests after the behaviour they check.
+- **People use released versions.** Do not remove or rename a setting, option, statistic, state, command, argument, Python
+  name or export column without a step that reads the old one and warns, kept for a year. The step lives in one place (the
+  reader's table of old names, `Serialization/OldNames.cs`), never as a second path in the engine. What cannot be translated
+  is refused, saying the version and what to do. A change in seeded results or a removed name goes under **Breaking changes**
+  in the same commit, and waits for a second number (1.x). What no release has published still changes without ceremony.
 - **No case-specific or confidential content** (customer names, plant data, drawings, calibrated parameters) in this
   shared repository; models of real systems live in their own repositories and use the engine through its public API.
 

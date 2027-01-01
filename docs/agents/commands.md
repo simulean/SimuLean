@@ -388,7 +388,7 @@ Start an optimisation in the background and return at once (poll simulean_optimi
 |---|---|---|---|
 | `factors` | string | — | Decision variables: 'path=lo..hi' (a range) or 'path=a\|b\|c' (those values only, numbers too), 'Station.taskOrder=*' (the best order of its tasks) or JSON {"path": [lo, hi]} (empty = the Optimizer's). |
 | `metrics` | string | — | Observed values 'name=path;…' or JSON (empty = the Optimizer's). |
-| `fitness` | string | — | Maximised expression over the metric names, e.g. 'out - 50*operators'; name_p80 = what 80 of each 100 replications do not go over: '-end_p80' (empty = the Optimizer's, or the only metric). |
+| `fitness` | string | — | Maximised expression over the metric names, e.g. 'out - 50*operators' (a name with spaces is written with _: 'Pick 1' is Pick_1); name_p80 = what 80 of each 100 replications do not go over: '-end_p80' (empty = the Optimizer's, or the only metric). |
 | `optimizer` | string | — | A scene Optimizer (name or path) whose setup is used (empty = none: the search given here). |
 | `algorithm` | string | — | 'genetic', 'annealing' (fewer runs), 'tabu' (whole numbers, options, orders), 'differential' (real numbers), 'bayesian' (the fewest runs, for slow models), 'every' (all the combinations of a small space) or 'random' (any AlgorithmSettings type by name; empty = the Optimizer's, else genetic). Several, 'genetic\|annealing', are compared: three searches of each, all with the same number of candidates. |
 | `algorithmSettings` | string | — | The algorithm's settings 'populationSize=20;generations=10' or JSON. |
@@ -704,11 +704,11 @@ Lay the picture of a map (an aerial photo, a street map) under the roads simulea
 
 ### `simulean_models`
 
-The project's models (one folder each under the models folder: scene, model card, data) and the example scenes. action: list (default: the examples, then the models, a line each; detail=full: the whole description, the scene and the copies), new (a folder of that name that holds no model yet, e.g. its data, is used as it is), open, duplicate, rename, copy_example (an example is never opened itself: it is copied into a new model, whose card names it, with its own copies of the example folder's assets — never written back over the example), save (the open model, when these commands created or opened it in this editor session; never an example or another scene), discard (the open model as it was last saved: its unsaved changes are lost; only a model save would save), delete (a model that new, duplicate or copy_example made in this editor session and nobody else has touched since, to the system's trash; any other is refused), neutral (back to the project's neutral scene when done). An example's maintainer opens the example itself with action=open example=<name> maintain=true; save then saves it in place (only an example opened so in this editor session). Opening refuses while a scene has unsaved changes.
+The project's models (one folder each under the models folder: scene, model card, data) and the example scenes. action: list (default: the examples, then the models, a line each; detail=full: the whole description, the scene and the copies), new (a folder of that name that holds no model yet, e.g. its data, is used as it is), open, duplicate, rename, copy_example (an example is never opened itself: it is copied into a new model, whose card names it, with its own copies of the example folder's assets — never written back over the example), save (the open model, when these commands created or opened it in this editor session; never an example or another scene), discard (the open model as it was last saved: its unsaved changes are lost; only a model save would save), delete (a model that new, duplicate, copy_example or import made in this editor session and nobody else has touched since, to the system's trash; any other is refused), neutral (back to the project's neutral scene when done). export (a copy of the model, as it is saved, in one .simulean file, to send it), import (such a file as a new model with the name of the file; one that brings code is for a person to open), An example's maintainer opens the example itself with action=open example=<name> maintain=true; save then saves it in place (only an example opened so in this editor session). Opening refuses while a scene has unsaved changes.
 
 | Argument | Type | Default | |
 |---|---|---|---|
-| `action` | string | `"list"` | list \| new \| open \| duplicate \| rename \| copy_example \| save \| discard (the open model back to its last save; the unsaved changes are lost) \| delete (one that these commands made, closed) \| neutral (open the project's neutral scene, alone, to leave the editor clean; refused while a scene has unsaved changes). |
+| `action` | string | `"list"` | list \| new \| open \| duplicate \| rename \| copy_example \| export \| import \| save \| discard (the open model back to its last save; the unsaved changes are lost) \| delete (one that these commands made, closed) \| neutral (open the project's neutral scene, alone, to leave the editor clean; refused while a scene has unsaved changes). |
 | `model` | string | — | The model (new: its name; open / duplicate / rename / delete: an existing model's name; save: empty = the open one, else it must be the open one). |
 | `newName` | string | — | duplicate / rename / copy_example: the new name (duplicate, copy_example: empty = a free numbered name). |
 | `example` | string | — | copy_example: the example (its name, as list gives it, or its scene path); open with maintain=true: the example opened itself. |
@@ -719,6 +719,7 @@ The project's models (one folder each under the models folder: scene, model card
 | `warmup` | double | `-1` | new: the warm-up in the model's time unit (statistics are reset then; -1 = none). |
 | `maintain` | bool | `false` | open with example=: open the example scene itself, to maintain it (its changes are the repository's example: save writes them in place). Default false: an example is copied (copy_example), never opened. |
 | `detail` | string | — | list: 'summary' (the default) or 'full'. |
+| `file` | string | — | export: the .simulean file to write (never over another); import: the one to bring in. Absolute, or relative to the project. |
 
 ### `simulean_packs`
 
@@ -727,7 +728,7 @@ The content packs (a sector's or a module's models, prefabs and example scenes, 
 | Argument | Type | Default | |
 |---|---|---|---|
 | `action` | string | — | list (default), install or remove. |
-| `pack` | string | — | With install / remove: the pack (Continuous, Automotive, Healthcare, Shipbuilding, Ports, Roads, Airport, Showcases). |
+| `pack` | string | — | With install / remove: the pack (Continuous, Automotive, Healthcare, Shipbuilding, Ports, Roads, Airport, Education, Showcases). |
 | `path` | string | — | With install: a folder (or a file:// / http(s):// address) that holds the release's archives, or one archive file downloaded by hand, instead of the release on the web; it is checked the same way. |
 
 ### `simulean_reorder`

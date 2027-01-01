@@ -7,7 +7,7 @@
 > the event or link mechanics, alter the headless/serialization pipeline, or add
 > a subsystem, update the relevant section and the diagrams below.
 
-Last verified against the codebase: **2026-12-28** (the runs asked for from Python).
+Last verified against the codebase: **2027-01-01** (the tutorials and practicals, the files of a model, what a scene of an earlier version keeps, the look of an element, the floor plan from a drawing).
 
 > **Companion documents:** [`project-overview.md`](project-overview.md) (fast orientation),
 > [`api/index.html`](api/index.html) — a generated, searchable API reference for every public type and member of
@@ -602,7 +602,7 @@ gathered, `StartJob`) and the request of its process resources:
   **Setup** section (the matrix field, a warning for Keep For Process where it is ignored); the Queue's *Group by setup* /
   *Most in a row*. `simulean_load_table` loads a station's matrix from a file too (a table `<station> setup matrix`).
   Tests: `StandaloneTests/setuptests`, reference models `setup_changeover` and `setup_matrix_grouping`, EditMode
-  `SetupSceneTests`; example `Assets/Scenes/Tutorials/05_Workshop.unity` (a lathe with a setup matrix from a CSV, a
+  `SetupSceneTests`; test scene `Assets/SimuLean.Unity/Editor/Tests/Scenes/05_Workshop.unity` (a lathe with a setup matrix from a CSV, a
   setter, a grouping buffer; its model card); guide `Assets/Docs/Setups_And_Changeovers.md`.
 - Self-scheduling elements (`: … , IEvent`): the sources (`SourceBase`).
 
@@ -827,7 +827,8 @@ batch runs and GA optimization.
   members are read once, and lists of strings / numbers and arrays of immutable values are copied whole — a study checks
   every catalog key on its own clone of the model, so a large model's clone sets the conformance suite's time).
   **As JSON without Unity: `ConfigJson`** — the exchange format of the out-of-editor runner:
-  an envelope `{"format": 2, "kind": "model", "model": {…}}` (a newer `format` is refused: `ConfigJson.FormatVersion`),
+  an envelope `{"format": 2, "kind": "model", "simulean": "1.6.0", "random": "xoshiro256**", "model": {…}}` (another
+  `format`, newer or older, is refused: `ConfigJson.FormatVersion`),
   the DTOs written by reflection like `ConfigCloner` (a new field travels automatically; on reading each value takes
   its member's declared type, an unknown member fails naming it). **Format 2:** an element
   carries its typed `Settings` (below) as an object under their path keys (`{"capacity": 4, "delayStrategy":
@@ -839,13 +840,35 @@ batch runs and GA optimization.
   round trip (`runnertests`: every reference model gives the same JSON and the same results; EditMode
   `ConfigJsonSceneTests`: every example and test fixture scene). A MultiLabel admission's pairs are records too (`multiLabelPairs[i]`:
   `label`, `value`; `LabelValueSettings`), on an input strategy and a Combiner's component admission.
+  **Files of another version (`SimuLeanVersion`, `OldNames`).** `SimuLeanVersion.Current` is the version of the code, the one
+  constant that `RunnerRelease.Version` takes too; model, study and batch files say it at their root (`simulean`) with the
+  random generator (`random`), where readers of every version leave extra keys alone. `SimuLeanVersion.Reading` wraps the
+  three readers: a file of a newer version, or drawn with another generator, warns through `SimLog` (so it is in the
+  runner's answer); a refusal ends with the version that wrote the file and the way out; a file without the keys is read
+  without a word. The text a model is fingerprinted by leaves them out (`ConfigJson.Serialize(config, withVersion: false)`).
+  **The settings that a release wrote and the engine no longer has are understood in one place**, the table of `OldNames`,
+  through which `ReadElement` passes an element's settings: an entry turns them into those of today and warns, or refuses
+  what has no translation with the way out; the engine never has a second path. An entry stays a year. Today's: the settings
+  of the Milk Run on demand, which every file of before 1.6.0 with fixed tours also carries (left out; `tourMode` other than
+  `Fixed` is refused). `versiontests` opens and runs the model files that each release wrote (`kept/<version>.zip`; those of
+  the last one must give their figures of then), and a release compares itself with the last one; what differs on purpose is in `versiontests/accepted.txt` with its reason.
+  **What a scene saves is published too**: the names of the serialized fields, the numbers of the enums, the GUIDs of scripts, prefabs and
+  models, and the objects inside a prefab. A field is renamed with `[FormerlySerializedAs]`; a value of an enum keeps its number; a prefab or
+  a model that a version had leaves the Library and keeps its GUID for a year (`Prefabs/Kept` of its pack, or a library folder that ends in
+  `_Kept`, which no list offers: `LibraryModels.IsKept`), since people and items take places and sizes from it. A mode that is gone keeps its
+  old field, hidden, so that Unity reads it, a prefab's override of it too, and a save does not lose it: `UnityMilkRun.tourMode`
+  (`WasOnDemand`). `SceneExtractor.ExtractForRun` refuses a model with one, so Play, *Run Headless*, studies and searches do, until
+  the person replaces the milk run or accepts fixed tours (`UseFixedTours`, a button in its Inspector and the Model Check);
+  `Extract` alone, for what only looks at the model, does not. `OldModels` (editor) says it when the scene is opened, and reads the text of the
+  scene of a `.simulean` before it enters `Assets`, with the words of `OldNames`. `KeptScenesTests` opens and runs the scenes that a release left
+  (`versiontests/scenes/<version>.zip`; `KeptScenes.Write` makes those of a new one from the last one's).
   **The study as data: `StudySpec`** (`Optimization/StudySpec.cs`) — the inputs of a study
   (`Horizon` — −1, the default, = the model's; any other value must be > 0 —,
   replications, seed, `Factors`, `Metrics`, explicit `Scenarios`, `Where`, `Derived`, confidence, warm-up,
   `Detail`, threads) read in the engine (`StudyInputs`, `StudyOptions`), so the editor commands
   (`simulean_run_headless` / `_start` / `_validate`, `simulean_diagnose`) and the out-of-editor runner read them the same
   way — the shorthand `name=value;…` split at each part's first `=` outside `[…]` (`StudyInputs.Pairs`: a level or a
-  derived expression may hold `=`, `Exit.tallies=tis=age`, `late=wait>=60`; a label filter keeps its own,
+  derived expression may hold `=`, `Exit.tallies=tis=age`, `late=wait>=60`; a metric's name with `;` or `=` goes in the JSON form; a label filter keeps its own,
   `team:W.members[skill=weld]=1|2`) —: `ApplyTo(study)` (a model's study, or a designed experiment's), `Build(model, …)` (checked, `Study.Check`), and
   the answer both return, `Settings(study)` + `Answer(resultSet, full, warnings, settings, model, compareTo)` (plain
   dictionaries: per scenario the runs, `firstError` only when a run failed, `endReasons` counted per reason
@@ -1410,6 +1433,7 @@ Three sources, nothing else: item flow from the link layer (below), resources an
 
 - **`ProjectDatabase`** — thread-safe connection (single handle + lock, safe for parallel headless reads);
   `Query(sql, params)` → rows as name→value dictionaries with `?` parameter binding, `Execute`, `TableExists`;
+  `QueryOfModel` / `QueryTableOfModel`: a query that a model carries, refused unless it only reads (`sqlite3_stmt_readonly`, and a first word `SELECT` / `WITH` / `VALUES`, since `ATTACH` counts as reading);
   `QueryTable` (columns, named even with no row), `ListTables`, `ImportTable(name, columns, replace)`. Callers supply
   the path; the Unity layer uses the project setting `databasePath` (default `<project>/SimuLeanData/simulean.db`,
   `ResultsOutput.DatabasePath`).
@@ -1435,7 +1459,7 @@ Three sources, nothing else: item flow from the link layer (below), resources an
   table is read **once, at the run's start**, never during the run — the Unity layer takes the snapshot when it extracts
   the scene; a config written in code may leave `Columns` null and `HeadlessModelFactory.BuildModel` reads the source
   then (`DataResolver.Build`, right after the calendar: CSV / `.data` through `TableReader`, SQL through
-  `ProjectDatabase.QueryTable` — columns named even with no row —; Excel only in Unity, a clear error otherwise). At run
+  `ProjectDatabase.QueryTableOfModel` — columns named even with no row —; Excel only in Unity, a clear error otherwise). At run
   time `SimContext.Data` (`ModelData`) gives a **`ModelTable`** by name (an unknown name lists the tables there are):
   `RowCount`, `Columns`, `Text` / `Number(row, column)` (invariant, a decimal comma accepted), `Find(keyColumn, key)`
   (indexed on first use), `Require(columns…)` — every error names the table, the row and the column. Read-only, so
@@ -2639,8 +2663,8 @@ milk run's own `distance` stays), the fleet distances (sums of the moves the mem
 engine-pure, so the same definitions and baselines serve:
 
 - `StandaloneTests/referencemodels` — the dotnet runner (also checks determinism; `--update` rewrites
-  `baselines/*.json`); `StandaloneTests/run-all.ps1` runs it and every unit suite (also run automatically by the Claude
-  Code **test gate** hook after every edit that changes the engine or test sources, and by the git **pre-commit** hook
+  `baselines/*.json`); `StandaloneTests/run-all.ps1` runs it and every unit suite (also run by the Claude
+  Code **test gate** hook, where it is turned on, after every edit that changes the engine or test sources, and by the git **pre-commit** hook
   (`.githooks/`, `core.hooksPath`), which also checks the EditMode suite: a full passing run (no skipped test) in the
   open editor whose working-tree fingerprint still matches, else a Unity batch-mode run when the editor is closed; the
   suites run in parallel — `.claude/hooks/test-gate.ps1`, see `StandaloneTests/README.md`); the suites (`run-all.ps1`,
@@ -2686,8 +2710,8 @@ engine-pure, so the same definitions and baselines serve:
   groups outlive the element), and an undoable delete in a test is reverted with its undo group
   (`Undo.RevertAllDownToGroup`) so a later Undo cannot restore it into the user's scene;
 - `SimuLean.Unity/Editor/Tests/ReferenceModelEditModeTests.cs` — Unity Test Framework EditMode
-  tests: the same baselines with the Unity-compiled engine, and the tutorial `04_Lists` extracted and run headless
-  (`SampleSceneRunsHeadless`; `02_ChoiceLogic` has its own `ChoiceLogicDemoTests`).
+  tests: the same baselines with the Unity-compiled engine, and the finished models of the tutorials extracted and run headless
+  (`GuidedTourTests`; the test scene `02_ChoiceLogic` has its own `ChoiceLogicDemoTests`).
   `ExampleResultTests` runs `Road_Map`, `Europe_Stores`, `Shop_Rounds`, `Walk_In_Clinic` and `Shipyard_Block_Workshop` headless with a fixed seed (`SceneStudy`): no
   error, deadlock or stall, every station processed items and every sink received some, and the numbers of the
   scene's card hold (the seeded ones, or exact ones where every time is constant). `SimuLeanTestRunner` also offers
@@ -2850,9 +2874,8 @@ hand-over*). Headless: `SimulationConfig.Lists` (`ListConfig`) and `PushToList` 
 (list id → element, parameter `query`, and `port` for a combiner input) connections; the combiner's `inputOrder` holds
 `""` for list-fed inputs. All exported by the extractor and wired by `HeadlessModelFactory`; the reference runner
 records `list:<id>` statistics. Tests: `StandaloneTests/listtests`, reference models `list_priority_dispatch` /
-`list_filtered_pull` / `list_combiner`, EditMode `ListSceneTests` (incl. combiner list input). Demo scene:
-`Assets/Scenes/Tutorials/04_Lists.unity` (two queues → list `Work` → two servers by priority; combiner whose component
-input pulls from list `Parts`), also run headless by `ReferenceModelEditModeTests.SampleSceneRunsHeadless`.
+`list_filtered_pull` / `list_combiner`, EditMode `ListSceneTests` (incl. combiner list input). The tutorial *Lists*
+makes two queues → a list → two servers by priority, and a combiner whose component input pulls from another list; `GuidedTourTests` runs it headless.
 
 ### 3.17 Resources (`Resources/`)
 
@@ -4564,7 +4587,7 @@ Everything that does work for tasks — operators, vehicles / AGVs, gantry crane
     `MilkRunVehicleViewTests`, `TransferCarTests`. The scene extractor's third pass (`IElementReferenceExtractor`) writes the parameters that name
     other elements once every element has its id.
 - **Test fixture scenes** (`Assets/SimuLean.Unity/Editor/Tests/Scenes/`, one per resource kind, kept out of
-  `Assets/Scenes` so the Examples tab does not list them; all run headless in the EditMode test
+  `Assets/Scenes` so *Models ▸ Examples* does not list them; all run headless in the EditMode test
   `ExampleSceneRunsHeadless`, and the whole-scene scans `ConfigJsonSceneTests` / `ParameterCatalogTests` see them
   with the examples, `IsolatedScene.SceneFolders`): `Resources_Operators` (abstract team shared by two stations),
   `Resources_OperatorsWalking` (matrix travel, process + transport), `Resources_OperatorsWalkingGrid`
@@ -5037,8 +5060,10 @@ for a scene, a headless model or a model written in code:
   parameters are its variables, e.g. `throughput - 120 * operators` with a team-size parameter `operators`). A model error is an evaluation error naming its cause.
   `RunTime` (0 = the config's `MaxSimulationTime`), `Replicate(candidate, runs)` (every replication with its
   `RunResults`, used for the Optimizer's best), `SeriesInterval` / `RecordTimeline` (inspected runs only),
-  `BuildSpace()`, `ConfigFor(candidate)`. A metric and a parameter cannot share a name; a fitness that names an unknown
-  variable fails at construction. **A metric with `_p` and a number from 0 to 100** (`-end_p80`) is that percentile over the replications of the candidate, worked out as
+  `BuildSpace()`, `ConfigFor(candidate)`. **A metric's name is any text with a letter or a digit** (`Pick 1`) and is
+  what results, tables and files carry; a formula reads it, as it reads a parameter's path, by its word, `StudyOptions.NameOf` (`Pick_1`), the one function that the fitness, `derived`, the commands and the
+  window use. Two metrics, or a metric and a parameter, with one word are refused at construction, and so is a name with a space at an end (it would not be seen in a table); a fitness that names an unknown
+  variable fails there too. **A metric with `_p` and a number from 0 to 100** (`-end_p80`) is that percentile over the replications of the candidate, worked out as
   that of a tally: the end that 80 of each 100 runs do not pass. It is added to the candidate's metrics; `TooFewReplications()` tells when the replications
   cannot tell it from their extreme, and `StudySpec.IntervalOf(…, range: true)` answers `p50` and `p80` from 5 values on.
 - **Experiment records** (`Optimization/Experiment/`): what a model offers its user to try, kept in the config as inert
@@ -5789,7 +5814,7 @@ results are unchanged (`logictests`: every reference model's `ConfigJson` is the
   diagnosis marks, every reference model; `LogicView.cs`: each routing strategy / admission mode / wait / milk-run tour
   mode shows and reads only its settings, every `LogicWhen` names settings of its type, values written at their default
   are defaults, the sentences, links and default view of the `02_ChoiceLogic` model); EditMode `ModelLogicTests` (the
-  section on `05_Workshop` and `03_Reactions`, the window's report, the window's default view of
+  section on `05_Workshop`, the window's report, the window's default view of
   `02_ChoiceLogic` without the noise lines) and `ChoiceLogicDemoTests` (the counters of a headless run in the report and
   the window); `logictests` also checks the counters of a run of the `02_ChoiceLogic` model and that reading them changes
   nothing.
@@ -5865,7 +5890,7 @@ eligibility and waiting, exactly as for the declarative form the site already ha
   users from `ModelLogic`).
 - **Examples:** `Assets/SimuLean.UserLogic/Examples` — `ShortestQueueRule`, `EarliestDueDateRule`, `HighestPriorityRule`;
   each declares the primitive it equals with its parameters at their initial values (`[ChoiceRule(Equivalent = …)]`).
-  **Example scene** `Assets/Scenes/Tutorials/02_ChoiceLogic.unity` (with an example card): Orders labelled `family` /
+  **Test scene** `Assets/SimuLean.Unity/Editor/Tests/Scenes/02_ChoiceLogic.unity` (with a card): Orders labelled `family` /
   `prio` → *Router* (BestScore `(out.family == item.family ? 10 : 0) - out.content` over the cells' property `family`) →
   Cell A / Cell B / *Flex Cell* (admission `element.open == 1`, flipped every 1800 s by the reaction *Flex Cell Shift*: the
   wake-up) → *Pack Queue* (`offerSort = prio desc, age`, routing `Rule` = `ShortestQueueRule`, `FreeWeight = 0.5`) → Packer 1
@@ -6363,7 +6388,8 @@ by the model (§4.1). `Update()` is the pump:
 `timeScale` is sim-seconds per real-second. Lifecycle wires through the
 `SimEvents` event bus — a plain C# class owned by the clock (`UnitySimClock.SimEvents`, no asset): `OnSimStart(double)`,
 `OnSimStop`, `OnSimResume`, `OnSimFinish`, `OnExperimentStart`, `OnExperimentFinish`, `OnMonthPassed`. A model that
-cannot be built (an extraction or handler error) leaves the clock not running and logs the error once.
+cannot be built (an extraction or handler error) leaves the clock not running and logs the error once (`EndFailedRun`, as one that cannot be started: the next run gets a new `SimClock`, without the elements that the failed build had registered);
+`UnitySimClock.FailedBecause` keeps the reason until the next run, and the HUD shows it with the state *Does not run*.
 
 **Optional driving features (defaults = the loop above).** They live in the inspector foldout *Optional runtime
 features* of `UnitySimClockEditor`:
@@ -6531,7 +6557,7 @@ scenarios with their parameter values, the runs, the settings) and **`ResultsOut
 it through **`ResultsOutput.Keep`** (export in `exportFormats` — `ResultFormats` flags, default Excel; none = no
 export — and store it when `storeResults`) to the results folder
 (the project settings' folder, default `SimuLeanResults/`, git-ignored; SQLite: `SimuLeanData/simulean.db`) as
-`Experiment_<name>_<time>`. `ExperimenterEditor` uses the Optimizer's `SpecGUI` (parameters without ranges) and draws
+`Experiment_<name>_<time>`. `ExperimenterEditor` uses the Optimizer's `SpecGUI` (parameters without ranges; its pop-ups offer also a saved value that is not in their list, in the *Model* scope the clock's *Model KPIs* and in the *Element* scope the element's item statistics, as drawing one writes back what it shows) and draws
 the scenario rows. Scenes: `1WS_Experimenter_Scene`, `MM1`.
 
 **The Experiments window.** `ExperimenterWindow` (*Set Up and Run…*, *SimuLean ▸ Experiments*, the component's context menu; it follows the
@@ -6583,6 +6609,18 @@ admission, item statistics — in an *Advanced* foldout that counts what is set;
 (`SimuLeanGUI.TimeUnit`). *Reactions* (`ReactionsSection`) lists the scene's `UnityReaction`s that listen to the element or act on it — each a link with its sentence —
 and **+ Reaction** creates one listening to it. An element inspector implements `DrawParameters` (and
 `DrawVisual`, `CollectIssues`); Flow / Resources come from `SElementEditorHelper.DrawFlow` / `DrawResourceFields`.
+*Visual* starts with **the look of the element, all of it in one place** (`StationModelField`), which edits its `StationModel` (§4.7), adding the component when there
+is none. *3D model* shows the model that is seen, its own (`custom`) or an option it came with; one dropped there sets `custom`, or `selected` when it is one of the options. Emptied, the own model goes away and
+the element is as it came (its option, else its stand-in), and a note says so and how to draw nothing. *Look* offers the options by name, *Turn* is `modelYaw`; folded in *More of the look*, whose line says what is
+set in there: *Hidden parts*, chosen among those of the model, *Shows* (`look`: its model, a mark on the floor with its size, caption and colour, nothing) and the options themselves.
+Each change rebuilds the model and is one Undo step for all the elements selected. A size under 0.05 m or over 50 m is said, never corrected; a prefab with an element or a team in it is refused, since it would run
+(`StationModelField.Refusal`, also for `simulean_set` on `custom` and `options`).
+The fields are offered where the Library places the element with a prefab or a model, or where it has a `StationModel` already (a Source, a Queue and a Sink too: the
+model undoes the scale of their pad, §4.7); not for a Delay drawn as a conveyor, the flow elements placed without a model,
+nor the elements that build their own body. An element drawn by objects placed under it (the gantry of a *Stacker with Gantry*, the chairs of a *Waiting Room*, a shipyard bay: `BodyOfItsOwn`) shows the first of them, read-only, and says to change them there, so no model is drawn over it.
+**The component is not drawn beside the element** (`StationModelField.Reach`: `HideInInspector`, set when the element is inspected, as the connection gizmo's), and is again where the section does
+not show it: an inspector without *Visual*, an element without the field, a prefab file not opened, an object whose element was removed. An empty box with the plain shape in sight (the stand-in, or the pad) says so in a line.
+Looking at a scene does not modify it. A new field of `StationModel` needs a row (`StationModelField.Rows`). EditMode `StationModelFieldTests`.
 `SimuLeanGUI` holds the shared pieces (sections, header, issue boxes, the room between rows (`RoomyRows`), read-only rows, number fields shown rounded —
 `2.0999999642` reads `2.1` — and applied on Enter). `RandomProcessConfigDrawer` draws a distribution:
 its type, its parameters side by side under their names, and its shape with the mean marked (`DistributionCurve`, relative heights only) or what is wrong with them; a constant takes one line; routing / admission (`OutputStrategyConfigDrawer`,
@@ -6908,7 +6946,7 @@ menu item, so `PackMenus` looks up `UnityEditor.Menu.RemoveMenuItem` / `AddMenuI
 one place to adapt (`PackMenusTests` fails when they are gone) — and a pack that comes back gets its presets back
 through a script reload. A bare element type of that pack still places: it is code. The Library's *Pack
 content* fold lists every pack with its state — *installed (version)*, *not installed (size)*, *update available* — and
-its *Install* / *Update* / *Remove* buttons, plus *Install from file…* for an archive downloaded by hand; the Models tab
+its *Install* / *Update* / *Remove* buttons, plus *Install from file…* for an archive downloaded by hand; *Models ▸ Examples*
 lists a missing pack's example scenes as not installed (§4.8, *Content packs*).
 
 **Visuals**: a preset that is decoration only — the role `Visuals`: the *Building* kit, a pack's furniture, walls and
@@ -6972,29 +7010,38 @@ left-over way out without chutes, no limit of rounds; its slide admits a bag whi
 two reactions: *Send Message* when a review clears a bag, *Wait For Signal* as the bag enters the belt). Its other models — four bag shapes in six colours (three of them also upright), the people, two parked aircraft — are placed as library models. Not shown by default.
 Tests: `AirportPresetsTests`, which also compares every imported model of the pack with its spec in `Tools/Blender/specs`.
 
-Tabs (Models, Library, Model, Data, Fit, Experiments, Results, Settings — callers name them, `TabIndex("Fit")`, and
-`OnGUI` dispatches by name), by what a thing is for. They are shown in six sections (`Sections`): *Build* holds Library and Model, *Data* holds Data (as *Tables*) and
-Fit, each other one its own; a section opens on the page it was left in. The tabs:
-- **Models** (`SimuLeanWindow.Models.cs`) — model management, all through the editor service
+Tabs (My models, Tutorials, Examples, Library, Model, Data, Fit, Experiments, Results, Settings — callers name them, `TabIndex("Fit")`, and
+`OnGUI` dispatches by name), by what a thing is for. They are shown in six sections (`Sections`): *Models* holds My models, Tutorials and Examples, *Build* holds Library and Model, *Data* holds Data (as *Tables*) and
+Fit, each other one its own; a section opens on the page it was left in, and the window on the last tab shown (kept by its name). With none to come back to, *Models* opens on *My models* when the person has one that is not of a tutorial, else on *Tutorials* (`FirstModelsPage`). The tabs:
+- **My models**, **Tutorials** and **Examples** (`SimuLeanWindow.Models.cs`; the rows of the tutorials in `SimuLeanWindow.Tour.cs`) — model management, all through the editor service
   `Editor/Models/SimuLeanModels.cs` (also the commands', §4.11, so people and agents behave the same). A **model** is a
   folder `<modelsFolder>/<Name>/` (project setting `modelsFolder`, default `Assets/SimuLeanModels`, under `Assets`;
   git-ignored in this repository, whose examples stay in `Assets/Scenes`; Settings ▸ Models) holding its scene `<Name>.unity`, its **model card** *ModelCard.asset* (`SimuLeanModelCard`,
-  `Core/`, a `ScriptableObject`: display name, description, author, scene path, `copiedFrom`, created / modified, and
+  `Core/`, a `ScriptableObject`: display name, description, author, scene path, `copiedFrom`, `tutorial` (the one it was made in), created / modified, `savedWith` (the version that last saved the scene), and
   the notes for agents `represents`, `kpis`, `parameters`, `assumptions`; pure metadata, nothing reads it at run time),
-  its thumbnail *Thumbnail.png* and its own data. The tab lists the models recent first (thumbnail, name, description,
-  modified, *copy of …*; a search box) with **New model** (a name; the folder, a new scene set up as any new scene —
+  its thumbnail *Thumbnail.png* and its own data. *My models* lists them recent first (thumbnail, name, description,
+  modified, *copy of …*), those made in a tutorial (`Model.FromTutorial`; a duplicate is not one) in a folded group at the end, with **New model** (a name; the folder, a new scene set up as any new scene —
   `SimuLeanSceneSetup.SetUpScene` — saved at once, the card, opened), *Open*, *Duplicate* (the whole folder, the scene
   renamed, a free numbered name proposed), *Rename* (folder, scene and card; the scene may be open, not unsaved),
   *Card* (selects the card asset: its inspector edits it) and *Delete* (a confirmation, then
-  `AssetDatabase.MoveAssetToTrash`: the OS trash, never a hard delete). **Examples** are the scenes under
-  `Assets/Scenes` except `Neutral.unity`, by folder (*Basics* for the root ones, *Library Examples*,
-  *Validation*; the resource test fixtures live in `Assets/SimuLean.Unity/Editor/Tests/Scenes/`, so they are not
-  listed); an example is never opened itself: *Open* copies it the first time into a new model
+  `AssetDatabase.MoveAssetToTrash`: the OS trash, never a hard delete; the question names the models that use its files, `UsersOf`). **A model as one file**: *Export…* in its row and *Open file…* beside *New model* (*SimuLean ▸ Export Model…*, *Open Model File…*;
+  the questions in `SimuLeanWindow.ModelFiles.cs`, the work in `Editor/Models/ModelFile.cs`, which asks nothing). `<Model>.simulean` is a zip with a manifest (`ModelFile.Format`, SimuLean's version, name, author, folder, packs, and
+  the size and SHA-256 of each file), `model/` (the folder with its `.meta`) and `rules/`. *It takes* the model as it is saved: scene, card, picture, layouts, data files; under *Other files*, the assets of the project outside its
+  folder that it refers to and the files of its tables, whose paths are repointed, also those named by a piece, a study (`ParameterSpec.texts`, a scenario) or a layout, until nothing new appears; and the choice rules of the project that it names. *It leaves*, saying so (`Contents.LeftOut`), a data file outside the project (it may be kept apart on
+  purpose), tables read from the project's database, other code outside its folder and built programs; SimuLean's own content and the packs are only named, and saved results stay in the database. *Opening* (`Read`, then
+  `Bring`) checks everything outside `Assets` (`Temp/SimuLeanIn`): entries only under those two folders with plain names, sizes counted while unpacking, hashes, no built program. There each asset gets a new GUID in its `.meta` and wherever it is named,
+  and paths and the scene's name follow the new folder, so copies from one start live together and nothing is written over (a Unity package keeps the GUIDS and would replace the first copy). Only then
+  the folder is moved in, under the name of the file when it has one of its own (`NameFrom`: without *(1)*, *- copy* and what a folder does not take), else the model's, or the first free number after it; if a later step fails, it and the rules are taken away, and the models' folder only when this opening made it and it is empty. The number also passes over a scene or layouts of that name inside the model (`FreeName`), and the paths are measured with the name it gets (`TooLong`). *What it could do by itself* (`ModelReach`, over the fields that `ValuesInText` reads in every YAML asset, `.meta` and layout, before Unity sees them):
+  taken out and told (`Incoming.TakenOut`), `SimRecorder.ffmpegPath`, an output folder or an extractor's file outside the project, the code of input actions; asked about as code is, and refused to agents (`Incoming.Does`), a planner registered here with its command, the methods that an event of Unity or an animation calls, paths of another computer, a database outside the project, addresses, visual scripts and models that
+  Unity converts with the program that made them (`.blend`, `.ma`…); refused, a file that begins as a program whatever its name, a text not written as Unity writes it, a scene or prefab in binary form, and a binary asset that holds more than data. A new field that names a program, a file to write or an address goes there. Behind it, for a scene that came in any other way: `SimRecorder.FfmpegProgram`, `ProjectDatabase.QueryOfModel` and the folder of `UnityModelExtractor`. A class that the project already has does not come again, since two would stop it from compiling: the project's is used, and said when its
+  text is another. The code that comes is compiled first with that of its assembly, by Unity's own compiler and apart (`CompileError`): one that fails would leave the project without scripts, so the file is refused. A later version, code and missing packs are asked about first. EditMode `ModelFileTests`. *Tutorials* has them by level, with the offer to who is new. The search looks in the page in sight and counts what the other two have (`FoundElsewhere`), with a button that goes there. **Examples** are the scenes under
+  `Assets/Scenes` except `Neutral.unity`, by folder (*Basics* for the root ones), and those of the content packs, then the showcases; the core brings none, since what it teaches is in the tutorials (the test fixtures live in `Assets/SimuLean.Unity/Editor/Tests/Scenes/`, so they are not
+  listed: `simulean_models` finds one by its scene path, for whoever maintains it); an example is never opened itself: *Open* copies it the first time into a new model
   `<modelsFolder>/<Example>/` — with the assets of its own folders beside it (`<Example>/`, `<Example>_*/`, e.g.
   `05_Workshop_Charts`), every GUID of an original replaced by its copy's in the copied text assets
   (`RemapReferences`; the project serialises as text) and every path inside those folders by the copy's (a table's file is named by its path:
   `PathsInText`; a duplicated and a renamed model too) — whose card's `copiedFrom` is the example; once a copy exists it
-  offers *Open my copy* / *New copy* (numbered, `Name_2`). **An example's card** is
+  offers *Open my copy* / *New copy* (numbered, `Name_2`). The page stays; a strip says that the copy is open and leads to it in *My models* (`SayCopyOpened`). **An example's card** is
   `<Example>/ModelCard.asset` in the example's own folder (`SimuLeanModels.ExampleCardPath`; the examples share their
   folder, so it cannot sit beside the scene): `CardOf(scene)` — the model's card beside the scene, else the example's —
   gives it to `simulean_card` and `simulean_model`'s `info` while the example is open, the tab shows its display name and
@@ -7173,7 +7220,7 @@ Fit, each other one its own; a section opens on the page it was left in. The tab
 - **Settings** — *Set Up Scene*, *Organize Hierarchy*, **Models** (project: the models folder, under `Assets`), the switches *Set up new scenes automatically* (project) and
   *Put new objects in their hierarchy group* (user), the clock (select / create), the run-time views as on / off
   switches (singletons; added to the clock's object, the camera controller to the camera; HUD and panel wired), the
-  floor plan (add / select), **Results** (project: the results folder — relative to the project or absolute —, the
+  floor plan (add / select, or from a drawing, §4.7.2), **Results** (project: the results folder — relative to the project or absolute —, the
   confidence level of the intervals, the formats of an export made by hand, *Store results* = `storeResults`, *Run outside the editor* =
   `runOutsideEditor`, §4.4), **Planners** (user, this computer: `SimuLeanWindow.Planners.cs`, §3.17), *Reimport 3D Model Library* and every
   `SimuLean/Maintenance/…` item. The project settings are one file, `ProjectSettings/SimuLeanSettings.json`
@@ -7182,21 +7229,32 @@ Fit, each other one its own; a section opens on the page it was left in. The tab
 The attributes are pure metadata (nothing happens at run time).
 
 **The *SimuLean* menu** is in Unity's menu bar. `SimuLeanMenu` (`Editor/Toolbar/`) holds its root and its sections' first priorities: the windows
-(*Open SimuLean*, *Model Check*, *Model Map*, *Experiments*, *Element Table*, *Results*), what is done to the scene (*New Model…*, *Set Up Scene*, *Organize
-Hierarchy*, *Fit Floor to Model*), what the views show (*Hierarchy Badges*, *Modelling Layout*), the submenu
-*Maintenance* (*Reimport 3D Model Library*, checks, *Developer*) and last the *Guided Tour* and the *User Guide*. What comes from a file is in the Library (*From a file*), what is done with the mouse in the bar of the Scene view. Nothing is left under *Tools* (`ModelProblemsTests`).
+(*Open SimuLean*, *Model Check*, *Model Map*, *Experiments*, *Element Table*, *Results*), what is done to the scene (*New Model…*, *Open Model File…*, *Export Model…*, *Set Up Scene*, *Organize
+Hierarchy*, *Fit Floor to Model*, *Floor Plan from a Drawing…*), what the views show (*Hierarchy Badges*, *Modelling Layout*), the submenu
+*Maintenance* (*Reimport 3D Model Library*, checks, *Developer*) and last the *Tutorials* and the *User Guide*. What comes from a file is in the Library (*From a file*), what is done with the mouse in the bar of the Scene view. Nothing is left under *Tools* (`ModelProblemsTests`).
 
 **Model Check** (`ModelProblemsWindow`, UI Toolkit; `ModelProblems.Collect`, read-only) lists what is wrong in the open model, with its object and its
 fix. It judges nothing: it joins the checks of each element's inspector (`SElementInspector.AllIssues`), the answer of `simulean_validate` and the
 notes of the logic report (§3.24); a text points at the object it names in quotes, when only one has that name. It is read on opening, on
 *Check* and from *Validate*; a change of the scene marks the list as old instead of reading the model again, which takes long in a large one.
-When the scene has no element, the Model tab starts with the ways to begin (`DrawFirstSteps`: the guided tour, a new model, an example, the last model).
+When the scene has no element, the Model tab starts with the ways to begin (`DrawFirstSteps`: the tutorials, a new model, an example, the last model).
 
-**The guided tour** (`GuidedTour`, `TourCard`, `Editor/Tour/`; *SimuLean ▸ Guided Tour*) makes a first model with the person, from the windows to an experiment of two scenarios, in a model
-of its own (`SimuLeanModels.Create`). Its steps are data: a text, the parts it is made of (each a condition read from the scene four times a second), what does it for the person, and the names of the
-controls that have a frame. A step ends when its parts are done, never by a *Next*, and one already done is skipped. The card is an element of UI Toolkit in the window where the person looks (the Scene view,
-the Game view in Play): not a window of its own, which would have to follow the others between screens. A control has its frame because it draws it itself (`GuidedTour.Frame(rect, name)`), so nothing depends on where it is.
-Whether it is on lives in `SessionState` (it goes through the reload of Play) and the step it is at in `EditorPrefs` (another day). `GuidedTourTests` does each step with its own help: false before, true after.
+**The tutorials** (`Editor/Tour/`; *SimuLean ▸ Tutorials*) each make a model with the person, in a model of its own (`SimuLeanModels.Create`): *First Model* from the windows to an experiment of two scenarios,
+then *Simulation against Theory* (the M/M/1 whose figures `docs/guide/validation.md` has), *Decisions*, *Design of Experiments*, *Signals and Reactions*, *Lists*, *Shared Resources*, *Setups and Sequencing* (the setup matrix and the queue's *Group by setup*, §3.2), *Layouts*, *Vehicles and Network*, *Input Data* (whose two files are in `Editor/Tour/Data`), *Failures and Shifts*, *Roads from a Map* (which reads the invented island of `Editor/Tour/Maps`, and needs the *Roads* pack), *Connect a Planner* and *Optimisation*, which begin from a prepared base (`Tour.Lay`), so that the person does only what the lesson is about. A tutorial is data (`Tour`: id, title, level, what is
+learnt, minutes, the pack it needs if any, base, steps, last card, and what its finished model is), in a file of its own with its entry of the menu. `GuidedTour.All` is the one list of them, from less to more, by level: the page *Tutorials* and the first steps of the Model tab draw it, and a test
+holds the menu to it. *See it finished* (`GuidedTour.SeeFinished`) makes the model that a tutorial ends with from the same base and the same steps, so that no second copy is kept and the two cannot differ: `LayFinished` runs `Tour.Lay` and the help of every step that
+makes the model (`Needs.Nothing`) in a new model of the person's own, whose card has `Tour.About`. It keeps its own scene (`Tour.FinishedModel`) and touches neither the step nor the scene of the tutorial. `GuidedTour` follows whichever is active and `TourCard` shows it; `TourParts` has what the tutorials are written with (what there is in the scene, laying a base, the parameters of an experiment, and the steps to save, watch, run and experiment).
+A step is a text, the parts it is made of (each a condition read from the scene four times a second), what does it for the person, and the names of the
+controls that have a frame, of which only those still missing have one. It ends when its parts are done, and one already done is skipped, but for the first one of a tutorial, which stays until *Next* so that it is read; a run or an experiment counts from when its step began. A step of work in a layout (`Step.InLayout`, in *Layouts*) shows as done only while that layout is open; when it has been closed on the way, opening it is the first part of the step. `Step.Draw` draws in the Scene view what a step speaks of, as the marks where the machines go. A step that asks to **look** at something (`Step.Look`) is the one that ends with
+*Next*, since nothing on the screen tells that it was seen: *Next* works once its parts are done (the run is there, its tab is open), and the card then gives what there was to find (`Step.Answer`, read from the model where it can be). *Back* and *Forward* show the steps already done, to read: `GuidedTour.Reading` is apart from the step that the
+tutorial is at, so neither the model nor the progress changes, and *Return* goes back in one click. An object to pick has a frame on its row of the Hierarchy (`Step.Pick`; `TourRows`, by the events with which that window binds its rows). The card is an element of UI Toolkit in the window where the person looks (the Scene view,
+the Game view in Play): not a window of its own, which would have to follow the others between screens. A control has its frame because it draws it itself (`GuidedTour.Frame(rect, name)`; the sections of the inspectors, by their key), so nothing depends on where it is. The way to a control of the SimuLean window goes by its section and its page (`SimuLeanWindow.WayTo`), each with a frame; a test holds that whatever a step points at is drawn by some control. In an experiment the help writes only in a scenario that is empty or repeats another (`TourParts.RowToWrite`), and adds one otherwise.
+The card is always whole in its view: in its own place it ends below the axes of the Scene view, or stands beside them with all the height when there is too little to read below: a step keeps as much of the model in sight as it can, the last card has its figures and its conclusion to show (`TourCard.Own`, `TourCard.Most`). What does not fit scrolls between its heading and its buttons, and where the person has dragged it, it comes back inside when the view gets smaller (`TourCard.Inside`). Of the objects that a step asks for (`Step.Pick`), the first that is not selected has its group opened in the Hierarchy, once each: the one to drag, when the one to click is selected (`GuidedTour.Reveal`).
+In Play a step that makes or saves the model waits (`GuidedTour.Playing`): Unity discards what is changed then, and its tick would stay. While another scene plays there is no card, and no tutorial nor finished model is opened.
+In a prepared model the Scene view shows the names of the elements and the places and tracks of a network while its tutorial is on, whatever *Links* hides: the steps speak of them by name.
+*Repeat* (`GuidedTour.Repeat`) follows a tutorial from its first step in a new model; the former model and the tick of *done* stay. It clears what the tutorials left in the windows during the session (`CleanUp`, and `Tour.Clean` for what only one of them uses, as the measures in the *Fit* tab) and nothing that the person chose elsewhere.
+Which one is on lives in `SessionState` (it goes through the reload of Play); the step each is at, its scene (by its GUID, so that a model renamed or moved keeps its place) and whether it is done, in `EditorPrefs` (another day). `GuidedTourTests` follows every tutorial with its own help, each step false before and true after,
+checks on the finished model what the last card says, and runs what *See it finished* gives; the five on layouts, data, failures, experiments and optimisation have a test file each (`InputDataTourTests`…), which also hold the figures of their cards. `InterfaceCapture -only tour` takes the pictures of the cards (`tour-Vehicles`, of one).
 
 **Scene set-up** (`Editor/Tools/SimuLeanSceneSetup.cs`): a modelling scene comes ready — one `UnitySimClock` with its
 default runtime views on the same object (`SimHud`, `ElementInspector`, `SimVisualDetail`) and a
@@ -7228,8 +7286,13 @@ unknown, if a prefab path is missing, or if a tool is not a `Component` / is a m
 ### 4.7 Procedural visuals (`Visuals/`)
 
 - **`StationModel`** (`Visuals/StationModel.cs`) — the 3D model of a station element, chosen from a list of options
-  (e.g. a MultiServer as the CNC machine or the classic workstation) or the user's own model (`custom`), as the object's
-  shape. The chosen model is the child `Model`, placed in edit mode (`[ExecuteAlways]`, rebuilt from `OnValidate`
+  (e.g. a MultiServer as the CNC machine or the classic workstation) or the user's own model (`custom`, the *3D model* of the
+  element's inspector, §4.6), as the object's shape. **On an element whose own object is a shape** (the pad of a Source, a Queue or a Sink,
+  whose scale would flatten the model) `Rebuild` makes `Model` an empty object that undoes the element's scale and puts the model inside
+  it (`AtItsSizeChild`; `ModelRoot` is the model itself in both cases), so it has its own size, turned or not, with its origin at the element's; scaled
+  afterwards in the editor, the element does not take the model with it (`Update`, edit mode only). The own shape of a Source or a Sink steps aside for
+  that model, as the stand-in does (`ApplyLook`); a Queue's pad, which its items stand on, keeps *Show pad*, and its layout is measured on the pad as
+  before. A model saved directly under a pad by an earlier version stays as it is until it is chosen or turned again. The chosen model is the child `Model`, placed in edit mode (`[ExecuteAlways]`, rebuilt from `OnValidate`
   through `delayCall`; editor only), keeping the model asset's own root rotation / scale. Its work places
   (`ServicePlaces`) are where the element's items and staff go, by the service rule (below). View only. **Stand-in**:
   the element prefabs (Multi-Server, Assembly station, Combiner) draw a generic workstation under their `StandIn` child
@@ -7581,7 +7644,8 @@ or *Add Component*.
 
 #### 4.7.2 Floor-plan underlay (`Visuals/FloorPlanUnderlay.cs`)
 
-**Optional** component that lays a CAD drawing on the floor under the model:
+**Optional** component that lays a CAD drawing on the floor under the model. Its picture is made in the editor, from a DXF
+(*From a drawing*, below), or outside it:
 `Tools/FloorPlan/make_floor_texture.py` (see its README) converts DWG → DXF with
 LibreDWG `dwg2dxf` (not bundled), reads per-layer polylines with ezdxf (INSERTs
 exploded, layer-0 inheritance, curves flattened), maps layers to **configurable** style
@@ -7597,6 +7661,19 @@ drawn with its own colours (a map, a photo; shader `_Picture`), and with `showIn
 quad is there in the editor too, as an object that is not saved; both are off by default.
 `credit` names whose picture it is; `layer` draws it over those with a lower number. Purely visual: no clock events. Drawings are often confidential — keep them and their outputs out of shared
 repos (`Tools/FloorPlan/work/` is git-ignored).
+
+**From a drawing** (`Editor/Drawings/`; *SimuLean ▸ Floor Plan from a Drawing…*, *From a file* in the Library, *Drawing…* under *Floor Plan Underlay* in the Settings tab). All of it is C#: it calls no other program.
+- **Reading** (`SimuLean.Drawings`, which knows nothing of Unity and is compiled by `StandaloneTests/drawingtests`; it is not in the engine because no run needs it). `DxfReader` takes the text form of DXF: LINE, LWPOLYLINE, POLYLINE,
+  ARC, CIRCLE, ELLIPSE, SPLINE, MLINE (each of its lines at its place along the mitres, with its breaks; not the caps of its ends), SOLID and TRACE (their outline) and INSERT, as a `PlanDrawing` of `PlanLayer`s whose lines are runs of points, in doubles and in the units of the drawing. Blocks are opened with their whole placing in space, so that one drawn from behind is mirrored as the format
+  says; what is on layer `0` inside takes the layer of the insert. Curves are followed by their own shape (steps of 3 degrees; a free curve to 1/10 000 of its size), never by the unit that the file says, which is often wrong; once half of the points allowed are used, in coarser steps. A polyline with width is drawn by its two edges. The rest is counted by the name of its kind (`LeftOut`); what is on paper sheets or invisible is not read. `DxfTags` has the letters:
+  UTF-8 from the format of 2007 on, before the code page that the file says. A value that is not a number takes away its own piece, which is counted; what comes after ENTITIES does not matter. A file that is a DWG, binary, damaged or cut ends in a `FormatException` that says what to do. `Notes` has what the person should know: blocks that are missing, objects of an architecture program, which only that program can draw. Size, points, steps and depth are limited, and a block that contains itself is drawn once.
+- **Drawing it**: `PlanPicture` gives each point the part that a line covers, with its exact rectangle. Preview and plan are made by the same code.
+- **Placing it**: `FloorPlanFromDrawing.Place` saves the picture (at most 8192 points a side and 100 a metre, imported as `R8`) and its note `Floor Plan.json` in the folder of the model, and sets a `FloorPlanUnderlay` with `showInEditor`, in one step of Undo. The note is the `placementJson` of the
+  component with the file's name (never its folder), the unit or the measured scale, the layers, the rectangle and the `anchor`: the point of the drawing that is at the object. A plan with such a note is the one that is replaced; its object, look and anchor stay, so a new version of the drawing, another choice of layers or rectangle, or its right unit, falls where the other was; the anchor changes, and the window says it, only when it is outside the new drawing (grown by its size) or more than 10 km from the plan. The object goes back to its own size and is switched on.
+  Each placing writes a new picture, or Undo would have none to go back to; those that no scene or prefab of the project names any more, nor Redo can bring back (`Before`, `Unused`), are offered to the bin in the window, because *Export Model…* takes the whole folder.
+- **The scale**: the unit that a file says is often false, so the window measures between two points of the preview (*Set by a Distance…*, each going to the nearest end of a line) and the scale can come from what the person says that it is (`PlanUnit.Measured`, any number of metres a unit); a size that no plant has is told with the units that would give one.
+- **Not done**: frozen layers are unticked by themselves, but a block put on a hidden layer still shows what it has on visible ones; no agent command (a plan is placed by commands with a picture, as any component).
+- Tests: `drawingtests`, EditMode `FloorPlanFromDrawingTests`.
 
 #### 4.7.3 Storage racks (`Visuals/Storage/`)
 
@@ -7980,13 +8057,19 @@ lie in its content pack (`Assets/SimuLean.Packs/<Pack>/`, below); the paths in t
 - **Content packs** (`Assets/SimuLean.Packs/<Pack>/`): the sector art and the heavy examples lie outside the core's
   folders, one folder per pack — **Automotive**, **Shipbuilding**, **Ports**, **Healthcare**, **Airport**, **Continuous** (each `Art/Models/<Folder>/`,
   its member and item prefabs under `Prefabs/`, its small example under `Scenes/`) and **Showcases** (`Scenes/`: the
-  showcase scenes with their data folders). A
+  showcase scenes with their data folders), and **Education**, the practicals of a course: each has its
+  statement in `Practicals/<Name>/Statement.md`, a start model under `Scenes/` when building everything is not the lesson,
+  and in `Solutions/<Name>/` the solution's document and models. The solutions are published with the pack, but lie
+  outside `Scenes/`, so neither *Models ▸ Examples* nor the table of contents lists them and no student opens one by accident;
+  their models use the core's content and the pack's own machines (`Art/Models/`: laundry, tills, saw; `Prefabs/Stations/`: rows of them, the look of a station of several servers) (`EducationPackTests`, which also runs them against the figures of their documents).
+  Each document has its Spanish version beside it (the same name with .es before .md), which `Tools/Docs/translations.py`
+  (the `translations` step of `run-all.ps1`) compares with the original block by block. A
   pack holds content only: its code (presets, views, element types) is the core's, so the project compiles and a model
   built with a pack's elements extracts, builds and runs without the pack. The Continuous pack follows the same rule: the
   module's code — its engine assembly and its Unity wrappers, `Assets/SimuLean.Continuous/` — ships with the core (the
   engine fingerprint, the runner and the standalone suites cover it), and the pack carries the process-equipment models
   and the `Dairy_Line` example. The core keeps the Core, Manufacturing and
-  Intralogistics models, what two sectors share, the tutorials and the reference models with their data
+  Intralogistics models, what two sectors share, the bases of the tutorials (code) and the reference models with their data
   (`Assets/SimuLean.Net/Testing/Tables/`: the reference models' own copy of the healthcare showcases' tables, written
   with the scenes' copy by `Tools/Healthcare/listgen.py`). `Tools/Packs/classify.py` says where each folder, prefab and
   scene belongs from who uses it (the GUID references and the sector code) and writes `Core/PackContents.json` (what
@@ -7996,7 +8079,7 @@ lie in its content pack (`Assets/SimuLean.Packs/<Pack>/`, below); the paths in t
   pack another's (the Showcases scenes may use every pack). Each scene row of the table also has `requires`: the other
   packs its content comes from (`PackContents.PacksOfScene`), so the editor knows before opening a scene what it lacks
   (`SimuLeanModels.Example.MissingPacks`; `ExamplesWithNotInstalled` adds the examples of packs that are not in the
-  project). The Models tab greys such an example and `PackInstaller.OfferForScene` asks, installs and opens it, for the
+  project). *Models ▸ Examples* greys such an example and `PackInstaller.OfferForScene` asks, installs and opens it, for the
   user's copy of an example too; `ShowcasePicker` (*Library ▸ Pack content ▸ Showcases ▸ Choose…*) installs what several
   ticked showcases need, each pack once (`PackInstaller.InstallAll`: one outcome per pack, one import). The commands say
   the same (`needs`, `missingPacks`, a warning of `copy_example`). An example is a scene under `Assets/Scenes/` or under a
@@ -8114,7 +8197,9 @@ remove them if you prefer your own camera or UI. Not every sample scene has them
   its plain name (`SceneIntegrity.BaseName` in `FindObject`), removed like decoration, and `simulean_remove missing=true`
   removes those of the names given (`object` / `objects`, every one of each) or every one of the active scene, one undo
   step, each answered with its GUID; `objects='A;B'` removes several of any kind in one step. `simulean_validate` warns
-  about the scene's missing prefabs (name, GUID) and missing scripts (`SceneIntegrity.Warnings`). `FindObject` takes `Name#n` for the n-th
+  about the scene's missing prefabs (name, GUID) and missing scripts (`SceneIntegrity.Warnings`), and about the prefabs and models that components
+  name and the project does not have (`LostReferences`): the 3D model of a station apart, whose places people and items use, so that the results change
+  without it; `missing=true` without names leaves it. `FindObject` takes `Name#n` for the n-th
   of several objects of one name (hierarchy order). The dressing's hall can leave out its roof beams
   (`roofBeams=false`, `IndustrialHall.Spec.RoofBeams`); a floor zone is rebuilt when a field of it is set; a capture with
   `connections=none` draws neither the bands nor the markers' discs; a Queue's and a Delay's grid / line area is a place
@@ -8563,7 +8648,10 @@ results in every mode.
 ### 4.11 SimuLean commands for the Unity MCP
 
 `Editor/Pipeline/SimuLeanCommands.cs` registers static `[CliCommand]` methods (`com.unity.pipeline`, tag `simulean`)
-that the MCP exposes as tools, so an agent builds and studies a model without `eval` C#:
+that the MCP exposes as tools, so an agent builds and studies a model without `eval` C#. The published project brings the server
+for Claude Code (`.mcp.json`: `unity mcp --project-path . --tools "simulean_*,recompile,recompile_status"`): one tool per command, and of
+Unity's own only the two that compile a choice rule after its file is edited. `.` is the folder the agent was opened in, so with several
+editors open it is the one of that project; with none, the server offers only `unity-cli-status`.
 
 **One key vocabulary (no aliases):** `object` (`objects` for a list) addresses a SimuLean object by name or
 path in every command (`simulean_params`, `_model`, `_set`, `_load_table`, `_capture`, `_record_shot`, `_remove`,
@@ -8634,7 +8722,7 @@ readable in Play, stays a box), so an open rack or frame hides only where its ba
 | `simulean_query [sql import table sheet append maxRows]` | The project database (`Editor/Pipeline/SimuLeanDataCommands.cs`): no argument = its tables and row counts; `sql` = a statement's rows (at most `maxRows`, 200 in all, with the count); `import` = a CSV / Excel file into a table (`TableFiles.Read` + `ProjectDatabase.ImportTable`, replacing it unless `append`; any column name, quoted, but not two that differ only in case) |
 | `simulean_fit [values sql file column sheet criterion top into pick]` | Distribution fitting: the data from `values`, a query's or a file's column; `DistributionFitter.FitAll` (AD or KS) ranked, each with its parameters, its `mean` and `std` (`FittedDistribution.Mean` / `StdDev`: what the parameters mean in the data's units — a LogNormal's mu / sigma are of ln x), sampler spec, p-values, AIC and verdict; `into = Element.field` writes the `pick`-th fit into a distribution field as the Fit tab's *Insert* does (undoable) |
 | `simulean_packs [action pack path]` | Content packs (`Editor/Pipeline/SimuLeanPackCommands.cs` → `PackInstaller`, §4.8): `list` (default: each pack's state — installed / not installed / update available —, version, archive size and example scenes), `install` (downloads the archive of this version of the pack, or reads it from `path` — a folder, a file or a `file://` address —, verifies it and imports it; it answers at once — `PackInstaller.StartInstall` runs the download, the check and the unpacking beside the editor's thread and replaces the folder on it — and the list then gives the state under `install`: running, installed, or failed and why), `remove` (moves the pack's folder to the trash). An install is always this explicit command. |
-| `simulean_models [action model newName example open maintain detail]` | Model management (`Editor/Pipeline/SimuLeanModelCommands.cs` → `SimuLeanModels`, §4.6.1): `list` (the models folder, the open scene, the examples and the models recent first, each with its name and the first sentence of its description; `detail=full`: all of it, with the scenes and the copies), `new`, `open`, `duplicate`, `rename`, `copy_example` (an example copied into a new model, warned when copies exist), `neutral` (the project's neutral scene, alone — `SimuLeanTestRunner.OpenNeutral`, refused while a scene has unsaved changes — so an agent leaves the editor clean without `eval`), `delete` (to the system's trash, only a model that these commands made in this editor session: `AgentModels` keeps, in `SessionState`, the GUIDs of its scene and folder and the time and size of each file as the commands left it — `AgentReply.Of` notes what each command writes —, and refuses one made by others or in another session, replaced, moved or renamed outside, open, with a file or a change that is not a command's, or used by another model. **Work not saved** is known by a tally: of each open scene of the model, its saved objects with the changes counted in each (`EditorUtility.GetDirtyCount`, and those of `Undo.RecordObject`, which Unity leaves out of it, by `Undo.postprocessModifications`) and every transform by its values; of its folder, the assets with changes not saved. It is noted after each command and compared before the next one, before Play and before a script reload: a difference is a person's work, for good, also when a command saves it later. What a command leaves for later (`EditorApplication.delayCall`, run all at once, with the editor in the background only when somebody comes back to it) is compared just before and noted just after. In Play only the assets are compared, since the scene goes back; what a person keeps from Play (the seed, the HUD's profile) is said to be theirs (`AgentModels.ByHand`). In doubt it refuses, and a person deletes the model in the Models tab). What would replace the open scene refuses while a scene has unsaved changes (no save prompt for an agent; `open=false` makes the model without opening it). `action=new` takes `timeUnit` (`s`, `min`, `h`, `d` or seconds per unit; `TimeUnitSeconds`) and `horizon`, set on the new scene's clock before it is saved (`SimuLeanModels.Create(configure)`, `SetClock`); the answer echoes them as `settings` (the defaults in words: `warmup` "none (0: statistics from t = 0)", `seed` "a new one each run in Play …; headless runs and studies use seeds 1..N"). `action=save` saves the open scene only when it is one of the project's models (`SimuLeanModels.ModelOfScene`: never an example, the neutral scene or another scene) **and** these commands created, copied or opened it in this editor session (`AgentScenes`, a `SessionState` list kept across domain reloads: the folder alone does not tell whose the changes are — a user's own model edited by hand lives there too); otherwise it refuses and says to ask the user. A clean scene answers `saved = false`. `copy_example` gives the copy its own copies of the example folder's assets (`<Example>/`, `<Example>_*/`, new GUIDs,
+| `simulean_models [action model newName example open maintain detail file]` | Model management (`Editor/Pipeline/SimuLeanModelCommands.cs` → `SimuLeanModels`, §4.6.1): `list` (the models folder, the open scene, the examples and the models recent first, each with its name and the first sentence of its description; `detail=full`: all of it, with the scenes and the copies), `new`, `open`, `duplicate`, `rename`, `copy_example` (an example copied into a new model, warned when copies exist), `export` and `import` (a model as one file, `ModelFile`; never over a file that is there, and a file that brings code is refused: to trust it is a person's decision), `neutral` (the project's neutral scene, alone — `SimuLeanTestRunner.OpenNeutral`, refused while a scene has unsaved changes — so an agent leaves the editor clean without `eval`), `delete` (to the system's trash, only a model that these commands made in this editor session: `AgentModels` keeps, in `SessionState`, the GUIDs of its scene and folder and the time and size of each file as the commands left it — `AgentReply.Of` notes what each command writes —, and refuses one made by others or in another session, replaced, moved or renamed outside, open, with a file or a change that is not a command's, or used by another model. **Work not saved** is known by a tally: of each open scene of the model, its saved objects with the changes counted in each (`EditorUtility.GetDirtyCount`, and those of `Undo.RecordObject`, which Unity leaves out of it, by `Undo.postprocessModifications`) and every transform by its values; of its folder, the assets with changes not saved. It is noted after each command and compared before the next one, before Play and before a script reload: a difference is a person's work, for good, also when a command saves it later. What a command leaves for later (`EditorApplication.delayCall`, run all at once, with the editor in the background only when somebody comes back to it) is compared just before and noted just after. In Play only the assets are compared, since the scene goes back; what a person keeps from Play (the seed, the HUD's profile) is said to be theirs (`AgentModels.ByHand`). In doubt it refuses, and a person deletes the model in the Models tab). What would replace the open scene refuses while a scene has unsaved changes (no save prompt for an agent; `open=false` makes the model without opening it). `action=new` takes `timeUnit` (`s`, `min`, `h`, `d` or seconds per unit; `TimeUnitSeconds`) and `horizon`, set on the new scene's clock before it is saved (`SimuLeanModels.Create(configure)`, `SetClock`); the answer echoes them as `settings` (the defaults in words: `warmup` "none (0: statistics from t = 0)", `seed` "a new one each run in Play …; headless runs and studies use seeds 1..N"). `action=save` saves the open scene only when it is one of the project's models (`SimuLeanModels.ModelOfScene`: never an example, the neutral scene or another scene) **and** these commands created, copied or opened it in this editor session (`AgentScenes`, a `SessionState` list kept across domain reloads: the folder alone does not tell whose the changes are — a user's own model edited by hand lives there too); otherwise it refuses and says to ask the user. A clean scene answers `saved = false`. `copy_example` gives the copy its own copies of the example folder's assets (`<Example>/`, `<Example>_*/`, new GUIDs,
 | `simulean_layout [action name operations append compareTo value validateOnly force detail]` | Several layouts of the open scene's model (`Editor/Pipeline/SimuLeanLayoutCommands.cs`, `LayoutReplay.cs`, `Editor/Models/LayoutFiles.cs`). The scene as saved is the **base**; a layout is `Layouts/<scene>/<layout>.json` beside it: a note, the fingerprint of the base and `simulean_apply` operations, templates written out, places absolute, each with `expects` (the type of the object it was written for). **Replay** (`LayoutReplay.Replay`): an edit whose object is gone or of another type refuses the whole layout, by name; then `ApplyOf`; then every walk grid whose floor changed is baked and every filled matrix that is old is filled again (§3.9) — a grid whose floor did not change keeps the base's rows. `save` and `diff` run inside `OnBase`, which opens the scene from disk again whatever happens: the scene file is never written and nothing is left to undo. They answer the objects moved (decoration and walls too, those moved alike in one line; objects of one path are told apart by their order in the hierarchy), `save` also the decoration that stood within 1 m of an element that moved and stayed, with the element beside it now (`LayoutReplay.LeftBeside`), the differences of the extracted models and the problems that validation or the layout check (`LayoutCheck`) finds and the base does not have, compared by kind and objects; `save` of an open layout answers the same. `list` says which layouts no longer fit the base and why (`LayoutReplay.Conflicts`, nothing changed); `fits` is null when only opening it tells (an edit made by hand on what the layout's own operations may make). `open` leaves the layout on the scene (`SessionState`, kept through Play and script reloads) and clears the scene's modified mark, so a modified scene means work the layout has not; `base` refuses without `force` when there is some, and so does `open` of another layout, which otherwise takes its place. Meanwhile the scene's file is never written: `LayoutGuard` (an `AssetModificationProcessor`) takes it out of what Unity saves, follows the scene when it is moved, and `simulean_models action=save` refuses. **Changes made by hand** (`LayoutReplay.SaveOpen`, `SceneEdits.cs`): `save` without operations, the window and the scene view's bar write a working copy of the scene, open the base, replay the operations and turn the result into the copy: objects are matched by their number in the scene file, then by name; what was removed, added, put elsewhere, its components and every serialized field that differs go to `byHand` in the layout's file, the added objects to `<layout>.prefab` beside it, with their links to their own prefabs. Then both are compared: a difference left, or a canvas object changed, refuses the save by name and the scene is put back as it was. They are replayed after the operations and worked out whole at each save. The scene's lighting is not kept (warned). Interface: `Editor/Models/LayoutActions.cs`, `Window/SimuLeanWindow.Layouts.cs`, `SceneTools/SimuLeanSceneOverlay.cs`; it asks before work is lost. Models are compared by `ModelComparison` (`SimuLean.Net/Serialization`): `Fingerprint` and `Changes` leave out the editor's object numbers in the ids, the seed, the database's path, the levers and the scenarios, so they mean the same in every session. **Studies**: `layouts=` of the run and validation commands (`LayoutStudy`) makes each layout inside `OnBase`, extracts it and gives it to the study (§3.19); `experimenter=` runs the layouts its scenarios name (§4.4). EditMode `SceneLayoutsTests`, `LayoutsByHandTests`; standalone `extractiontests` |
 the scene remapped to them: a model is self-contained) and warns, naming the ones its scene uses
 (`CopyExample(…, out ownAssets)`), that its scene must never be written back over the example — the example would point
@@ -8889,7 +8977,9 @@ Open limitations to keep in mind (resolve or document as the code evolves).
    For Process is ignored on the Assembly Station and the Stacker (their resources are asked per task / cycle). Grouping
    works behind an ordinary link only (a list's puller can order by a query on the label instead).
 7. **Config files on disk.** A `SimulationConfig` is written and read by `ConfigJson` (an exact round trip, the
-   runner's model file; the *Model Extractor* tool's export too). In format 2 the settings of elements, downtimes, teams and reactions are typed and connections
+   runner's model file; the *Model Extractor* tool's export too). Files of earlier versions: `OldNames` translates the
+   settings of elements only; a member of another part of the file, or a path in a study's factors and metrics, that a
+   version takes away needs its own step there. In format 2 the settings of elements, downtimes, teams and reactions are typed and connections
    have typed members (§3.5); a network's nodes / tracks and a matrix's entries are typed records.
 8. **Parameterisation (§3.19).** Choosing another distribution starts it with its default parameters (they are not
    tuned in the same search); assembly task durations (inside the task records) and a team's travel mode are
@@ -8977,7 +9067,7 @@ Open limitations to keep in mind (resolve or document as the code evolves).
 | Data tables, project database | `Assets/SimuLean.Net/Data/` (`ProjectDatabase.cs`, `TableReader.cs`), `SimuLean.Unity/Data/UnityDataTable.cs`, `Serialization/TableFiles.cs` |
 | Naval library | `Assets/SimuLean.Net/Naval/`, `SimuLean.Unity/Naval/`, `Editor/Naval/` |
 | Station models / state lamps | `SimuLean.Unity/Visuals/StationModel.cs`, `Visuals/MachineStateView.cs` |
-| Floor-plan underlay | `SimuLean.Unity/Visuals/FloorPlanUnderlay.cs`, `Tools/FloorPlan/README.md` |
+| Floor-plan underlay | `SimuLean.Unity/Visuals/FloorPlanUnderlay.cs`, `SimuLean.Unity/Editor/Drawings/`, `Tools/FloorPlan/README.md` |
 | 3D models / asset pipeline | `Tools/Blender/README.md`, `Assets/SimuLean.Unity/Editor/Tools/SimuLeanModelPostprocessor.cs` |
 | Workshop walls, columns, overhead crane | `Assets/SimuLean.Unity/Visuals/Building/`, `Editor/ModularKitEditors.cs` |
 | Stacker / palletiser (stacks → compound items) | `SimElements/Stacker.cs`, `Serialization/StackerBuilder.cs`, `SimuLean.Unity/Elements/UnityStacker.cs`, `StandaloneTests/stackertests` |

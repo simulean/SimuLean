@@ -22,11 +22,13 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.LabelField(" ", $"Read in the model as table \"{t.TableName}\"", EditorStyles.miniLabel);
             var sourceProp = serializedObject.FindProperty("source");
             EditorGUILayout.PropertyField(sourceProp, new GUIContent("Source"));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Table.Source");
             var source = (DataSourceKind)sourceProp.enumValueIndex;
             switch (source)
             {
                 case DataSourceKind.File:
                     EditorGUILayout.PropertyField(serializedObject.FindProperty("fileName"), new GUIContent("File", "CSV, .data or Excel; relative to the project or Assets."));
+                    GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Table.File");
                     EditorGUILayout.PropertyField(serializedObject.FindProperty("sheetName"), new GUIContent("Sheet", "Excel: the sheet (empty = the first)."));
                     EditorGUILayout.PropertyField(serializedObject.FindProperty("readFileAtRun"), new GUIContent("Read file at run", "Read the file when each run starts; off = the loaded copy."));
                     break;
@@ -48,6 +50,7 @@ namespace SimuLean.Unity.Editor
                 }
                 catch (System.Exception e) { error = e.Message; }
             }
+            if (source == DataSourceKind.File) GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Load the file");
 
             if (source == DataSourceKind.Inline)
             {

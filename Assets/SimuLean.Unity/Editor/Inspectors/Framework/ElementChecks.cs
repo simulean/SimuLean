@@ -29,8 +29,12 @@ namespace SimuLean.Unity.Editor
                 issues.Add(new InspectorIssue(MessageType.Error, "Receive From is a list, but no list is chosen (Flow)."));
             if (checkFed && el.HasInput && el.receiveFrom == SElement.ReceiveMode.Connections && !(fed != null ? fed.Contains(el) : Fed(el)))
                 issues.Add(new InspectorIssue(MessageType.Info, "Nothing sends items to it yet.", "Connect…", connect));
-            if (el.transportBy != null && el.transportBy.IsUsed && el.location == null)
+            // (a milk run names its own places: the depot and the stops)
+            if (el.transportBy != null && el.transportBy.IsUsed && el.location == null && !(el is UnityMilkRun))
                 issues.Add(new InspectorIssue(MessageType.Error, "Its items are carried by a team, so it needs a Location node (Resources)."));
+            if (el is UnityMilkRun { WasOnDemand: true } train)
+                issues.Add(new InspectorIssue(MessageType.Error, UnityMilkRun.WasOnDemandText(new[] { el.name }), "Use fixed tours",
+                    () => { UnityEditor.Undo.RecordObject(el, "Use fixed tours"); train.UseFixedTours(); EditorUtility.SetDirty(el); }));
             // Reroute only for a Multi-Server's process; Before The Part only on the Multi-Server (the build refuses them elsewhere):
             // flagged with a fix rather than hidden, so a value set through the MCP is seen
             bool multiServer = el is UnityMultiServer;

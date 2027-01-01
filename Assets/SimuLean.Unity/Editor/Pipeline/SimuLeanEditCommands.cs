@@ -172,7 +172,8 @@ namespace SimuLean.Unity.Editor
         {
             var scene = EditorSceneManager.GetActiveScene();
             var all = SceneIntegrity.MissingPrefabs(scene);
-            var targets = names.Count == 0 ? all
+            // (not by themselves the models of stations: the places of people and items come from them)
+            var targets = names.Count == 0 ? all.Where(g => LostReferences.StationOf(g) == null).ToList()
                 : all.Where(g => names.Contains(SceneIntegrity.BaseName(g.name)) || names.Contains(g.name) || names.Contains(SimuLeanCommands.PathOf(g.transform))).ToList();
             if (targets.Count == 0)
                 throw new ArgumentException(all.Count == 0

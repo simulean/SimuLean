@@ -86,6 +86,10 @@ namespace SimuLean.Unity.Editor
 
         /// <summary>The marker of an object without a mesh of its own (lists, teams, nodes, downtimes) and its name.</summary>
         public static void DrawHandle(Component c, Color col, bool strong)
+            => Handles.Label(Anchor(c) + Vector3.up * Point(c, col, strong) * 1.6f, c.name, EditorStyles.miniLabel);
+
+        /// <summary>That marker without the name; returns its size.</summary>
+        internal static float Point(Component c, Color col, bool strong)
         {
             Vector3 p = Anchor(c);
             float size = HandleUtility.GetHandleSize(p) * (strong ? 0.13f : 0.09f);
@@ -95,7 +99,7 @@ namespace SimuLean.Unity.Editor
             Handles.DrawSolidDisc(p, normal, size);
             Handles.color = Color.black;
             Handles.DrawWireDisc(p, normal, size);
-            Handles.Label(p + Vector3.up * size * 1.6f, c.name, EditorStyles.miniLabel);
+            return size;
         }
 
         /// <summary>A ring around an object (a valid drop target, the hovered object, the drag source).</summary>

@@ -54,6 +54,59 @@ namespace SimuLean.Unity.Editor
             w.Repaint();
         }
 
+        /// <summary>Opens the tab with the first column of a table fitted, to insert the result into that field.</summary>
+        internal static void FitTable(UnityDataTable table, Object target, string propertyPath)
+        {
+            if (table == null) return;
+            OpenFit(target, propertyPath);
+            Opened.ReadAndFit(table);
+        }
+
+        internal void ReadAndFit(UnityDataTable table)
+        {
+            fitSource = FitSource.Table;
+            fitTableName = table.TableName;
+            column = 0;
+            Fit(ValuesOf(table), $"{table.TableName} ▸ {table.Rows.Keys.First()}");
+        }
+
+        /// <summary>The numbers in the first column of a table, as the tab reads them; null without rows.</summary>
+        internal static List<double> ValuesOf(UnityDataTable table) => table != null && table.Rows is var rows && rows.Count > 0 ? Numbers(rows.Values.First()) : null;
+
+        /// <summary>Whether the tab is in sight and would insert into that field.</summary>
+        internal static bool FitsInto(Object target, string propertyPath) => target != null && IsShowing("Fit") && Opened.fitTarget == target && Opened.fitTargetPath == propertyPath;
+
+        /// <summary>Whether what has been fitted is what that table has.</summary>
+        internal static bool HasInFit(UnityDataTable table)
+            => Opened is SimuLeanWindow w && w.fitSample != null && ValuesOf(table) is List<double> values && w.fitSample.Values.SequenceEqual(values.OrderBy(v => v));
+
+        /// <summary>Whether it reads from the data tables of the scene and, of them, from which.</summary>
+        internal static string TableInFit => Opened is SimuLeanWindow w && w.fitSource == FitSource.Table ? w.fitTableName : null;
+
+        /// <summary>Takes away the fit of a table and what it would be inserted into, as if the tab had not been used; one of any other data stays.</summary>
+        internal static void ForgetFit(string table)
+        {
+            foreach (var w in UnityEngine.Resources.FindObjectsOfTypeAll<SimuLeanWindow>())
+            {
+                if (w.fitSourceLabel != null && w.fitSourceLabel.StartsWith(table + " ▸ ", StringComparison.Ordinal))
+                {
+                    w.fitSample = null;
+                    w.fitResults = null;
+                    w.fitSourceLabel = w.fitError = null;
+                    w.fitSelected = 0;
+                }
+                if (w.fitSource == FitSource.Table && w.fitTableName == table)
+                {
+                    w.fitSource = FitSource.Paste;
+                    w.fitTableName = "";
+                    w.column = 0;
+                    w.fitTarget = null;
+                    w.fitTargetPath = null;
+                }
+                w.Repaint();
+            }
+        }
+
         private void DrawFit()
         {
             fitScroll = EditorGUILayout.BeginScrollView(fitScroll);
@@ -61,7 +114,15 @@ namespace SimuLean.Unity.Editor
 
             GroupHeader("Data", "Presets");
             string[] sources = { "Paste", "File", "Database (SQL)", "Run", "Data table" };
-            fitSource = (FitSource)(BodyWidth < 520 ? EditorGUILayout.Popup("From", (int)fitSource, sources) : GUILayout.Toolbar((int)fitSource, sources));
+            EditorGUILayout.BeginHorizontal();
+            if (BodyWidth < 560) fitSource = (FitSource)EditorGUILayout.Popup("From", (int)fitSource, sources);
+            else
+            {
+                GUILayout.Label("From", GUILayout.Width(40));
+                fitSource = (FitSource)GUILayout.Toolbar((int)fitSource, sources);
+            }
+            EditorGUILayout.EndHorizontal();
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "From");
             EditorGUILayout.Space(2);
             switch (fitSource)
             {
@@ -182,6 +243,7 @@ namespace SimuLean.Unity.Editor
             var names = tables.Select(t => t.TableName).ToArray();
             int idx = Mathf.Max(0, Array.IndexOf(names, fitTableName));
             fitTableName = names[EditorGUILayout.Popup("Table", idx, names)];
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Table");
             SimuLeanGUI.WholeText(ValueRect(), fitTableName);
             var table = tables[Array.IndexOf(names, fitTableName)];
             var rows = table.Rows;
@@ -192,6 +254,7 @@ namespace SimuLean.Unity.Editor
             }
             var cols = ColumnOf(rows.Keys);
             if (GUILayout.Button("Fit this column")) Fit(Numbers(rows[cols[column]]), $"{fitTableName} ▸ {cols[column]}");
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Fit this column");
         }
 
         private void DrawRunSource()
@@ -325,6 +388,7 @@ namespace SimuLean.Unity.Editor
             if (GUILayout.Button(new GUIContent($"Insert {chosen.Distribution.Family}", fitTarget != null ? "Writes it into the field (Undo)" : "Open the tab from a distribution field (right-click ▸ Fit from data…)"), GUILayout.Height(24), GUILayout.MinWidth(80)))
                 Insert(chosen.Distribution);
             GUI.enabled = true;
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Insert");
             if (GUILayout.Button(new GUIContent("Copy spec", chosen.Spec), GUILayout.Height(24), GUILayout.Width(100)))
             {
                 EditorGUIUtility.systemCopyBuffer = chosen.Spec;

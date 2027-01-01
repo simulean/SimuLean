@@ -31,7 +31,7 @@ namespace SimuLean.Optimization.Evaluator
 
         [Tooltip("Whether the best candidate is the one with the lowest fitness (a cost, a waiting time) instead of the highest.")]
         [SerializeField] private bool minimise = false;
-        [Tooltip("What makes a candidate better: an expression over the metric names, e.g. throughput - 50 * operators.")]
+        [Tooltip("What makes a candidate better: an expression over the metric names, e.g. throughput - 50 * operators. A name with spaces or signs is written with _: Pick 1 is Pick_1.")]
         [SimuLean.Unity.SimuLeanExpression("fitness")]
         [SerializeField] private string fitness = "throughput";
 

@@ -47,7 +47,24 @@ namespace SimuLean.Data
         /// Use '?' placeholders with <paramref name="parameters"/> for values
         /// (never concatenate user data into SQL).
         /// </summary>
-        public List<Dictionary<string, object>> Query(string sql, params object[] parameters)
+        public List<Dictionary<string, object>> Query(string sql, params object[] parameters) => Rows(sql, false, parameters);
+
+        /// <summary>The rows of a query that a model carries, which may only read: a model may come from another person, and a
+        /// statement of its own could delete the results kept here, or write a file through <c>ATTACH</c>.</summary>
+        public List<Dictionary<string, object>> QueryOfModel(string sql) => Rows(sql, true);
+
+        private static readonly System.Text.RegularExpressions.Regex Reading = new System.Text.RegularExpressions.Regex(
+            @"^(?:\s|--[^\n]*(?:\n|$)|/\*.*?\*/)*(?:SELECT|WITH|VALUES)\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        // (SQLite counts ATTACH as reading, and WITH may go before a DELETE: the two are needed)
+        private static void CheckReads(string sql, IntPtr stmt)
+        {
+            if (!Reading.IsMatch(sql ?? "") || !SqliteInterop.ReadsOnly(stmt))
+                throw new InvalidOperationException($"ProjectDatabase: the query of a model may only read (SELECT …).\nSQL: {sql}");
+        }
+
+        private List<Dictionary<string, object>> Rows(string sql, bool ofModel, params object[] parameters)
         {
             lock (sync)
             {
@@ -55,6 +72,7 @@ namespace SimuLean.Data
                 IntPtr stmt = PrepareAndBind(sql, parameters);
                 try
                 {
+                    if (ofModel) CheckReads(sql, stmt);
                     var rows = new List<Dictionary<string, object>>();
                     int colCount = -1;
                     string[] names = null;
@@ -93,7 +111,12 @@ namespace SimuLean.Data
         /// Runs a SELECT and returns it as columns (name → cells as invariant text; NULL = ""), the columns named even
         /// when no row comes back (a data table's snapshot).
         /// </summary>
-        public Dictionary<string, List<string>> QueryTable(string sql, params object[] parameters)
+        public Dictionary<string, List<string>> QueryTable(string sql, params object[] parameters) => Table(sql, false, parameters);
+
+        /// <summary><see cref="QueryTable"/> of a query that a model carries, which may only read (<see cref="QueryOfModel"/>).</summary>
+        public Dictionary<string, List<string>> QueryTableOfModel(string sql) => Table(sql, true);
+
+        private Dictionary<string, List<string>> Table(string sql, bool ofModel, params object[] parameters)
         {
             lock (sync)
             {
@@ -101,6 +124,7 @@ namespace SimuLean.Data
                 IntPtr stmt = PrepareAndBind(sql, parameters);
                 try
                 {
+                    if (ofModel) CheckReads(sql, stmt);
                     int count = SqliteInterop.ColumnCount(stmt);
                     var names = new string[count];
                     var table = new Dictionary<string, List<string>>();

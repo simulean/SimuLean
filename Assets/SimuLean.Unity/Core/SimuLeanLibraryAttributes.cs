@@ -234,8 +234,13 @@ namespace SimuLean.Unity
         public const string Airport       = "Airport";
         /// <summary>Transport by road: deliveries on a network with speed limits, drawn or read from a map file.</summary>
         public const string Roads         = "Roads";
-        /// <summary>Content only (the large example scenes): it has no library entries, so it is never shown or hidden.</summary>
+        /// <summary>Content only: the practicals of a simulation course, with their start models and solutions.</summary>
+        public const string Education     = "Education";
+        /// <summary>Content only: the large example scenes.</summary>
         public const string Showcases     = "Showcases";
+
+        /// <summary>The packs that are only content: they have no library entries, so they are never shown or hidden.</summary>
+        public static readonly string[] ContentOnly = { Education, Showcases };
 
         /// <summary>The packs beside core, in display order. A sector pack can be hidden; a module pack is always shown.</summary>
         public static readonly string[] Optional = { Continuous, Manufacturing, Intralogistics, Automotive, Healthcare, Shipbuilding, Ports, Roads, Airport };
@@ -261,6 +266,7 @@ namespace SimuLean.Unity
                 case Ports: return 0xB07AA1;
                 case Airport: return 0xEDC948;
                 case Roads: return 0xFF9DA7;
+                case Education: return 0xA0CBE8;
                 default: return 0x8A8A8A;
             }
         }

@@ -51,7 +51,7 @@ namespace SimuLean.Unity.Editor
         private static bool UnderDecoration(Transform t, Transform root)
         {
             for (; t != null && t != root; t = t.parent)
-                if (t.name != StationModel.ModelChild && SimuLeanCommands.IsDecoration(t.gameObject)) return true;
+                if (t.name != StationModel.ModelChild && t.name != StationModel.AtItsSizeChild && SimuLeanCommands.IsDecoration(t.gameObject)) return true;
             return false;
         }
 

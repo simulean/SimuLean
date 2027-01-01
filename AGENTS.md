@@ -11,17 +11,19 @@ This file is for an agent that **builds and studies models**. An agent that chan
 ## Set-up
 
 1. Unity **6.6** (6000.6.4f1) with this project open.
-2. The Unity editor's MCP server, from Unity's command-line tool, in the agent's MCP configuration:
+2. The Unity editor's MCP server, from Unity's command-line tool. The published project brings it for Claude Code (`.mcp.json`: accept the server
+   `unity-editor-mcp`). For another agent, in its MCP configuration:
 
    ```json
    {
      "mcpServers": {
-       "unity-editor-mcp": { "command": "unity", "args": ["mcp", "--project-path", "<path to this project>"] }
+       "unity-editor-mcp": { "command": "unity", "args": ["mcp", "--project-path", "<path to this project>", "--tools", "simulean_*,recompile,recompile_status"] }
      }
    }
    ```
 
-   One server per project; do not drive the same editor from two servers. `unity mcp configure <client>` can write it;
+   One server per project; do not drive the same editor from two servers. `unity mcp configure <client>` can write it, with
+   every command of the editor in groups: use only the `simulean_*` ones, `recompile` and `recompile_status`;
    what else to install (the .NET 10 SDK for the faster runner) is in the README's *Installation*.
 3. Check the connection: `simulean_types` lists what can be placed.
 

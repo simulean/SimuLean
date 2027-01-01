@@ -39,6 +39,7 @@ namespace SimuLean.Unity.Editor
             var release = Prop("offerOrder");
             EditorGUILayout.PropertyField(release, new GUIContent("Release order", release.tooltip));
             EditorGUILayout.PropertyField(Prop("offerSort"), new GUIContent("Offer by", Prop("offerSort").tooltip));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Offer by");
         }
 
         protected override bool IsUsed(string field)
@@ -67,10 +68,12 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.PropertyField(Prop("slotLabel"), new GUIContent("Slot label", Prop("slotLabel").tooltip));
             var group = Prop("groupBySetup");
             EditorGUILayout.PropertyField(group, new GUIContent("Group by setup", group.tooltip));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Group by setup");
             if (group.boolValue)
             {
                 EditorGUI.indentLevel++;
                 EditorGUILayout.PropertyField(Prop("groupLimit"), new GUIContent("Most in a row", Prop("groupLimit").tooltip));
+                GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Most in a row");
                 EditorGUILayout.PropertyField(Prop("offerScan"), new GUIContent("Items looked at", "Items looked through for one " +
                     "the receiver is set up for (0 = every held item)."));
                 EditorGUI.indentLevel--;

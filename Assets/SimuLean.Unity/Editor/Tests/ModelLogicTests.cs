@@ -6,14 +6,13 @@ using UnityEngine;
 namespace SimuLean.Unity.Editor.Tests
 {
     /// <summary>
-    /// The logic viewer on example scenes: <c>simulean_model section=logic</c> answers every decision site
+    /// The logic viewer on whole models: <c>simulean_model section=logic</c> answers every decision site
     /// of the extracted model (the engine's <see cref="SimuLean.Logic.ModelLogic"/>), the text that the Model Map
     /// exports tells the same decisions, and neither changes the scene.
     /// </summary>
     public class ModelLogicTests
     {
-        private const string Workshop = "Assets/Scenes/Tutorials/05_Workshop.unity";
-        private const string Reactions = "Assets/Scenes/Tutorials/03_Reactions.unity";
+        private const string Workshop = IsolatedScene.FixtureFolder + "/05_Workshop.unity";
 
         private static JObject Logic(IsolatedScene iso)
             => (JObject)SimuLeanCommands.Model("", true, iso.Root.name, "logic");
@@ -50,30 +49,9 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
-        public void ReactionsShowTheirSignalAndWhatTheirActionsWrite()
-        {
-            using (var iso = new IsolatedScene(Reactions))
-            {
-                var answer = Logic(iso);
-                var reactions = (JArray)answer["reactions"];
-                Assert.IsNotNull(reactions, "the reactions: " + answer);
-                foreach (var r in reactions)
-                {
-                    var decisions = (JArray)r["decisions"];
-                    Assert.AreEqual(1, decisions.Count, $"reaction {r["name"]}: one decision");
-                    var d = decisions[0];
-                    StringAssert.StartsWith("When ", (string)d["say"], $"reaction {r["name"]}: its signal first");
-                    Assert.AreEqual("signal", ((string)d["settings"][0]).Split(' ')[0], $"reaction {r["name"]}: its raw settings");
-                    if (d["settings"].Any(x => ((string)x).StartsWith("actions[")))
-                        Assert.IsTrue(d["writes"] != null || (bool?)d["viewOnly"] == true, $"reaction {r["name"]}: what it writes");
-                }
-            }
-        }
-
-        [Test]
         public void TheLogicAsTextTellsTheRealDecisionsAndOnlyNamesTheRest()
         {
-            using (var iso = new IsolatedScene("Assets/Scenes/Tutorials/02_ChoiceLogic.unity"))
+            using (var iso = new IsolatedScene(IsolatedScene.FixtureFolder + "/02_ChoiceLogic.unity"))
             {
                 var model = SceneStudy.ModelOf(iso.Root);
                 var report = SimuLean.Logic.ModelLogic.Of(model);

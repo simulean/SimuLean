@@ -47,6 +47,7 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.PropertyField(signal, new GUIContent("Signal", "Of the elements: an item enters / leaves, a process starts / ends, " +
                                                                            "an item is ready / blocked, a line indexes, the state changes, a stop starts / ends. " +
                                                                            "Of the clock: the run starts, every period, at a time, at each time of a list."));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Signal");
             kind = (SignalKind)signal.enumValueIndex;
             if (kind == SignalKind.Message)
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("message"),
@@ -78,10 +79,12 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.PropertyField(serializedObject.FindProperty("condition"),
                 new GUIContent("Condition", "Empty = always. An expression over the item and the element: element.content >= 5, item.type == 'A', " +
                                             "rand() < 0.1, content('Buffer') > 10"));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Condition");
             EditorGUI.indentLevel--;
 
             EditorGUILayout.Space(2);
             EditorGUILayout.LabelField("Do", EditorStyles.boldLabel);
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Do");
             DrawActions(serializedObject.FindProperty("actions"), kind);
 
             bool open = SessionState.GetBool("SimuLean.Reaction.Advanced", false);

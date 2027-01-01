@@ -106,6 +106,33 @@ namespace SimuLean.Experimentation.Editor
 
         private void OnEnable() => titleContent = new GUIContent("Experiments");
 
+        // ── for the tutorials, which point at what is next ─────────────────────
+
+        /// <summary>What goes before the names of its tabs and of its two parts among what a tutorial points at.</summary>
+        internal const string Framed = "Experiments/";
+
+        private static ExperimenterWindow Seen => UnityEngine.Resources.FindObjectsOfTypeAll<ExperimenterWindow>().FirstOrDefault(w => w.rootVisualElement?.panel != null);
+
+        /// <summary>What it shows: null when it is not in sight, else <i>Experimenter</i> or <i>Optimizer</i> and the name of the tab.</summary>
+        internal static (string part, string tab)? Showing
+            => Seen is ExperimenterWindow w ? (Modes[w.optimise ? 1 : 0].text, (w.optimise ? SearchTabs : Tabs)[Mathf.Clamp(w.tab, 0, Tabs.Length - 1)].text) : ((string, string)?)null;
+
+        /// <summary>The experiment and the search it was on are no longer looked for: another model has some of the same name.</summary>
+        internal static void Forget()
+        {
+            foreach (var w in UnityEngine.Resources.FindObjectsOfTypeAll<ExperimenterWindow>())
+            {
+                w.SetTarget((Experimenter)null);
+                w.SetTarget((Optimizer)null);
+                w.experimenterPath = w.optimizerPath = null;
+                w.columnFilter = w.parameterFilter = w.metricFilter = "";
+                w.optimise = StartWithSearch;
+                w.tab = StartTab;
+                w.selected = StartSelected;
+                w.Repaint();
+            }
+        }
+
         private void OnSelectionChange()
         {
             var go = Selection.activeGameObject;
@@ -125,6 +152,8 @@ namespace SimuLean.Experimentation.Editor
         private void OnGUI()
         {
             int mode = GUILayout.Toolbar(optimise ? 1 : 0, Modes, GUILayout.Height(24));
+            var both = GUILayoutUtility.GetLastRect();
+            for (int m = 0; m < Modes.Length; m++) GuidedTour.Frame(new Rect(both.x + both.width * m / Modes.Length, both.y, both.width / Modes.Length, both.height), Framed + Modes[m].text);
             if (mode != (optimise ? 1 : 0))
             {
                 optimise = mode == 1;
@@ -167,6 +196,7 @@ namespace SimuLean.Experimentation.Editor
             DrawHeader(scenarios);
             ExperimenterEditor.LayoutNotice();
             int newTab = SimuLeanGUI.Tabs(tab, Tabs);
+            GuidedTour.FrameTabs(GUILayoutUtility.GetLastRect(), Tabs, Framed);
             using var rows = SimuLeanGUI.RoomyRows.Begin();
             using var body = new EditorGUILayout.VerticalScope(SimuLeanGUI.Body);
             if (newTab != tab) { tab = newTab; message = null; GUIUtility.keyboardControl = 0; }
@@ -215,6 +245,7 @@ namespace SimuLean.Experimentation.Editor
                 EditorGUI.showMixedValue = Enumerable.Range(1, scenarios.arraySize - 1).Any(s => scenarios.GetArrayElementAtIndex(s).FindPropertyRelative("replications").intValue != first);
                 EditorGUI.BeginChangeCheck();
                 int all = EditorGUILayout.DelayedIntField(new GUIContent("Runs of each scenario", "Replications, given here to all the scenarios; the table has one for each."), first);
+                GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Runs of each scenario");
                 EditorGUI.showMixedValue = false;
                 if (EditorGUI.EndChangeCheck())
                     for (int s = 0; s < scenarios.arraySize; s++) scenarios.GetArrayElementAtIndex(s).FindPropertyRelative("replications").intValue = Mathf.Max(1, all);
@@ -277,6 +308,7 @@ namespace SimuLean.Experimentation.Editor
                 selected = scenarios.arraySize - 1;
                 gridScroll.y = float.MaxValue;
             }
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "+ Scenario");
             using (new EditorGUI.DisabledScope(sel < 0))
             {
                 if (GUILayout.Button(new GUIContent("Duplicate", "A copy of the selected scenario, below it."), EditorStyles.toolbarButton))
@@ -302,6 +334,7 @@ namespace SimuLean.Experimentation.Editor
             var layouts = ExperimenterEditor.LayoutChoices(scenarios);
             if (layouts != null && GUILayout.Button(new GUIContent("+ Layouts", "A scenario for each layout of the scene that none runs yet: a copy of the first scenario on that layout."), EditorStyles.toolbarButton))
                 ExperimenterEditor.AddLayouts(scenarios, layouts);
+            if (layouts != null) GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "+ Layouts");
             GUILayout.Space(8);
             GUILayout.Label(new GUIContent("Columns", "Shows only the parameters whose name, owner or key has every word typed."), EditorStyles.miniLabel, GUILayout.Width(50));
             columnFilter = EditorGUILayout.TextField(columnFilter ?? "", EditorStyles.toolbarSearchField, GUILayout.MinWidth(80), GUILayout.MaxWidth(220));
@@ -407,6 +440,7 @@ namespace SimuLean.Experimentation.Editor
                     ExperimenterEditor.LayoutPopup(new Rect(cell.x + 2, y + 2, LayoutW - 4, RowH - 4), row.FindPropertyRelative("layout"), layouts);
                 }
                 EditorGUI.DrawRect(new Rect(0, y + RowH - 1, frozenW, 1), LineTint);
+                GuidedTour.Frame(new Rect(1, y + 1, frozenW - 2, RowH - 2), "Scenario " + (r + 1));
             }
             GUI.EndClip();
             EditorGUI.DrawRect(new Rect(area.x + frozenW - 1, area.y, 1, area.height - barH), LineTint);
@@ -450,22 +484,16 @@ namespace SimuLean.Experimentation.Editor
             }
             else if (info != null && info.Kind == VariableKind.Choice && info.Options.Count > 0)
             {
-                var opts = info.Options.ToList();
-                int i = opts.IndexOf(value.stringValue);
-                if (i < 0) i = string.IsNullOrEmpty(value.stringValue) ? Mathf.Clamp((int)info.Current, 0, opts.Count - 1) : 0;
-                value.stringValue = opts[EditorGUI.Popup(rect, i, opts.ToArray())];
+                var opts = SpecGUI.Choices(info, value.stringValue, out int i);
+                value.stringValue = opts[EditorGUI.Popup(rect, i, opts.Select(o => o.label).ToArray())].value;
                 SimuLeanGUI.WholeText(rect, value.stringValue);
             }
-            else if (info != null && info.Kind == VariableKind.Binary && info.Length == 1)
-            {
-                bool on = string.IsNullOrEmpty(value.stringValue) ? info.Current > 0.5
-                        : value.stringValue == "1" || value.stringValue.Equals("true", StringComparison.OrdinalIgnoreCase);
+            else if (info != null && info.Kind == VariableKind.Binary && info.Length == 1 && SpecGUI.YesNo(info, value.stringValue) is bool on)
                 value.stringValue = EditorGUI.Toggle(rect, on) ? "true" : "false";
-            }
             else
             {
                 if (string.IsNullOrEmpty(value.stringValue) && info != null) value.stringValue = info.CurrentText;
-                value.stringValue = EditorGUI.TextField(rect, value.stringValue);
+                value.stringValue = SpecGUI.Typed(info, EditorGUI.TextField(rect, value.stringValue));
             }
         }
 
@@ -572,6 +600,7 @@ namespace SimuLean.Experimentation.Editor
                 EditorGUILayout.LabelField($"{i + 1}. {specs[i].Label}", EditorStyles.miniBoldLabel);
                 bool remove = SpecGUI.Parameter(parameters.GetArrayElementAtIndex(i), ranges, specs);
                 EditorGUILayout.EndVertical();
+                GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Parameter " + (i + 1));
                 if (remove) { removeAt(i); break; }
             }
             if (shown == 0 && parameters.arraySize > 0) EditorGUILayout.HelpBox("No parameter matches the search.", MessageType.Info);
@@ -581,6 +610,7 @@ namespace SimuLean.Experimentation.Editor
                 parameterFilter = "";
                 added = true;
             }
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "+ Parameter");
             EditorGUILayout.EndScrollView();
             return added;
         }

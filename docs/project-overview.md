@@ -45,7 +45,7 @@ Assets/
   SimuLean.Gis/            Networks from a map file: roads and places (architecture §3.28)
   SimuLean.Optimization/   Optimizer component (algorithms in the engine, pluggable)
   SimuLean.Experimentation/ Batch design-of-experiments runner
-  Scenes/              Example scenes (Tutorials/ 01_MM1 … 05_Workshop, sector Packs/, Showcases/)
+  Scenes/              The neutral scene, and examples of the project's own (those of the packs are in SimuLean.Packs/)
   Docs/                Feature guides (headless runs & experiments, downtime & calendar, expressions,
                        optional runtime tools)
 docs/                  ← this documentation folder (architecture.md, this file, guide/, agents/, api/)
@@ -53,7 +53,7 @@ Tools/Blender/         Headless Blender scripts that generate Art/Models (see it
 Tools/Python/          Python module that evaluates a model from a program outside (see its README)
 Tools/Planner/         Python package and examples for planners of resource teams (see its README)
 StandaloneTests/       dotnet harness for the engine outside Unity (Engine.props + stackertests)
-Tools/FloorPlan/       CAD drawing (DWG/DXF) -> floor-plan texture for FloorPlanUnderlay (see its README)
+Tools/FloorPlan/       CAD drawing (DWG/DXF) -> floor-plan texture by a script; in the editor, Floor Plan from a Drawing (§4.7.2)
 ```
 
 ## The three layers in one sentence each

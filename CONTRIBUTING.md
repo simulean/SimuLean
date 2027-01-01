@@ -5,6 +5,8 @@ tools. To build a model *with* SimuLean, start with the [README](README.md) inst
 
 ## Set-up
 
+**Clone the repository**; do not start from the zip of a release. The git hook and a pull request need its history.
+
 | What | Needed for |
 |---|---|
 | **.NET 10 SDK** | the standalone test suites (no Unity) and the runner `simulean` |
@@ -34,6 +36,23 @@ SimuLean is developed and tested on Windows; the engine and its suites are plain
 
   Without PowerShell the hook skips the tests and says so. Details:
   [`docs/dev/test-gate.md`](docs/dev/test-gate.md).
+
+- **After each edit of an agent** (optional) — with Claude Code, the standalone suites and a compile check of the Unity code (Windows) can run by themselves whenever the sources
+  changed, and tell the agent what broke. The project does not bring this turned on, because it would also run for who only builds a model. Put it in
+  `.claude/settings.local.json`, which is yours and is not committed:
+
+  ```json
+  {
+    "hooks": {
+      "PostToolUse": [
+        {
+          "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell",
+          "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PROJECT_DIR}/.claude/hooks/test-gate.sh\" post", "timeout": 600 }]
+        }
+      ]
+    }
+  }
+  ```
 
 A change that alters seeded results on purpose regenerates the reference baselines
 (`dotnet run --project StandaloneTests/referencemodels -- --update`) and says why in the commit; a baseline never

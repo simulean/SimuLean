@@ -15,8 +15,8 @@ namespace SimuLean.Serialization
 
     /// <summary>
     /// A model (<see cref="SimulationConfig"/>) as JSON, without Unity (the exchange format of the out-of-editor
-    /// runner). The file is an envelope <c>{"format": 1, "kind": "model", "model": {…}}</c>; a format this engine does not
-    /// know is refused. The DTOs are written by reflection (every public property and field, as <see cref="ConfigCloner"/>
+    /// runner). The file is an envelope <c>{"format": 2, "kind": "model", "simulean": "1.6.0", "random": "…", "model": {…}}</c>
+    /// (<see cref="SimuLeanVersion"/>); a format this engine does not know is refused. The DTOs are written by reflection (every public property and field, as <see cref="ConfigCloner"/>
     /// copies them), so a field added to a config travels without anyone having to remember it; on reading, each value
     /// takes the declared type of its member, and an unknown member fails naming it.
     /// <para>Every member is typed: the model, a study and a batch hold no <c>object</c> value, so there are no
@@ -25,16 +25,23 @@ namespace SimuLean.Serialization
     /// </summary>
     public static class ConfigJson
     {
-        /// <summary>The format this engine writes and reads. A change that an older engine cannot read bumps it.</summary>
+        /// <summary>The form of the envelope and of its typed values, bumped when a reader of the one before could make nothing of
+        /// them. A setting that is new or gone does not bump it: an older engine refuses that one by its name, and
+        /// <see cref="OldNames"/> reads those of before.</summary>
         public const int FormatVersion = 2;
 
         // ── public API ───────────────────────────────────────────────────────
 
-        public static string Serialize(SimulationConfig config)
+        public static string Serialize(SimulationConfig config) => Serialize(config, true);
+
+        /// <summary>The model file; without the version that writes it, the text depends on the model alone (a fingerprint).</summary>
+        internal static string Serialize(SimulationConfig config, bool withVersion)
         {
             if (config == null) throw new ArgumentNullException(nameof(config));
             var sb = new StringBuilder(4096);
-            sb.Append("{\"format\":").Append(FormatVersion).Append(",\"kind\":\"model\",\"model\":");
+            sb.Append("{\"format\":").Append(FormatVersion).Append(",\"kind\":\"model\",");
+            if (withVersion) SimuLeanVersion.Write(sb);
+            sb.Append("\"model\":");
             WriteTyped(sb, config, typeof(SimulationConfig), "model");
             sb.Append('}');
             return sb.ToString();
@@ -45,10 +52,13 @@ namespace SimuLean.Serialization
             if (json == null) throw new ArgumentNullException(nameof(json));
             if (!(MiniJson.Parse(json) is Dictionary<string, object> root))
                 throw new FormatException("A model file is a JSON object {\"format\": …, \"kind\": \"model\", \"model\": {…}}.");
-            CheckEnvelope(root, "model");
-            if (!root.TryGetValue("model", out object model) || !(model is Dictionary<string, object>))
-                throw new FormatException("The model file has no \"model\" object.");
-            return (SimulationConfig)ReadTyped(model, typeof(SimulationConfig), "model");
+            return SimuLeanVersion.Reading(root, () =>
+            {
+                CheckEnvelope(root, "model");
+                if (!root.TryGetValue("model", out object model) || !(model is Dictionary<string, object>))
+                    throw new FormatException("The model file has no \"model\" object.");
+                return (SimulationConfig)ReadTyped(model, typeof(SimulationConfig), "model");
+            });
         }
 
         /// <summary>Checks <c>format</c> (this engine's or older) and <c>kind</c> of a parsed envelope.</summary>
@@ -313,7 +323,8 @@ namespace SimuLean.Serialization
             {
                 Type st = ElementSettings.TypeFor(e.Type)
                           ?? throw new FormatException($"{path}: '{e.Type}' is not an element type of this engine.");
-                e.Settings = (ElementSettings)ReadSettings(settings, st, path + ".Settings", $"Element '{e.Name ?? e.Id}' ({e.Type})");
+                string owner = $"Element '{e.Name ?? e.Id}' ({e.Type})";
+                e.Settings = (ElementSettings)ReadSettings(OldNames.Translate(e.Type, owner, settings), st, path + ".Settings", owner);
             }
             return e;
         }

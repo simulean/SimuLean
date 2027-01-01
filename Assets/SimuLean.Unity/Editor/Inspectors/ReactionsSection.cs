@@ -97,14 +97,21 @@ namespace SimuLean.Unity.Editor
                                                EditorStyles.miniLabel);
             }
             using (new EditorGUI.DisabledScope(Application.isPlaying))
-                if (GUILayout.Button(new GUIContent("+ Reaction", "A reaction that listens to this element (choose what it does in its inspector)")))
-                    Create(element);
+            {
+                bool add = GUILayout.Button(new GUIContent("+ Reaction", "A reaction that listens to this element (choose what it does in its inspector)"));
+                GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "+ Reaction");
+                if (add) Create(element);
+            }
         }
 
         /// <summary>A new reaction listening to <paramref name="element"/>, selected for editing.</summary>
         public static UnityReaction Create(SElement element)
         {
-            var go = new GameObject(GameObjectUtility.GetUniqueNameForSibling(null, "Reaction " + element.name));
+            // its name is its id in the model, whatever group of the hierarchy each reaction is in
+            var taken = new HashSet<string>(UnityCompat.FindAll<UnityReaction>(true).Select(x => x.name));
+            string first = "Reaction " + element.name, name = first;
+            for (int n = 2; taken.Contains(name); n++) name = $"{first} {n}";
+            var go = new GameObject(name);
             Undo.RegisterCreatedObjectUndo(go, "Add reaction");
             go.transform.position = element.transform.position + Vector3.up * 2f;
             var r = go.AddComponent<UnityReaction>();

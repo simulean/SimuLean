@@ -111,7 +111,7 @@ namespace SimuLean.Naval
             bool query = s.StartsWith("select", StringComparison.OrdinalIgnoreCase) || s.StartsWith("with", StringComparison.OrdinalIgnoreCase);
             if (!query && !db.TableExists(s))
                 throw new ArgumentException($"Block breakdown: table '{s}' not found in {databasePath}.");
-            var rows = db.Query(query ? s : $"SELECT * FROM \"{s.Replace("\"", "\"\"")}\"");
+            var rows = db.QueryOfModel(query ? s : $"SELECT * FROM \"{s.Replace("\"", "\"\"")}\"");
             return FromRows(rows.Select(r => r.ToDictionary(kv => kv.Key, kv => ToText(kv.Value))).ToList());
         }
 

@@ -5,7 +5,7 @@ namespace SimuLean.Unity
 {
     /// <summary>
     /// <b>Optional</b> floor-plan underlay, or a picture with its own colours (<see cref="picture"/>: a map, an aerial photo): a CAD drawing rendered to a single-channel line texture by
-    /// <c>Tools/FloorPlan/make_floor_texture.py</c>, laid on the floor under the model as one unlit, alpha-blended
+    /// <i>SimuLean ▸ Floor Plan from a Drawing…</i> or <c>Tools/FloorPlan/make_floor_texture.py</c>, laid on the floor under the model as one unlit, alpha-blended
     /// quad (shader <c>SimuLean/FloorPlanUnderlay</c>: line colour with alpha = texture R × opacity).
     ///
     /// <para><b>Placement.</b> The texture covers the drawing rectangle <c>rect_m</c> of <see cref="placementJson"/>
@@ -22,7 +22,7 @@ namespace SimuLean.Unity
     [SimuLean.Unity.SimuLeanTool(SimuLean.Unity.SimuLeanToolCategories.Visualization, "Floor Plan Underlay", Description = "A CAD drawing / image under the model", Order = 1)]
     public class FloorPlanUnderlay : MonoBehaviour
     {
-        [Tooltip("Line texture (R = line coverage) written by Tools/FloorPlan/make_floor_texture.py.")]
+        [Tooltip("The picture of the lines (red = how much a line covers). SimuLean ▸ Floor Plan from a Drawing… makes it from a DXF.")]
         public Texture2D texture;
         [Tooltip("Placement JSON written next to the texture (rect_m). Empty = use Drawing Rect.")]
         public TextAsset placementJson;

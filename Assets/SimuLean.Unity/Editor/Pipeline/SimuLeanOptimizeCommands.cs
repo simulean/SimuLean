@@ -45,7 +45,7 @@ namespace SimuLean.Unity.Editor
         public static object OptimizeStart(
             [CliArg("factors", "Decision variables: 'path=lo..hi' (a range) or 'path=a|b|c' (those values only, numbers too), 'Station.taskOrder=*' (the best order of its tasks) or JSON {\"path\": [lo, hi]} (empty = the Optimizer's).")] string factors = "",
             [CliArg("metrics", "Observed values 'name=path;…' or JSON (empty = the Optimizer's).")] string metrics = "",
-            [CliArg("fitness", "Maximised expression over the metric names, e.g. 'out - 50*operators'; name_p80 = what 80 of each 100 replications do not go over: '-end_p80' (empty = the Optimizer's, or the only metric).")] string fitness = "",
+            [CliArg("fitness", "Maximised expression over the metric names, e.g. 'out - 50*operators' (a name with spaces is written with _: 'Pick 1' is Pick_1); name_p80 = what 80 of each 100 replications do not go over: '-end_p80' (empty = the Optimizer's, or the only metric).")] string fitness = "",
             [CliArg("optimizer", "A scene Optimizer (name or path) whose setup is used (empty = none: the search given here).")] string optimizer = "",
             [CliArg("algorithm", "'genetic', 'annealing' (fewer runs), 'tabu' (whole numbers, options, orders), 'differential' (real numbers), 'bayesian' (the fewest runs, for slow models), 'every' (all the combinations of a small space) or 'random' (any AlgorithmSettings type by name; empty = the Optimizer's, else genetic). Several, 'genetic|annealing', are compared: three searches of each, all with the same number of candidates.")] string algorithm = "",
             [CliArg("algorithmSettings", "The algorithm's settings 'populationSize=20;generations=10' or JSON.")] string algorithmSettings = "",
@@ -200,8 +200,8 @@ namespace SimuLean.Unity.Editor
             if (!check.Ok) throw new ArgumentException("The search cannot run: " + string.Join(" | ", check.Errors));
             warnings.AddRange(check.Warnings);
             if (string.IsNullOrWhiteSpace(fitness))
-                fitness = ms.Count == 1 ? ms[0].name : throw new ArgumentException("fitness: give the expression to maximise over the metrics " +
-                                                                                   $"({string.Join(", ", ms.Select(m => m.name))}).");
+                fitness = ms.Count == 1 ? SimuLean.Optimization.StudyOptions.NameOf(ms[0].name) : throw new ArgumentException("fitness: give the expression to maximise over the metrics " +
+                                                                                   $"({string.Join(", ", ms.Select(m => SimuLean.Optimization.StudyOptions.NameOf(m.name)))}).");
             var objective = new SimulationObjective(study.Model, ps, study.Metrics, fitness)
             {
                 Replications = 1, RunTime = study.EffectiveRunTime, BaseSeed = 1,

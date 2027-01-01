@@ -22,7 +22,7 @@ namespace SimuLean.Unity.Editor
                                       "presets are refused by simulean_add_element until it is installed.", Tags = new[] { Tag })]
         public static object Packs(
             [CliArg("action", "list (default), install or remove.")] string action = "",
-            [CliArg("pack", "With install / remove: the pack (Continuous, Automotive, Healthcare, Shipbuilding, Ports, Roads, Airport, Showcases).")] string pack = "",
+            [CliArg("pack", "With install / remove: the pack (Continuous, Automotive, Healthcare, Shipbuilding, Ports, Roads, Airport, Education, Showcases).")] string pack = "",
             [CliArg("path", "With install: a folder (or a file:// / http(s):// address) that holds the release's archives, or one " +
                               "archive file downloaded by hand, instead of the release on the web; it is checked the same way.")] string path = "")
             => AgentReply.Of(() =>

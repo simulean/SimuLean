@@ -360,7 +360,7 @@ namespace SimuLean.Unity.Editor
             var metrics = resultsDoc.Metrics;
             if (metrics.Length == 0) return;
             GroupHeader("Metrics by scenario", "Experiments", $"mean ± {conf * 100:0.#} % CI");
-            resMetric = Mathf.Clamp(EditorGUILayout.Popup("Metric", resMetric, metrics), 0, metrics.Length - 1);
+            resMetric = Mathf.Clamp(EditorGUILayout.Popup("Metric", resMetric, metrics.Select(m => m.Replace('/', '∕')).ToArray()), 0, metrics.Length - 1);
             SimuLeanGUI.WholeText(ValueRect(), metrics[resMetric]);
             DrawQuery("metric", MetricQuery(metrics[resMetric], conf));
         }

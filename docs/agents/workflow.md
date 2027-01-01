@@ -289,7 +289,9 @@ The answer's `settings` echo what ran (horizon, warm-up, replications and seeds,
 scenarios' own counts differ); `simulean_validate` takes the same `horizon` / `replications` / `seed` to echo them before
 the run. A study lists each factor's levels (`1|2|3`); a range `lo..hi` is for `simulean_optimize_start` only. The
 shorthand `path=levels` splits at the first `=` outside `[…]`, so a level may hold `=` (`Exit.tallies=tis=age`) and a
-`derived` expression may compare (`late=wait>=60`).
+`derived` expression may compare (`late=wait>=60`). A metric's name is any text (`metrics=Pick 1=Pick.output`), and the results
+give it back as written; one with `;` or `=` in it goes in JSON (`{"a = b": "Pick.output"}`). `derived` and `fitness` read it
+with _ for what is not a letter or a digit: `Pick_1`.
 **Precision:** `halfWidth` ∝ 1/√n — to halve it run 4× the replications; report a difference only when it exceeds the
 half-widths — or, better, compare with `compareTo`: the replications of one seed share their random numbers, so a
 `paired` difference whose `diff ± halfWidth` excludes 0 is real even when the two means' intervals overlap.
@@ -346,8 +348,10 @@ states.
   `Temp/`). `simulean_results action=delete path=<what one of them answered>`
   moves such a file or folder to the OS trash (a run's file or a chart in any folder of the project, when it was new and nobody changed it since), and
   `action=delete resultSet=<id>` removes a set that `action=save` stored; `resultSet=<name>`, the rows that an export with `sqlite` left in the project database (one of the two a call; `note` says how to remove the other) — only what these commands wrote in this editor session (the user's files are refused). Delete what you do not
-  need kept; name in your report what you leave. A trial model goes with `simulean_models action=delete model=…`: only one that `new`, `duplicate` or
-  `copy_example` made in this editor session, closed, with nobody else's file or change in it (in doubt it refuses; `eval` counts as somebody else); any other is refused.
+  need kept; name in your report what you leave. A trial model goes with `simulean_models action=delete model=…`: only one that `new`, `duplicate`,
+  `copy_example` or `import` made in this editor session, closed, with nobody else's file or change in it (in doubt it refuses; `eval` counts as somebody else); any other is refused.
+- To send a model, or to open the one that somebody sent: `simulean_models action=export model=… file=<path>.simulean` (saved first; `warnings` say what it does not take) and
+  `action=import file=…` (a new model with the name of the file, or the first free one; `sentAs` is the name it had). A file that brings code, or would start or reach something by itself (a registered planner, another computer), is refused: the user opens it, if they trust who sent it.
 - Camera views, a picture (`simulean_capture`) or a video (`simulean_record_*`): only when the brief asks for them,
   through [topics/present.md](topics/present.md) — checked as text there, not by reading pictures.
 

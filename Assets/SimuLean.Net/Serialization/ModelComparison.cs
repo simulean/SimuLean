@@ -67,7 +67,7 @@ namespace SimuLean.Serialization
             // a grid or a matrix has no name of its own: its id is the object's name and number
             foreach (string id in c.WalkGrids.Select(g => g?.Id).Concat(c.TravelMatrices.Select(m => m?.Id)))
                 if (Regex.Match(id ?? "", @"_(-?\d+(?::\d+)+|-?\d{4,})$") is Match m && m.Success) numbers.Add(m.Groups[1].Value);
-            return Regex.Replace(ConfigJson.Serialize(c), @"_(-?\d+(?::\d+)*)", m =>
+            return Regex.Replace(ConfigJson.Serialize(c, withVersion: false), @"_(-?\d+(?::\d+)*)", m =>
             {
                 // "<number>:<lane>": the longest start that is a number of the session
                 string v = m.Groups[1].Value;

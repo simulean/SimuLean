@@ -215,7 +215,7 @@ namespace SimuLean.Optimization
     [Serializable]
     public class MetricSpec
     {
-        [Tooltip("Name of the metric: the variable of the fitness expression and the column of the reports (letters, digits, _).")]
+        [Tooltip("Name of the metric, as the results show it (Pick 1, Mean wait). In a formula, such as the fitness of an Optimizer, it is written with _ for anything that is not a letter or a digit: Pick_1.")]
         public string name = "throughput";
         public MetricScope scope = MetricScope.Element;
         public SElement element;

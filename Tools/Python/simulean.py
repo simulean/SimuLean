@@ -214,8 +214,10 @@ class Model:
                 self.horizon, self.warmup, self.time_unit = loaded["horizon"], loaded["warmup"], loaded["timeUnit"]
                 self.engine, self.written_by = loaded["engine"], loaded["writtenBy"]
                 if self.written_by and self.written_by != self.engine:
-                    text = ("the model was written with engine %s and %s simulates with engine %s: the results may differ from the editor's. "
-                            "Use the runner of the same version, or export the model again." % (self.written_by, session.program, self.engine))
+                    version = lambda d, key: "SimuLean %s, " % d[key] if d.get(key) else ""
+                    text = ("the model was written with %sengine %s and %s simulates with %sengine %s: the results may differ from the editor's. "
+                            "Use the runner of the same version, or export the model again."
+                            % (version(loaded, "madeWith"), self.written_by, session.program, version(loaded, "simulean"), self.engine))
                     if strict:
                         raise RequestRefused(text)
                     if not self._warned:
@@ -584,7 +586,7 @@ def _whole(v, name):
 
 
 def _identifiers(names):
-    """The names as the engine takes them: letters, digits and _."""
+    """The names as words of letters, digits and _, each one different."""
     made = []
     for name in names:
         n, plain = 1, None

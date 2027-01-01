@@ -493,7 +493,7 @@ namespace SimuLean.Unity.Editor
             details.Clear();
             counters.Clear();
             if (error != null) details.Add(Note("The logic could not be read: " + error, HelpBoxMessageType.Warning));
-            if (map == null || map.Nodes.Count == 0) { Say("The open scene has no model yet. Start one in the SimuLean window (Models tab)."); return; }
+            if (map == null || map.Nodes.Count == 0) { Say("The open scene has no model yet. Start one in the SimuLean window (Models ▸ My models)."); return; }
             if (!string.IsNullOrWhiteSpace(text)) Uses();
             if (chosen == null) { Summary(); return; }
 

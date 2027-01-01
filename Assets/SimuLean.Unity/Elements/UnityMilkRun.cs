@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using SimuLean.Resources;
 
@@ -95,6 +96,25 @@ namespace SimuLean.Unity
             public string type = "";
             [Min(0)] public int count = 1;
         }
+
+        // What a scene of 1.5.1 or earlier saved: 0 fixed tours, 1 on demand, a mode that is gone. Kept under its old name, so that
+        // Unity reads it in scenes and in the overrides of a prefab, and saving the scene keeps it, until somebody decides
+        // (UseFixedTours). It goes together with the other old names of 1.5.
+        [SerializeField, HideInInspector] private int tourMode;
+
+        /// <summary>It comes from a scene of SimuLean 1.5.1 or earlier where it chose its way on demand: the model does not run until
+        /// it is replaced, or until <see cref="UseFixedTours"/>.</summary>
+        public bool WasOnDemand => tourMode != 0;
+
+        /// <summary>Why a model with these milk runs does not run, and the ways out.</summary>
+        public static string WasOnDemandText(IReadOnlyCollection<string> names)
+            => $"{string.Join(", ", names.Select(n => $"'{n}'"))}: a milk run {SimuLean.Serialization.OldNames.NoTourMode("Dynamic", "model")} " +
+               "On fixed tours the results would be others, so the model does not run until you replace the milk run, or accept them with Use Fixed Tours in its Inspector " +
+               "(for agents: simulean_invoke action=UseFixedTours).";
+
+        /// <summary>The person accepts fixed tours for a milk run that was on demand.</summary>
+        [SimuLeanAction("Accept fixed tours for a milk run of SimuLean 1.5.1 or earlier that chose its way on demand")]
+        public void UseFixedTours() => tourMode = 0;
 
         [Header("Tours")]
         [Tooltip("Name of the depot where tours start and end; legs and flows refer to it by this name (default Depot).")]
