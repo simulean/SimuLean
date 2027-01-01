@@ -14,7 +14,7 @@ El [foro](https://github.com/simulean/SimuLean/discussions) tiene cinco seccione
 |---|---|
 | **Announcements · Anuncios** | Versiones nuevas y cursos |
 | **Questions · Preguntas** | Cómo modelar algo, o por qué no hace lo que esperas |
-| **Installation · Instalación** | Instalarlo, Unity y conectar una IA |
+| **Install · Instalar** | Instalarlo, Unity y conectar una IA |
 | **Ideas** | Lo que echas en falta. Vota las de los demás |
 | **Teaching and models · Docencia y modelos** | Cómo fue una clase, ejercicios y modelos para compartir |
 
