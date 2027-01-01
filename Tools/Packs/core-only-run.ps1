@@ -35,9 +35,9 @@ if ($InstallFrom) {
     if ($manifest.Count -ne 1) { Write-Host "$InstallFrom must hold one SimuLean-packs-<version>.json" -ForegroundColor Red; exit 1 }
     $version = (Get-Content $manifest[0].FullName -Raw | ConvertFrom-Json).version
     Copy-Item $manifest[0].FullName "$dst\Assets\SimuLean.Unity\Core\PackArchives.json" -Force
-    $rrPath = "$dst\Assets\SimuLean.Unity\Core\RunnerRelease.cs"
-    $rr = [IO.File]::ReadAllText($rrPath)
-    [IO.File]::WriteAllText($rrPath, [regex]::Replace($rr, '(public const string Version = ")[^"]*(")', "`${1}$version`${2}"))
+    $versionPath = "$dst\Assets\SimuLean.Net\Serialization\SimuLeanVersion.cs"
+    $code = [IO.File]::ReadAllText($versionPath)
+    [IO.File]::WriteAllText($versionPath, [regex]::Replace($code, '(public const string Current = ")[^"]*(")', "`${1}$version`${2}"))
     $installLog = Join-Path $Out 'packs-install.log'
     $p = Start-Process -FilePath $unity -PassThru -Wait -ArgumentList @('-batchmode', '-projectPath', "`"$dst`"", '-executeMethod',
         'SimuLean.Unity.Editor.PackInstaller.InstallFromCommandLine', '-packSource', "`"$InstallFrom`"", '-quit', '-logFile', "`"$installLog`"")

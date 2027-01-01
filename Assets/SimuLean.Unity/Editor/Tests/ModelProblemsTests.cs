@@ -57,7 +57,7 @@ namespace SimuLean.Unity.Editor.Tests
                 .SelectMany(m => m.GetCustomAttributes(typeof(MenuItem), false).Cast<MenuItem>()).ToList();
 
             Assert.IsEmpty(items.Where(i => i.menuItem.StartsWith("Tools/SimuLean")).Select(i => i.menuItem));
-            foreach (string name in new[] { "Model Check", "Model Map", "Set Up Scene", "Fit Floor to Model", "Organize Hierarchy", "Guided Tour" })
+            foreach (string name in new[] { "Model Check", "Model Map", "Set Up Scene", "Fit Floor to Model", "Organize Hierarchy", "Tutorials/First Model" })
                 Assert.IsTrue(items.Any(i => i.menuItem == SimuLeanMenu.Root + name), name);
             Assert.IsFalse(items.Any(i => i.menuItem.StartsWith(SimuLeanMenu.Root + "Import")), "what comes from a file is in the Build tab");
             Assert.IsTrue(items.Where(i => i.menuItem.StartsWith(SimuLeanMenu.Checks))

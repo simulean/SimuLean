@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "unity-editor-mcp": {
+      "command": "unity",
+      "args": ["mcp", "--project-path", ".", "--tools", "simulean_*,recompile,recompile_status"]
+    }
+  }
+}

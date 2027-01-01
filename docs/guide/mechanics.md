@@ -30,6 +30,7 @@ Key `outputStrategy.strategyType` on the sending element:
 | `PriorityBased` | first available for items with priority > 0, else shortest queue | |
 | `TowardDestination` | the output on the shortest route (over the connections: a lane counts its length, a Transfer its legs) to the element named by the item's label `outputStrategy.destinationLabel` (default `dest`) | `loadWeight` spreads traffic; with `requireRoom` an output with room now, else `fallbackOutput` (a recirculation); without it the item waits for its best output |
 | `BestScore` | the next element with the highest `outputStrategy.scoreExpression`, evaluated once per next element (`out.x` = that element, `item.x` = the item), e.g. `out.speed - out.content` or `count(out.name, 'family', item.family)` | ties go to the first in connection order; `whenBestFull = Skip` (default) scores only those with room, `Wait` waits for the best; no random functions |
+| `Rule` | the next element with the highest score of a rule of your own, in C# | only when no expression gives it: [Choice_Rules.md](../../Assets/Docs/Choice_Rules.md) |
 
 Routing **by label**: an `Expression` on the label, or an input strategy on each receiver with `FirstAvailable`.
 
@@ -100,7 +101,8 @@ Stops come from **downtimes** (generators), **shifts** and **reactions**. Detail
   (STOPPED, Immediate; rows of start / duration, with an overlap policy), **Shift** (OFF_SHIFT, AfterCurrent, with
   holidays), **Periodic** (SCHEDULED_DOWN, Immediate; first, period, duration) — a Downtime's empty state and *Kind
   Default* mode take these. Stops from several sources stack: the element runs again when all have ended.
-- ⚠ Arrivals are not paused by stops (a stopped source simply cannot hand items over). An Agenda's releases are at
+- ⚠ What a stopped Source does with its arrivals is its *On stop* (`arrivalsOnStop`): *Hold* (the default: they wait and leave when the stop ends), *Pause* (none come meanwhile) or *Lose*
+  (they come and are dropped, counted in `lost_arrivals`). An Agenda's releases are at
   fixed times too.
 - A downtime's *Repair by* sends a crew (a team, its requirements, a priority and a preemption mode): the element is
   WAITING_FOR_REPAIR until the whole crew is there, then the repair time runs (BREAKDOWN) and the element resumes.
@@ -136,7 +138,7 @@ A **team** (`UnityResourceTeam`) has **members** (task executors: operators, rob
   operator); *Keep For Process* with Setup By = the Process team: the process's operators come once, set up and process.
   A stop pauses a setup. Results: `setups`, `setup_time`, `setup_time_avg`, `state:SETUP` (utilisation counts only
   PROCESSING).
-- **Transport resources** (`transportBy` on the sending element): every item gets its own carrier — travel empty to the
+- **Transport resources** (`transportBy` on the sending element): every item gets its own carrier (unless the team has a *Capacity* and *Rounds*, below) — travel empty to the
   origin, load, travel, unload, deliver. The destination is chosen among those with room, counting items on their way.
   A requirement of several carriers (count > 1) makes them gather at the origin, then move the load together.
   `transportBy.release = WhenItemLeaves`: the carrier stays under its load (HELD) while the item is in a next element that
@@ -144,6 +146,8 @@ A **team** (`UnityResourceTeam`) has **members** (task executors: operators, rob
   it is released at an element that does not carry it on (a shelf-lifting robot through a pick station's approach queue).
   On a Storage System the same key keeps the carrier of a retrieval pulled from its published stock under the load in the
   pulling queue cell, so a pod's whole visit — cell, queue cells, station, back to its cell — is one request.
+- **Several loads per trip**: a team's *Capacity* and *Rounds* (*Same Pick Up*: the others that wait at the same place; *Any Pick Up*: it goes on to other places until it is full), with the *Load Size* of each item and, if wanted, *Fill Wait* to
+  wait for more. A load can have a time before which it is not delivered (*Not Before*) and one after which it is late (*Due Time*). All of it: [Resource_Primitives.md](../../Assets/Docs/Resource_Primitives.md#6-who-chooses-task-first-resource-first-or-a-batch-fleet-allocation).
 - **Requests** are all-or-nothing (every requirement at once) and served in `RequestOrder` (default first come; e.g.
   `|priority desc`); members are chosen by `ResourceOrder` (default longest idle; `|distance` = nearest). A
   requirement can filter by a member's properties (skills): `count#query#label`.
@@ -165,7 +169,8 @@ A **team** (`UnityResourceTeam`) has **members** (task executors: operators, rob
   *Batch Period* (`batchPeriod`; 0 = at each dispatch, which rarely differs from task first: the period gives the batch
   a choice). A batch decides who goes where, never which requests wait, so no request starves; requests for several
   members are served task first in every mode. Compare the modes with the fleet's `distance_empty` and `empty_trips`
-  (Results ▸ resources).
+  (Results ▸ resources). With *Batch*, a **planner** of your own can decide the work of the team: a heuristic or an optimisation model, in C# or Python ([Planners.md](../../Assets/Docs/Planners.md)).
+- **Speed limits**: a track can have a *Max Speed*, and a class of road its own; the team's *Route By* takes the shortest way (the default) or the fastest ([Road_Networks.md](../../Assets/Docs/Road_Networks.md)).
 - **Batteries** (a team's *Use Energy* ▸ *Energy*, any member: a robot, a forklift, an electric crane): a capacity and an
   initial charge, use per distance (empty / loaded) and per hour (idle / busy), a charge rate per hour, the chargers
   (nodes of the network, one member each) and four thresholds, fractions of the capacity. A member under *Charge Below*
@@ -193,6 +198,7 @@ A **team** (`UnityResourceTeam`) has **members** (task executors: operators, rob
   resolved and counted: read both for your layout; 0 and 0 is the aim. A vehicle waiting where its task ended for a
   charger is driven past like an idle one; `wait_max` is the longest any vehicle waited — the figure that tells a
   floor that has stopped from a busy one.
+- A group of nodes that holds at most so many vehicles — a one-lane bridge, a narrow aisle — is a [traffic zone](../../Assets/Docs/Traffic_Zones.md).
 - A team can be slower when loaded (*Speed When Loaded*, `speedLoaded`; 0 = the same) and take time to turn on the
   spot at a node (*Turn Time per 90°*, `turnTime`, traffic control only).
 - **Members on one rail** (*Use Rail*: an axis, a gap, the rail's ends; each member's zone): cranes or shuttles that
@@ -203,8 +209,8 @@ A **team** (`UnityResourceTeam`) has **members** (task executors: operators, rob
 - ⚠ A member's utilisation counts held and waiting time as busy; an operator held by a stopped station stays busy.
 - ⚠ A station takes its part first, then waits for its operator: with a scarce shared operator the wait shows as the
   station's **WAITING_FOR_RESOURCE** share (`state:WAITING_FOR_RESOURCE`, with the part inside), not as a queue in the
-  buffer in front of it — that buffer stays short and its statistics say little about the real wait. With *Transport by*
-  the part waits upstream until it is loaded. (By design: architecture §8 item 13.)
+  buffer in front of it — that buffer stays short and its statistics say little about the real wait. On a Multi-Server, *Before The Part*
+  (`processBy.acquireBeforeEntry`) makes the part wait in the buffer until its operator is there. With *Transport by* the part waits upstream until it is loaded.
 
 ## Lists
 
@@ -221,11 +227,12 @@ and serves **pulls** by query (`field op value;…|order[ desc]`).
 ## Signals and reactions
 
 A **reaction** listens to a **signal** — of elements (`ItemEntered`, `ItemExited`, `ProcessStarted`, `ProcessEnded`,
-`ItemReady` (only a Delay), `ItemBlocked`, `Indexed`, `StateChanged`, `Stopped`, `Resumed`) or of the clock (`RunStarted`, `Every`,
+`ItemReady` (only a Delay), `ItemBlocked`, `WaitTimedOut` (a *Max Wait* is over), `Indexed`, `StateChanged`, `Stopped`, `Resumed`), of a lane's photo-eyes (`EyeBlocked`, `EyeCleared`, `EyeJammed`), of a
+team's members (`Loading`, `Unloading`), of a tank or a flow (`LevelReached`, `Full`, `Empty`, `RateChanged`), of another reaction (`Message`) or of the clock (`RunStarted`, `Every`,
 `AtTime`, `AtTimes` — a list of times, e.g. the carrier cut-offs) — and, if its condition holds, runs its
 **actions**: `SetItemLabel`, `SetElementProperty`, `Stop` (for a time, or until a `Resume`; also members of a team),
 `Resume` (only its group's stops), `PushToList`, `Release` (a Queue released on command; or a Stacker's open stacks, even partial — all of them, or the one
-on a position), `Retry`, `SetItemLook` (the item's
+on a position), `Retry`, `SendMessage`, `WaitForSignal` (the actions after it wait), `Hold` / `ReleaseHold` (an element or a member stays where it is), `SetRate` / `SetFractions` / `Bypass` (of what flows), `SetItemLook` (the item's
 colour / scale / look variant — a material of its model, by name or by a label — in the 3D view only; results
 unchanged), `SetItemModel` (the item's 3D model swapped, or a library model shown inside it — a carton in a tote —;
 view only too), and the timed **visual actions** `MoveItem`, `TurnItem`, `AnimatePart`, `AttachItem`, `DetachItem`,
@@ -241,9 +248,10 @@ one schedules nothing). Each action can have its own *only if*.
 ## Random numbers and reproducibility
 
 - Every random draw comes from a stream of its own, keyed by **the element's name and the purpose** (`Srv/delay`,
-  `Src/interArrival`, `Srv/expr`, `<downtime>:<target>`…), derived from the model seed. Adding or removing other
+  `Src/interArrival`, `Srv/routing`, `<downtime>:<target>`…), derived from the model seed. Adding or removing other
   elements does not change an element's draws; ⚠ **renaming it does**.
 - The same seed gives the same replication. Replications use the seeds `seed`, `seed + 1`, …; scenarios of a study use
   the same seeds (common random numbers).
-- All random functions in one element's expressions share its `expr` stream: adding one shifts the others.
+- Each random expression has a stream of its own too, by its field (`Srv/routing`, `Srv/entryLabel:x`): changing one leaves the draws of the others as they were.
+- Another **version** of SimuLean may give other numbers for the same seed: its [notes](../../CHANGELOG.md) say when.
 - An unseeded run draws a fresh seed and records it (`RunInfo.Seed`).

@@ -50,6 +50,7 @@ namespace SimuLean.Unity.Editor
                         : LayoutActions.Unsaved ? "A new layout with the changes made on the scene since it was saved; the scene's file stays as it is."
                         : "A new layout, equal to the scene until you change it."), EditorStyles.miniButton, GUILayout.Width(60)))
                     StartLayoutName(null);
+            if (shown) GuidedTour.Frame(GUILayoutUtility.GetLastRect(), LayoutMark("+ New"));
             EditorGUILayout.EndHorizontal();
             if (!shown) return;
             if (untitled) { EditorGUILayout.LabelField("Save the scene first: its layouts are kept beside it.", EditorStyles.wordWrappedMiniLabel); return; }
@@ -96,14 +97,19 @@ namespace SimuLean.Unity.Editor
             if (then) layoutsLeftOut.Remove(name); else layoutsLeftOut.Add(name);
         }
 
-        private static bool LayoutButton(Rect line, float right, float width, string text, string tooltip)
-            => GUI.Button(new Rect(line.xMax - right - width, line.y + 1, width, 18), new GUIContent(text, tooltip), EditorStyles.miniButton);
+        private static bool LayoutButton(Rect line, float right, float width, string text, string tooltip, string of = null)
+        {
+            var r = new Rect(line.xMax - right - width, line.y + 1, width, 18);
+            bool pressed = GUI.Button(r, new GUIContent(text, tooltip), EditorStyles.miniButton);
+            if (of != null) GuidedTour.Frame(r, LayoutMark(text, of));
+            return pressed;
+        }
 
         private void DrawBaseRow(bool isOpen)
         {
             var r = LayoutLine(isOpen, "Base" + (isOpen && LayoutActions.Unsaved ? " *" : ""), "the scene as saved", "The scene's own file, which every layout starts from.");
             if (LayoutActions.Rows.Count > 0) LayoutTick(r, Study.BaseLayout);
-            if (!isOpen && LayoutButton(r, 28, 50, "Open", "Back to the scene as saved (asks first about changes not saved)."))
+            if (!isOpen && LayoutButton(r, 28, 50, "Open", "Back to the scene as saved (asks first about changes not saved).", LayoutFiles.BaseName))
                 LayoutActions.Later("Opening the base…", () => LayoutActions.Leave());
         }
 
@@ -120,9 +126,9 @@ namespace SimuLean.Unity.Editor
                 if (isOpen)
                 {
                     using (new EditorGUI.DisabledScope(!LayoutActions.Unsaved))
-                        if (LayoutButton(r, 112, 50, "Save", "Keeps in the layout what the scene shows.")) LayoutActions.Later($"Saving '{row.Name}'…", LayoutActions.Save);
+                        if (LayoutButton(r, 112, 50, "Save", "Keeps in the layout what the scene shows.", row.Name)) LayoutActions.Later($"Saving '{row.Name}'…", LayoutActions.Save);
                 }
-                else if (LayoutButton(r, 112, 50, "Open", "Shows the layout in the scene, to look at it, change it or run it."))
+                else if (LayoutButton(r, 112, 50, "Open", "Shows the layout in the scene, to look at it, change it or run it.", row.Name))
                     LayoutActions.Later($"Opening '{row.Name}'…", () => LayoutActions.Open(row.Name));
             }
             if (!LayoutButton(r, 0, 24, "…", "Rename, delete, show its file")) return;

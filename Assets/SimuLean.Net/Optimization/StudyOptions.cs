@@ -25,19 +25,33 @@ namespace SimuLean.Optimization
 
         /// <summary>The metrics with a <c>[*]</c> split, expanded after the runs: (name, path with the wildcard).</summary>
         public readonly List<(string name, string path)> Wildcards = new List<(string, string)>();
+        private readonly Dictionary<string, string> words = new Dictionary<string, string>();   // each metric's word in a formula, the derived ones' too
         private readonly List<(string name, Expression expr, string text)> derived = new List<(string, Expression, string)>();
         /// <summary>What the options accept but may not mean, filled by <see cref="Apply"/>: a derived metric that reads no
         /// metric and no factor (the same constant in every run). The commands add them to the answer's warnings.</summary>
         public readonly List<string> Warnings = new List<string>();
 
-        /// <summary>A factor path as an expression name: every character that is not a letter, a digit or _ becomes _
-        /// (<c>Buf1.capacity</c> → <c>Buf1_capacity</c>, <c>team:Welders.members</c> → <c>team_Welders_members</c>).</summary>
+        /// <summary>The word by which a formula (a fitness, <c>where</c>, <c>derived</c>) reads a factor's path or a metric's name: every
+        /// character that is not a letter, a digit or _ becomes _, and a digit at the start gets one before it (<c>Buf1.capacity</c> →
+        /// <c>Buf1_capacity</c>, <c>Pick 1</c> → <c>Pick_1</c>, <c>2nd line</c> → <c>_2nd_line</c>). A name that is a word already is its own.</summary>
         public static string NameOf(string path)
         {
             var sb = new StringBuilder();
             foreach (char c in path.Trim()) sb.Append(char.IsLetterOrDigit(c) || c == '_' ? c : '_');
             if (sb.Length > 0 && char.IsDigit(sb[0])) sb.Insert(0, '_');
             return sb.ToString();
+        }
+
+        /// <summary>Why two metrics cannot go together: a formula would read both by the same word.</summary>
+        internal static string Alike(string one, string other)
+            => one == other ? $"Metric '{one}' is defined twice."
+             : $"The metrics '{one}' and '{other}' are both {NameOf(one)} in a formula: change one of the two names.";
+
+        /// <summary>How the metrics that <paramref name="formula"/> names as they are shown are written in it (empty when none is).</summary>
+        internal static string WordHint(string formula, IEnumerable<string> metrics)
+        {
+            var shown = metrics.Where(m => NameOf(m) != m && (formula ?? "").Contains(m)).ToList();
+            return shown.Count == 0 ? "" : " In a formula " + string.Join(", ", shown.Select(m => $"the metric '{m}' is written {NameOf(m)}")) + ".";
         }
 
         /// <summary>Adds the metrics of <paramref name="metrics"/> (a wildcard one is added unsplit, so its path is checked,
@@ -200,29 +214,34 @@ namespace SimuLean.Optimization
             derived.Clear();
             Warnings.Clear();
             if (string.IsNullOrWhiteSpace(Derived)) return;
-            var known = new HashSet<string>(study.Metrics.Select(m => m.Name));
-            var factors = study.FactorLabels.Select(NameOf).Where(f => !known.Contains(f)).Distinct().ToList();
+            words.Clear();
+            foreach (var m in study.Metrics) words[m.Name ?? ""] = NameOf(m.Name ?? "");
+            var known = new Dictionary<string, string>();   // the word → the metric's name
+            foreach (var w in words) known[w.Value] = w.Key;
+            var factors = study.FactorLabels.Select(NameOf).Where(f => !known.ContainsKey(f)).Distinct().ToList();
             foreach (var (name, text) in StudyInputs.MetricsOf(Derived))
             {
-                if (known.Contains(name)) throw new ArgumentException($"derived: '{name}' is already a metric.");
+                if (words.ContainsKey(name)) throw new ArgumentException($"derived: '{name}' is already a metric.");
+                if (known.TryGetValue(NameOf(name), out string other)) throw new ArgumentException("derived: " + Alike(other, name));
                 Expression e;
                 try { e = Expression.Parse(text, ExpressionContext.Study); }
-                catch (Exception ex) { throw new ArgumentException($"derived '{name}': {ex.Message}", ex); }
+                catch (Exception ex) { throw new ArgumentException($"derived '{name}': {ex.Message}" + WordHint(text, words.Keys), ex); }
                 var scope = new Scope();
                 foreach (string f in factors) scope.Set(f, 1.0);
-                foreach (string k in known) scope.Set(k, 1.0);
+                foreach (string k in known.Keys) scope.Set(k, 1.0);
                 bool evaluated = true;
                 try { e.Number(scope); } catch (Exception) { evaluated = false; /* a value of 1 everywhere may divide by zero: only names are checked */ }
                 if (scope.Missing.Count > 0)
                     throw new ArgumentException($"derived '{name}': unknown name {string.Join(", ", scope.Missing.Distinct())} (the metrics are " +
-                                                $"{string.Join(", ", known)}; derived metrics may use those before them" +
+                                                $"{string.Join(", ", known.Keys)}; derived metrics may use those before them" +
                                                 (factors.Count > 0 ? $"; the factors are {string.Join(", ", factors)}" : "; the study has no factors") +
-                                                ", named as in where: B1.capacity → B1_capacity).");
+                                                ", named as in where: B1.capacity → B1_capacity)." + WordHint(text, words.Keys));
                 // a constant is a legitimate reference value, but more often a slip (stalls=0 meant a metric)
                 if (evaluated && scope.Read.Count == 0)
                     Warnings.Add($"derived '{name}' reads no metric and no factor: it is the same constant ({text.Trim()}) in every run.");
                 derived.Add((name, e, text));
-                known.Add(name);
+                words[name] = NameOf(name);
+                known[words[name]] = name;
             }
         }
 
@@ -242,7 +261,7 @@ namespace SimuLean.Optimization
                     // the scenario's factor levels first, so an earlier derived metric of the same name hides it
                     if (levels.TryGetValue(run.Scenario ?? "", out var parameters))
                         foreach (var kv in parameters) if (kv.Value != Study.NotApplicable) scope.Set(NameOf(kv.Key), kv.Value);
-                    foreach (var kv in run.Metrics) scope.Set(kv.Key, kv.Value);
+                    foreach (var kv in run.Metrics) scope.Set(words.TryGetValue(kv.Key, out string word) ? word : kv.Key, kv.Value);
                     double v;
                     try { v = expr.Number(scope); } catch (Exception) { v = double.NaN; }
                     if (scope.Missing.Count > 0) v = double.NaN;   // a metric or a factor its layout does not have, or its distribution does not use
@@ -276,7 +295,7 @@ namespace SimuLean.Optimization
                     if (!names.Contains(key)) names.Add(key);
                 }
             }
-            names.Sort(NaturalOrder);
+            names.Sort((a, b) => NaturalOrder(a.Substring(name.Length), b.Substring(name.Length)));   // the values: a name may have a bracket too
             set.MetricNames.AddRange(names.Where(n => !set.MetricNames.Contains(n)));
         }
 

@@ -108,4 +108,4 @@ the engine; the runner's fingerprint covers those sources, so a runner built bef
 the declarative forms they mirror: each declares it (`[ChoiceRule(Equivalent = …)]`, valid with its parameters at their
 initial values), and `simulean_validate` warns when a model uses one so.
 
-**Try it:** open `Assets/Scenes/Tutorials/02_ChoiceLogic.unity`, then *SimuLean ▸ Model Map* — choose the *Pack Queue*: it routes by `ShortestQueueRule` (with `FreeWeight = 0.5`, so not at its `Equivalent`), next to the declarative forms of the other rungs; select its card `Assets/Scenes/Tutorials/02_ChoiceLogic/ModelCard.asset` to see the rule under *Scripts / Logic*.
+**Try it:** the project comes with a model that the tests run, with every kind of decision in it. From the Project window open `Assets/SimuLean.Unity/Editor/Tests/Scenes/02_ChoiceLogic.unity`, then *SimuLean ▸ Model Map* — choose the *Pack Queue*: it routes by `ShortestQueueRule` (with `FreeWeight = 0.5`, so not at its `Equivalent`), next to the declarative forms of the other rungs; select its card `Assets/SimuLean.Unity/Editor/Tests/Scenes/02_ChoiceLogic/ModelCard.asset` to see the rule under *Scripts / Logic*.

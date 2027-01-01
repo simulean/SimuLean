@@ -36,6 +36,7 @@ namespace SimuLean.Data
             [DllImport(LIB)] internal static extern int    sqlite3_close(IntPtr db);
             [DllImport(LIB)] internal static extern int    sqlite3_prepare16_v2(IntPtr db, [MarshalAs(UnmanagedType.LPWStr)] string sql, int numBytes, out IntPtr stmt, IntPtr pzTail);
             [DllImport(LIB)] internal static extern int    sqlite3_step(IntPtr stmt);
+            [DllImport(LIB)] internal static extern int    sqlite3_stmt_readonly(IntPtr stmt);
             [DllImport(LIB)] internal static extern int    sqlite3_finalize(IntPtr stmt);
             [DllImport(LIB)] internal static extern int    sqlite3_column_count(IntPtr stmt);
             [DllImport(LIB)] internal static extern IntPtr sqlite3_column_name16(IntPtr stmt, int index);
@@ -60,6 +61,7 @@ namespace SimuLean.Data
             [DllImport(LIB)] internal static extern int    sqlite3_close(IntPtr db);
             [DllImport(LIB)] internal static extern int    sqlite3_prepare16_v2(IntPtr db, [MarshalAs(UnmanagedType.LPWStr)] string sql, int numBytes, out IntPtr stmt, IntPtr pzTail);
             [DllImport(LIB)] internal static extern int    sqlite3_step(IntPtr stmt);
+            [DllImport(LIB)] internal static extern int    sqlite3_stmt_readonly(IntPtr stmt);
             [DllImport(LIB)] internal static extern int    sqlite3_finalize(IntPtr stmt);
             [DllImport(LIB)] internal static extern int    sqlite3_column_count(IntPtr stmt);
             [DllImport(LIB)] internal static extern IntPtr sqlite3_column_name16(IntPtr stmt, int index);
@@ -110,6 +112,7 @@ namespace SimuLean.Data
         internal static int    Close(IntPtr db)                                        => Provider == 1 ? Native.sqlite3_close(db)                                    : WinNative.sqlite3_close(db);
         internal static int    Prepare(IntPtr db, string sql, out IntPtr stmt)         => Provider == 1 ? Native.sqlite3_prepare16_v2(db, sql, -1, out stmt, IntPtr.Zero) : WinNative.sqlite3_prepare16_v2(db, sql, -1, out stmt, IntPtr.Zero);
         internal static int    Step(IntPtr stmt)                                       => Provider == 1 ? Native.sqlite3_step(stmt)                                   : WinNative.sqlite3_step(stmt);
+        internal static bool   ReadsOnly(IntPtr stmt)                                  => (Provider == 1 ? Native.sqlite3_stmt_readonly(stmt) : WinNative.sqlite3_stmt_readonly(stmt)) != 0;
         internal static int    Finalize(IntPtr stmt)                                   => Provider == 1 ? Native.sqlite3_finalize(stmt)                               : WinNative.sqlite3_finalize(stmt);
         internal static int    ColumnCount(IntPtr stmt)                                => Provider == 1 ? Native.sqlite3_column_count(stmt)                           : WinNative.sqlite3_column_count(stmt);
         internal static string ColumnName(IntPtr stmt, int i)                          => Marshal.PtrToStringUni(Provider == 1 ? Native.sqlite3_column_name16(stmt, i) : WinNative.sqlite3_column_name16(stmt, i));

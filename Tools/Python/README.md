@@ -95,8 +95,9 @@ record them (same seeds, same numbers), so after a long search save the few that
 
 ## Good to know
 
-- **Another version.** The model file says which version of the engine wrote it. If the runner has another, `load` warns, since the
-  results may differ from the editor's; with `strict=True` it refuses.
+- **Another version.** The model file says which SimuLean wrote it. If the runner is of another, `load` warns, since the
+  results may differ from the editor's; with `strict=True` it refuses. It also warns of old names of settings that it still
+  understands, and an error in a file of another version says which one wrote it.
 - **Several processes.** A model can be sent to other processes (`multiprocessing`, `joblib`): each starts one runner and keeps it. Load it with
   `threads=1`, so that they do not compete for the processors.
 - **Time.** A run cannot be stopped half-way: out of `timeout`, or with Ctrl+C, the module ends the runner and starts another at the

@@ -51,6 +51,11 @@ namespace SimuLean.Unity.Editor
                     GUI.Label(new Rect(row.x + 10, row.y, row.width * 0.6f, row.height), new GUIContent($"{info.DisplayName} ({instances.Count})", info.Description));
                     if (instances.Count > 0 && GUI.Button(new Rect(row.xMax - 124, row.y, 60, row.height), "Select", EditorStyles.miniButton)) Select(instances[0]);
                     if (GUI.Button(new Rect(row.xMax - 60, row.y, 60, row.height), "Add", EditorStyles.miniButton)) CreateComponent(type, info.DisplayName);
+                    if (type != typeof(FloorPlanUnderlay)) continue;
+                    row = EditorGUILayout.GetControlRect();
+                    GUI.Label(new Rect(row.x + 22, row.y, row.width * 0.6f, row.height), new GUIContent("from the drawing of your plant (.dxf)", "You choose its layers and check its size."));
+                    using (new EditorGUI.DisabledScope(!SimuLeanMenu.CanEdit))
+                        if (GUI.Button(new Rect(row.xMax - 80, row.y, 80, row.height), "Drawing…", EditorStyles.miniButton)) FloorPlanWindow.Open();
                 }
             }
 
@@ -60,7 +65,7 @@ namespace SimuLean.Unity.Editor
                 EditorGUILayout.BeginHorizontal();
                 EditorGUI.BeginChangeCheck();
                 string models = EditorGUILayout.DelayedTextField(new GUIContent("Folder",
-                    "Where the models are kept (Models tab): one subfolder per model with its scene, model card and data. Under Assets; " +
+                    "Where the models are kept (Models ▸ My models): one subfolder per model with its scene, model card and data. Under Assets; " +
                     "the models already made stay where they are."), s.modelsFolder);
                 if (GUILayout.Button("…", GUILayout.Width(24)))
                 {

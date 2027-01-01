@@ -41,7 +41,7 @@ namespace SimuLean.Data
                     if (string.IsNullOrWhiteSpace(databasePath)) throw new FormatException($"Data table '{name}': an SQL table needs the project database (no database path).");
                     try
                     {
-                        return ProjectDatabaseRegistry.GetOrOpen(databasePath).QueryTable(table.Sql);
+                        return ProjectDatabaseRegistry.GetOrOpen(databasePath).QueryTableOfModel(table.Sql);
                     }
                     catch (Exception e) when (e is InvalidOperationException || e is IOException || e is DllNotFoundException || e is FormatException)
                     {

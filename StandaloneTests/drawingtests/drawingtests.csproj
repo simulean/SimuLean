@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <Import Project="..\Tests.props" />
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <!-- the reader of drawings is for a window of the editor: a run does not need it, and it knows nothing of Unity -->
+    <Compile Include="..\..\Assets\SimuLean.Unity\Editor\Drawings\PlanDrawing.cs" />
+    <Compile Include="..\..\Assets\SimuLean.Unity\Editor\Drawings\PlanPicture.cs" />
+    <Compile Include="..\..\Assets\SimuLean.Unity\Editor\Drawings\Dxf*.cs" />
+  </ItemGroup>
+</Project>

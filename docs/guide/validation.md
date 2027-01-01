@@ -1,9 +1,9 @@
 # Validation: M/M/1
 
-`Assets/Scenes/Tutorials/01_MM1.unity` is the textbook single-server queue, set up so that its results can be checked
-against queueing theory: Poisson arrivals (Source, exponential gaps, λ = 0.8 per minute) → an unlimited Queue → one
+The tutorial *Simulation against Theory* (*SimuLean ▸ Tutorials*; *See it finished* opens its model) builds the textbook single-server queue, whose results can be checked
+against queueing theory: Poisson arrivals (Source, exponential gaps, λ = 0.8 per minute) → a Queue → one
 server (Multi-Server, capacity 1, exponential service, μ = 1 per minute) → Exit (a tally `time_in_system = age`). The
-clock is in minutes, with a horizon of 20 000 min, a warm-up of 2 000 min and a fixed seed.
+clock is in minutes. Its experiment runs 20 000 min with a warm-up of 2 000 min.
 
 With ρ = λ/μ = 0.8, theory gives Wq = ρ/(μ − λ) = 4, Lq = ρ²/(1 − ρ) = 3.2, W = 1/(μ − λ) = 5, L = ρ/(1 − ρ) = 4.
 Ten replications (seeds 1–10, 18 000 observed minutes each):
@@ -19,8 +19,8 @@ Ten replications (seeds 1–10, 18 000 observed minutes each):
 Every theoretical value is inside its interval. To repeat it through an agent:
 
 ```
-simulean_run_headless replications=10 metrics=Wq=Queue.stay_avg;Lq=Queue.content_avg;W=Exit.tally:time_in_system:mean;rho=Server.utilization derived=L=Lq+rho
+simulean_run_headless horizon=20000 warmup=2000 replications=10 metrics=Wq=Queue.stay_avg;Lq=Queue.content_avg;W=Exit.tally:time_in_system:mean;rho=Server.utilization derived=L=Lq+rho
 ```
 
-The EditMode test `MM1ValidationTests` runs the scene the same way (fewer replications) and checks the results against
+An EditMode test (`GuidedTourTests`) runs its finished model the same way (fewer replications) and checks the results against
 the theory; the engine suites check an M/M/1 with ρ = 0.5 (`StandaloneTests/bugfixtests`).

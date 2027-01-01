@@ -167,7 +167,8 @@ Assets/SimuLean.Packs/
   Healthcare/   …          Prefabs/Items/Patient, ResourceMembers/Doctor, Nurse, BedPorter…
   Showcases/    pack.json  Scenes/Fulfilment_Centre.unity, Shipyard_Block_Workshop.unity, Automotive_Plant.unity,
                            Container_Terminal.unity, the healthcare showcases… (+ their folders and data)
-Assets/Scenes/Tutorials/                 stays in the core
+  Education/    pack.json  Practicals/<Name>/Statement.md, Scenes/ (start models), Solutions/<Name>/ (document and models)
+Assets/Scenes/                           stays in the core
 ```
 
 `pack.json`: `{ "name": "Healthcare", "version": "1.5.0", "core": ">=1.5.0 <1.6.0", "folders": […], "scenes": […],
@@ -288,7 +289,7 @@ the pack's folder, so what was validated is what is written and an update leaves
   *update available*, *incompatible*. A shown pack that is not installed still lists its entries (from code, as today);
   their tiles are drawn greyed with the pack's badge, and placing one asks first: *"The Healthcare pack (~40 MB) is not
   installed. Download and import it now, or place it with placeholder models?"* A pack's block has a **Download**
-  button. The Models tab lists the pack's example scenes as *in pack X, not installed*.
+  button. *Models ▸ Examples* lists the pack's example scenes as *in pack X, not installed*.
 - **Download.** `PackInstaller` (editor, beside `ExternalRunner`) downloads
   `https://github.com/simulean/SimuLean/releases/download/v<core version>/SimuLean-<Pack>-<version>.unitypackage` with
   a progress bar and cancel, checks the SHA-256 from `PackContents.json`, then imports it non-interactively and

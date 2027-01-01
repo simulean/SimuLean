@@ -68,7 +68,7 @@ namespace SimuLean.Unity.Editor.Tests
         public void TheExampleScenesKeepTheirRecorderOff()
         {
             const string recorderScript = "guid: 73300f25ece34b644b967a05802e6843";   // SimRecorder.cs
-            foreach (var path in SimuLeanModels.ExampleFolders().SelectMany(f => System.IO.Directory.GetFiles(f, "*.unity", System.IO.SearchOption.AllDirectories)))
+            foreach (var path in IsolatedScene.SceneFolders.SelectMany(f => System.IO.Directory.GetFiles(f, "*.unity", System.IO.SearchOption.AllDirectories)))
             {
                 var lines = System.IO.File.ReadAllLines(path);
                 for (int i = 0; i < lines.Length; i++)
@@ -424,6 +424,7 @@ namespace SimuLean.Unity.Editor.Tests
             var scene = temporary ? UnityEditor.SceneManagement.EditorSceneManager.NewScene(UnityEditor.SceneManagement.NewSceneSetup.EmptyScene,
                                                                                             UnityEditor.SceneManagement.NewSceneMode.Additive) : active;
             if (temporary) UnityEngine.SceneManagement.SceneManager.SetActiveScene(scene);
+            bool wasClean = !active.isDirty;
             var go = new GameObject("RecorderUnderTest");
             var element = new GameObject("RecorderTestStation");
             try
@@ -471,6 +472,9 @@ namespace SimuLean.Unity.Editor.Tests
                 {
                     Object.DestroyImmediate(go);
                     Object.DestroyImmediate(element);
+                    // left modified, the next tests could not open a model
+                    if (wasClean) UnityEditor.SceneManagement.EditorSceneManager.NewScene(UnityEditor.SceneManagement.NewSceneSetup.EmptyScene,
+                                                                                          UnityEditor.SceneManagement.NewSceneMode.Single);
                 }
             }
         }

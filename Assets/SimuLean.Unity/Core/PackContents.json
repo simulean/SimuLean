@@ -49,6 +49,10 @@
       "pack": "Shipbuilding"
     },
     {
+      "folder": "BlockWorkspace_Kept",
+      "pack": "Shipbuilding"
+    },
+    {
       "folder": "BodyStore",
       "pack": "Automotive"
     },
@@ -71,6 +75,10 @@
     {
       "folder": "CheckInDesk",
       "pack": "Airport"
+    },
+    {
+      "folder": "CheckoutTill",
+      "pack": "Education"
     },
     {
       "folder": "ConsultationBox",
@@ -105,6 +113,10 @@
       "pack": "Shipbuilding"
     },
     {
+      "folder": "CrosscutSaw",
+      "pack": "Education"
+    },
+    {
       "folder": "CuringOven",
       "pack": "Automotive"
     },
@@ -119,6 +131,10 @@
     {
       "folder": "FlatBlockBays",
       "pack": "Shipbuilding"
+    },
+    {
+      "folder": "FoldingTable",
+      "pack": "Education"
     },
     {
       "folder": "FramingStation",
@@ -155,6 +171,14 @@
     {
       "folder": "LevelLuffingCrane",
       "pack": "Shipbuilding"
+    },
+    {
+      "folder": "LinenLoadingTable",
+      "pack": "Education"
+    },
+    {
+      "folder": "LinenTrolley",
+      "pack": "Education"
     },
     {
       "folder": "MarriageStation",
@@ -201,7 +225,15 @@
       "pack": "Continuous"
     },
     {
+      "folder": "SelfCheckout",
+      "pack": "Education"
+    },
+    {
       "folder": "ShipBlock",
+      "pack": "Shipbuilding"
+    },
+    {
+      "folder": "ShipBlock_Kept",
       "pack": "Shipbuilding"
     },
     {
@@ -257,8 +289,16 @@
       "pack": "Ports"
     },
     {
+      "folder": "TumbleDryer",
+      "pack": "Education"
+    },
+    {
       "folder": "WaitingChairs",
       "pack": "Healthcare"
+    },
+    {
+      "folder": "WashingMachine",
+      "pack": "Education"
     },
     {
       "folder": "WeldingGantry",
@@ -285,6 +325,34 @@
     {
       "path": "Assets/SimuLean.Packs/Continuous/Scenes/Dairy_Line.unity",
       "pack": "Continuous"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Education/Prefabs/Stations/PackingBenches.prefab",
+      "pack": "Education"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Education/Prefabs/Stations/TumbleDryers.prefab",
+      "pack": "Education"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Education/Prefabs/Stations/WashingMachines.prefab",
+      "pack": "Education"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Education/Scenes/Constant_WIP_Start.unity",
+      "pack": "Education"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Education/Scenes/Packing_Hall_Start.unity",
+      "pack": "Education"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Education/Scenes/Push_and_Pull_Start.unity",
+      "pack": "Education"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Education/Scenes/Routing_Rules_Start.unity",
+      "pack": "Education"
     },
     {
       "path": "Assets/SimuLean.Packs/Healthcare/Prefabs/Items/Patient.prefab",
@@ -360,6 +428,30 @@
     },
     {
       "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Items/WorkOrder.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Kept/MaterialKit.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Kept/StageBlock.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Kept/StagePanel.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Kept/StagePart.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Kept/StagePlate.prefab",
+      "pack": "Shipbuilding"
+    },
+    {
+      "path": "Assets/SimuLean.Packs/Shipbuilding/Prefabs/Kept/StageSubBlock.prefab",
       "pack": "Shipbuilding"
     },
     {

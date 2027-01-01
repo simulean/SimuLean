@@ -13,7 +13,8 @@ namespace SimuLean.Optimization
 
     /// <summary>
     /// An observed value of a run: a statistic of an element, a resource team or a list, by name (see
-    /// <see cref="MetricCatalog"/>). <see cref="Name"/> is how the fitness expression refers to it.
+    /// <see cref="MetricCatalog"/>). <see cref="Name"/> is any text (<c>Pick 1</c>); a formula reads it by its word
+    /// (<see cref="StudyOptions.NameOf"/>: <c>Pick_1</c>).
     /// </summary>
     public sealed class ModelMetric
     {
@@ -440,7 +441,7 @@ namespace SimuLean.Optimization
     /// (<see cref="ModelParameter"/>s), the model is built and run headless — <see cref="Replications"/> times, with the
     /// seeds <see cref="BaseSeed"/>, +1, … (the same for every candidate: common random numbers) — the
     /// <see cref="Metrics"/> are averaged and the <see cref="Fitness"/> expression (the common syntax; metric names as
-    /// variables, and the numeric parameters by name — e.g. <c>throughput - 50 * operators</c> with a team-size parameter
+    /// variables, and the numeric parameters by name, both as <see cref="StudyOptions.NameOf"/> writes them — e.g. <c>throughput - 50 * operators</c> with a team-size parameter
     /// <c>operators</c>) is maximised. <c>&lt;metric&gt;_p80</c> is the value that 80 of each 100 replications do not go over (any whole
     /// number from 0 to 100): a plan by the end it can promise, not by the mean one. Thread-safe.
     /// </summary>
@@ -502,25 +503,33 @@ namespace SimuLean.Optimization
             Parameters = new List<ModelParameter>(parameters ?? throw new ArgumentNullException(nameof(parameters)));
             Metrics = new List<ModelMetric>(metrics ?? throw new ArgumentNullException(nameof(metrics)));
             var names = new HashSet<string>();
+            var metricOf = new Dictionary<string, string>();   // the word of a formula → the metric's name
             foreach (var m in Metrics)
             {
-                if (string.IsNullOrEmpty(m.Name) || !IsIdentifier(m.Name))
-                    throw new ArgumentException($"Metric name '{m.Name}': letters, digits and _ only (it is a variable of the fitness).");
-                if (!names.Add(m.Name)) throw new ArgumentException($"Metric '{m.Name}' is defined twice.");
+                if (MetricNameProblem(m.Name) is string problem) throw new ArgumentException(problem);
+                string word = StudyOptions.NameOf(m.Name);
+                if (metricOf.TryGetValue(word, out string other)) throw new ArgumentException(StudyOptions.Alike(other, m.Name));
+                metricOf[word] = m.Name;
+                names.Add(word);
             }
             foreach (var p in Parameters)
             {
                 var v = p.Variable;
-                if (v.IsNumber && !names.Add(FitnessName(v.Name)))
-                    throw new ArgumentException($"'{FitnessName(v.Name)}' names both a metric and a parameter.");
+                if (!v.IsNumber || names.Add(StudyOptions.NameOf(v.Name))) continue;
+                string word = StudyOptions.NameOf(v.Name);
+                throw new ArgumentException(metricOf.TryGetValue(word, out string metric)
+                    ? $"'{word}' names both a metric and a parameter in a formula: give the metric '{metric}' another name."
+                    : $"'{word}' names two parameters in a formula: '{v.Name}' and another one.");
             }
-            fitness = Expression.Parse(string.IsNullOrWhiteSpace(fitnessExpression) ? "0" : fitnessExpression, ExpressionContext.Fitness);
+            try { fitness = Expression.Parse(string.IsNullOrWhiteSpace(fitnessExpression) ? "0" : fitnessExpression, ExpressionContext.Fitness); }
+            catch (FormatException e) when (StudyOptions.WordHint(fitnessExpression, metricOf.Values).Length > 0)
+            { throw new FormatException(e.Message + StudyOptions.WordHint(fitnessExpression, metricOf.Values), e); }
             foreach (string r in fitness.References)
                 if (!names.Contains(r) && PercentileOf(r) is (string metric, double share)) percentiles.Add((r, metric, share));
-                else if (!names.Contains(r)) throw new ArgumentException($"Fitness: '{r}' is not a metric or a numeric parameter (a parameter's path is written with _: B1_capacity).");
+                else if (!names.Contains(r)) throw new ArgumentException($"Fitness: '{r}' is not a metric or a numeric parameter (a parameter's path is written with _: B1_capacity)." + StudyOptions.WordHint(fitnessExpression, metricOf.Values));
             foreach (var p in Parameters.OfType<ParameterOfAType>())
-                if (p.Variable.IsNumber && fitness.References.Contains(FitnessName(p.Variable.Name)) && Parameters[p.TypeIndex].Variable.Options.Any(o => !DistributionKeys.Uses(o, p.Key)))
-                    throw new ArgumentException($"Fitness: '{FitnessName(p.Variable.Name)}' has no value in the candidates whose distribution does not use it: leave it out of the fitness, or its type out of the search.");
+                if (p.Variable.IsNumber && fitness.References.Contains(StudyOptions.NameOf(p.Variable.Name)) && Parameters[p.TypeIndex].Variable.Options.Any(o => !DistributionKeys.Uses(o, p.Key)))
+                    throw new ArgumentException($"Fitness: '{StudyOptions.NameOf(p.Variable.Name)}' has no value in the candidates whose distribution does not use it: leave it out of the fitness, or its type out of the search.");
             BaseSeed = template.UseFixedSeed ? template.Seed : 1;
         }
 
@@ -530,9 +539,9 @@ namespace SimuLean.Optimization
         private (string metric, double share)? PercentileOf(string name)
         {
             int at = name.LastIndexOf("_p", StringComparison.Ordinal);
-            return at > 0 && Metrics.Any(m => m.Name == name.Substring(0, at))
+            return at > 0 && Metrics.FirstOrDefault(m => StudyOptions.NameOf(m.Name) == name.Substring(0, at)) is ModelMetric metric
                    && int.TryParse(name.Substring(at + 2), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int p) && p <= 100
-                 ? (name.Substring(0, at), p / 100.0) : ((string, double)?)null;
+                 ? (metric.Name, p / 100.0) : ((string, double)?)null;
         }
 
         /// <summary>What is wrong with a fitness that reads a percentile and too few replications to have one; null when nothing is.</summary>
@@ -631,9 +640,10 @@ namespace SimuLean.Optimization
                 e.MetricValues[Metrics[k].Name] = values[k];
             }
             foreach (var (name, metric, share) in percentiles) e.Metrics[name] = StudySpec.PercentileOf(e.MetricValues[metric], share);
-            var variables = new Dictionary<string, double>(e.Metrics);
+            var variables = new Dictionary<string, double>();
+            foreach (var kv in e.Metrics) variables[StudyOptions.NameOf(kv.Key)] = kv.Value;
             for (int i = 0; i < Parameters.Count; i++)
-                if (Parameters[i].Variable.IsNumber) variables[FitnessName(Parameters[i].Variable.Name)] = candidate.Number(i);
+                if (Parameters[i].Variable.IsNumber) variables[StudyOptions.NameOf(Parameters[i].Variable.Name)] = candidate.Number(i);
             e.Fitness = fitness.Number(new MetricScope(variables));
             return e;
         }
@@ -680,17 +690,16 @@ namespace SimuLean.Optimization
             return Combine(candidate, values, n);
         }
 
-        /// <summary>A parameter's name in the fitness: its own when it is an identifier (<c>operators</c>), else its path
-        /// written as <c>where</c> writes it (<c>B1.capacity</c> → <c>B1_capacity</c>) — a study's parameters are named by
-        /// their paths, which an expression cannot read.</summary>
-        public static string FitnessName(string name) => IsIdentifier(name) ? name : StudyOptions.NameOf(name);
+        /// <summary>The word by which the fitness reads a parameter: <see cref="StudyOptions.NameOf"/>, which took its place. Published in 1.6.0.</summary>
+        public static string FitnessName(string name) => StudyOptions.NameOf(name);
 
-        private static bool IsIdentifier(string s)
-        {
-            if (!(char.IsLetter(s[0]) || s[0] == '_')) return false;
-            foreach (char ch in s) if (!(char.IsLetterOrDigit(ch) || ch == '_')) return false;
-            return true;
-        }
+        /// <summary>What is wrong with a metric's name by itself, null when nothing is: it may be any text with a letter or a
+        /// digit; a space at either end would not be seen in a table.</summary>
+        private static string MetricNameProblem(string name)
+            => string.IsNullOrWhiteSpace(name) ? "A metric has no name: give it one (Pick 1, Mean wait)."
+             : name != name.Trim() ? $"Metric '{name}' has a space before or after its name: take it out."
+             : !name.Any(c => char.IsLetterOrDigit(c) || c == '_') ? $"Metric '{name}': its name needs a letter or a digit (Pick 1, Mean wait)."
+             : null;
 
         private readonly struct MetricScope : IExpressionScope
         {

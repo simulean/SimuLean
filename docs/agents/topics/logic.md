@@ -179,8 +179,10 @@ A rule (C# in `Assets/SimuLean.UserLogic`) scores the candidates of one site: ro
 `outputStrategy.strategyType = Rule`, `outputStrategy.rule`), release (`IReleaseRule`; a Queue's `offerRule`), dispatch
 (`IDispatchRule`; a team's `requestOrderName = rule:X`), assignment (`IAssignmentRule`, each request × free member pair of
 a team's batch; `assignment = Batch`, `assignmentRule = X`). `simulean_rule_new kind=routing name=… why=…` writes it from a
-template (refused without a `why` naming the declarative form tried), then `simulean_rule_check name=… object=…` after
-Unity recompiles; `simulean_rule_show` lists who uses it, and with no name the project's rules. Shipped examples:
+template (refused without a `why` naming the declarative form tried), write its `Score` in the file, compile it
+with Unity's `recompile` (then `recompile_status` until it is `completed`; its `errors` are the compiler's, and a call that
+fails meanwhile is only the editor reloading), then `simulean_rule_check name=… object=…`; `simulean_rule_show` lists who uses
+it, and with no name the project's rules. Shipped examples:
 `ShortestQueueRule` (routing, `FreeWeight`), `EarliestDueDateRule` (release, `DueLabel`), `HighestPriorityRule`
 (dispatch, `AgeWeight`) — each equals a declarative form at its defaults. Setting the rule fills its parameter list
 (change them as `FreeWeight = 0.5, DueLabel = due`; factors `<Element>.rule.<Field>`). A study may compare rules with

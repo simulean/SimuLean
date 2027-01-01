@@ -437,7 +437,7 @@ namespace SimuLean.Optimization
                 if (deadlocked > 0) answer["deadlocked"] = deadlocked;
                 if (stalled > 0) answer["stalled"] = stalled;
                 // a metric no run of the scenario carries is on something its layout does not have: told, not given as 0 or empty
-                var absent = ok.Count == 0 ? new List<string>() : resultSet.MetricNames.Where(m => !m.Contains("[") && ok.TrueForAll(r => !r.Metrics.ContainsKey(m))).ToList();
+                var absent = ok.Count == 0 ? new List<string>() : resultSet.MetricNames.Where(m => !OfASplit(m, resultSet.MetricNames) && ok.TrueForAll(r => !r.Metrics.ContainsKey(m))).ToList();
                 if (absent.Count > 0) answer["notPresent"] = absent.Cast<object>().ToList();
                 answer["metrics"] = resultSet.MetricNames.Where(m => !absent.Contains(m)).ToDictionary(m => m, m => (object)Shown(IntervalOf(ok.Select(r => r.Metrics.TryGetValue(m, out double v) ? v : double.NaN), resultSet.Confidence, range), full));
                 // the model block (end time, makespan, deadlock and stall times): in the compact answer only when a run
@@ -821,6 +821,10 @@ namespace SimuLean.Optimization
                 .Select(t => (int)double.Parse(t.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture))
                 .Select(r => (object)(r >= 0 && r < ids.Count ? ids[r] : "row " + (r + 1))).ToList();
 
+        // a metric that a split added (out[a] beside out): a name of the user's may have brackets as well (Wait [min])
+        private static bool OfASplit(string metric, List<string> all)
+            => metric.EndsWith("]", StringComparison.Ordinal) && all.Exists(m => metric.StartsWith(m + "[", StringComparison.Ordinal));
+
         /// <summary>A metric over the replications: mean, half-width of the <paramref name="confidence"/> interval (null with
         /// fewer than two values) and n, the finite values (a time not reached is NaN and left out); with
         /// <paramref name="range"/> and two values or more also their <c>min</c> and <c>max</c>, and from five on <c>p50</c> and <c>p80</c>:
@@ -872,12 +876,14 @@ namespace SimuLean.Optimization
 
         // ── as a file ────────────────────────────────────────────────────────
 
-        /// <summary>The runner's input: the model and the study, <c>{"format": 1, "kind": "study", "model": {…}, "study": {…}}</c>.</summary>
+        /// <summary>The runner's input: the model and the study, <c>{"format": 2, "kind": "study", "simulean": "1.6.0", "random": "…", "model": {…}, "study": {…}}</c>.</summary>
         public static string Serialize(SimulationConfig model, StudySpec spec)
         {
             if (model == null) throw new ArgumentNullException(nameof(model));
             var sb = new StringBuilder(4096);
-            sb.Append("{\"format\":").Append(ConfigJson.FormatVersion).Append(",\"kind\":\"study\",\"model\":");
+            sb.Append("{\"format\":").Append(ConfigJson.FormatVersion).Append(",\"kind\":\"study\",");
+            SimuLeanVersion.Write(sb);
+            sb.Append("\"model\":");
             ConfigJson.Write(sb, model, typeof(SimulationConfig), "model");
             sb.Append(",\"study\":");
             ConfigJson.Write(sb, spec ?? new StudySpec(), typeof(StudySpec), "study");
@@ -891,13 +897,16 @@ namespace SimuLean.Optimization
             if (!(MiniJson.Parse(json ?? throw new ArgumentNullException(nameof(json))) is Dictionary<string, object> root))
                 throw new FormatException("A study file is a JSON object {\"format\": …, \"kind\": \"study\", \"model\": {…}, \"study\": {…}}.");
             string kind = root.TryGetValue("kind", out object k) ? k as string : null;
-            ConfigJson.CheckEnvelope(root, kind == "model" ? "model" : "study");
-            if (!root.TryGetValue("model", out object m) || !(m is Dictionary<string, object>))
-                throw new FormatException("The file has no \"model\" object.");
-            var model = (SimulationConfig)ConfigJson.Read(m, typeof(SimulationConfig), "model");
-            var spec = root.TryGetValue("study", out object s) && s != null
-                ? (StudySpec)ConfigJson.Read(s, typeof(StudySpec), "study") : new StudySpec();
-            return (model, spec);
+            return SimuLeanVersion.Reading(root, () =>
+            {
+                ConfigJson.CheckEnvelope(root, kind == "model" ? "model" : "study");
+                if (!root.TryGetValue("model", out object m) || !(m is Dictionary<string, object>))
+                    throw new FormatException("The file has no \"model\" object.");
+                var model = (SimulationConfig)ConfigJson.Read(m, typeof(SimulationConfig), "model");
+                var spec = root.TryGetValue("study", out object s) && s != null
+                    ? (StudySpec)ConfigJson.Read(s, typeof(StudySpec), "study") : new StudySpec();
+                return (model, spec);
+            });
         }
     }
 }

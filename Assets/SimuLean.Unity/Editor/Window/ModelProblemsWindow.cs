@@ -219,7 +219,7 @@ namespace SimuLean.Unity.Editor
             if (status == null) return;
             bool empty = UnityCompat.FindAny<SElement>() == null;
             status.text = failure != null ? "The model could not be read: " + failure
-                : empty ? "The open scene has no model yet. Start one in the SimuLean window (SimuLean ▸ Open SimuLean, Models tab)."
+                : empty ? "The open scene has no model yet. Start one in the SimuLean window (SimuLean ▸ Open SimuLean, Models ▸ My models)."
                 : all == null ? "Press Check to read the open model."
                 : stale ? "The model changed since it was read: press Check."
                 : all.Count == 0 ? "No problems found: the model can be built and run."

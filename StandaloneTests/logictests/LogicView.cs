@@ -189,7 +189,7 @@ static partial class Program
               "the lift's two-team request has one priority, 2: " + string.Join(" | ", lift.Sites.Select(s => s.Line)));
     }
 
-    // the 02_ChoiceLogic tutorial scene's model, as the extractor writes it
+    // the 02_ChoiceLogic test scene's model, as the extractor writes it
     static SimulationConfig DemoModel(int arrivals = 40)
     {
         var c = new SimulationConfig { UseFixedSeed = true, Seed = 7, MaxSimulationTime = 3600 };

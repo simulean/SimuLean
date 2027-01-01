@@ -8,14 +8,14 @@ agent working through the `simulean_*` commands (the agent's workflow is in [doc
 | [elements.md](elements.md) | **What each element does exactly**: capacity, order, what happens when it cannot pass an item on, stops, resources, statistics — and the points where it differs from other DES tools |
 | [mechanics.md](mechanics.md) | **How a model runs**: push and pull, routing, admission, labels, the end of a run and the warm-up, downtime and calendars, resources, lists, reactions, random numbers |
 | [results-and-data.md](results-and-data.md) | **What each statistic means**, how to name it in a study, where data and results are kept, how to reproduce a result |
-| [validation.md](validation.md) | **An M/M/1 checked against queueing theory** (the scene `Assets/Scenes/Tutorials/01_MM1.unity`) |
+| [validation.md](validation.md) | **An M/M/1 checked against queueing theory** (the model of the tutorial *Simulation against Theory*) |
 | [recipes.md](recipes.md) | **Problem → solution**: keep every order, lost demand, routing by type, priorities, assembly, kits, failures, shifts, operators, vehicles, KPIs, studies |
 
 Further reading: expressions [`Assets/Docs/Expressions.md`](../../Assets/Docs/Expressions.md), downtime and calendars
 [`Downtime_And_Calendar.md`](../../Assets/Docs/Downtime_And_Calendar.md), signals and reactions
 [`Signals_And_Reactions.md`](../../Assets/Docs/Signals_And_Reactions.md), headless runs and experiments
 [`Headless_And_Experiments.md`](../../Assets/Docs/Headless_And_Experiments.md), the engine's design
-[`docs/architecture.md`](../architecture.md).
+[`docs/architecture.md`](../architecture.md). All the guides, by topic: [`Assets/Docs/README.md`](../../Assets/Docs/README.md).
 
 ## The model in five ideas
 
@@ -34,16 +34,41 @@ Further reading: expressions [`Assets/Docs/Expressions.md`](../../Assets/Docs/Ex
 
 ## Your first model
 
-*SimuLean ▸ Guided Tour* makes one with you in about ten minutes: a card in the scene says what to do and ticks each part when it is done. You arrange the windows, place and connect a line with
-a queue and a machine, set its time, save it, watch it in Play, read the results of a run and answer a question with a small experiment. *Do it for me* does a step, and *Leave* keeps your place for later.
+*SimuLean ▸ Tutorials ▸ First Model* makes one with you in about ten minutes: a card in the scene says what to do and ticks each part when it is done. You arrange the windows, place and connect a line with
+a queue and a machine, set its time, save it, watch it in Play, read the results of a run and answer a question with a small experiment. *Do it for me* does a step, *Back* shows the steps before to read them again, and *Leave* keeps your place for later. Where a step asks
+you to look at something, take your time and press *Next*.
 It works in a model of its own.
+
+The other tutorials go on from there, about ten minutes each. *Models ▸ Tutorials* in the SimuLean window has them all by level and shows those you have done. *Start* makes the model with you; *Repeat* does it once more, in a new model; *See it finished* opens the model that the
+tutorial ends with, as one of your own, and leaves your place in the tutorial as it was.
+
+| Tutorial | You learn to |
+|---|---|
+| **Basic** | |
+| *First Model* | Build a small line, watch it, and answer a question with an experiment |
+| *Simulation against Theory* | Check a queue against its formula, with warm-up and a confidence interval, and see why one run is not an answer |
+| *Decisions* | Label the items, route them by their label and let the urgent ones go first |
+| **Intermediate** | |
+| *Design of Experiments* | Compare two proposals, alone and together, and tell a real difference from luck |
+| *Signals and Reactions* | Stop a supply when its buffer is full and start it again when it is drained |
+| *Lists* | Let machines choose their work from a shared list, by priority and with a query, and feed an assembly from a list |
+| *Shared Resources* | Share a team between two machines, also for a setup, and find out how many people it needs |
+| *Setups and Sequencing* | Decide in which order a machine takes its work when each change of colour costs time, and compare the rules by more than one measure |
+| *Layouts* | Put the machines of a line in another place, keep both layouts in one model, and compare them in an experiment |
+| *Vehicles and Network* | Draw the tracks of a small warehouse, put vehicles on them and find out how many it needs |
+| *Input Data* | Read the orders of a day from a file, fit a distribution to measured times, and see what the average hides |
+| *Failures and Shifts* | Stop machines with failures and a shift, see what each costs, and protect the line with a buffer |
+| **Advanced** | |
+| *Roads from a Map* | Bring in the roads of a map file, send lorries over them, and compare the shortest way with the fastest |
+| *Connect a Planner* | Let a planner decide the rounds of the vehicles, compare it with a simple rule, and see where one of your own goes |
+| *Optimisation* | Put a price on machines and lost orders, search for the best, and check it on other days |
 
 On your own, the way is the same:
 
 1. *SimuLean ▸ New Model…* gives a scene that is ready: the clock with its views, the navigation camera and a 100 × 100 m floor with a 1 m grid.
 2. Drag elements from the Library, connect them, and set their *Parameters* in the Inspector ([Building](#building)).
 3. *Validate* in the bar of the scene, or *SimuLean ▸ Model Check*, says what is wrong.
-4. Press Play to watch it, or *Run Headless* on the Simulation Clock to have only the results.
+4. Press Play to watch it, or *Run Headless* on `SimClock`, the Simulation Clock, to have only the results.
 5. Compare alternatives with an Experimenter, or look for the best values with an Optimizer ([Running and comparing](#running-and-comparing)).
 
 ## Where things are
@@ -52,7 +77,7 @@ The **SimuLean window** (*SimuLean ▸ Open SimuLean*, Ctrl+Shift+L, or its butt
 
 | Tab | For |
 |---|---|
-| *Models* | Your models and the examples |
+| *Models* | *My models*: yours, those made in a tutorial at the end, and [sending one as a file](#sending-a-model). *Tutorials*. *Examples*: each opens as a copy of your own |
 | *Build* | *Library*: the elements and tools to place, and *From a file* (roads, a table). *Model*: what the open model has, and its layouts |
 | *Data* | *Tables*: the project's data and where it comes from. *Fit*: a distribution fitted to a sample |
 | *Experiments* | The Experimenters and Optimizers of the scene, and the model exported for Python |
@@ -68,7 +93,7 @@ The **SimuLean bar** of the Scene view, beside Unity's along the bottom, has *Pl
   & conveyors*, *Stations*, *Storage*, *Resources & paths*, *Templates* (several elements placed together: a room, a
   whole pathway) and *Visuals* (decoration, shown with the *Visuals* switch) under **Elements**; lists, downtimes,
   logic, data and analysis — what has no place in the layout — under **Tools**. The *GameObject ▸ SimuLean* menu has
-  the same folders. The sector packs (*Manufacturing*, *Intralogistics*, *Automotive*, *Healthcare*, *Shipbuilding*, *Ports*, *Airport*)
+  the same folders. The sector packs (*Manufacturing*, *Intralogistics*, *Automotive*, *Healthcare*, *Shipbuilding*, *Ports*, *Airport*, *Roads*)
   are switched on and off at the top; the *Continuous* module's pack is always shown. Each shows everything it holds under its own name.
 - The Library shows each element once; its variants — the same element with another look and typical values (the
   racks under the Storage Rack, the Accumulation Lane under the Conveyor…) — open with its ▾.
@@ -83,6 +108,9 @@ The **SimuLean bar** of the Scene view, beside Unity's along the bottom, has *Pl
   **To leave it**, press *Connect* again or *Esc* (once more if a connection was half made): while it is on, a click connects instead of selecting.
 - **Disconnect**: with *Connect* on, click a line and press *Delete*, or right-click it to delete or reverse it. *Ctrl+Z* brings it back.
 - **Set it up**: with an element selected, the Inspector has its usual settings in *Parameters* (the process time, the servers…), and *Flow*, *Resources* and *Reactions* folded under them.
+- **The look of a station** is all in *Visual* in its inspector. *3D model* shows the model that is seen: drop a prefab or a model file there, empty it to go back; *Look* offers the ones it comes with and *Turn* turns it.
+  *More of the look* hides parts of the model, or shows a mark on the floor or nothing instead. A Source, a Queue and a Sink take a model too, at its own size
+  (step by step: [`Change-How-It-Looks.md`](../wiki/Change-How-It-Looks.md)). The look does not change the results, except the walk of a *Straight* or *Grid* team, which goes to the place the model gives.
 - **Several elements of one type** can be edited together in the inspector: a value set there applies to all of them. *Copy settings
   from…* gives them the settings of one, and *Table…* (or *SimuLean ▸ Element Table*) shows them with a row each. In any inspector, *More* holds the seldom used settings and names
   those you changed, and a time that varies shows the shape of its distribution with the mean marked.
@@ -93,6 +121,16 @@ The **SimuLean bar** of the Scene view, beside Unity's along the bottom, has *Pl
   not changed, and it cannot be saved while a layout is open. *Layout* in the bar of the Scene view goes from one to another and back to the base;
   *Differences* says what a layout changes. To compare them, tick them and press *▶*: each runs on the same seeds, and the table
   shows the difference from the base. In an Experimenter each scenario can run its own layout.
+
+## Sending a model
+
+- **To send it**: *Models ▸ My models*, *Export…* in its row, or *SimuLean ▸ Export Model…* for the one that is open. It is one file, `<Model>.simulean`, for an e-mail or a hand-in. It is a copy: your model stays, and what you change afterwards is not in the file.
+- **To open one**: *Open file…* beside *New model*, or *SimuLean ▸ Open Model File…*. It comes into *My models* as a copy of your own, and changes neither the file nor the sender's model. To send it back, export it.
+  It takes the name of the file, so hand-ins saved as `Garcia_Lab2.simulean` are told apart. It is never written over a model of yours: with the name taken, it is `Name_2`. A double click on the file does not open it.
+- **It takes** the model as it was last saved: the scene, its card and picture, its layouts and experiments, the files of its tables, its choice rules, and what it uses from other folders of the project, with what those use in turn, and the tables that an experiment or a layout puts in the place of others.
+- **It does not take** your saved results, tables of the project's database, data files outside the project, or the content of the packs. *Export…* says what stays, and *Open file…* which packs are missing, and installs them.
+- **A model can bring code** (choice rules in C#). SimuLean asks before it comes in: open it only if you trust who sent it. Code that does not compile in your project is refused.
+- **It cannot start a program without asking.** A model without code can still name a planner registered on your computer, a method that a button calls, a file on another computer or a database outside your project: SimuLean lists them and asks. The *Ffmpeg Path* of its recorder is taken out, and you are told; a file that holds a program is refused.
 
 ## Checking and understanding
 

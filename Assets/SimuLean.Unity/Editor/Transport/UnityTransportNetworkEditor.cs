@@ -96,7 +96,9 @@ namespace SimuLean.Unity.Editor
                 MarkDirty();
             }
 
-            if (GUILayout.Button("Place Elements On Closest Node"))
+            bool place = GUILayout.Button("Place Elements On Closest Node");
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Place Elements On Closest Node");
+            if (place)
                 told.Listen(Net.PlaceElementsOnClosestNode, "No element to place.");   // writes via serialized fields
 
             if (GUILayout.Button(new GUIContent("Generate MST From Anchor Points",

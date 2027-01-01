@@ -64,7 +64,8 @@ namespace SimuLean.Unity.Editor
         public static List<string> Warnings(Scene scene)
         {
             var list = new List<string>();
-            var prefabs = MissingPrefabs(scene);
+            // (a station's own model gives places to the model: LostReferences says it)
+            var prefabs = MissingPrefabs(scene).Where(g => LostReferences.StationOf(g) == null).ToList();
             if (prefabs.Count > 0)
             {
                 var named = prefabs.Take(MaxNamed).Select(g =>

@@ -236,7 +236,7 @@ namespace SimuLean.Unity
         [Tooltip("Mp4 bitrate in Mbps (0 = by the quality).")]
         [Min(0f)] public float bitrateMbps;
         [Range(10, 100)] public int jpgQuality = 88;
-        [Tooltip("ffmpeg executable for the Ffmpeg output (empty = 'ffmpeg' on the PATH).")]
+        [Tooltip("ffmpeg executable of this computer for the Ffmpeg output (empty = 'ffmpeg' on the PATH). A model's file does not take it.")]
         public string ffmpegPath = "";
 
         /// <summary>True while a recorder drives the clock to its start (a <see cref="SimSpeedProfile"/> waits).</summary>

@@ -47,10 +47,12 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.PropertyField(Prop("mode"), new GUIContent("Mode",
                 "InterArrival: items arrive with a time between arrivals.\nSchedule: items arrive as listed in a table.\n" +
                 "RateTable: random arrivals (Poisson) at a rate that changes by period; rate 0 = none."));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Mode");
             if (Mode == SourceMode.InterArrival)
             {
                 EditorGUILayout.PropertyField(Prop("interArrivalDistribution"),
                     new GUIContent("Time between arrivals", "Constant 0 = items as fast as the next element takes them."));
+                GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Time between arrivals");
                 EditorGUILayout.PropertyField(Prop("itemsPerArrival"), new GUIContent("Items per arrival",
                     "The items that come together at each arrival (a batch); they leave one after another."));
             }
@@ -73,6 +75,7 @@ namespace SimuLean.Unity.Editor
             else DrawSchedule();
             EditorGUILayout.PropertyField(Prop("createLabels"),
                 new GUIContent("Item labels", "Labels every created item gets, 'name = expression' (e.g. prio = 5, sku = 'A-07'; text in quotes)."), true);
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Item labels");
         }
 
         protected override void DrawMore()
@@ -111,8 +114,7 @@ namespace SimuLean.Unity.Editor
             else if (mode == SourceMode.Schedule && !source.ReadsDataTable)
                 issues.Add(new InspectorIssue(MessageType.Warning, "Schedule mode: choose the data table with the arrivals (Parameters).",
                     "New data table", () => NewDataTable(source)));
-            if (source.itemPrefab == null)
-                issues.Add(new InspectorIssue(MessageType.Info, "No item prefab: the items are not shown in the scene (Visual)."));
+            if (LostReferences.NoItemPrefab(source) is string none) issues.Add(new InspectorIssue(MessageType.Info, none));
         }
 
         private void DrawSchedule()
@@ -131,6 +133,7 @@ namespace SimuLean.Unity.Editor
                     "The model's data table with the arrivals: one row per arrival (Time, Name, Q and label columns). Read when each run starts."));
                 if (source.dataTable == null && GUILayout.Button("New", EditorStyles.miniButton, GUILayout.Width(40))) NewDataTable(source);
                 EditorGUILayout.EndHorizontal();
+                GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Data table");
                 if (source.dataTable != null)
                 {
                     var rows = source.dataTable.Rows;

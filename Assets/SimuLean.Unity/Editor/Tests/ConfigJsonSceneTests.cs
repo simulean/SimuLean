@@ -12,6 +12,7 @@ namespace SimuLean.Unity.Editor.Tests
     /// the model extracted from the scene, written to JSON and read back, gives the same JSON and the same seeded results
     /// (scenes put values in the parameter bags that the reference models do not — tables, lists, reactions, teams).
     /// </summary>
+    [Timeout(600000)]   // ms: the largest scenes take a minute, more on a slow or busy computer (Unity's own limit is 180 s)
     public class ConfigJsonSceneTests
     {
         static IEnumerable<string> Scenes() =>

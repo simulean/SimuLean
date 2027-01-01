@@ -9,12 +9,12 @@ using SimuLean.Serialization;
 namespace SimuLean.Unity.Editor.Tests
 {
     /// <summary>
-    /// The example scene <c>Tutorials/02_ChoiceLogic</c>: it runs headless (every station used, both reactions fire), its logic
+    /// The test scene <c>02_ChoiceLogic</c>: it runs headless (every station used, both reactions fire), its logic
     /// section shows each site of the choice logic (BestScore, offerSort, a choice rule, the admission wake-up, Set Item Look).
     /// </summary>
     public class ChoiceLogicDemoTests
     {
-        private const string Demo = "Assets/Scenes/Tutorials/02_ChoiceLogic.unity";
+        private const string Demo = IsolatedScene.FixtureFolder + "/02_ChoiceLogic.unity";
 
         [Test]
         public void TheDemoRunsHeadlessAndUsesEveryStation()

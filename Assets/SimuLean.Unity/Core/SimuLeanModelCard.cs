@@ -27,10 +27,14 @@ namespace SimuLean.Unity
         public string scenePath = "";
         [Tooltip("The example scene this model was copied from (empty for a model made from scratch).")]
         public string copiedFrom = "";
+        [Tooltip("The tutorial this model was made in (empty for any other). A duplicate of it is a model like any other.")]
+        public string tutorial = "";
         [Tooltip("When the model was created (local time, yyyy-MM-dd HH:mm:ss).")]
         public string created = "";
         [Tooltip("When its scene was last saved (local time, yyyy-MM-dd HH:mm:ss).")]
         public string modified = "";
+        [Tooltip("The version of SimuLean that last saved its scene (empty: before 1.6.1).")]
+        public string savedWith = "";
 
         [Header("Notes for agents")]
         [TextArea(2, 8), Tooltip("What the model represents: the system, its scope, what is left out.")]

@@ -1,61 +1,68 @@
 {
-  "version": "1.6.0",
+  "version": "1.6.1",
   "packs": [
     {
       "name": "Airport",
-      "file": "SimuLean-Airport-1.6.0.unitypackage",
+      "file": "SimuLean-Airport-1.6.1.unitypackage",
       "size": 49275623,
-      "sha256": "2c7a6c6d598808f5329cf19352874087372b91529f31153b6e610a9e7a201afa",
+      "sha256": "61f285c479e7fb866bf2049c4da87e787cd1de37c50e41ca4218589545bc1ce2",
       "content": "2c4556c83a7eda4dd256b3e489deb3a4bf0065b1467da90353cd53ac65154792"
     },
     {
       "name": "Automotive",
-      "file": "SimuLean-Automotive-1.6.0.unitypackage",
+      "file": "SimuLean-Automotive-1.6.1.unitypackage",
       "size": 102417334,
-      "sha256": "2e279fb5969351c988891f66b4247afcec6b2ff17c3a2000fe8c42f948d646d2",
+      "sha256": "9a51acaa330ab25f5c36dcecd009d22d9054adfc15a03069da1a0a2a3e378197",
       "content": "478ae28aa75c82cbc9c84f746f7b064d6fe62cd80f5331cf8b77ccf5eb8ca2ed"
     },
     {
       "name": "Continuous",
-      "file": "SimuLean-Continuous-1.6.0.unitypackage",
-      "size": 15929512,
-      "sha256": "bc6e02634e77aacbe4bb968de461ffa5493ab3f9ebaf98dfce23ff6560fcb7e5",
-      "content": "34c558c05f5a0a59cd3271356a3e9a6acc5fd1aef2935b53cf9e646b063c5d8f"
+      "file": "SimuLean-Continuous-1.6.1.unitypackage",
+      "size": 15929576,
+      "sha256": "1b06e984834f842ca9899f49f71f6e81fa6eefb10591a305394db18dd3242e41",
+      "content": "3ed301d29c83095709a79e8879c5847134246180175ddfa9d068b21e853344a5"
+    },
+    {
+      "name": "Education",
+      "file": "SimuLean-Education-1.6.1.unitypackage",
+      "size": 9609945,
+      "sha256": "a7462330d8282d220e2c78ad1f283420e3c468e848073678494c3e61926b2488",
+      "content": "3545c045ab6bd1940a90277a748959d08b49cca8fa21b01682480119b57ee00d"
     },
     {
       "name": "Healthcare",
-      "file": "SimuLean-Healthcare-1.6.0.unitypackage",
-      "size": 71043010,
-      "sha256": "d3726da15c83b720e8c387d29fbfc07a039316b06ac0bc1555024e26c244de8a",
-      "content": "826a93ce2c72b0229c66e0369e57ed8d5104ab006842959a7739177b69c12be2"
+      "file": "SimuLean-Healthcare-1.6.1.unitypackage",
+      "size": 71043046,
+      "sha256": "4c75722ea74ab7edddad1a66cd3693761fbd67a4948f91b531b31b82b8f3a6de",
+      "content": "eb86a1ec58c541badc8cd80f8a207c892b09766402c17271508a2434eafed8d8"
     },
     {
       "name": "Ports",
-      "file": "SimuLean-Ports-1.6.0.unitypackage",
-      "size": 54841878,
-      "sha256": "3d09631b8e83ad137475b994ee62b93bb8aae13463b6720276a62da542104666",
+      "file": "SimuLean-Ports-1.6.1.unitypackage",
+      "size": 54841880,
+      "sha256": "dbc19f7611e9ed7e4a117b7f33432a16b59114ce59a6e826025ec3f42c0658c3",
       "content": "b0764adc9b71d1878293e73200f60e7236ae39562900cf61fbc95bdde46d9113"
     },
     {
       "name": "Roads",
-      "file": "SimuLean-Roads-1.6.0.unitypackage",
-      "size": 959785,
-      "sha256": "4004ea8a81f20171a170629db175319636ce064239f3b2802a045fd2ab7cc513",
-      "content": "14203eec9fd75fe3a906215383b4da57104da043e85291e28f9e5304eebda416"
+      "file": "SimuLean-Roads-1.6.1.unitypackage",
+      "size": 959879,
+      "sha256": "19d9c1d9c082df420a27740344273466e15b769d652bfaf16d632a6a4a9b842f",
+      "content": "7c1828548b71467e7d3a66246137b4fcbd404530fcdbafbdf8f3f09c07ececb0"
     },
     {
       "name": "Shipbuilding",
-      "file": "SimuLean-Shipbuilding-1.6.0.unitypackage",
-      "size": 80659506,
-      "sha256": "6b26b8e4113693b599a47a767b52e9a219df4a5d8c1b82430b61b9321ed6fac9",
-      "content": "21a0a1d8a77788bf161ceb204ae7ecbb7f6bc68e00d2f32d6125a3be3ff2a00a"
+      "file": "SimuLean-Shipbuilding-1.6.1.unitypackage",
+      "size": 85087218,
+      "sha256": "633f6ab08d85217e3a2e3bdedd20567d00d1297fda9a90abd8357a8cd31e95ad",
+      "content": "c1ac91d0912f5bd0b1c96aefaf57775c7f931b7be3ae4977bb77edc62e507359"
     },
     {
       "name": "Showcases",
-      "file": "SimuLean-Showcases-1.6.0.unitypackage",
-      "size": 7925979,
-      "sha256": "cf92594735724f6f21e4342a2fa5880062407ac82c64cc5f1bb1f513ff1d7cfe",
-      "content": "39b8514a32fe596db22bc1f1744ffba72d39873d20c4a8233193dc4653a0159a"
+      "file": "SimuLean-Showcases-1.6.1.unitypackage",
+      "size": 7927816,
+      "sha256": "6ec394bc66a1c9ac70c8061046b18ab61222c12ba857db1118410ad210ea747f",
+      "content": "8b72d895351756c81653f0af64e9f4f9c9beef41becd563ed4d508e964fc459c"
     }
   ]
 }

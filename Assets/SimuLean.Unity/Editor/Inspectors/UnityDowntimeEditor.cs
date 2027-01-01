@@ -127,6 +127,9 @@ namespace SimuLean.Unity.Editor
         }
 
         private void Field(string name, bool children = false)
-            => EditorGUILayout.PropertyField(serializedObject.FindProperty(name), children);
+        {
+            EditorGUILayout.PropertyField(serializedObject.FindProperty(name), children);
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Downtime." + name);
+        }
     }
 }

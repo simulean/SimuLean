@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
 using UnityEngine;
+using SimuLean.Results;
 using SimuLean.Unity;
 using SimuLean.Unity.Editor;
 
@@ -197,22 +198,39 @@ namespace SimuLean.Optimization.Editor
             }
             else if (info != null && info.Kind == VariableKind.Choice)
             {
-                var opts = info.Options.ToList();
-                int i = Math.Max(0, opts.IndexOf(value.stringValue));
-                if (opts.IndexOf(value.stringValue) < 0 && string.IsNullOrEmpty(value.stringValue)) i = (int)info.Current;
-                value.stringValue = opts[EditorGUILayout.Popup(content, i, opts.Select(o => new GUIContent(o)).ToArray())];
+                var opts = Choices(info, value.stringValue, out int i);
+                value.stringValue = opts[EditorGUILayout.Popup(content, i, opts.Select(o => new GUIContent(o.label)).ToArray())].value;
             }
-            else if (info != null && info.Kind == VariableKind.Binary && info.Length == 1)
-            {
-                bool on = string.IsNullOrEmpty(value.stringValue) ? info.Current > 0.5
-                        : value.stringValue == "1" || value.stringValue.Equals("true", StringComparison.OrdinalIgnoreCase);
+            else if (info != null && info.Kind == VariableKind.Binary && info.Length == 1 && YesNo(info, value.stringValue) is bool on)
                 value.stringValue = EditorGUILayout.Toggle(content, on) ? "true" : "false";
-            }
             else
             {
                 if (string.IsNullOrEmpty(value.stringValue) && info != null) value.stringValue = info.CurrentText;
-                value.stringValue = EditorGUILayout.TextField(content, value.stringValue);
+                value.stringValue = Typed(info, EditorGUILayout.TextField(content, value.stringValue));
             }
+        }
+
+        /// <summary>A yes / no as it is saved (empty = the current setting); null for any other text, which is drawn as text: a toggle would turn it into a no.</summary>
+        internal static bool? YesNo(ParameterInfo info, string saved)
+        {
+            string text = (saved ?? "").Trim();
+            if (text.Length == 0) return info.Current > 0.5;
+            if (text == "1" || text.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
+            if (text == "0" || text.Equals("false", StringComparison.OrdinalIgnoreCase)) return false;
+            return null;
+        }
+
+        /// <summary>What is written in the value of a scenario, as it is kept: a decimal comma is a point, as in what is pasted.</summary>
+        internal static string Typed(ParameterInfo info, string text) => SimuLean.Experimentation.Editor.ExperimentTable.DecimalPoint(info, text);
+
+        /// <summary>The options of a choice for its popup. A saved value that is not among them is offered as well, and selected: drawing a popup must not change it. An
+        /// empty one is the current setting.</summary>
+        internal static List<(string value, string label)> Choices(ParameterInfo info, string saved, out int selected)
+        {
+            var options = info.Options.Select(o => (value: o, label: o)).ToList();
+            if (string.IsNullOrEmpty(saved)) selected = Mathf.Clamp((int)info.Current, 0, options.Count - 1);
+            else selected = SimuLeanGUI.KeepSaved(options, saved, options.FindIndex(o => o.value == saved));
+            return options;
         }
 
         /// <summary>
@@ -245,6 +263,36 @@ namespace SimuLean.Optimization.Editor
             return string.IsNullOrEmpty(key) ? 0 : -1;
         }
 
+        /// <summary>
+        /// The statistics of a scope for their popup; of the model, also its KPIs (<c>kpi:name</c>, from the records <paramref name="kpis"/> of the clock); of an
+        /// element, also those of its item statistics (<c>tally:name:mean</c>…, from its records <paramref name="tallies"/>). A saved one that is not among them is offered as well, and selected: drawing a popup must not change it.
+        /// </summary>
+        internal static List<(string value, string label)> Statistics(MetricScope scope, string saved, IEnumerable<string> kpis, out int selected, IEnumerable<string> tallies = null)
+        {
+            var options = MetricSpec.StatisticsOf(scope).Select(s => (value: s, label: s)).ToList();
+            if (scope == MetricScope.Model)
+                foreach (string record in kpis ?? Enumerable.Empty<string>())
+                    if (record?.IndexOf('=') is int eq && eq > 0) options.Add((ResultMetrics.Kpi(record.Substring(0, eq).Trim()), ResultMetrics.Kpi(record.Substring(0, eq).Trim())));
+            if (scope == MetricScope.Element)
+            {
+                foreach (string record in tallies ?? Enumerable.Empty<string>())
+                {
+                    string name = record?.IndexOf('=') is int eq && eq > 0 ? record.Substring(0, eq).Trim() : "";
+                    if (name.Length == 0) continue;
+                    foreach (string statistic in ResultMetrics.TallyStatistics) options.Add((ResultMetrics.Tally(name, statistic), ResultMetrics.Tally(name, statistic)));
+                    // one of its split values is not in the list, and is measured all the same
+                    if (saved != null && saved.StartsWith(ResultMetrics.TallyPrefix + name + "[", StringComparison.Ordinal)) options.Add((saved, saved));
+                }
+                foreach (string prefix in Prefixes) options.Add((prefix, prefix + "…"));
+            }
+            selected = string.IsNullOrEmpty(saved) ? 0
+                     : SimuLeanGUI.KeepSaved(options, saved, options.FindIndex(o => o.value == saved || Prefixes.Contains(o.value) && saved.StartsWith(o.value, StringComparison.Ordinal)));
+            return options;
+        }
+
+        // the statistics of an element that go on with a name
+        private static readonly string[] Prefixes = { "state:", "member:" };
+
         public static void MetricList(SerializedProperty list, string title)
         {
             EditorGUILayout.LabelField(title, EditorStyles.boldLabel);
@@ -255,33 +303,40 @@ namespace SimuLean.Optimization.Editor
                 EditorGUILayout.BeginHorizontal();
                 EditorGUILayout.PropertyField(m.FindPropertyRelative("name"), GUIContent.none);
                 var scope = m.FindPropertyRelative("scope");
+                EditorGUI.BeginChangeCheck();
                 EditorGUILayout.PropertyField(scope, GUIContent.none, GUILayout.Width(80));
+                bool otherScope = EditorGUI.EndChangeCheck();
                 bool remove = GUILayout.Button("✕", GUILayout.Width(22));
                 EditorGUILayout.EndHorizontal();
+                // the word a search's fitness reads it by, when it is not the name itself
+                string name = m.FindPropertyRelative("name").stringValue;
+                if (list.serializedObject.targetObject is SimuLean.Optimization.Evaluator.Optimizer && StudyOptions.NameOf(name) is string word && word != name) Under($"in the fitness: {word}");
                 var s = (MetricScope)scope.enumValueIndex;
                 if (s != MetricScope.Model && s != MetricScope.Traffic)   // the model's and the traffic's statistics have no target
                     EditorGUILayout.PropertyField(m.FindPropertyRelative(s == MetricScope.Element ? "element" : s == MetricScope.Team ? "team"
                                                                        : s == MetricScope.Reaction ? "reaction" : s == MetricScope.Downtime ? "downtime" : "list"), new GUIContent(s.ToString()));
                 var stat = m.FindPropertyRelative("statistic");
-                var options = MetricSpec.StatisticsOf(s).ToList();
-                if (s == MetricScope.Element) { options.Add("state:…"); options.Add("member:…"); }
-                int idx = options.IndexOf(stat.stringValue);
-                foreach (string prefix in new[] { "state:", "member:" })
-                    if (stat.stringValue.StartsWith(prefix, StringComparison.Ordinal)) idx = options.IndexOf(prefix + "…");
-                int sel = EditorGUILayout.Popup("Statistic", Math.Max(0, idx), options.ToArray());
-                if (options[sel].EndsWith(":…", StringComparison.Ordinal))
+                var kpis = s == MetricScope.Model && UnitySimClock.Instance is UnitySimClock clock ? clock.Kpis : null;
+                var tallies = s == MetricScope.Element && m.FindPropertyRelative("element").objectReferenceValue is SElement of && of.TakesConnections ? of.tallies : null;
+                // the statistic of the scope it had goes with it, unless the new one has it too
+                if (otherScope && !Statistics(s, "", kpis, out _, tallies).Any(o => o.value == stat.stringValue)) stat.stringValue = "";
+                var options = Statistics(s, stat.stringValue, kpis, out int now, tallies);
+                string chosen = options[EditorGUILayout.Popup("Statistic", now, options.Select(o => o.label).ToArray())].value;
+                if (s == MetricScope.Element && Prefixes.Contains(chosen))
                 {
-                    string prefix = options[sel].Substring(0, options[sel].Length - 1);
-                    bool state = prefix == "state:";
-                    string value = stat.stringValue.StartsWith(prefix, StringComparison.Ordinal) ? stat.stringValue.Substring(prefix.Length) : state ? "PROCESSING" : "";
-                    stat.stringValue = prefix + EditorGUILayout.TextField(new GUIContent(state ? "State" : "Member",
+                    bool state = chosen == "state:";
+                    string value = stat.stringValue.StartsWith(chosen, StringComparison.Ordinal) ? stat.stringValue.Substring(chosen.Length) : state ? "PROCESSING" : "";
+                    stat.stringValue = chosen + EditorGUILayout.TextField(new GUIContent(state ? "State" : "Member",
                         state ? "Share of time in this state." : "A public number of the engine element (property or method without parameters), e.g. GetMeanServiceTime."), value);
                 }
-                else stat.stringValue = options[sel];
+                else stat.stringValue = chosen;
                 EditorGUILayout.EndVertical();
+                GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Metric " + (i + 1));
                 if (remove) { list.DeleteArrayElementAtIndex(i); break; }
             }
-            if (GUILayout.Button("+ Metric")) list.InsertArrayElementAtIndex(list.arraySize);
+            bool add = GUILayout.Button("+ Metric");
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "+ Metric");
+            if (add) list.InsertArrayElementAtIndex(list.arraySize);
         }
 
         /// <summary>
@@ -317,6 +372,7 @@ namespace SimuLean.Optimization.Editor
         internal static void RunTime(SerializedProperty runTime)
         {
             EditorGUILayout.PropertyField(runTime, new GUIContent($"Run Time ({SimuLeanGUI.TimeUnit})", "Simulated time of each run. 0 = the Max Simulation Time of the Simulation Clock, and it follows it when it changes."));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Run Time");
             var clock = UnitySimClock.Instance;
             if (runTime.doubleValue > 0) { if (SimuLeanGUI.Duration(runTime.doubleValue).Contains("(")) Under(SimuLeanGUI.Duration(runTime.doubleValue)); }
             else Under(clock != null ? $"0 = as the Simulation Clock: {SimuLeanGUI.Duration(clock.MaxTime)}" : "0 = as the Simulation Clock, and this scene has none");

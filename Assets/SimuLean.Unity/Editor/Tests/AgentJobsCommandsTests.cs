@@ -376,6 +376,36 @@ namespace SimuLean.Unity.Editor.Tests
         }
 
         [Test]
+        public void AMetricHasTheNameItIsGivenAndAFormulaReadsItWithUnderscores()
+        {
+            Line("N", 0.5);
+            var a = Run("", "Pick 1=NSink.input;Mean wait=NSrv.stay_avg", derived: "Half of it=Pick_1/2");
+            var m = a["scenarios"][0]["metrics"];
+            Assert.Greater((double)m["Mean wait"]["mean"], 0, m.ToString());
+            Assert.AreEqual((double)m["Pick 1"]["mean"] / 2, (double)m["Half of it"]["mean"], 1e-4, m.ToString());
+            var e = Assert.Catch(() => Run("", "Pick 1=NSink.input;Pick_1=NSrv.stay_avg"));
+            StringAssert.Contains("change one of the two names", e.Message);
+        }
+
+        [UnityTest]
+        public IEnumerator ASearchOfOneMetricLooksForItWhateverItsName()
+        {
+            Line("P", 1.5);
+            var start = J(SimuLeanCommands.OptimizeStart("PSrv.capacity=1..3", "Pick 1=PSink.input", "", "", "random", "samples=2;batchSize=2", -1, -1, 1, 30, 1, 1, Root));
+            Assert.AreEqual("Pick_1", (string)start["fitness"], start.ToString());
+            JObject status = null;
+            double t0 = UnityEditor.EditorApplication.timeSinceStartup;
+            while (UnityEditor.EditorApplication.timeSinceStartup - t0 < 60)
+            {
+                status = J(SimuLeanCommands.OptimizeStatus(false, 0).Result);
+                if ((string)status["status"] != "running") break;
+                yield return null;
+            }
+            Assert.AreEqual("completed", (string)status["status"], status.ToString());
+            Assert.Greater((double)status["best"]["metrics"]["Pick 1"]["mean"], 0, status.ToString());
+        }
+
+        [Test]
         public void AWildcardSplitsAMetricByLabelValue()
         {
             Line("Z", 0.5);

@@ -349,7 +349,7 @@ namespace SimuLean.Unity.Editor
         internal static string NotOurs(SimuLeanModels.Model m)
         {
             var models = Read();
-            const string ask = "nothing was deleted (it may be the user's work: they can delete it in the Models tab of the SimuLean window)";
+            const string ask = "nothing was deleted (it may be the user's work: they can delete it in Models ▸ My models of the SimuLean window)";
             if (!(models[AssetDatabase.AssetPathToGUID(m.ScenePath)] is JObject entry))
             {
                 bool replaced = models.Properties().Any(p => string.Equals((string)p.Value["scene"], m.ScenePath, StringComparison.OrdinalIgnoreCase));

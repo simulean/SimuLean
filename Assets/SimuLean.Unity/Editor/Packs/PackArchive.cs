@@ -174,12 +174,16 @@ namespace SimuLean.Unity.Editor
                     throw Refused($"'{path}' is not a plain path");
             foreach (string part in path.Split('/'))
             {
-                string stem = part.Split('.')[0].ToUpperInvariant();      // a device name whatever its extension
-                if (Array.IndexOf(Devices, stem) >= 0) throw Refused($"'{path}' names a device, not a file");
+                if (IsDevice(part)) throw Refused($"'{path}' names a device, not a file");
             }
-            string ext = Path.GetExtension(path).ToLowerInvariant();
-            if (Array.IndexOf(Code, ext) >= 0) throw Refused($"'{path}' is code: a pack holds content only");
+            if (IsCode(path)) throw Refused($"'{path}' is code: a pack holds content only");
         }
+
+        /// <summary>Whether a file is code or a program, by its extension.</summary>
+        internal static bool IsCode(string path) => Array.IndexOf(Code, Path.GetExtension(path).ToLowerInvariant()) >= 0;
+
+        /// <summary>Whether a name is a device's for Windows, whatever its extension.</summary>
+        internal static bool IsDevice(string name) => Array.IndexOf(Devices, name.Split('.')[0].ToUpperInvariant()) >= 0;
 
         static InvalidDataException Refused(string why) => new InvalidDataException("the archive is refused: " + why);
 

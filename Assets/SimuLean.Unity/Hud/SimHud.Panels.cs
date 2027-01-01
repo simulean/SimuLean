@@ -11,11 +11,11 @@ namespace SimuLean.Unity
     // The visual tree of the runtime HUD: built once, bound to each summary.
     public partial class SimHud
     {
-        private VisualElement root, names, topBar, kpis, flowPanel, queuePanel, teamPanel, downtimePanel, legend, menu, help;
+        private VisualElement root, names, topBar, kpis, flowPanel, queuePanel, teamPanel, downtimePanel, legend, menu, help, refusal;
         private ScrollView rail;
         private bool compactLogo;
         private Image wordmark;
-        private Label runPillText, simTime, simSub, seedLabel, modelName, modelSub, speedAuto;
+        private Label refusalText, runPillText, simTime, simSub, seedLabel, modelName, modelSub, speedAuto;
         private VisualElement runPill, runDot, playButton, restartButton, modelBlock;
         private FillBar progressBar;
         private ScrollView menuBody;
@@ -53,6 +53,16 @@ namespace SimuLean.Unity
             kpis = new VisualElement { name = "kpis", pickingMode = PickingMode.Ignore };
             kpis.AddToClassList("sl-kpis");
             root.Add(kpis);
+            refusal = Box("refusal");   // in the place of the KPIs, only when the model does not run
+            refusal.pickingMode = PickingMode.Ignore;
+            refusal.style.position = Position.Absolute;
+            refusal.style.maxWidth = 760;
+            refusal.style.paddingLeft = refusal.style.paddingRight = 14;
+            refusal.style.paddingTop = refusal.style.paddingBottom = 10;
+            refusal.Add(refusalText = Text("", "sl-src__warn"));
+            refusalText.style.marginTop = 0;
+            refusal.style.display = DisplayStyle.None;
+            root.Add(refusal);
             // the left rail scrolls when its panels are taller than the screen (a large model, the Analyst preset)
             rail = new ScrollView(ScrollViewMode.Vertical) { name = "rail", pickingMode = PickingMode.Ignore };
             rail.horizontalScrollerVisibility = ScrollerVisibility.Hidden;
@@ -135,7 +145,7 @@ namespace SimuLean.Unity
             SetLogo();
             bool run = workspace == HudWorkspace.Run;   // the Data workspace hides the live panels
             Show(topBar, profile.topBar || !run);
-            Show(kpis, profile.kpiStrip && run);
+            ShowRefusal();
             bool basic = EffectiveKind == HudKind.Basic && profile.preset == HudPreset.Standard;   // Basic: tiles, legend, selection
             Show(rail, run && !basic);
             Show(flowPanel, profile.flow);
@@ -148,11 +158,60 @@ namespace SimuLean.Unity
             kpis.style.left = presentation ? Length.Percent(46) : railShown ? 392 : 16;
             kpis.style.right = presentation ? 40 : 16;
             kpis.style.top = presentation ? 36 : profile.topBar ? 68 : 16;
+            refusal.style.left = kpis.style.left;
+            refusal.style.top = kpis.style.top;
             rail.style.top = profile.topBar ? 68 : 16;
             legend.style.left = presentation ? 40 : railShown ? 392 : 16;
             stripShownCount = -1; stripLeft = -1;
             PlaceBottom();
             if (Summary != null) Bind(Summary);
+        }
+
+        // the clock says why the last run did not go: the reason over the model, in the place of the KPIs
+        private void ShowRefusal()
+        {
+            string why = simClock != null && !HeadlessActive ? simClock.FailedBecause : null;
+            bool run = workspace == HudWorkspace.Run;
+            Show(refusal, run && why != null);
+            Show(kpis, profile.kpiStrip && run && why == null);
+            if (why != null) SetText(refusalText, "⚠ " + Short(why) + " The Console has the whole message.");
+        }
+
+        /// <summary>The first sentence of a message, at most some two lines of it. Of a heading with a list below, the first of the list and how many more there are.</summary>
+        public static string Short(string message)
+        {
+            var lines = message.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+            string s = lines.Count > 0 ? lines[0] : "", more = "";
+            if (s.EndsWith(":") && lines.Count > 1)
+            {
+                s = lines[1].StartsWith("- ") ? lines[1].Substring(2) : lines[1];
+                int others = lines.Skip(2).Count(l => l.StartsWith("- "));
+                // a long list ends with "- … 5 more" itself
+                if (others > 0 && lines[lines.Count - 1].StartsWith("- … ") && int.TryParse(lines[lines.Count - 1].Substring(4).Split(' ')[0], out int unsaid)) others += unsaid - 1;
+                if (others > 0) more = $" (and {others} more)";
+            }
+            s = FirstSentence(s).TrimEnd('.', ':', ' ');
+            if (s.Length > 240) s = s.Substring(0, 239).TrimEnd() + "…";
+            return s + more + (more.Length == 0 && (s.EndsWith("…") || s.EndsWith("?")) ? "" : ".");
+        }
+
+        // a full stop ends the sentence before a capital or a quote, out of brackets and of quoted names: not in "(e.g. Mon-Fri)", nor in 'Machine No. 2'
+        private static string FirstSentence(string s)
+        {
+            int brackets = 0;
+            bool quoted = false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                bool wordBefore = i > 0 && char.IsLetterOrDigit(s[i - 1]), wordAfter = i + 1 < s.Length && char.IsLetterOrDigit(s[i + 1]);
+                if (c == '\'') { if (quoted ? !wordAfter : !wordBefore) quoted = !quoted; }   // the others are apostrophes
+                else if (quoted) continue;
+                else if (c == '(') brackets++;
+                else if (c == ')') brackets--;
+                else if (c == '.' && brackets <= 0 && i + 2 < s.Length && s[i + 1] == ' ' && (char.IsUpper(s[i + 2]) || s[i + 2] == '\'')
+                         && !s.Substring(0, i).EndsWith("e.g")) return s.Substring(0, i);
+            }
+            return s;
         }
 
         // the wordmark, or the icon where the bar is narrow (never both: the icon is part of the wordmark)
@@ -335,10 +394,13 @@ namespace SimuLean.Unity
                          : "Ended" + (simClock.Model != null ? " · " + simClock.Model.Clock.Context.Run.EndReason : "");
             if (headless != null && headless.IsRunning) state = "Headless · " + (headless.Progress * 100).ToString("0", CultureInfo.InvariantCulture) + " %";
             else if (showingHeadless) state = "Headless results";
+            else if (simClock.FailedBecause != null) state = started ? "Failed" : "Does not run";
+            bool failed = state == "Failed" || state == "Does not run";
+            ShowRefusal();
             runPillText.text = state;
-            runPill.EnableInClassList("sl-runpill--paused", !started || simClock.SimPaused);
-            runPill.EnableInClassList("sl-runpill--ended", started && !simClock.SimOn && !simClock.SimPaused);
-            runDot.style.backgroundColor = HudColors.Of(!started || simClock.SimPaused ? Theme["text-3"]
+            runPill.EnableInClassList("sl-runpill--paused", !failed && (!started || simClock.SimPaused));
+            runPill.EnableInClassList("sl-runpill--ended", failed || started && !simClock.SimOn && !simClock.SimPaused);
+            runDot.style.backgroundColor = HudColors.Of(failed ? Theme["next"] : !started || simClock.SimPaused ? Theme["text-3"]
                                                        : simClock.SimOn ? Theme.Accent : Theme["next"]);
             ((Label)playButton).text = !started ? "Run" : Ended ? "Run again" : simClock.SimPaused ? "Resume" : "Pause";
             restartButton.style.display = started && !Ended ? DisplayStyle.Flex : DisplayStyle.None;   // ended: "Run again" says it

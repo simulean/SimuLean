@@ -97,7 +97,8 @@ namespace SimuLean.Optimization
             {
                 if (string.IsNullOrWhiteSpace(part)) continue;
                 int eq = SplitAt(part);
-                if (eq <= 0) throw new ArgumentException($"{what}: '{part.Trim()}' is not 'name=value'." + Hint(part.Trim(), what));
+                if (eq <= 0) throw new ArgumentException($"{what}: '{part.Trim()}' is not 'name=value'." + Hint(part.Trim(), what) +
+                    (what == "metrics" ? " A name with ';' or '=' in it goes in JSON: {\"name\": \"Sink.input\"}." : ""));
                 string value = part.Substring(eq + 1).Trim();
                 // 'a=X.input,b=Y.setups': a ',' then another name= — read as one path, it failed as "unknown statistic 'input,b=…'"
                 if (what == "metrics" && CommaJoined(value))

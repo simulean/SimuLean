@@ -28,9 +28,9 @@ clock.AdvanceClock(1000);                                         // any thread:
   the charts (SimuLean window ▸ Results: metrics per scenario with confidence intervals, a statistic per object, the
   time per state, the series over time — set *Series Interval* on the clock to record them).
 
-## Experimenter (library: Experiments)
+## Experimenter
 
-Scenarios × replications of the scene.
+Scenarios × replications of the scene (*SimuLean ▸ Experiments*, or *Experiments* in the SimuLean window).
 
 1. **Parameters** — pick an element, a resource team or a downtime, then *what*: the list shows every parameter it
    has (numbers, options, yes / no, vectors, the numbers of its distributions, user properties…), with its kind and
@@ -38,7 +38,7 @@ Scenarios × replications of the scene.
 2. **Scenarios** — one row each: a value per parameter (a number, an option from the list, a tick, or values
    separated by commas), and the replications.
 3. **Metrics** — a name and a statistic of an element, a team or a list (`input`, `stay_avg`, `utilization`,
-   `state:NAME`, `member:NAME`…).
+   `state:NAME`, `member:NAME`, and `tally:NAME:mean` and the like for the item statistics of the element…). One that is no longer offered stays, and is marked *(not offered now)*. The name is yours (*Pick 1*, *Mean wait*); two that differ only in signs or spaces are refused.
 4. **Run** — *Headless* (background, in parallel, Edit or Play mode; replication r uses the seed base + r − 1 in every
    scenario, so scenarios compare on the same random numbers) or *in the scene* (Play mode, each scenario once,
    visibly). The results are exported to the results folder (SimuLean window ▸ Settings ▸ Results; default `SimuLeanResults/`)
@@ -63,12 +63,12 @@ have is left out, and *Validate* says so, as it does when a value takes back wha
 Play; the scene has to be saved and goes back to its base. To compare the layouts as they are, without scenarios, tick them in the
 *Layouts* section and press *▶*: the table gives each mean and its difference from the base, run by run on the same seeds.
 
-## Optimizer (library: Experiments)
+## Optimizer
 
 The same parameters (with a range for numbers) and metrics, plus:
 
 - **Goal** and **Fitness** — whether to minimise (as a new search does) or to maximise, and the expression, over the metric names and the numeric parameters' names, e.g.
-  `throughput - 60 * servers`. The best is shown with the fitness as you wrote it, also when it is minimised.
+  `throughput - 60 * servers`. A name with spaces or signs is written with _: *Pick 1* is `Pick_1`. The best is shown with the fitness as you wrote it, also when it is minimised.
 - **Algorithm** — *Genetic Algorithm* (several parameters of any kind), *Simulated Annealing* (improves one solution by small steps:
   fewer runs than a population), *Tabu Search* (whole numbers, options and orders: it does not go back where it was, so it leaves a
   solution that is only good nearby), *Differential Evolution* (several real numbers, or whole numbers with a wide range), *Bayesian
@@ -86,6 +86,17 @@ The same parameters (with a range for numbers) and metrics, plus:
   fitness the status says so: the parameters do not change the metric within their ranges.
 - The Results tab shows *The search* (how the best improved, and the candidates, best first), and *Export ▸ Report of this view* writes what the tab shows
   as one HTML page. *Export* asks for the format: Excel, CSV, JSON, the project database, or the tab's tables for LaTeX.
+
+## Let others try the model: the *Experiment* page in Play
+
+Who only looks at the model can change what you let them and compare, without the Inspector: the *Experiment* and *Results* tabs of the runtime HUD. They are grey until the Simulation Clock has something to offer:
+
+- **Levers** — the parameters they may change, one per line: `team:Nurses.members: label="Nurses per shift" min=4 max=12`, or a choice, `Queue.capacity: options=5|10|20`. The path is that of a study's parameter.
+- **Scenarios** — named sets of values, with a title and a line that explains each; one can be the *base*, against which the others are compared (none = the model as built).
+- **Experiment Replications** — how many runs a comparison starts with (0 = 10, at most 100).
+
+In Play, *Apply* takes the values before the first run, and *Apply and restart* once it has started: they never change in the middle of a run. *Compare* runs the ticked scenarios without the 3D view and shows each mean with its interval and
+its difference from the base. None of it touches the model that you built.
 
 ## Adding things
 

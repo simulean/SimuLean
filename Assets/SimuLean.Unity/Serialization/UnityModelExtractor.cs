@@ -37,7 +37,10 @@ namespace SimuLean.Unity
             var config = ExtractConfiguration();
             string json = ConfigJson.Serialize(config);
 
-            string path = System.IO.Path.Combine(Application.persistentDataPath, configFileName);
+            // a scene may come from another person: it writes in its folder only
+            string folder = System.IO.Path.GetFullPath(Application.persistentDataPath) + System.IO.Path.DirectorySeparatorChar, path = System.IO.Path.GetFullPath(System.IO.Path.Combine(folder, configFileName));
+            if (!path.StartsWith(folder, System.StringComparison.Ordinal))
+                throw new System.InvalidOperationException($"Model Extractor: '{configFileName}' is not a file name (Config File Name): the file is written in {folder}.");
             System.IO.File.WriteAllText(path, json);
 
             Debug.Log($"[UnityModelExtractor] Configuration exported to: {path}");

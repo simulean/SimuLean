@@ -1,0 +1,26 @@
+{
+  "name": "LinenTrolley",
+  "description": "ITEM. Linen trolley: a plastic tub on four castors, full of linen; 0.62 wide, 0.96 long, leading end on Unity +Z, pivot at the centre of its base.",
+  "turn": 0,
+  "size": [
+    0.62,
+    0.93,
+    0.98
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {},
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      4500,
+      2100,
+      400
+    ],
+    "renderers": [
+      1,
+      1,
+      1
+    ]
+  }
+}

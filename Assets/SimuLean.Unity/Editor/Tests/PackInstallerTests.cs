@@ -420,7 +420,7 @@ namespace SimuLean.Unity.Editor.Tests
                 Assert.Greater(a.size, 0, a.name);
             }
             var packs = PackInstaller.Packs();
-            CollectionAssert.Contains(packs, SimuLeanPacks.Showcases);
+            CollectionAssert.IsSubsetOf(SimuLeanPacks.ContentOnly, packs, "the packs without library entries too");
             CollectionAssert.Contains(packs, SimuLeanPacks.Continuous);
             CollectionAssert.DoesNotContain(packs, SimuLeanPacks.Core);
             CollectionAssert.DoesNotContain(packs, SimuLeanPacks.Manufacturing, "a pack without content of its own has nothing to install");

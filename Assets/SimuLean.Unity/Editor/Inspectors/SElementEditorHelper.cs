@@ -22,12 +22,16 @@ namespace SimuLean.Unity.Editor
             if (setup == null) return;
             var when = setup.FindPropertyRelative("when");
             EditorGUILayout.PropertyField(when, new GUIContent("When", when.tooltip));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Setup.When");
             if (when.enumValueIndex == (int)SetupWhen.None || when.hasMultipleDifferentValues) return;   // several stations, different rules: the rule only
             var matrix = setup.FindPropertyRelative("matrix");
             if (when.enumValueIndex == (int)SetupWhen.LabelChange || matrix.objectReferenceValue != null)
+            {
                 EditorGUILayout.PropertyField(setup.FindPropertyRelative("label"), new GUIContent("Label",
                     "The item label whose change needs a setup (e.g. type, ref); tracked per server / assembly. The setup " +
                     "matrix's pairs are values of it."));
+                GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Setup.Label");
+            }
             if (when.enumValueIndex == (int)SetupWhen.LabelChange)
                 EditorGUILayout.PropertyField(setup.FindPropertyRelative("setupFirst"), new GUIContent("First Item",
                     "The first item of each server / assembly needs a setup too."));
@@ -47,7 +51,9 @@ namespace SimuLean.Unity.Editor
             }
             EditorGUILayout.PropertyField(setup.FindPropertyRelative("time"), new GUIContent("Setup Time",
                 "Any distribution, as the process time (its own random stream)."), true);
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Setup Time");
             EditorGUILayout.PropertyField(matrix, new GUIContent("Setup Matrix", matrix.tooltip));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Setup Matrix");
             if (matrix.objectReferenceValue is UnityDataTable table)
             {
                 var rows = table.Rows;
@@ -58,6 +64,7 @@ namespace SimuLean.Unity.Editor
             var keep = setup.FindPropertyRelative("keepForProcess");
             EditorGUILayout.PropertyField(setup.FindPropertyRelative("setupBy"), new GUIContent("Setup By",
                 "A team that sets the station up (its members travel to it, SETUP). Empty = the machine alone."), true);
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Setup By");
             bool canKeep = !(so.targetObject is UnityAssemblyStation) && !(so.targetObject is UnityStacker);
             if (canKeep || keep.boolValue) EditorGUILayout.PropertyField(keep, new GUIContent("Keep For Process", keep.tooltip));
             if (keep.boolValue && !canKeep)
@@ -136,8 +143,11 @@ namespace SimuLean.Unity.Editor
             {
                 DrawNextElements(so.FindProperty("nextElements"));
                 if (hasOutput)
+                {
                     EditorGUILayout.PropertyField(so.FindProperty("outputStrategy"), new GUIContent("Routing",
                         "Which next element gets each item (the numbers above are the outputs' indexes)."), true);
+                    GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Routing");
+                }
             }
             EditorGUI.indentLevel--;
 
@@ -155,6 +165,7 @@ namespace SimuLean.Unity.Editor
                     else
                     {
                         EditorGUILayout.PropertyField(so.FindProperty("pullQuery"), new GUIContent("Pull Query"), true);
+                        GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Pull Query");
                         var pullWait = so.FindProperty("pullMaxWait");
                         EditorGUILayout.PropertyField(pullWait, new GUIContent("Max Wait", pullWait.tooltip));
                         var inTransit = so.FindProperty("pullsInTransit");

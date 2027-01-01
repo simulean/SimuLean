@@ -98,11 +98,13 @@ namespace SimuLean.Unity.Editor
         // what comes from a file, beside what is placed by hand
         private void DrawBringIn()
         {
-            var label = new GUIContent("From a file", "Brings into the model what another program made: the roads of a map, a table of data.");
+            var label = new GUIContent("From a file", "Brings into the model what another program made: the drawing of the plant, the roads of a map, a table of data.");
             var r = GUILayoutUtility.GetRect(label, EditorStyles.miniPullDown, GUILayout.Width(84));
+            GuidedTour.Frame(r, "From a file");
             if (!EditorGUI.DropdownButton(r, label, FocusType.Keyboard, EditorStyles.miniPullDown)) return;
             var menu = new GenericMenu();
             void Add(string text, GenericMenu.MenuFunction act) { if (SimuLeanMenu.CanEdit) menu.AddItem(new GUIContent(text), false, act); else menu.AddDisabledItem(new GUIContent(text)); }
+            Add(FloorPlanWindow.Title + " (DXF)…", FloorPlanWindow.Open);
             Add("Roads from a Map…", SimuLean.Gis.Editor.RoadImportWindow.Open);
             Add("Table of Data (CSV, Excel)…", () => { EditorPrefs.SetBool(PrefFold + "Data.Import", true); Take(TabIndex("Data")); scroll = Vector2.zero; Repaint(); });
             menu.DropDown(r);
@@ -453,7 +455,7 @@ namespace SimuLean.Unity.Editor
             GUI.Label(r, new GUIContent("", notInstalled ? $"{e.Name}\nThe {e.Pack} pack is not installed: click to install it.\n{e.Description}"
                                                          : $"{e.Name}\n{e.Description}"));   // tooltip over the whole tile
 
-            if (e.Pack == SimuLeanPacks.Core) GuidedTour.Frame(r, e.Name);
+            GuidedTour.Frame(r, e.Pack == SimuLeanPacks.Core ? e.Name : e.Pack + "/" + e.Name);
 
             // click = place at the view's centre; drag = place where dropped
             var ev = Event.current;

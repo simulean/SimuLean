@@ -1,6 +1,6 @@
 # Downtime, shifts and the simulation calendar
 
-Guide to the interruption subsystem and the calendar added on 2026-09-29. Design and
+Failures, maintenance, shifts and dates. **In a scene, read section 1 and then [section 4](#4-in-a-unity-scene)**; sections 2, 3 and 5 are for who writes code or model files. Design and
 internals: `docs/architecture.md` §3.1 (calendar), §3.12 (downtime), §3.5 (serialization).
 
 ## 1. Calendar: simulation time ↔ dates
@@ -85,7 +85,7 @@ Add *SimuLean → Downtime* (`UnityDowntime`) to any GameObject:
    per target).
 2. Stop behaviour: state name (empty = the kind's: MTBF/MTTR BREAKDOWN, Timetable STOPPED, Shift OFF_SHIFT, Periodic
    SCHEDULED_DOWN), mode (*Kind Default* = a Shift AfterCurrent, the others Immediate), input / output blocking.
-3. MTBF/MTTR: the distributions (same editor as processing times); Shift: pattern text + holidays + extra windows (dated: `2026-11-14 06:00-14:00`);
+3. MTBF/MTTR: the distributions (same editor as processing times); Shift: pattern text + holidays (those of every shift go once in the *Holidays* of the Simulation Clock) + extra windows (dated: `2026-11-14 06:00-14:00`);
    Timetable: inline rows and/or a SQL query on the project database with a column mapping and
    per-code rules (`targetKeys` match the table's target column; empty = GameObject name);
    Periodic: first, period, duration, optional until, allow overlap, code (changing the kind clears a state left at
@@ -114,7 +114,7 @@ dt.Set(DowntimeKeys.State, "BREAKDOWN");
 config.Downtimes.Add(dt);
 ```
 
-The keys are the downtime component's field paths (`DowntimeKeys`, 2026-11-05: `stateName`, `mode`, `timeToFailure`,
+The keys are the downtime component's field paths (`DowntimeKeys`: `stateName`, `mode`, `timeToFailure`,
 `timeToRepair`, `firstFailure`, `basis`, `busyStates`, `failureCode`). Other kinds: `Timetable` (`rows` = a `List<DowntimeIntervalSettings>`:
 `target`, `start` (a model time or a date), `duration`, `state`, `mode`, `code`, `reason`; `overlap`), `Shift` (`shiftPattern`, `holidays`, `extraWindows`), `Periodic`
 (`periodicPeriod`, `periodicDuration`, `periodicFirst`, optional `periodicUntil`, `allowOverlap`, `periodicCode`):

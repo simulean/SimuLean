@@ -393,7 +393,10 @@ namespace SimuLean.Unity
                 control.Add(group);
                 return;
             }
-            var drop = new DropdownField(options, Math.Max(0, options.FindIndex(o => string.Equals(o, value, StringComparison.OrdinalIgnoreCase))));
+            int now = options.FindIndex(o => string.Equals(o, value, StringComparison.OrdinalIgnoreCase));
+            // a value that is not among the options is what would run: the first option in its place would say another
+            if (now < 0) { now = options.Count; options.Add(value); }
+            var drop = new DropdownField(options, now);
             drop.AddToClassList("sl-field");
             drop.style.width = 220;
             drop.RegisterValueChangedCallback(e => set(e.newValue));

@@ -1,7 +1,7 @@
 # Setups and changeovers
 
 Guide to a station's setup before its process. Design and internals: `docs/architecture.md` §3.2
-*Setups*; example scene `Assets/Scenes/Tutorials/05_Workshop.unity` (with its model card).
+*Setups*; a whole model `Assets/SimuLean.Unity/Editor/Tests/Scenes/05_Workshop.unity` (with its model card).
 
 ## 1. Where
 
@@ -58,6 +58,6 @@ set up for: **Group by setup** (`groupBySetup`). Items of one type then follow e
 waits for ever. *Items looked at* (`offerScan`, 0 = all) bounds the search. Grouping works behind an ordinary
 connection; a station pulling from a list orders by its pull query instead (e.g. the label first).
 
-`Assets/Scenes/Tutorials/05_Workshop.unity` puts a grouping
+`Assets/SimuLean.Unity/Editor/Tests/Scenes/05_Workshop.unity` puts a grouping
 buffer and a lathe with a setup matrix and its setter into a workshop (40 h, seeds 1..5: 974 out with 295
 changeovers against 633 out with 463 without grouping).

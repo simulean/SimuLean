@@ -1,0 +1,13 @@
+{"type": "FeatureCollection", "features": [
+{"type": "Feature", "properties": {"highway": "primary", "maxspeed": 70}, "geometry": {"type": "LineString", "coordinates": [[-30.035571, 44.996382], [-30.033647, 44.99726], [-30.031573, 44.997925], [-30.029407, 44.998458], [-30.027333, 44.999123], [-30.025408, 45.0]]}},
+{"type": "Feature", "properties": {"highway": "trunk", "maxspeed": 90}, "geometry": {"type": "LineString", "coordinates": [[-30.025408, 45.0], [-30.024219, 45.002701], [-30.022145, 45.005069], [-30.019524, 45.007231], [-30.01745, 45.009598], [-30.016261, 45.0123], [-30.009757, 45.012816], [-30.003252, 45.012619], [-29.996748, 45.011981], [-29.990243, 45.011784], [-29.983739, 45.0123], [-29.981269, 45.010081], [-29.979684, 45.007529], [-29.978647, 45.004771], [-29.977062, 45.002219], [-29.974592, 45.0]]}},
+{"type": "Feature", "properties": {"highway": "residential", "maxspeed": 30}, "geometry": {"type": "LineString", "coordinates": [[-30.025408, 45.0], [-30.020174, 45.000101], [-30.01515, 44.999262], [-30.010258, 44.997844], [-30.005234, 44.997005], [-30.0, 44.997106]]}},
+{"type": "Feature", "properties": {"highway": "residential", "maxspeed": 30}, "geometry": {"type": "LineString", "coordinates": [[-30.0, 44.997106], [-29.995071, 44.998364], [-29.989931, 44.998683], [-29.984661, 44.998422], [-29.979521, 44.998742], [-29.974592, 45.0]]}},
+{"type": "Feature", "properties": {"highway": "primary", "maxspeed": 70}, "geometry": {"type": "LineString", "coordinates": [[-29.974592, 45.0], [-29.972801, 45.001373], [-29.970676, 45.002448], [-29.968345, 45.00334], [-29.96622, 45.004416], [-29.964429, 45.005788]]}},
+{"type": "Feature", "properties": {"highway": "secondary", "maxspeed": 60}, "geometry": {"type": "LineString", "coordinates": [[-29.974592, 45.0], [-29.973409, 44.997167], [-29.973018, 44.99425], [-29.973117, 44.99128], [-29.972726, 44.988362], [-29.971543, 44.98553]]}},
+{"type": "Feature", "properties": {"highway": "residential", "maxspeed": 30}, "geometry": {"type": "LineString", "coordinates": [[-30.0, 44.997106], [-29.999216, 44.995561], [-29.999094, 44.993951], [-29.999381, 44.992302], [-29.999259, 44.990692], [-29.998476, 44.989147]]}},
+{"type": "Feature", "properties": {"name": "Depot"}, "geometry": {"type": "Point", "coordinates": [-30.035571, 44.996382]}},
+{"type": "Feature", "properties": {"name": "East Shop"}, "geometry": {"type": "Point", "coordinates": [-29.964429, 45.005788]}},
+{"type": "Feature", "properties": {"name": "South Shop"}, "geometry": {"type": "Point", "coordinates": [-29.971543, 44.98553]}},
+{"type": "Feature", "properties": {"name": "Town Shop"}, "geometry": {"type": "Point", "coordinates": [-29.998476, 44.989147]}}
+]}

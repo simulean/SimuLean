@@ -39,6 +39,27 @@ namespace SimuLean.Unity.Editor.Tests
             finally { Object.DestroyImmediate(root); }
         }
 
+        /// <summary>What the HUD says in short has the reason in it, where a message begins with a heading and a list, or a name or an example has a full stop.</summary>
+        [TestCase("The model's expressions read names it does not have:\n- 'Press' (exitLabels): no element 'Bufer'.", "'Press' (exitLabels): no element 'Bufer'.")]
+        [TestCase("KPI display names the model does not have:\n- 'Exit.outptu' is no metric. Did you mean output?\n- 'Ext.input'\n- 'x'", "'Exit.outptu' is no metric (and 2 more).")]
+        [TestCase("They do not fit (7 problem(s)):\n- a\n- b\n- … 5 more", "a (and 6 more).")]
+        [TestCase("'Machine No. 2': it has no delay. Give it one.", "'Machine No. 2': it has no delay.")]
+        [TestCase("Shift of Machine No. 2 is not a timetable. Write one.", "Shift of Machine No. 2 is not a timetable.")]
+        [TestCase("'St. James': the days (e.g. Mon-Fri. Or Sat) are missing. Write them.", "'St. James': the days (e.g. Mon-Fri. Or Sat) are missing.")]
+        [TestCase("The team's days, e.g. Mon-Fri, are missing. Write them.", "The team's days, e.g. Mon-Fri, are missing.")]
+        [TestCase("It reads:\n- no element 'Bufer' in the model; did you mean 'Buffer'?", "no element 'Bufer' in the model; did you mean 'Buffer'?")]
+        [TestCase("It has no output", "It has no output.")]
+        [TestCase("Nothing below:", "Nothing below.")]
+        public void TheShortReasonOfAModelThatDoesNotRunHasTheReasonInIt(string message, string inShort) => Assert.AreEqual(inShort, SimHud.Short(message));
+
+        [Test]
+        public void AShortReasonIsNeverLongerThanTwoLinesAndStillCountsTheOthers()
+        {
+            string s = SimHud.Short("It reads:\n- " + new string('x', 400) + "\n- two");
+            Assert.LessOrEqual(s.Length, 260);
+            StringAssert.EndsWith("… (and 1 more).", s);
+        }
+
         /// <summary>The clock: a scene model that cannot be built ends the run with one error; the next
         /// frames do not extract and build it again (they did, every frame, with a new seed logged each time).</summary>
         [Test]
@@ -77,6 +98,26 @@ namespace SimuLean.Unity.Editor.Tests
                 Call("Update");   // no second error (LogAssert fails the test on an unexpected one)
                 Call("Update");
                 Assert.IsFalse(clock.SimStarted);
+
+                // whoever presses Play sees it: the HUD says that the model does not run, and why
+                var hud = Make<SimHud>("Hud");
+                hud.simClock = clock;
+                var tree = hud.BuildInto(new UnityEngine.UIElements.VisualElement());
+                void Refresh()
+                {
+                    typeof(SimHud).GetField("nextTopBar", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(hud, -1f);
+                    typeof(SimHud).GetMethod("UpdateTopBar", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(hud, null);
+                }
+                bool Says(string text) => UnityEngine.UIElements.UQueryExtensions.Query<UnityEngine.UIElements.Label>(tree).ToList().Exists(l => l.text.Contains(text));
+                var box = UnityEngine.UIElements.UQueryExtensions.Q(tree, "refusal");
+                Refresh();
+                Assert.IsTrue(Says("Does not run"), "the state of the run");
+                Assert.AreEqual(UnityEngine.UIElements.DisplayStyle.Flex, box.style.display.value);
+                Assert.IsTrue(Says("Crew"), "the reason");
+                clock.RunSimulation();
+                Refresh();
+                Assert.IsFalse(Says("Does not run"), "a new run forgets it");
+                Assert.AreEqual(UnityEngine.UIElements.DisplayStyle.None, box.style.display.value);
             }
             finally
             {

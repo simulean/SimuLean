@@ -261,6 +261,8 @@ namespace SimuLean.Unity
         public static SceneExtraction ExtractForRun(GameObject root = null, bool sceneRun = false, System.Action<SimulationConfig> progress = null, bool oneRun = false)
         {
             var x = Extract(root, sceneRun);
+            var onDemand = x.ElementIds.Keys.Where(e => e is UnityMilkRun { WasOnDemand: true }).Select(e => e.name).ToList();
+            if (onDemand.Count > 0) throw new System.InvalidOperationException(UnityMilkRun.WasOnDemandText(onDemand));
             if (progress != null) progress(x.Config);
             x.Config.Warnings.AddRange(OldGeometry.Of(root != null ? root.scene : UnityEngine.SceneManagement.SceneManager.GetActiveScene()));
             return x;

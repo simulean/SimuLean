@@ -2,7 +2,7 @@
 
 | File | Use |
 |---|---|
-| `simulean-logo-light.svg` | The wordmark on light backgrounds (README, documents, slides). |
+| `simulean-logo-light.svg` | The wordmark on light backgrounds (documents, slides). The README and the wiki open with `docs/images/wiki-banner.png`. |
 | `simulean-logo-dark.svg` | The wordmark on dark backgrounds. |
 | `simulean-icon.svg`, `simulean-icon-512.png` | The icon where the name is not written next to it: organisation avatar, favicon, app icon. |
 | `simulean-social-preview.png` | The repository's social preview (1280 × 640). |

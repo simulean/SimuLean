@@ -56,9 +56,9 @@ SECTOR_DIRS = {
     'Assets/SimuLean.Gis/': 'Roads',
     'Assets/SimuLean.Continuous/': 'Continuous',        # a module pack: its code is the module's own folder
 }
-# the packs with content of their own: the sectors and the Continuous module (Manufacturing and Intralogistics stay in
+# the packs with content of their own: the sectors, the Continuous module and the practicals of Education (Manufacturing and Intralogistics stay in
 # the core)
-PACKS = ('Automotive', 'Shipbuilding', 'Ports', 'Healthcare', 'Roads', 'Airport', 'Continuous')
+PACKS = ('Automotive', 'Shipbuilding', 'Ports', 'Healthcare', 'Roads', 'Airport', 'Continuous', 'Education')
 # code that names every sector's content (registries, developer tools): it decides no folder's pack
 NEUTRAL_FILES = {'Assets/SimuLean.Unity/Editor/Tools/LibraryIconRenderer.cs',
                  'Assets/SimuLean.Unity/Editor/Tools/PeopleAnimationBuilder.cs',
@@ -238,7 +238,8 @@ def classify():
         lf = folder_of(path)
         if lf is not None:
             return pack.get(lf, CORE)
-        return pack.get(path, CORE)
+        # a pack's scene outside its Scenes/ (a solution of Education) is in no table, but it uses the pack's files as its own
+        return pack.get(path, location(path))
 
     def ref_packs(path):
         return {owner(r) for r in refs.get(path, ())} - {CORE}

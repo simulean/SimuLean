@@ -57,5 +57,29 @@ namespace SimuLean.Unity.Editor.Tests
             }
             Assert.IsEmpty(problems, string.Join("\n", problems));
         }
+
+        /// <summary>The clock's inspector draws its fields one by one, so one left out cannot be set by a user at all.</summary>
+        [Test]
+        public void EveryFieldOfTheClockIsInItsInspector()
+        {
+            var throughItsProperties = new HashSet<string> { "m_Script", "seedMode", "seed" };   // changed in Play mode too: DrawSeedSection
+            var go = new GameObject("InspectorCoverage") { hideFlags = HideFlags.HideAndDontSave };
+            UnityEditor.Editor editor = null;
+            try
+            {
+                editor = UnityEditor.Editor.CreateEditor(go.AddComponent<UnitySimClock>());
+                string source = MonoScript.FromScriptableObject(editor).text;
+                var missing = new List<string>();
+                var it = editor.serializedObject.GetIterator();
+                for (bool enter = true; it.NextVisible(enter); enter = false)
+                    if (!throughItsProperties.Contains(it.name) && !source.Contains($"FindProperty(\"{it.name}\")")) missing.Add(it.name);
+                Assert.IsEmpty(missing, "fields of the Simulation Clock its inspector does not draw");
+            }
+            finally
+            {
+                if (editor != null) Object.DestroyImmediate(editor);
+                Object.DestroyImmediate(go);
+            }
+        }
     }
 }

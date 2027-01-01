@@ -18,6 +18,10 @@ namespace SimuLean.Unity
     /// own model (its renderers); the marker is rebuilt when enabled and never saved.</para>
     /// <para>The element prefab's generic stand-in (its <c>StandIn</c> child, the workstation it is drawn as) shows only while
     /// the look is Model and no model is chosen: an element with its own model, a custom one, or none, never shows both.</para>
+    /// <para>Where the element's own object is a shape (the pad of a Queue, a Source or a Sink) its scale would flatten the
+    /// model: the <c>Model</c> child undoes that scale and the model stands inside it at its own size
+    /// (<see cref="ModelRoot"/>), on the element's floor point. A Source's or a Sink's shape then steps aside, as a stand-in
+    /// does; a Queue's pad, where its items stand, keeps its own switch.</para>
     /// </summary>
     [ExecuteAlways]
     [DisallowMultipleComponent]
@@ -96,6 +100,23 @@ namespace SimuLean.Unity
         /// <summary>The model instance (the <c>Model</c> child), or null.</summary>
         public Transform Instance => transform.Find(ModelChild);
 
+        /// <summary>The child of <see cref="Instance"/> that is the model, when the Model child undoes the element's scale.</summary>
+        public const string AtItsSizeChild = "ModelAtItsSize";
+
+        /// <summary>The model undoes the scale of the element, whose own object is a shape.</summary>
+        public bool AtItsSize => Instance is Transform i && i != null && i.Find(AtItsSizeChild) != null;
+
+        /// <summary>The root of the model itself: <see cref="Instance"/>, or what it holds when it undoes the element's scale; or null.</summary>
+        public Transform ModelRoot
+        {
+            get
+            {
+                var i = Instance;
+                var inner = i != null ? i.Find(AtItsSizeChild) : null;
+                return inner != null ? inner : i;
+            }
+        }
+
         /// <summary>The station whose model (<see cref="Instance"/>, rebuilt from <see cref="Chosen"/>) <paramref name="t"/> is
         /// or is inside, or null. Other children of a station — kit pieces or models placed under it so they move with it —
         /// are not its model: they keep their own <see cref="HiddenModelParts"/>.</summary>
@@ -146,10 +167,11 @@ namespace SimuLean.Unity
             // the own renderers are switched back on only if this look switched them off (a pad hidden by hand stays
             // hidden); that flag is saved (else it is lost at a reload and the element stays invisible) and a queue's
             // pad setting is kept
-            bool hide = look != Look.Model;
+            bool aside = AtItsSize && GetComponent<UnityQueue>() == null;   // the model stands in the place of the own shape
+            bool hide = look != Look.Model || aside;
             if (hide || hidOwn)
             {
-                bool show = OwnModelShown(look, gameObject);
+                bool show = OwnModelShown(look, gameObject) && !aside;
                 foreach (var r in GetComponents<Renderer>()) if (r.enabled != show) r.enabled = show;
                 hidOwn = hide;
             }
@@ -188,6 +210,27 @@ namespace SimuLean.Unity
                 if (Stale) Rebuild();
                 ApplyLook();
             };
+        }
+
+        // the element scaled afterwards: the model keeps its size. Written only when it differs, so opening a scene changes nothing
+        private void Update()
+        {
+            if (!Application.isPlaying && AtItsSize) UndoScale(Instance);
+        }
+
+        private void UndoScale(Transform holder)
+        {
+            float Undone(float s) => Mathf.Abs(s) > 1e-6f ? 1f / s : 1f;
+            var of = transform.lossyScale;
+            var scale = new Vector3(Undone(of.x), Undone(of.y), Undone(of.z));
+            if ((Vector3.Scale(holder.localScale, of) - Vector3.one).magnitude > 1e-3f) holder.localScale = scale;
+        }
+
+        // the element's own object is drawn: seen now, or hidden only by the look
+        private bool HasOwnShape()
+        {
+            var own = GetComponent<Renderer>();
+            return own != null && (own.enabled || hidOwn || (transform.lossyScale - Vector3.one).magnitude > 1e-3f);
         }
 
         // the parts named in hiddenParts switched off: a node at any depth with its levels of detail, or the <name>_LOD<n>
@@ -230,16 +273,24 @@ namespace SimuLean.Unity
             shownSource = chosen;
             if (chosen != null)
             {
+                Transform holder = null;
+                if (HasOwnShape())
+                {
+                    holder = new GameObject(ModelChild).transform;
+                    holder.SetParent(transform, false);
+                    UndoScale(holder);
+                }
+                var under = holder != null ? holder : transform;
                 var inst = UnityEditor.PrefabUtility.IsPartOfPrefabAsset(chosen)
-                    ? (GameObject)UnityEditor.PrefabUtility.InstantiatePrefab(chosen, transform)
-                    : Instantiate(chosen, transform);
-                inst.name = ModelChild;
+                    ? (GameObject)UnityEditor.PrefabUtility.InstantiatePrefab(chosen, under)
+                    : Instantiate(chosen, under);
+                inst.name = holder != null ? AtItsSizeChild : ModelChild;
                 inst.transform.localPosition = Vector3.zero;
                 // the model's own root rotation / scale (e.g. a Z-up import turned 270° about X) are kept
                 inst.transform.localRotation = Quaternion.Euler(0f, modelYaw, 0f) * chosen.transform.localRotation;
                 inst.transform.localScale = chosen.transform.localScale;
                 HideParts(inst.transform);
-                UnityEditor.Undo.RegisterCreatedObjectUndo(inst, "Station model");
+                UnityEditor.Undo.RegisterCreatedObjectUndo(holder != null ? holder.gameObject : inst, "Station model");
             }
             var socket = byRule ? null : Socket();
             foreach (var fi in rebind)

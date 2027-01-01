@@ -59,8 +59,9 @@ namespace SimuLean.Unity.Editor
                     {
                         if (GUILayout.Button(new GUIContent("Register a Planner…", "A program that is already on this computer."), GUILayout.MinWidth(60)))
                             OpenPlannerForm(new PlannerForm(new PlannerProgram(), ""));
-                        if (GUILayout.Button(new GUIContent("Create an Example in Python…", "Writes a small planner that works, to change it: it only needs Python."), GUILayout.MinWidth(60)))
-                            NewPythonPlanner();
+                        bool example = GUILayout.Button(new GUIContent("Create an Example in Python…", "Writes a small planner that works, to change it: it only needs Python."), GUILayout.MinWidth(60));
+                        GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Create an Example in Python…");
+                        if (example) NewPythonPlanner();
                     }
             }
         }

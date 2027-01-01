@@ -1,0 +1,39 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write in English or in Spanish, and begin the title with [EN] or [ES]. Everyone can read it: no names of students, no company data.
+
+        Escribe en español o en inglés, y empieza el título con [ES] o [EN]. Lo puede leer cualquiera: sin nombres de estudiantes ni datos de empresas.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What did you want to do? · ¿Qué querías hacer?
+      placeholder: "Two machines that share one operator · Dos máquinas que comparten un operario"
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened? · ¿Qué ha pasado?
+      description: "If there is a red message in the Console, copy it as text. · Si hay un mensaje en rojo en la Console, cópialo como texto."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of SimuLean · Versión de SimuLean
+      placeholder: "1.6.1"
+  - type: dropdown
+    id: system
+    attributes:
+      label: System · Sistema
+      options:
+        - Windows
+        - macOS
+        - Linux
+  - type: textarea
+    id: model
+    attributes:
+      label: The smallest model that shows it · El modelo más pequeño que lo enseña
+      description: "In SimuLean: Models ▸ My models ▸ Export…. Put the file in a .zip (up to 25 MB) and drop it here. · En SimuLean: Models ▸ My models ▸ Export…. Mete el archivo en un .zip (hasta 25 MB) y suéltalo aquí."

@@ -25,6 +25,7 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.Space(4);
             EditorGUILayout.LabelField("Fields   (name · kind · label / built-in / formula · Mon = monitor)", EditorStyles.miniBoldLabel);
             EditorGUILayout.PropertyField(serializedObject.FindProperty("fields"), new GUIContent("Fields"), true);
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Fields");
             string fieldError = ValidateFields(list);
             if (fieldError != null) EditorGUILayout.HelpBox(fieldError, MessageType.Error);
 
@@ -34,6 +35,7 @@ namespace SimuLean.Unity.Editor
             if (!string.IsNullOrEmpty(order.stringValue) && !options.Contains(order.stringValue)) options.Add(order.stringValue);
             int index = string.IsNullOrEmpty(order.stringValue) ? 0 : options.IndexOf(order.stringValue);
             int chosen = EditorGUILayout.Popup(new GUIContent("Default Order By", "Order of the pulls without their own"), index, options.ToArray());
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Default Order By");
             order.stringValue = chosen == 0 ? "" : options[chosen];
             using (new EditorGUI.DisabledScope(chosen == 0))
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("defaultDescending"), new GUIContent("Highest First"));

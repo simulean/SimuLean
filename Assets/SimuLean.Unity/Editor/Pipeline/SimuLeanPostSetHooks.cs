@@ -122,6 +122,7 @@ namespace SimuLean.Unity.Editor
             PostSetHook.Rebuilds<StationModel>((sm, e) => StationModel.LookFields.Contains(e.Path.Split('.')[0].Split('[')[0]), (sm, e) =>
             {
                 sm.Rebuild();
+                sm.ApplyLook();   // what stood in its place steps aside
                 e.Rebuilt = "station model";
             }),
             // shown as a model, a virtual step or nothing: its own renderers and stand-in follow at once
@@ -148,7 +149,8 @@ namespace SimuLean.Unity.Editor
             PostSetHook.Checks<StationModel>((sm, e) => StationModel.LookFields.Contains(e.Path.Split('.')[0].Split('[')[0]),
                                              (sm, e) =>
                                              {
-                                                 AddWarning(e, sm.Instance != null ? ModelParts.UnmatchedWarning(sm.name, sm.Instance, sm.hiddenParts) : null);
+                                                 AddWarning(e, ModelPlaceWarning(sm));
+                                                 AddWarning(e, sm.Instance != null ? ModelParts.UnmatchedWarning(sm.name, sm.ModelRoot, sm.hiddenParts) : null);
                                                  if (e.Path.Split('.')[0].Split('[')[0] != HiddenPartsKey) return;
                                                  AddWarning(e, PiecesUnderStationWarning(sm));
                                                  if (sm.Instance == null && sm.StandIn != null && ModelParts.Names(sm.hiddenParts).Count > 0)
@@ -247,6 +249,29 @@ namespace SimuLean.Unity.Editor
             return $"'{sm.name}'.hiddenParts hides parts of its own model only; placed under it, {string.Join(", ", pieces.Select(p => "'" + p + "'"))} " +
                    $"{(pieces.Count == 1 ? "has" : "have")} such parts and keep{(pieces.Count == 1 ? "s" : "")} them: " +
                    $"simulean_set object=<piece> key=hiddenParts value={list}.";
+        }
+
+        // a station's model is a drawing: the words of the inspector's 3D model field
+        private static void RefuseWhatIsNoModel(SerializedObject station, string path)
+        {
+            var given = new List<UnityEngine.Object>();
+            if (path == nameof(StationModel.custom)) given.Add(station.FindProperty(path).objectReferenceValue);
+            else if (path.StartsWith(nameof(StationModel.options), StringComparison.Ordinal))
+            {
+                var options = station.FindProperty(nameof(StationModel.options));
+                for (int i = 0; i < options.arraySize; i++) given.Add(options.GetArrayElementAtIndex(i).FindPropertyRelative("model").objectReferenceValue);
+            }
+            foreach (var model in given)
+                if (StationModelField.Refusal(model as GameObject) is string no) throw new ArgumentException(no);
+        }
+
+        // a model given over a body placed under the element
+        private static string ModelPlaceWarning(StationModel sm)
+        {
+            var element = sm.GetComponent<SElement>();
+            if (element == null || sm.Chosen == null) return null;
+            var body = StationModelField.BodyOfItsOwn(element);
+            return body.Count == 0 ? null : $"'{sm.name}' is drawn by {string.Join(", ", body.Select(b => "'" + b.name + "'"))} under it, which stays: the model given is drawn over it.";
         }
 
         private static void AddWarning(FieldEdit edit, string warning)

@@ -32,13 +32,13 @@ namespace SimuLean.Unity.Editor
     /// </summary>
     public partial class SimuLeanWindow : EditorWindow
     {
-        private static readonly string[] Tabs = { "Models", "Library", "Model", "Data", "Fit", "Experiments", "Results", "Settings" };
-        private const string PrefTab = "SimuLean.Window.Tab";
+        private static readonly string[] Tabs = { "My models", "Tutorials", "Examples", "Library", "Model", "Data", "Fit", "Experiments", "Results", "Settings" };
+        private const string PrefTab = "SimuLean.Window.Page";   // its name: a tab more moves the numbers
 
         // the tabs by what one is doing; those that go together share a section and are chosen under it
         private static readonly (GUIContent name, string[] tabs)[] Sections =
         {
-            (new GUIContent("Models", "Your models and the examples"), new[] { "Models" }),
+            (new GUIContent("Models", "Your models, the tutorials and the examples"), new[] { "My models", "Tutorials", "Examples" }),
             (new GUIContent("Build", "The library to build with, and what the open model has"), new[] { "Library", "Model" }),
             (new GUIContent("Data", "Tables and files, and distributions fitted to them"), new[] { "Data", "Fit" }),
             (new GUIContent("Experiments", "Experiments and optimisation"), new[] { "Experiments" }),
@@ -51,6 +51,7 @@ namespace SimuLean.Unity.Editor
         /// <summary>The names of the tabs that have a section.</summary>
         internal static IEnumerable<string> TabsInSections => Sections.SelectMany(s => s.tabs);
         internal static IReadOnlyList<string> AllTabs => Tabs;
+        internal static IEnumerable<string> SectionTexts => SectionNames.Select(s => s.text);
 
         /// <summary>The width there is for what a tab shows.</summary>
         private float BodyWidth => position.width - 2 * SimuLeanGUI.Margin;
@@ -93,12 +94,23 @@ namespace SimuLean.Unity.Editor
         }
 
         // the tab shown, which its section comes back to
-        private void Take(int tabIndex)
+        internal void Take(int tabIndex)
         {
-            if (tab != tabIndex) told.Clear();
+            if (tab != tabIndex) { told.Clear(); copyOpened = null; modelsScroll = Vector2.zero; }
             tab = Mathf.Clamp(tabIndex, 0, Tabs.Length - 1);
-            EditorPrefs.SetInt(PrefTab, tab);
+            LastTab = Tabs[tab];
             SessionState.SetString("SimuLean.Page." + SectionNow, Tabs[tab]);
+        }
+
+        /// <summary>The tab the window opens on: the last one shown. None yet, empty.</summary>
+        internal static string LastTab { get => EditorPrefs.GetString(PrefTab, ""); set => EditorPrefs.SetString(PrefTab, value); }
+
+        // the page of a section that has none to come back to
+        private string FirstPage(int section)
+        {
+            if (Sections[section].tabs[0] != "My models") return Sections[section].tabs[0];
+            if (modelList == null || exampleList == null) RefreshModels();
+            return FirstModelsPage(modelList);
         }
 
         // less for the names of the fields where there is little for both
@@ -109,7 +121,7 @@ namespace SimuLean.Unity.Editor
         private void OnEnable()
         {
             titleContent = new GUIContent("SimuLean", UnityEngine.Resources.Load<Texture2D>(BrandFolder + UiTokens.Icon.File));
-            tab = EditorPrefs.GetInt(PrefTab, 0);
+            tab = TabIndex(LastTab);   // none yet: chosen when it is drawn, once the models can be read
             wantsMouseMove = true;   // the charts say the values under the pointer
             BuildRegistry();
             SceneView.duringSceneGui -= OnSceneGUI;
@@ -128,6 +140,7 @@ namespace SimuLean.Unity.Editor
             LayoutActions.Changed += Repaint;
             LayoutComparison.Changed -= Repaint;
             LayoutComparison.Changed += Repaint;
+            TellAgain();
         }
 
         private void OnResultsProduced(SimuLean.Results.ResultSet set) => needsRepaint = true;   // any thread: repainted in Update
@@ -178,6 +191,7 @@ namespace SimuLean.Unity.Editor
         {
             if (entries == null) BuildRegistry();
             if (Event.current.type == EventType.Layout) { foldsThere = foldsDrawn; foldsDrawn = new List<(string, bool)>(); }
+            if (tab < 0) tab = TabIndex(FirstPage(0));
             DrawBrandHeader();
             DrawSections();
             using var rows = SimuLeanGUI.RoomyRows.Begin();
@@ -186,9 +200,10 @@ namespace SimuLean.Unity.Editor
             DrawPages();
             DrawRunStrip();
             told.Draw();
+            DrawCopyOpened();
             switch (Tabs[Mathf.Clamp(tab, 0, Tabs.Length - 1)])
             {
-                case "Models": DrawModels(); break;
+                case "My models": case "Tutorials": case "Examples": DrawModels(Tabs[tab]); break;
                 case "Library": DrawLibrary(); break;
                 case "Model": DrawModel(); break;
                 case "Data": DrawData(); break;
@@ -205,7 +220,7 @@ namespace SimuLean.Unity.Editor
         {
             int now = SectionNow, chosen = SimuLeanGUI.Tabs(now, SectionNames, true);
             // back to the page it was left in
-            if (chosen != now) GoTo(SessionState.GetString("SimuLean.Page." + chosen, Sections[chosen].tabs[0]));
+            if (chosen != now) GoTo(SessionState.GetString("SimuLean.Page." + chosen, "") is string page && page.Length > 0 ? page : FirstPage(chosen));
         }
 
         private void DrawPages()
@@ -214,6 +229,8 @@ namespace SimuLean.Unity.Editor
             if (pages.Length < 2) return;
             int now = Array.IndexOf(pages, Tabs[tab]);
             int chosen = GUILayout.Toolbar(now, pages.Select(PageName).ToArray(), GUILayout.Height(24), GUILayout.MaxWidth(pages.Length * 110));
+            var strip = GUILayoutUtility.GetLastRect();
+            for (int i = 0; i < pages.Length; i++) GuidedTour.Frame(new Rect(strip.x + strip.width * i / pages.Length, strip.y, strip.width / pages.Length, strip.height), PageMark(pages[i]));
             if (chosen != now) GoTo(pages[chosen]);
             EditorGUILayout.Space(4);
         }

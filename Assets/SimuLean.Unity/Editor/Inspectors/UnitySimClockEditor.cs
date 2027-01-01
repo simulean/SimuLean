@@ -58,6 +58,8 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.PropertyField(
                 serializedObject.FindProperty("maxTime"),
                 new GUIContent($"Max Simulation Time ({SimuLeanGUI.TimeUnit})", "Simulated time duration of one scenario run, in model time units (Seconds per Time Unit below)."));
+            var warmup = serializedObject.FindProperty("warmupTime");
+            EditorGUILayout.PropertyField(warmup, new GUIContent($"Warm-up Time ({SimuLeanGUI.TimeUnit})", warmup.tooltip));
             EditorGUILayout.PropertyField(
                 serializedObject.FindProperty("timeScale"),
                 new GUIContent("Time Scale", "Simulation speed multiplier relative to Unity time."));

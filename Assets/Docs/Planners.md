@@ -5,6 +5,8 @@ of yours: a heuristic, or an optimisation model with any solver behind it. SimuL
 the work as it says and measures what came of it, so your method is compared with the team's own rules on the same model
 and the same random numbers.
 
+The tutorial *Connect a Planner* (*SimuLean ▸ Tutorials*) connects the one that is included and compares it with a simple rule.
+
 ## Do I need one?
 
 Start at the top; go down only when the row above is not enough.
@@ -88,7 +90,7 @@ ways.
 
 `Tools/Planner/examples/quiet_ways.py` is an example: it keeps clear of the tracks that others are about to use. It pays on a full
 floor with several ways of about the same length; where there is only one good way, it changes nothing. To see the ways, add a
-*Vehicle Ways* to the scene (*Visualization*) and press **Y** in Play.
+*Vehicle Ways* to the scene (*Settings ▸ Run-time views*) and press **Y** in Play.
 
 Deadlock avoidance looks at the way each vehicle has, whoever chose it. With many vehicles on very long ways it may find no
 order for some entries: they are made and counted (`uncertified_entries`), as on any floor that is too full.

@@ -203,11 +203,11 @@ class TheModule(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "other.json")
             with open(path, "w", encoding="utf-8") as f:
-                json.dump(dict(text, engine="another"), f)
+                json.dump(dict(text, engine="another", simulean="1.0.0"), f)
             with warnings.catch_warnings(record=True) as told:
                 warnings.simplefilter("always")
                 simulean.load(path, runner=RUNNER).close()
-            self.assertTrue(any("another" in str(w.message) for w in told))
+            self.assertTrue(any("SimuLean 1.0.0, engine another" in str(w.message) for w in told))
             with self.assertRaises(simulean.RequestRefused):
                 simulean.load(path, runner=RUNNER, strict=True)
 

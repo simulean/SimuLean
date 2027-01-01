@@ -33,7 +33,7 @@ uses (`ModelSession`). Every request has an `id`, which comes back on every line
 
 | Request | Answer |
 |---|---|
-| `{"kind": "load", "file"}` | `loaded`: `elements`, `horizon`, `warmup`, `timeUnit`, `writtenBy` (the engine that wrote the file, its root key `engine`) |
+| `{"kind": "load", "file"}` | `loaded`: `elements`, `horizon`, `warmup`, `timeUnit`, `writtenBy` (the engine that wrote the file, its root key `engine`), `madeWith` (its SimuLean, the root key `simulean`) |
 | `{"kind": "describe"}` | `description`: `parameters` (`path`, `label`, `kind`, `value`, `min`, `max`, `options`, `length`) and `metrics` (`path`, `value`, of one run) |
 | `{"kind": "evaluate", "points": [{path: value}…], "metrics": {name: path}, "replications", "seed", "threads", "horizon", "warmup", "confidence"}` | `evaluation` for each run as it ends (`point`, `replication`, `seed`, `values`, `end`, or `error`; `t` = the Student quantile of the interval), then `evaluated` |
 | `{"kind": "save", "file", "names", …}`, the rest as `evaluate` | `saved`: the points run again with every statistic, written as the Results tab opens them |
@@ -45,6 +45,12 @@ request. `simulean serve --parent PID` ends when that program does, also in the 
 `ConfigJson` writes it, the study's fields as `simulean_run_headless` takes them: `Horizon` (−1 = the model's), `Replications`, `Seed`,
 `Factors`, `Metrics`, `Scenarios`, `Where`, `Derived`, `Confidence`, `Warmup`, `NoProgress`, `Detail`, `Threads`, `CompareTo`), or a model file alone
 (one run with the model's settings). A `format` newer than the runner's is refused.
+
+**Files of another version** — every file also says at its root the SimuLean that wrote it (`"simulean": "1.6.0"`) and its random
+generator (`"random"`). A file of a newer version, or of one that drew its random numbers in another way, runs with a warning in
+the answer that its figures may differ. A setting that a later version took away is still understood for a year, with a warning
+(`OldNames` in the engine). What cannot be read is refused by its name, and the message says which version wrote the file and
+what to do. A file without these keys is read without a word about them. Every answer has `simulean`, the runner's own version.
 
 **Engine fingerprint** — `engine` in every answer: a hash of the engine sources the runner was built from
 (`Fingerprint.targets` at build time, `EngineFingerprint.OfSources` in the engine; `runnertests` checks they agree). The

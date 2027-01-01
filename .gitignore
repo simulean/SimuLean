@@ -67,6 +67,8 @@ Tools/FloorPlan/work/
 
 # Claude Code test-gate hook state
 .claude/hooks/.state/
+# a person's own Claude Code settings
+.claude/settings.local.json
 
 # EditMode tests: temporary copy of a scene that is open in the editor (IsolatedScene)
 /Assets/__SimuLeanTestScene__.unity

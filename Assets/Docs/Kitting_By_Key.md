@@ -9,16 +9,16 @@ item it takes** (its pull requirement), **the holder decides whether the item is
 
 - Main input: the blocks (one main item per assembly).
 - Component input: the yard.
-- *Pull Mode* **Single Label**, *Label Name* `block`, *Label Value* **empty** — the value comes from the main item:
+- *Component admission* **Single Label**, *Label* `block`, *Value* **empty** — the value comes from the main item:
   the bay admits only the sub-block whose `block` equals its block's. The key may be a number (`block = 3`) or a text
   (`sku = 'Garments'`): a number matches a numeric label, a text a text label. A main item without the key admits
   nothing (a warning says so).
-- **Capacity** n = n assemblies in parallel in one element (each with its own main item and its own match), e.g. three
+- **Assemblies** (`capacity`) n = n assemblies in parallel in one element (each with its own main item and its own match), e.g. three
   bays of the same kind as one Combiner of capacity 3.
 
 ## The yard: two ways
 
-1. **Direct connection** — Queue (or Multi-Server) connected to every bay, **Release Mode: Any Accepted**: the yard
+1. **Direct connection** — Queue (or Multi-Server) connected to every bay, **Release order: Any Accepted**: the yard
    offers each part it holds (oldest first) until a bay accepts one. With *FIFO* (the default) a part nobody wants
    yet at the head holds the others back — the model deadlocks (the run monitor reports it).
 2. **Through a list** — the yard pushes its parts to a **SimList**; each bay's component input pulls from it

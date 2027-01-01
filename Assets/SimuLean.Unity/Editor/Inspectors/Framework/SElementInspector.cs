@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using UnityEditor;
 using UnityEditor.EditorTools;
@@ -95,17 +96,35 @@ namespace SimuLean.Unity.Editor
             foreach (var el in Elements)
                 if (el != null && el.GetComponent<SElementConnectionGizmo>() is SElementConnectionGizmo g)
                     g.hideFlags |= HideFlags.HideInInspector;
+            // so is the look: its component holds the data and is drawn only where that section does not show it
+            KeepLookInOnePlace();
+        }
+
+        private List<StationModel> looks;
+
+        internal bool KeepLookInOnePlace()
+        {
+            var elements = Elements.ToList();
+            looks = elements.Select(e => e.GetComponent<StationModel>()).Where(m => m != null).ToList();
+            return StationModelField.Reach(elements, HasVisual);
+        }
+
+        protected virtual void OnDisable()
+        {
+            // the element removed from its object: the station model it leaves is seen again
+            if (looks != null) foreach (var sm in looks) StationModelField.PutBack(sm);
         }
 
         public override void OnInspectorGUI()
         {
             using var rows = SimuLeanGUI.RoomyRows.Begin();
             serializedObject.Update();
+            // a station model added or an element changed since the inspector opened
+            if (Event.current.type == EventType.Layout && KeepLookInOnePlace())
+                EditorApplication.delayCall += () => ActiveEditorTracker.sharedTracker.ForceRebuild();
             DrawElementHeader();
 
-            bool parameters = SimuLeanGUI.Section(Key("Parameters"), "Parameters");
-            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), Key("Parameters"));
-            if (parameters)
+            if (SimuLeanGUI.Section(Key("Parameters"), "Parameters"))
             { EditorGUI.indentLevel++; remainingDrawn = false; DrawParameters(); if (!remainingDrawn) DrawParametersLeft(); DrawProperties(); EditorGUI.indentLevel--; }
             if (SimuLeanGUI.Section(Key("Flow"), "Flow", false, Common(FlowSummary)))
             {
@@ -142,7 +161,7 @@ namespace SimuLean.Unity.Editor
                 EditorGUI.indentLevel--;
             }
             if (HasVisual && SimuLeanGUI.Section(Key("Visual"), "Visual", false))
-            { EditorGUI.indentLevel++; remainingDrawn = false; DrawVisual(); if (!remainingDrawn) DrawRemaining(true); DrawConnectionSwitch(); EditorGUI.indentLevel--; }
+            { EditorGUI.indentLevel++; StationModelField.Draw(Elements, TypeDisplayName); remainingDrawn = false; DrawVisual(); if (!remainingDrawn) DrawRemaining(true); DrawConnectionSwitch(); EditorGUI.indentLevel--; }
             if (Application.isPlaying && SimuLeanGUI.Section(Key("Statistics"), "Statistics"))
             {
                 EditorGUI.indentLevel++;

@@ -81,6 +81,7 @@ namespace SimuLean.Unity.Editor
                 int picked = EditorGUILayout.Popup(-1, plannerNames, GUILayout.Width(20));
                 if (picked >= 0) planner.stringValue = plannerNames[picked];
             }
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Planner");
             if (plannersProblem != null) EditorGUILayout.HelpBox(plannersProblem, MessageType.Warning);
             string name = planner.stringValue.Trim();
             // also without a planner: a study that compares it with none reads both
@@ -89,6 +90,7 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.PropertyField(serializedObject.FindProperty("plannerParameters"), true);
             var wait = serializedObject.FindProperty("longestWait");
             EditorGUILayout.PropertyField(wait);
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Longest Wait");
             if (name.Length > 0 && wait.floatValue <= 0)
                 EditorGUILayout.HelpBox("A planner needs a Longest Wait above 0.", MessageType.Warning);
             EditorGUILayout.PropertyField(serializedObject.FindProperty("planLatency"));
@@ -101,8 +103,10 @@ namespace SimuLean.Unity.Editor
             var capacity = serializedObject.FindProperty("capacity");
             var rounds = serializedObject.FindProperty("rounds");
             EditorGUILayout.PropertyField(capacity);
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Capacity");
             if (capacity.floatValue <= 0 && rounds.enumValueIndex == 0) return;
             EditorGUILayout.PropertyField(rounds);
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Rounds");
             if (rounds.enumValueIndex == 0) return;
             EditorGUILayout.PropertyField(serializedObject.FindProperty("fillWait"));
             if (rounds.enumValueIndex == (int)SimuLean.Resources.RoundRule.AnyPickUp && serializedObject.FindProperty("fillWait").floatValue > 0)
@@ -141,7 +145,7 @@ namespace SimuLean.Unity.Editor
             DrawHeader(team);
             bool abroad = team.travel != TeamTravel.Abstract;
             if (team.members == null || team.members.Count == 0) EditorGUILayout.HelpBox("The team has no members: its requests will never be served.", MessageType.Warning);
-            if (abroad && team.homeNode == null) EditorGUILayout.HelpBox("Spatial travel needs a home node (Travel).", MessageType.Warning);
+            if (abroad && team.homeNode == null && !ExtractionRules.UsesAutoPoints(team.travel)) EditorGUILayout.HelpBox("Spatial travel needs a home node (Travel).", MessageType.Warning);
             if (SimuLeanGUI.Section("Team.Members", "Members", true, team.members.Count.ToString())) DrawMembers(team);
             if (SimuLeanGUI.Section("Team.Requests", "Requests", true, Chosen("assignment"))) DrawRequests();
             if (SimuLeanGUI.Section("Team.Travel", "Travel", true, Chosen("travel"))) DrawTravel();
@@ -178,6 +182,7 @@ namespace SimuLean.Unity.Editor
                     serializedObject.Update();
                 }
             }
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Add members");
         }
 
         // which request first, for which member, and how many at a time
@@ -193,10 +198,12 @@ namespace SimuLean.Unity.Editor
                 new GUIContent("Rule Parameters", serializedObject.FindProperty("ruleParameters").tooltip), true);
             EditorGUILayout.PropertyField(serializedObject.FindProperty("resourceOrder"),
                 new GUIContent("Resource Order", "Which free member takes a request (empty = longest idle first; distance = the nearest)."));
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Resource Order");
             EditorGUILayout.PropertyField(serializedObject.FindProperty("resourceOrderName"),
                 new GUIContent("Resource Order Name", serializedObject.FindProperty("resourceOrderName").tooltip));
             var assignment = serializedObject.FindProperty("assignment");
             EditorGUILayout.PropertyField(assignment);
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Assignment");
             if (assignment.enumValueIndex == (int)SimuLean.Resources.AssignmentMode.Batch)
             {
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("batchPeriod"));
@@ -222,13 +229,16 @@ namespace SimuLean.Unity.Editor
             EditorGUILayout.LabelField(" ", UnitsNote(physical), EditorStyles.miniLabel);
             var travel = serializedObject.FindProperty("travel");
             EditorGUILayout.PropertyField(travel);
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Travel");
             if (travel.enumValueIndex != (int)TeamTravel.Abstract)
             {
                 EditorGUI.indentLevel++;
                 if (travel.enumValueIndex == (int)TeamTravel.Network)
                 {
                     EditorGUILayout.PropertyField(serializedObject.FindProperty("network"));
+                    GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Network");
                     EditorGUILayout.PropertyField(serializedObject.FindProperty("routeBy"));
+                    GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Route By");
                     var traffic = serializedObject.FindProperty("traffic");
                     EditorGUILayout.PropertyField(traffic);
                     if (traffic.boolValue)

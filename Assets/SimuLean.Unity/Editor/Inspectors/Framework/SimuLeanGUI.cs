@@ -68,6 +68,7 @@ namespace SimuLean.Unity.Editor
             bool open = SessionState.GetBool(state, defaultOpen);
             var r = EditorGUILayout.GetControlRect(false, 26);
             EditorGUI.DrawRect(new Rect(r.x, r.y, r.width, 1), Line);
+            GuidedTour.Frame(r, key);
             var content = new GUIContent(title);
             var name = new Rect(r.x, r.y + 5, r.width, 20);
             bool now = EditorGUI.Foldout(name, open, content, true, sectionStyle);
@@ -177,22 +178,12 @@ namespace SimuLean.Unity.Editor
         /// <param name="lastApart">The last one stands at the right end (settings).</param>
         internal static int Tabs(int chosen, IReadOnlyList<GUIContent> names, bool lastApart = false)
         {
-            if (tabStyle == null)
-            {
-                tabStyle = new GUIStyle(EditorStyles.label) { alignment = TextAnchor.MiddleCenter, padding = new RectOffset(0, 0, 0, 0) };
-                chosenTabStyle = new GUIStyle(tabStyle) { fontStyle = FontStyle.Bold };
-            }
             var r = EditorGUILayout.GetControlRect(false, 30);
             EditorGUI.DrawRect(new Rect(0, r.yMax - 1, r.xMax + 40, 1), Line);
-            float sum = 0;
-            var widths = new float[names.Count];
-            for (int i = 0; i < names.Count; i++) sum += widths[i] = chosenTabStyle.CalcSize(names[i]).x;   // as when chosen: choosing one moves none
-            float pad = Mathf.Clamp((r.width - 8 - sum) / names.Count, 0, 22), squeeze = Mathf.Min(1, (r.width - 8) / sum), x = r.x + 4;
+            var cells = TabCells(r, names, lastApart);
             for (int i = 0; i < names.Count; i++)
             {
-                float w = widths[i] * squeeze + pad;
-                var cell = new Rect(lastApart && i == names.Count - 1 ? r.xMax - 4 - w : x, r.y, w, r.height);
-                x += w;
+                var cell = cells[i];
                 EditorGUIUtility.AddCursorRect(cell, MouseCursor.Link);
                 if (GUI.Button(cell, names[i], i == chosen ? chosenTabStyle : tabStyle) && i != chosen)
                 {
@@ -204,6 +195,39 @@ namespace SimuLean.Unity.Editor
                 if (i == chosen) EditorGUI.DrawRect(new Rect(cell.x + 2, r.yMax - 3, cell.width - 4, 3), Accent);
             }
             return chosen;
+        }
+
+        /// <summary>Where <see cref="Tabs"/> draws each name in its row <paramref name="r"/>.</summary>
+        internal static Rect[] TabCells(Rect r, IReadOnlyList<GUIContent> names, bool lastApart = false)
+        {
+            if (tabStyle == null)
+            {
+                tabStyle = new GUIStyle(EditorStyles.label) { alignment = TextAnchor.MiddleCenter, padding = new RectOffset(0, 0, 0, 0) };
+                chosenTabStyle = new GUIStyle(tabStyle) { fontStyle = FontStyle.Bold };
+            }
+            float sum = 0;
+            var widths = new float[names.Count];
+            for (int i = 0; i < names.Count; i++) sum += widths[i] = chosenTabStyle.CalcSize(names[i]).x;   // as when chosen: choosing one moves none
+            float pad = Mathf.Clamp((r.width - 8 - sum) / names.Count, 0, 22), squeeze = Mathf.Min(1, (r.width - 8) / sum), x = r.x + 4;
+            var cells = new Rect[names.Count];
+            for (int i = 0; i < names.Count; i++)
+            {
+                float w = widths[i] * squeeze + pad;
+                cells[i] = new Rect(lastApart && i == names.Count - 1 ? r.xMax - 4 - w : x, r.y, w, r.height);
+                x += w;
+            }
+            return cells;
+        }
+
+        /// <summary>
+        /// The index of what is saved among the options of a popup. One that is not there (<paramref name="found"/> &lt; 0) is added at the end and said to be missing:
+        /// a popup writes back what it shows, so showing another option would change the model just by drawing it.
+        /// </summary>
+        internal static int KeepSaved(List<(string value, string label)> options, string saved, int found)
+        {
+            if (found >= 0) return found;
+            options.Add((saved, saved + " (not offered now)"));
+            return options.Count - 1;
         }
 
         /// <summary>Under the pointer, the whole text of a menu that is too narrow for it.</summary>
@@ -305,6 +329,13 @@ namespace SimuLean.Unity.Editor
         {
             if (count < 2) return;
             pendingNotice = AppliedMessage(property, count, typeName);
+            FlushNotice();
+        }
+
+        /// <summary>Says something in the inspector for a moment, as <see cref="NotifyApplied"/> does.</summary>
+        internal static void Say(string text)
+        {
+            pendingNotice = text;
             FlushNotice();
         }
 

@@ -1,8 +1,7 @@
 # Optional runtime tools (clock pacing, camera, HUD, element inspector, floor plan, building kit)
 
-Everything in this guide is **opt-in**. Nothing is added to a scene automatically, the sample
-scenes do not use these components, and the `UnitySimClock` defaults keep the legacy behaviour
-— add a component or switch an option only when you want it. Architecture:
+A new scene comes with the clock, the runtime HUD, the element inspector, the navigation camera, the visual detail and a floor (*SimuLean ▸ Set Up Scene*
+adds what a scene lacks; *Settings ▸ Set up new scenes automatically* switches it off). The rest you add when you want it. None of them changes the results of a run. Architecture:
 `docs/architecture.md` §4.3, §4.7.1, §4.7.2, §4.8, §4.9.
 
 | Tool | Where | Enable it by |
@@ -11,10 +10,10 @@ scenes do not use these components, and the `UnitySimClock` defaults keep the le
 | Headless run (results only) | `UnitySimClock` | *Run Headless* button under *Headless Run*: runs the scene to the end without views on a worker thread and shows a per-element table (CSV export) |
 | Auto start, Esc behaviour | `UnitySimClock` | *Auto Start On Play*; *Escape Quits* (default on) |
 | Reproducible runs (seed) | `UnitySimClock` | inspector *Random Numbers*: *Seed Mode* = *Fixed*, or **Keep** the last run's seed (also on the HUD) |
-| Orbit camera + picking | `Core/Camera/SimCameraController` | add to the Camera |
+| Orbit camera + picking | `Core/Camera/SimCameraController` | added to the main camera by *Set Up Scene* |
 | Runtime HUD | `Hud/SimHud` | added with the clock (*Set Up Scene*); *Customize* in Play |
-| Element inspector | `Inspector/ElementInspector` (drawn by the HUD's drawer) | *Add Component → SimuLean → Runtime → Element Inspector Panel* |
-| Floor-plan underlay | `Visuals/FloorPlanUnderlay` | *Add Component → SimuLean → Visuals → Floor Plan Underlay* + a texture from `Tools/FloorPlan` |
+| Element inspector | `Inspector/ElementInspector` (drawn by the HUD's drawer) | added with the clock; by hand, *Add Component → SimuLean → Runtime → Element Inspector* |
+| Floor-plan underlay | `Visuals/FloorPlanUnderlay` | *SimuLean ▸ Floor Plan from a Drawing…*, or *Add Component → SimuLean → Visuals → Floor Plan Underlay* + a picture |
 | Walls, columns, crane | `Visuals/Building/*` | *GameObject → SimuLean → Visuals → Building* menu |
 | 3D models | `Art/Models/{Forklift, RailShuttle, OverheadCrane, IndustrialBuilding}` | drag the FBX / use them from your `IVElement` |
 
@@ -100,7 +99,7 @@ headless run of the same model with the same seed draws the same numbers per ele
   scene, *Customize ▸ Over the model ▸ Traffic heat map* switches it (also key T) and chooses what colours the tracks
   (mean occupancy, occupancy now, waits, time waited); its legend joins the HUD's legend bar (by key as by the menu).
   Without the component
-  (*Visualization ▸ Congestion Heat Map*, add it in the scene) or without traffic the switch is not shown.
+  (*Run-time views ▸ Congestion Heat Map*, add it in the scene) or without traffic the switch is not shown.
 - **Footfall map**: in a model with a walk grid and a *Footfall Map* in the scene, *Customize ▸ Over the model ▸
   Footfall map* switches it from the start of the run (also key G) and chooses what colours the floor (passes, mean
   occupancy) and whose walks (everybody, or one walker); with several walk grids, the one switch drives every map. Its
@@ -173,6 +172,11 @@ or press **Clear** and it is not added again — **Add All Scene Elements** list
 
 ## Floor-plan underlay
 
+From a DXF: *SimuLean ▸ Floor Plan from a Drawing…*. It shows the drawing, its size in metres and its layers; *Place It* makes the picture, keeps it in the folder of the model and lays it under the scene.
+Bringing it again takes the place of the plan that there was, where it stands. It reads the text form of DXF; for a DWG or a binary DXF, use *Save As* in your CAD program.
+
+With a script, for a DWG, labels or a style for each group of layers:
+
 1. Make the texture with `Tools/FloorPlan/make_floor_texture.py` (README there: LibreDWG for DWG,
    configurable layer styles, `--list-layers`).
 2. Import the PNG (sRGB off, mipmaps on, single channel) and add *Floor Plan Underlay*; assign
@@ -181,7 +185,7 @@ or press **Clear** and it is not added again — **Add All Scene Elements** list
    position / rotation; tune colour, opacity, `toggleKey` (default P).
 
 Any picture serves too (a photo, a map): turn on *Picture*, which keeps its colours, and say in *Drawing Rect* the metres it covers.
-*Show In Editor* draws it without Play. Under roads imported from a map it is placed for you: `Road_Networks.md`, *See the map under the roads*.
+*Show In Editor* draws it without Play. Under roads imported from a map it is placed for you: [Road_Networks.md](Road_Networks.md), *See the map under the roads*.
 
 Drawings are often confidential: keep them and the generated texture out of shared repositories.
 
@@ -196,7 +200,7 @@ regenerated with the Blender scripts in `Tools/Blender/`.
 
 ## Element Label
 
-*SimuLean window ▸ Settings ▸ Visualization ▸ Element Label* (or *Add Component ▸ SimuLean ▸ Element Label*), on an
+SimuLean window ▸ *Settings ▸ Run-time views ▸ Element Label* (or *Add Component ▸ SimuLean ▸ Element Label*), on an
 element or on its own GameObject:
 
 - **On an element** (the component on the element or on a child): `text` with `{n}` — what the element holds now — and
@@ -212,7 +216,7 @@ It is a view: the run is the same with or without it.
 
 ## Speed Profile and Recorder
 
-*SimuLean window ▸ Settings ▸ Visualization*:
+SimuLean window ▸ *Settings ▸ Run-time views*:
 
 - **Speed Profile** — the playback speed by the model's calendar: *Open Hours* (e.g. `Mon-Fri 08:00-15:00`) at *Open
   Speed*, the rest at *Closed Speed* (nights and weekends fly by), and *Walking Speed* while someone walks (at most
@@ -237,7 +241,7 @@ It is a view: the run is the same with or without it.
   e.g. `es-ES`) and *Live Values*, lines such as `{content:Waiting Room} patients waiting` (`{content:X}`, `{input:X}`,
   `{output:X}` of an element by name, `{time}`, `{shot}`).
   **Output**: *Mp4* — Unity's own encoder, nothing to install — or *Ffmpeg* (JPG frames encoded by ffmpeg on the PATH
-  or *Ffmpeg Path*) or *Frames*. **Quality**: *Standard* (small files), *High* (the default: sharp detail in motion,
+  or *Ffmpeg Path*: an ffmpeg program of this computer, not on a network nor in the models' folder) or *Frames*. **Quality**: *Standard* (small files), *High* (the default: sharp detail in motion,
   ≈ 8 Mbps at 1280×720 and 30 fps) or *Maximum* (≈ 17 Mbps); *Bitrate Mbps* sets the MP4's bitrate directly. The
   inspector shows the bitrate and the expected file size. Each take goes to `Recordings/<scene>_<time>` in the project (`video.mp4`,
   `frames.csv`). Through the Unity MCP: `simulean_record_shot`, `simulean_record_start`, `simulean_record_status`
@@ -249,7 +253,7 @@ Both are views: the results are the same with or without them.
 
 ## Floor Zone and decoration
 
-*SimuLean window ▸ Settings ▸ Visualization ▸ Floor Zone* (or *Healthcare ▸ Visuals ▸ Floor Zone*): a coloured
+SimuLean window ▸ *Settings ▸ Run-time views ▸ Floor Zone* (or *Healthcare ▸ Visuals ▸ Floor Zone*): a coloured
 area on the floor with its name — a waiting area, a unit, a corridor — read from above. Set *Size* (m), *Color* and
 *Label*. The other *Decor* presets place library models with no element (Hospital Bed, Stretcher, Wheelchair, Side
 Table); through the Unity MCP, `simulean_place_model` places any library model (`HospitalBed`,
@@ -259,7 +263,7 @@ Table); through the Unity MCP, `simulean_place_model` places any library model (
 
 View-only pieces for a scene that is shown rather than studied; none of them changes the results.
 
-- **Showcase Look** (*Visualization ▸ Showcase Look*): post-processing (tonemapping, bloom, contrast, vignette),
+- **Showcase Look** (*Run-time views ▸ Showcase Look*): post-processing (tonemapping, bloom, contrast, vignette),
   anti-aliasing and ambient occlusion on every camera while it is on — captures and recordings too —, a soft ambient
   light, a reflection probe over the floor and an outside ground. Everything it builds is rebuilt on enable and never
   saved; switch *Ambient Occlusion* off for a lighter render.
@@ -268,7 +272,7 @@ View-only pieces for a scene that is shown rather than studied; none of them cha
   *Sign* (the name on a panel hung at *Sign Height*).
 - **Item carriers**: an element's *Item Carrier* (a skid, a skillet, a hanger, a pallet) rides under — or holds from
   above — every item that enters it, and stays with the item until another element mounts another or takes it off.
-- **Station model parts**: a station model's *Hidden Parts* switches named parts of it off (a tunnel's glazing).
+- **Station model parts**: *Visual ▸ More of the look ▸ Hidden parts* of an element switches named parts of its 3D model off (a tunnel's glazing).
 - **Many stored loads**: a Storage System's *Instance Stored Loads* draws the loads resting in its lanes GPU-instanced —
   a few draws per mesh, material and colour instead of one renderer per load — for storages of thousands of totes. Same
   model, colour, place and LOD; a load draws itself again while it moves (a shuttle or crane lifting it) and rests
@@ -279,25 +283,25 @@ View-only pieces for a scene that is shown rather than studied; none of them cha
 
 View-only pieces for vehicles on a transport network; none of them changes the results.
 
-- **Network Floor Markings** (*Visualization ▸ Network Floor Markings*): the network painted on the floor, in a run as
+- **Network Floor Markings** (*Run-time views ▸ Network Floor Markings*): the network painted on the floor, in a run as
   in the editor — a small code sticker on every node (*Node Size*, default 0.10 m), a chevron on every one-way track
   pointing the way it is driven (*Chevron Size*, *Chevron Spacing*: 0 = one per track; *Two Way Chevrons* for a pair
-  on two-way tracks) and, with *Lane Tint* = *By Track Type* or *By Capacity*, a tinted strip under each track. *Node
+  on two-way tracks) and, with *Lane Tint* = *By Track Type*, *By Capacity* or *By Profile* (the classes of road), a tinted strip under each track. *Node
   Filter* / *Track Filter* choose the nodes and tracks by id (`*` any text, `?` one character, `|` alternatives; a
   track is drawn when both its nodes match), *Track Types* the kinds of track. Hundreds of nodes stay three renderers;
   nothing is saved in the scene (rebuilt on load) and nothing runs per frame. After moving nodes, *Rebuild*.
-- **Congestion Heat Map** (*Visualization ▸ Congestion Heat Map*): in a run with a team under traffic control, each
+- **Congestion Heat Map** (*Run-time views ▸ Congestion Heat Map*): in a run with a team under traffic control, each
   track coloured from green (free) to red (congested) by the *Statistic* — mean occupancy over the track's capacity,
   waits, time waited, or the vehicles on it now — with a legend bottom left. Off at the start unless *Visible At
   Start*; key **T** shows / hides it; recoloured every *Interval* s (default 1). *Scale Max* fixes the value painted
   red (0 = the busiest tracks of the moment: for the occupancies the 95th percentile of the occupied tracks, at least
   5 %, so a robot grid whose tracks are each busy a few % of the time still shows its hot spots; the largest value
   otherwise); the legend's red end shows the value (e.g. 18 %). The same numbers are the run's `segments` table.
-- **Vehicle Ways** (*Visualization ▸ Vehicle Ways*): in a run with a team under traffic control, the way each vehicle has
+- **Vehicle Ways** (*Run-time views ▸ Vehicle Ways*): in a run with a team under traffic control, the way each vehicle has
   ahead, from the track it is on to where it goes, in its own colour and with chevrons the way it drives; ways that share a
   track lie side by side. It is the way it has now: the shortest, one round a closed crossing, or the one a team's planner
   chose. Off at the start unless *Visible At Start*; key **Y** shows / hides it; *Vehicle Filter* keeps some (`AGV 0*`).
-- **Footfall Map** (*Visualization ▸ Footfall Map*): in a run whose people walk on a walk grid — a team whose travel
+- **Footfall Map** (*Run-time views ▸ Footfall Map*): in a run whose people walk on a walk grid — a team whose travel
   is *Grid*, or items that walk by themselves on it —, the grid's floor coloured from green to red by how much it is
   walked: the *Statistic* is the passes (walks that crossed each cell) or the mean occupancy (walkers in it on
   average), for everybody or one *Walker* (a team's name, or an element whose items walk; `team:Name` / `items:Name`
@@ -306,10 +310,9 @@ View-only pieces for vehicles on a transport network; none of them changes the r
   (0 = the 95th percentile of the walked cells). Cells are about 1 m (*Footfall Cell Size* on the Walk Grid). Only walks
   that take model time count, each when it ends. The same numbers are the run's `footfall` table (the *Footfall* sheet
   of an export).
-- **A load that keeps its heading**: on a resource team (*Visualization*), *Load Keeps Heading* makes a carried load
-  keep its heading while the vehicle turns under it — a robot under a shelf pod on a round turntable — and turn only
-  when the item's *Load Face Label* (default `face`, 0–3 quarter turns) asks, in *Load Turn Seconds* per 90°. Off by
-  default (the load turns with the vehicle). With the team's *Turn Time* (traffic control) the vehicles rotate on the
+- **A load that keeps its heading**: on a resource team (its *Visualization* section), *Load Keeps Heading* makes a carried load
+  keep the heading it stood with when it was lifted, while the vehicle turns under it — a robot under a shelf pod. It turns only at a station that presents
+  a face (a Picking Station's face turn, over that turn's time). Off by default (the load turns with the vehicle). With the team's *Turn Time* (traffic control) the vehicles rotate on the
   spot over that time instead of snapping.
 - **A load's carry socket**: a load model with a child named `CarrySocket` (e.g. a shelf pod's frame, above its feet)
   rests that point on the vehicle's `LoadSocket`; other loads rest their bottom there, as before.

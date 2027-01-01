@@ -84,6 +84,7 @@ namespace SimuLean.Unity.Editor
             if (GUILayout.Button("■ Stop", EditorStyles.miniButtonMid, GUILayout.Width(60))) stop();
             GUI.enabled = true;
             if (GUILayout.Button(new GUIContent("Set up…", "Parameters, metrics, runs and results in the Experiments window"), EditorStyles.miniButtonRight, GUILayout.Width(64))) SetUp(c);
+            GuidedTour.Frame(GUILayoutUtility.GetLastRect(), "Set up " + c.GetType().Name);
             EditorGUILayout.EndHorizontal();
             EditorGUILayout.LabelField(summary, EditorStyles.miniLabel);
             EditorGUILayout.LabelField("Status", status, EditorStyles.wordWrappedMiniLabel);

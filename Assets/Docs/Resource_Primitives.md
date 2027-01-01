@@ -1,6 +1,6 @@
 # Resource rules: several teams, room downstream, operators before the part
 
-Three options of a station's resource use. Each is off by default: a model that does not set them runs as
+How a station or a team takes its people and vehicles: several teams, room downstream, a limit on a wait, who chooses, several loads per trip. Each is off by default: a model that does not set them runs as
 before. The architecture is in `docs/architecture.md` §3.17.
 
 ## 1. Resources from several teams, all at once or in order
@@ -233,6 +233,6 @@ modes by the empty distance per task (`team:Fleet.assignment = TaskFirst|Batch`)
 | "at most N parts in the rework zone" / "N moves at once" | a token pool: a team of N abstract members (`travel=Abstract`; the Library's *Token Pool* preset) required by the zone's stations, In Order before their own crew — not a counter in reactions |
 
 Reference models `resource_primitives` (the first three) and `max_wait` (queue reneging, an operator released by Give Up);
-tests `StandaloneTests/primitivetests`, `StandaloneTests/maxwaittests`. Example scene with every option at work:
-`Assets/Scenes/Tutorials/05_Workshop.unity` (its model card gives the numbers: the crane HELD while its
+tests `StandaloneTests/primitivetests`, `StandaloneTests/maxwaittests`. A model with every option at work, which the tests run (open it from the Project window):
+`Assets/SimuLean.Unity/Editor/Tests/Scenes/05_Workshop.unity` (its model card gives the numbers: the crane HELD while its
 driver comes, the timeouts per kind, the inspection BLOCKED before its process).

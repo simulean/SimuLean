@@ -1,5 +1,8 @@
 # Floor-plan underlay pipeline (CAD drawing → texture → Unity)
 
+> **For most plans you do not need this.** *SimuLean ▸ Floor Plan from a Drawing…* does it in the editor, without Python or a terminal: it reads a DXF, shows its layers and its size, and lays it
+> under the model. This tool is still of use for what the window does not do: a DWG as it is, the texts of some layers as labels, the faces of 3D pieces (3DFACE), a width and a grey for each group of layers, and plans made again by a script.
+
 Lays a factory drawing on the floor under a SimuLean Unity model: the Python script turns a DWG/DXF into a
 single-channel line texture plus a placement JSON, and the optional component
 `Assets/SimuLean.Unity/Visuals/FloorPlanUnderlay.cs` (shader `SimuLean/FloorPlanUnderlay`) draws it as one

@@ -471,9 +471,31 @@ namespace SimuLean.Unity
             }
         }
 
+        /// <summary>What <paramref name="path"/> starts, or null when it is not started. A scene may come from another person: it
+        /// cannot start a file that came with it, nor one of another computer, nor anything that is not ffmpeg.</summary>
+        public static string FfmpegProgram(string path)
+        {
+            path = string.IsNullOrWhiteSpace(path) ? "ffmpeg" : path.Trim();
+            if (Regex.IsMatch(path, @"^ffmpeg[\w.\-]*$", RegexOptions.IgnoreCase)) return path;   // one on the PATH
+            try
+            {
+                string full = Path.GetFullPath(path).Replace('\\', '/');
+                string models = Path.GetFullPath(Path.Combine(ResultsOutput.ProjectRoot, SimuLeanProjectSettings.Load(ResultsOutput.ProjectRoot).modelsFolder)).Replace('\\', '/').TrimEnd('/') + "/";
+                bool ours = Path.GetFileName(full).StartsWith("ffmpeg", StringComparison.OrdinalIgnoreCase) && !full.StartsWith("//")
+                            && !full.StartsWith(models, StringComparison.OrdinalIgnoreCase);
+                return ours ? full : null;
+            }
+            catch (Exception e) when (e is ArgumentException || e is NotSupportedException || e is IOException) { return null; }
+        }
+
         private void Encode()
         {
-            string exe = string.IsNullOrWhiteSpace(ffmpegPath) ? "ffmpeg" : ffmpegPath;
+            string exe = FfmpegProgram(ffmpegPath);
+            if (exe == null)
+            {
+                Debug.LogWarning($"[SimuLean] Recorder: '{ffmpegPath}' was not started: Ffmpeg Path takes an ffmpeg program of this computer, outside the models' folder (empty = the one installed). The frames are in {TakeFolder}.");
+                return;
+            }
             string video = Path.Combine(TakeFolder, "video.mp4");
             try
             {

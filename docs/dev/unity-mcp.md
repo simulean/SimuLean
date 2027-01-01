@@ -83,4 +83,7 @@ the MCP's synchronous `run_tests` waiting forever.
   got at connection: an argument added since is dropped without an error (`route` / `laneWidth` / `piece` once placed a
   plain lane at the origin), while `unity cmd` reads the commands live. After a command's arguments change, reconnect
   the Unity MCP server (`/mcp`) in every running session.
+- **`wait` from a shell is `--wait=50`, with the `=`** (Unity CLI 1.4.0): `unity command simulean_run_status --wait=50`. The CLI
+  has a `--wait` of its own, and with a space it keeps the word and gives the number to the command's first argument
+  (`--cancel expects Boolean but got 50`, or an answer at once). Through the MCP server `wait` arrives as always.
 - Leave no modified scene open; save only the scenes you create.

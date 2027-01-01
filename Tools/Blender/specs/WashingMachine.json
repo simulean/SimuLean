@@ -1,0 +1,37 @@
+{
+  "name": "WashingMachine",
+  "description": "Industrial washing machine of the laundry practical: low and white, a small steel door, blue panel and top, the dosing hopper on it. Station frame: flow local +X, front local -Z; origin on the floor.",
+  "turn": 180,
+  "size": [
+    1.1,
+    1.55,
+    1.18
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "Place_Occupant_Stand_0": [
+      0,
+      0,
+      -1.1
+    ],
+    "Place_Staff_Work_0": [
+      0,
+      0,
+      -1.95
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      4500,
+      2100,
+      400
+    ],
+    "renderers": [
+      1,
+      1,
+      1
+    ]
+  }
+}

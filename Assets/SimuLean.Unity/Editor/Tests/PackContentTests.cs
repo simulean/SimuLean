@@ -136,7 +136,7 @@ namespace SimuLean.Unity.Editor.Tests
                 .Select(f => f.folder).ToList();
             Assert.IsEmpty(gone, "a folder classified but missing from its installed pack: " + string.Join(", ", gone));
             var unknown = table.folders.Select(f => f.pack).Concat(table.assets.Select(a => a.pack))
-                .Where(p => p != Showcases && !SimuLeanPacks.Optional.Contains(p)).Distinct().ToList();
+                .Where(p => !SimuLeanPacks.ContentOnly.Contains(p) && !SimuLeanPacks.Optional.Contains(p)).Distinct().ToList();
             Assert.IsEmpty(unknown, "packs SimuLean does not know: " + string.Join(", ", unknown));
         }
     }

@@ -1,0 +1,37 @@
+{
+  "name": "FoldingTable",
+  "description": "Folding table of the laundry practical: white top, stacks of folded linen at the back, the trolley in front at the left. Station frame: flow local +X, front local -Z; origin on the floor.",
+  "turn": 180,
+  "size": [
+    2.5,
+    1.19,
+    1.0
+  ],
+  "size_tolerance": 0.03,
+  "base": 0.0,
+  "sockets": {
+    "Place_Occupant_Stand_0": [
+      -0.6,
+      0,
+      -1.05
+    ],
+    "Place_Staff_Work_0": [
+      0.4,
+      0,
+      -0.85
+    ]
+  },
+  "socket_tolerance": 0.002,
+  "budget": {
+    "tris": [
+      4500,
+      2100,
+      400
+    ],
+    "renderers": [
+      1,
+      1,
+      1
+    ]
+  }
+}

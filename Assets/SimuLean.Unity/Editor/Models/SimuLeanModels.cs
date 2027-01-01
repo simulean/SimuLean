@@ -7,6 +7,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using SimuLeanVersion = SimuLean.Serialization.SimuLeanVersion;
 
 namespace SimuLean.Unity.Editor
 {
@@ -31,6 +32,9 @@ namespace SimuLean.Unity.Editor
     {
         public const string ExamplesFolder = "Assets/Scenes";
 
+        /// <summary>The scenes that only the tests use: no list shows them.</summary>
+        public const string TestScenesFolder = "Assets/SimuLean.Unity/Editor/Tests/Scenes";
+
         /// <summary>The folders whose scenes are examples: the core's <see cref="ExamplesFolder"/> and the <c>Scenes/</c>
         /// folder of every content pack in the project (<c>Assets/SimuLean.Packs/&lt;Pack&gt;/Scenes</c>).</summary>
         public static string[] ExampleFolders()
@@ -42,7 +46,7 @@ namespace SimuLean.Unity.Editor
             return folders.ToArray();
         }
 
-        // an example's category: its folder under Assets/Scenes ("Tutorials"; none = "Basics"); in a pack, the pack's
+        // an example's category: its folder under Assets/Scenes (none = "Basics"); in a pack, the pack's
         // kind ("Showcases", a sector pack's scenes under "Packs") and then its folder under the pack's Scenes ("Tests")
         private static string CategoryOf(string dir)
         {
@@ -77,6 +81,8 @@ namespace SimuLean.Unity.Editor
             public string DisplayName => Card != null && !string.IsNullOrWhiteSpace(Card.displayName) ? Card.displayName : Name;
             public string Description => Card != null ? Card.description ?? "" : "";
             public string CopiedFrom => Card != null ? Card.copiedFrom ?? "" : "";
+            /// <summary>Made in a tutorial, followed or seen finished: not work of the person's own.</summary>
+            public bool FromTutorial => Card != null && !string.IsNullOrEmpty(Card.tutorial);
             public string ThumbnailPath => Folder + "/" + SimuLeanModelCard.ThumbnailName;
             public string CardPath => Folder + "/" + SimuLeanModelCard.FileName;
         }
@@ -96,7 +102,7 @@ namespace SimuLean.Unity.Editor
 
             private string field;
             /// <summary>The pack it is an example of: its own, or for a showcase the first of those it takes its models from.
-            /// The core for the tutorials.</summary>
+            /// The core when it takes none.</summary>
             public string Field => field ??= FieldOf(ScenePath);
         }
 
@@ -178,7 +184,7 @@ namespace SimuLean.Unity.Editor
 
         // A model's own card, beside its scene (the save hook and the thumbnail look only here: saving an example scene
         // leaves its folder and card alone).
-        private static SimuLeanModelCard ModelCardOf(string scenePath)
+        internal static SimuLeanModelCard ModelCardOf(string scenePath)
             => string.IsNullOrEmpty(scenePath) ? null
                : AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(Path.GetDirectoryName(scenePath).Replace('\\', '/') + "/" + SimuLeanModelCard.FileName);
 
@@ -197,7 +203,7 @@ namespace SimuLean.Unity.Editor
                    ?? (WarehouseShowcases.Contains(Path.GetFileNameWithoutExtension(examplePath)) ? SimuLeanPacks.Intralogistics : SimuLeanPacks.Core);
         }
 
-        /// <summary>The examples in the project and, after them in each category, those of the packs that are not installed.</summary>
+        /// <summary>The examples in the project and those of the packs that are not installed, in the order of <see cref="Examples"/>.</summary>
         public static List<Example> ExamplesWithNotInstalled()
         {
             var here = Examples();
@@ -209,11 +215,11 @@ namespace SimuLean.Unity.Editor
                     Name = Path.GetFileNameWithoutExtension(a.path), ScenePath = a.path, InProject = false, MissingPacks = MissingPacksOf(a.path),
                     Category = CategoryOf(Path.GetDirectoryName(a.path).Replace('\\', '/')),
                 });
-            return here.Concat(others).OrderBy(e => CategoryRank(e.Category)).ThenBy(e => e.Category).ThenBy(e => e.Name).ToList();
+            return InOrder(here.Concat(others));
         }
 
         /// <summary>The example scenes in the project (under <see cref="ExampleFolders"/>, the neutral scene left out), by
-        /// category then name.</summary>
+        /// category then name; those of the packs by pack before the name.</summary>
         public static List<Example> Examples()
         {
             var list = new List<Example>();
@@ -227,8 +233,12 @@ namespace SimuLean.Unity.Editor
                                        MissingPacks = MissingPacksOf(path),
                                        Card = AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(ExampleCardPath(path)) });
             }
-            return list.OrderBy(e => CategoryRank(e.Category)).ThenBy(e => e.Category).ThenBy(e => e.Name).ToList();
+            return InOrder(list);
         }
+
+        // a pack's examples stay together: a person looks for those of their field, and a lecturer for the practicals
+        private static List<Example> InOrder(IEnumerable<Example> examples)
+            => examples.OrderBy(e => CategoryRank(e.Category)).ThenBy(e => e.Category).ThenBy(e => e.Category == "Packs" ? e.Field : "").ThenBy(e => e.Name).ToList();
 
         /// <summary>The models copied from the example <paramref name="examplePath"/>, recent first.</summary>
         public static List<Model> CopiesOf(string examplePath) => List().Where(m => m.CopiedFrom == examplePath).ToList();
@@ -236,6 +246,9 @@ namespace SimuLean.Unity.Editor
         // ── names ────────────────────────────────────────────────────────────
 
         private static readonly Regex NamePattern = new Regex(@"^[A-Za-z0-9][A-Za-z0-9 _\-]*$");
+
+        /// <summary>Whether a model can have that name.</summary>
+        internal static bool IsName(string name) => name != null && name.Length <= 64 && name == name.Trim() && NamePattern.IsMatch(name);
 
         /// <summary>Checks <paramref name="name"/> as a new model's name (letters, digits, spaces, _ and -; not taken);
         /// returns it trimmed.</summary>
@@ -290,7 +303,8 @@ namespace SimuLean.Unity.Editor
         /// </summary>
         /// <param name="configure">Applied to the new scene after its set-up and before it is saved (the clock's time unit
         /// and horizon of <c>simulean_models action=new</c>).</param>
-        public static Model Create(string name, bool open = true, string description = "", Action<Scene> configure = null)
+        /// <param name="tutorial">The tutorial it is made in, if any.</param>
+        public static Model Create(string name, bool open = true, string description = "", Action<Scene> configure = null, string tutorial = "")
         {
             name = CheckNewName(name);
             if (!open && AnyUntitledScene())
@@ -304,7 +318,8 @@ namespace SimuLean.Unity.Editor
                 configure?.Invoke(scene);
                 if (!EditorSceneManager.SaveScene(scene, scenePath))
                     throw new InvalidOperationException($"The scene of '{name}' could not be saved to {scenePath}.");
-                NewCard(folder, name, scenePath, "", description);
+                var card = NewCard(folder, name, scenePath, "", description, SimuLeanVersion.Current);
+                if (!string.IsNullOrEmpty(tutorial)) { card.tutorial = tutorial; SaveCard(card); }
                 if (open) CaptureThumbnailLater(scenePath);
             }
             finally
@@ -368,7 +383,7 @@ namespace SimuLean.Unity.Editor
                     AssetDatabase.MoveAsset(copiedDir + "/" + TemplateRecords.Folder, folder + "/" + TemplateRecords.Folder);
                 if (FilesIn(copiedDir).Count == 0 && AssetDatabase.GetSubFolders(copiedDir).Length == 0) AssetDatabase.DeleteAsset(copiedDir);
             }
-            var card = NewCard(folder, name, scenePath, examplePath, $"A copy of the example {exName}.");
+            var card = NewCard(folder, name, scenePath, examplePath, $"A copy of the example {exName}.", SimuLeanVersion.Current);
             if (exampleCard != null)
             {
                 foreach (string f in new[] { "description", "represents", "kpis", "parameters", "assumptions" })
@@ -404,12 +419,30 @@ namespace SimuLean.Unity.Editor
                 string now = DateTime.Now.ToString(SimuLeanModelCard.DateFormat);
                 card.displayName = name;
                 card.scenePath = scenePath;
+                card.tutorial = "";
                 card.created = now;
                 card.modified = now;
                 SaveCard(card);
             }
             if (open) EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
             return ModelAt(folder);
+        }
+
+        /// <summary>The card of a model that came from a file (<see cref="ModelFile"/>): it keeps its author and what is written on it, and is
+        /// from now on that of a model of the person's own, dated today so that it is the first of the list.</summary>
+        internal static void Arrived(string folder, string sentAs, string name, string author, bool ofTheFile)
+        {
+            string scenePath = folder + "/" + name + ".unity";
+            var card = AssetDatabase.LoadAssetAtPath<SimuLeanModelCard>(folder + "/" + SimuLeanModelCard.FileName);
+            if (card == null) (card = NewCard(folder, name, scenePath, "", "")).author = author ?? "";
+            // two of the same title could not be told apart
+            else if (name != sentAs)
+                card.displayName = ofTheFile || string.IsNullOrWhiteSpace(card.displayName) || card.displayName == sentAs || !name.StartsWith(sentAs, StringComparison.Ordinal)
+                    ? name : card.displayName + name.Substring(sentAs.Length);
+            card.scenePath = scenePath;
+            card.tutorial = "";
+            card.modified = DateTime.Now.ToString(SimuLeanModelCard.DateFormat);
+            SaveCard(card);
         }
 
         /// <summary>Renames <paramref name="model"/> (its folder, its scene, its card's name when it was the model's name).
@@ -462,14 +495,16 @@ namespace SimuLean.Unity.Editor
         /// the machine's); false: it could not be moved, and it stays.</summary>
         internal static Func<string, bool> MoveToTrash = AssetDatabase.MoveAssetToTrash;
 
-        /// <summary>The other models that use a file of <paramref name="model"/> (by reference or by its path).</summary>
+        /// <summary>The other models that use a file of <paramref name="model"/> (by reference, by its path, or a class of its code).</summary>
         internal static List<string> UsersOf(Model model)
         {
             var guids = new HashSet<string>(FilesIn(model.Folder).Select(AssetDatabase.AssetPathToGUID));
             var guid = new Regex("[0-9a-f]{32}");
             string[] beside = AssetDatabase.GetSubFolders(ModelsFolder);
+            var types = FilesIn(model.Folder).Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)).SelectMany(f => ModelFile.TypesIn(File.ReadAllText(Full(f)))).Select(t => t.name).Distinct().ToList();
             bool Uses(string file)
             {
+                if (types.Count > 0 && file.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) return Regex.IsMatch(File.ReadAllText(Full(file)), @"\b(?:" + string.Join("|", types) + @")\b");
                 if (!new[] { ".unity", ".prefab", ".asset", ".mat", ".json" }.Contains(Path.GetExtension(file).ToLowerInvariant())) return false;
                 string text = File.ReadAllText(Full(file));
                 return guid.Matches(text).Cast<Match>().Any(m => guids.Contains(m.Value)) || PathsInText.Names(text, model.Folder, beside);
@@ -519,7 +554,7 @@ namespace SimuLean.Unity.Editor
 
         // ── thumbnails and dates (on save) ───────────────────────────────────
 
-        private static void OnSceneSaved(Scene scene)
+        internal static void OnSceneSaved(Scene scene)
         {
             if (LayoutReplay.Copying) return;   // a copy was written, not the scene
             var card = ModelCardOf(scene.path);
@@ -530,6 +565,7 @@ namespace SimuLean.Unity.Editor
                 return;
             }
             card.modified = DateTime.Now.ToString(SimuLeanModelCard.DateFormat);
+            card.savedWith = SimuLeanVersion.Current;
             if (card.scenePath != scene.path) card.scenePath = scene.path;
             SaveCard(card);
             CaptureThumbnailLater(scene.path);
@@ -627,12 +663,15 @@ namespace SimuLean.Unity.Editor
         public static void EnsureFolder(string folder)
         {
             if (AssetDatabase.IsValidFolder(folder)) return;
+            // on the disk and not seen by Unity yet: CreateFolder would make 'Name 1' beside it
+            if (Directory.Exists(Full(folder))) AssetDatabase.ImportAsset(folder, ImportAssetOptions.ForceSynchronousImport);
+            if (AssetDatabase.IsValidFolder(folder)) return;
             string parent = folder.Substring(0, folder.LastIndexOf('/'));
             EnsureFolder(parent);
             AssetDatabase.CreateFolder(parent, folder.Substring(folder.LastIndexOf('/') + 1));
         }
 
-        private static SimuLeanModelCard NewCard(string folder, string name, string scenePath, string copiedFrom, string description)
+        private static SimuLeanModelCard NewCard(string folder, string name, string scenePath, string copiedFrom, string description, string savedWith = "")
         {
             var card = ScriptableObject.CreateInstance<SimuLeanModelCard>();
             string now = DateTime.Now.ToString(SimuLeanModelCard.DateFormat);
@@ -643,6 +682,7 @@ namespace SimuLean.Unity.Editor
             card.copiedFrom = copiedFrom ?? "";
             card.created = now;
             card.modified = now;
+            card.savedWith = savedWith;
             AssetDatabase.CreateAsset(card, folder + "/" + SimuLeanModelCard.FileName);
             AssetDatabase.SaveAssetIfDirty(card);
             return card;
@@ -751,9 +791,9 @@ namespace SimuLean.Unity.Editor
 
         private static string Full(string assetPath) => Path.Combine(ResultsOutput.ProjectRoot, assetPath);
 
-        // a reader starts with the tutorials (numbered in reading order), then the showcases, then the sector packs' examples
+        // the small ones first: those of the packs show one thing each, a showcase is a whole plant. Those of tests, last
         private static int CategoryRank(string category)
-            => category == "Basics" ? 0 : category == "Tutorials" ? 1 : category == "Showcases" ? 2 : category == "Packs" ? 3 : 4;
+            => category == "Basics" ? 0 : category == "Packs" ? 1 : category == "Showcases" ? 2 : 3;
 
         private static string Humanise(string s) => Regex.Replace(s, "(?<=[a-z])(?=[A-Z])", " ");
     }

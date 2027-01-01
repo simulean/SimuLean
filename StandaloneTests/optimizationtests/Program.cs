@@ -57,6 +57,7 @@ static partial class Program
         Run("Declared text settings (a priority expression, a request order written in place) are study factors by their texts", TestTextSettingFactors);
         Run("The catalog lists text settings as a text kind (current text, no range); structural keys stay out", TestTextSettingsInTheCatalog);
         Run("A distribution's type and an Expression distribution's formula are study factors together", TestDistributionFormulaFactors);
+        MetricNameTests();
         Run("Simulation objective: metrics, fitness expression, replications, same candidate = same result", TestObjective);
         Run("Team size: the optimiser finds the best number of operators (= exhaustive search)", TestTeamSize);
         Run("Simulation objective: downtime metrics (repair crews) and preemption metrics in the fitness", TestDowntimeMetricsObjective);

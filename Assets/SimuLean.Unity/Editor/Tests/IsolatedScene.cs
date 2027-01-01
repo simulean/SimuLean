@@ -17,9 +17,9 @@ namespace SimuLean.Unity.Editor.Tests
     {
         private const string CopyPath = "Assets/__SimuLeanTestScene__.unity";
 
-        /// <summary>The test fixture scenes (one per resource travel kind): kept out of <c>Assets/Scenes</c> so the
-        /// SimuLean window's Examples tab does not list them.</summary>
-        public const string FixtureFolder = "Assets/SimuLean.Unity/Editor/Tests/Scenes";
+        /// <summary>The test fixture scenes (one per resource travel kind, and two whole models with their cards): kept out of <c>Assets/Scenes</c> so the
+        /// SimuLean window does not list them.</summary>
+        public const string FixtureFolder = SimuLeanModels.TestScenesFolder;
 
         /// <summary>The folders whose scenes the whole-scene scans see: the examples and the test fixtures.</summary>
         public static string[] SceneFolders => SimuLeanModels.ExampleFolders().Append(FixtureFolder).ToArray();
