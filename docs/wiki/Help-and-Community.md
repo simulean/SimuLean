@@ -14,7 +14,7 @@ The [forum](https://github.com/simulean/SimuLean/discussions) has five boards. W
 |---|---|
 | **Announcements · Anuncios** | New versions and courses |
 | **Questions · Preguntas** | How to model something, or why it does not do what you expect |
-| **Installation · Instalación** | Installing it, Unity, and connecting an AI |
+| **Install · Instalar** | Installing it, Unity, and connecting an AI |
 | **Ideas** | What you miss. Vote for those of others |
 | **Teaching and models · Docencia y modelos** | How a class went, exercises and models to share |
 
